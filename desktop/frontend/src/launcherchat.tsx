@@ -75,13 +75,16 @@ export default function QuickChat({
   // ── Start: resume or create, then read the transcript back ─────────────────
   // One path for every way a conversation comes on screen: opening the panel, ⌘N, ⌘[/⌘], and
   // (later) any other jump. Two paths would drift on what a fresh view resets.
-  const loadChat = useCallback(async (vo: QuickChatVO) => {
+  // resetDraft is false for the panel's OWN open: the text the reader pressed Tab with is already
+  // in the box by then, and clearing it here would wipe it a frame later (the load is async, so
+  // this used to run AFTER the seed had landed).
+  const loadChat = useCallback(async (vo: QuickChatVO, resetDraft = true) => {
     setChat(vo)
     setError(vo?.error || '')
     setPerm(null)
     setAsk(null)
     setRunning(!!vo?.running)
-    setDraft('')
+    if (resetDraft) setDraft('')
     setQueued('')
     queuedRef.current = ''
     sessionRef.current = vo?.sessionId || ''
@@ -109,20 +112,25 @@ export default function QuickChat({
   useEffect(() => {
     let alive = true
     LauncherService.QuickChat()
-      .then((vo) => { if (alive) void loadChat(vo) })
+      .then((vo) => { if (alive) void loadChat(vo, false) })
       .catch((err: unknown) => {
         if (alive) setError(messageOf(err) || '快捷对话没能打开')
       })
     return () => { alive = false }
   }, [loadChat])
 
+  // Every Tab from the app list REPLACES the draft with what is in that box: the reader just typed
+  // it, and keeping an older chat draft instead would silently answer a different question. An
+  // empty app query replaces nothing.
   useEffect(() => {
-    if (seed && appliedSeed.current !== seedNonce) {
-      appliedSeed.current = seedNonce
-      setDraft((cur) => (cur ? cur : seed))
-    }
+    if (appliedSeed.current === seedNonce) return
+    appliedSeed.current = seedNonce
+    if (seed) setDraft(seed)
+  }, [seedNonce, seed])
+
+  useEffect(() => {
     if (active) inputRef.current?.focus()
-  }, [seedNonce, seed, active])
+  }, [active])
 
   // ── Live events ────────────────────────────────────────────────────────────
   useEffect(() => {
