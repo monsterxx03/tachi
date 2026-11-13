@@ -312,6 +312,46 @@ html.is-launcher #root {
   color: var(--text-faint);
 }
 
+/* A round of calls: one box, a count, and its rows as hairlines inside it. */
+.launcher-tools {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.015);
+  overflow: hidden;
+}
+
+.launcher-tools-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  padding: 3px 10px;
+  font-size: 11px;
+  color: var(--text-faint);
+  letter-spacing: 0.02em;
+}
+
+.launcher-tools-time { opacity: 0.7; font-variant-numeric: tabular-nums; }
+
+.launcher-tools .launcher-tool {
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+}
+
+.launcher-tools .launcher-tool[data-failed='true'] {
+  box-shadow: inset 2px 0 0 var(--red-line);
+}
+
+.launcher-tools-more {
+  padding: 5px 10px;
+  border-top: 1px solid var(--border);
+  font-size: 10.5px;
+  color: var(--text-faint);
+  opacity: 0.8;
+}
+
 .launcher-tool-dot {
   width: 5px;
   height: 5px;

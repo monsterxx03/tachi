@@ -14,11 +14,13 @@ import {
   AgentStatus,
   type AgentState,
   type FileChangeVO,
+  type SessionMessage,
   type TurnChangesVO,
 } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import type { AgentEvent, Message } from './types'
 import type { SteerVisual } from './useTranscript'
-import { pushPart, finishToolPart, updateToolPart, closeOpenToolParts } from './transcript'
+import { pushPart, finishToolPart, updateToolPart, closeOpenToolParts, reconcileParts } from './transcript'
+import { buildTurns } from './lib'
 
 // ── Agent status ────────────────────────────────────────────────────────────
 // What each session is doing right now — one entry per conversation, keyed by the id every
@@ -471,6 +473,33 @@ export function useAgentStream(deps: AgentStreamDeps) {
     })
     return () => off?.()
   }, [applyToSession, refreshRunning, refreshProvider, answerSteer, flushDeltas, enqueueDelta, onSessionTitle])
+
+  // The turn's own records, pushed right after it ends (desktop/agent_turn.go emitTurnRecords).
+  //
+  // The live stream above is one-way and fires-and-forgets: an event that never lands leaves a
+  // card 「执行中」 for the rest of the session, and the thing the record would have turned it into
+  // (an attachment card, a diff) never appears. So the card the turn just finished is rebuilt from
+  // the record — the same shape a session reload builds (buildTurns), applied to the live message
+  // so its id, running flag and the reader's open diffs stay put.
+  useEffect(() => {
+    const off = Events.On('agent:recorded', (event) => {
+      const d = event.data as { sessionId?: string; messages?: SessionMessage[] }
+      if (!d?.sessionId || !d.messages || d.messages.length === 0) return
+      // The newest assistant card of the segment — a steer splits a turn into two, and the
+      // backend sends exactly the records after the newest prompt.
+      const fresh = [...buildTurns(d.messages)].reverse().find((m) => m.role === 'assistant')
+      if (!fresh) return
+      updateSession(d.sessionId, (list) => {
+        const target = [...list].reverse().find((m) => m.role === 'assistant')
+        // Only a card that has STOPPED is safe to rewrite: a placeholder the reader has already
+        // sent the next message into is running, and replacing it would put the previous turn's
+        // answer under the new prompt.
+        if (!target || target.running) return list
+        return list.map((m) => (m.id === target.id ? reconcileParts(m, fresh) : m))
+      })
+    })
+    return () => off?.()
+  }, [updateSession])
 }
 
 // OneOffRun is one side-channel run (/review, /commit) as the frontend sees it.

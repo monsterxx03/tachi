@@ -202,12 +202,6 @@ func (t *projectTable) drives(id string) (project, string, bool) {
 	return p, primary, true
 }
 
-// usable is drives for callers that only need the project and the verdict.
-func (t *projectTable) usable(id string) (project, bool) {
-	p, _, ok := t.drives(id)
-	return p, ok
-}
-
 // upsert inserts or replaces a project and writes the whole table. It is the only writer.
 func (t *projectTable) upsert(p project) error {
 	t.load()

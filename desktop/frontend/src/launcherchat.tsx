@@ -8,7 +8,7 @@ import {
 } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import type { AskEvent } from '../bindings/github.com/monsterxx03/tachi/desktop/models'
 import { buildTurns, imeActive, listNav } from './lib'
-import { appendPartDelta, finishToolPart, pushPart, updateToolPart } from './transcript'
+import { appendPartDelta, finishToolPart, pushPart, reconcileParts, updateToolPart } from './transcript'
 import { MarkdownBlock } from './markdown'
 import type { AgentEvent, Message, Part } from './types'
 
@@ -160,6 +160,9 @@ export default function QuickChat({
           break
         case 'turn_complete':
           setRunning(false)
+          // The card has to learn it stopped too: the changes bar only shows on a finished turn
+          // (`!m.running`), so a live turn used to show it only after a reload.
+          setTurns((list) => patchLastAssistant(list, (m) => ({ ...m, running: false })))
           setStatus('')
           setPerm(null)
           setAsk(null)
@@ -188,6 +191,29 @@ export default function QuickChat({
       if (!t?.sessionId || t.sessionId !== sessionRef.current) return
       setTurns((list) => patchLastAssistant(list, (m) =>
         updateToolPart(m, t.toolCallId || '', t.name, t.title, t.args)))
+    })
+
+    // The turn's records, pushed when it ends (desktop/agent_turn.go emitTurnRecords): the card
+    // is rebuilt from what the record says the turn was, because a dropped live event would
+    // otherwise leave it 「执行中」 for good — and the panel is the screen most likely to miss one.
+    const offRecorded = Events.On('agent:recorded', (event) => {
+      const d = event.data as { sessionId?: string; messages?: SessionMessage[] }
+      if (!d?.sessionId || d.sessionId !== sessionRef.current || !d.messages || d.messages.length === 0) return
+      const fresh = [...buildTurns(d.messages)].reverse().find((m) => m.role === 'assistant')
+      if (!fresh) return
+      // Replace the panel's own card — never open one. patchLastAssistant would open an empty
+      // assistant bubble when there is none, and a phantom bubble is worse than a stale card.
+      setTurns((list) => {
+        for (let i = list.length - 1; i >= 0; i--) {
+          if (list[i].role !== 'assistant') continue
+          // A running card is the next turn's placeholder: leave it alone (see agentEvents.ts).
+          if (list[i].running) return list
+          const next = [...list]
+          next[i] = reconcileParts(list[i], fresh)
+          return next
+        }
+        return list
+      })
     })
 
     const offState = Events.On('agent:state', (event) => {
@@ -225,7 +251,7 @@ export default function QuickChat({
       else setAsk(null)
     })
 
-    return () => { offEvent?.(); offTool?.(); offState?.(); offError?.(); offPerm?.(); offAsk?.(); offAnswered?.() }
+    return () => { offEvent?.(); offTool?.(); offRecorded?.(); offState?.(); offError?.(); offPerm?.(); offAsk?.(); offAnswered?.() }
   }, [])
 
   // The window hugs the conversation: a short answer is a short panel, and a long one stops at
@@ -569,8 +595,10 @@ function ChatTurn({ m, workDir, last, onOpenMain }: {
   const changes = last && !m.running ? collectChanges(m.parts) : null
   return (
     <div className="launcher-msg-assistant">
-      {(m.parts || []).map((p, i) => (
-        <PartView key={i} part={p} workDir={workDir} />
+      {blocksOf(m.parts || []).map((b, i) => (
+        b.tool
+          ? <ToolGroup key={i} parts={b.tool} />
+          : <PartView key={i} part={b.part} workDir={workDir} />
       ))}
       {changes ? <ChangesBar sum={changes} onOpenMain={onOpenMain} /> : null}
     </div>
@@ -643,16 +671,64 @@ function PartView({ part, workDir }: { part: Part; workDir: string }) {
   if (part.type === 'notice') {
     return <div className="launcher-tool-note">{part.label}</div>
   }
-  if (part.type === 'tool') {
-    return (
-      <div className="launcher-tool" data-running={!part.done} data-failed={part.done && !part.ok}>
-        <span className="launcher-tool-dot" aria-hidden />
-        <span className="launcher-tool-name">{part.name}</span>
-        <span className="launcher-tool-arg">{part.title || toolLine(part)}</span>
-      </div>
-    )
-  }
   return null
+}
+
+// A block is a run of calls, or one non-call part. Consecutive calls become ONE row with a count:
+// a turn that reads six files must not draw six boxes in a 760px column — the reader is following
+// the answer, not the audit trail, and the main window is where the audit trail lives.
+type Block = { tool: Part[]; part?: undefined } | { part: Part; tool?: undefined }
+
+function blocksOf(parts: Part[]): Block[] {
+  const out: Block[] = []
+  for (const p of parts) {
+    if (p.type !== 'tool') {
+      out.push({ part: p })
+      continue
+    }
+    const last = out[out.length - 1]
+    if (last && last.tool) last.tool.push(p)
+    else out.push({ tool: [p] })
+  }
+  return out
+}
+
+// TOOL_ROWS_IN_PANEL is how many calls of one round are worth drawing here. Past it the row says
+// how many are left: the panel's job is "what is it doing", and eight names is already more than
+// that. A FAILED call is always drawn, wherever it falls — hiding a failure behind a count is the
+// one thing this fold must never do.
+const TOOL_ROWS_IN_PANEL = 8
+
+function ToolGroup({ parts }: { parts: Part[] }) {
+  if (parts.length === 1) return <ToolRow part={parts[0]} />
+  const total = parts.reduce((n, p) => n + (p.durationMs || 0), 0)
+  const rows: Part[] = []
+  let rest = 0
+  for (const p of parts) {
+    const failed = p.done && p.ok === false
+    if (rows.length < TOOL_ROWS_IN_PANEL || failed) rows.push(p)
+    else rest++
+  }
+  return (
+    <div className="launcher-tools">
+      <div className="launcher-tools-head">
+        <span>{parts.length} 个调用</span>
+        {total > 0 ? <span className="launcher-tools-time">· {(total / 1000).toFixed(1)}s</span> : null}
+      </div>
+      {rows.map((p, i) => <ToolRow key={i} part={p} />)}
+      {rest > 0 ? <div className="launcher-tools-more">还有 {rest} 个，去主窗口看</div> : null}
+    </div>
+  )
+}
+
+function ToolRow({ part }: { part: Part }) {
+  return (
+    <div className="launcher-tool" data-running={!part.done} data-failed={part.done && !part.ok}>
+      <span className="launcher-tool-dot" aria-hidden />
+      <span className="launcher-tool-name">{part.name}</span>
+      <span className="launcher-tool-arg">{part.title || toolLine(part)}</span>
+    </div>
+  )
 }
 
 // toolLine is the last resort when the backend's summary is missing: the name alone is still more

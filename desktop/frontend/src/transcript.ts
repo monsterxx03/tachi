@@ -28,6 +28,40 @@ export function pushPart(m: Message, p: Part): Message {
   return { ...m, parts: [...(m.parts || []), p] }
 }
 
+// reconcileParts replaces a live card's parts with the ones the RECORD holds, once its turn is
+// over (the backend re-reads the turn and pushes it — see desktop/agent_turn.go emitTurnRecords).
+//
+// The record is the authority: one dropped live event otherwise leaves a card 执行中 forever, and
+// whatever the record would have turned it into (an attachment card, a diff) never appears. Three
+// things the record does NOT hold survive from the live side:
+//   - a notice (auto-compaction's one-line event, drawn but not recorded);
+//   - the ⚠ line a failed turn appends (the record has no failure of its own to show);
+//   - each call's measured duration and the card's open state (diffOpen) — a reader who unfolded a
+//     diff must not have it close under them a second later.
+export function reconcileParts(live: Message, recorded: Message): Message {
+  const before = live.parts || []
+  const known = new Map<string, Part>()
+  for (const p of before) {
+    if (p.type === 'tool' && p.toolCallId) known.set(p.toolCallId, p)
+  }
+  const parts: Part[] = (recorded.parts || []).map((p) => {
+    if (p.type !== 'tool' || !p.toolCallId) return p
+    const old = known.get(p.toolCallId)
+    if (!old) return p
+    return { ...p, durationMs: old.durationMs, diffOpen: old.diffOpen, expand: old.expand ?? p.expand }
+  })
+  for (const p of before) {
+    if (p.type === 'notice') parts.push(p)
+    if (p.type === 'text' && (p.text || '').startsWith('⚠ ')) parts.push(p)
+  }
+  return {
+    ...live, parts,
+    ts: live.ts || recorded.ts,
+    turn: live.turn ?? recorded.turn,
+    changes: live.changes ?? recorded.changes,
+  }
+}
+
 // finishToolPart closes the call a result belongs to (see matchToolPart for how "belongs to" is
 // decided).
 export function finishToolPart(m: Message, toolCallId: string, name: string, summary: string, ok: boolean, durationMs?: number): Message {

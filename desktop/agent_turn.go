@@ -929,10 +929,74 @@ func (d *desktopApp) handleEventIn(id string, ev agent.AgentEvent, lane runLane)
 	// side-channel run must be kept out of it as well.
 	if toTranscript {
 		d.emit("agent:event", map[string]any{"sessionId": id, "event": ev})
+		// The turn is over: hand the screen the turn AS IT WAS WRITTEN (see emitTurnRecords).
+		// A STOP is deliberately left out — a stopped turn's calls have no result in the record
+		// either, and the live side has already closed their cards as 已中断.
+		switch ev.Type {
+		case agent.AgentEventTurnComplete:
+			d.emitTurnRecords(id)
+		case agent.AgentEventError:
+			stopped := ev.Result != nil &&
+				(ev.Result.ExitReason == agent.ExitReasonInterrupted || ev.Result.ExitReason == agent.ExitReasonCancelled)
+			if !stopped {
+				d.emitTurnRecords(id)
+			}
+		}
 	}
 	// The phone gets a PROJECTION, never the raw event (it carries Messages and full tool
 	// output). Same lane gate: a side-channel run is not part of this conversation.
 	d.mobileProjectEvent(id, ev, lane)
+}
+
+// turnRecordsSize bounds how much of a finished turn is re-sent. The missing piece is always in
+// the tail — the card the live stream left 执行中 — so a handful of records is as good as the turn,
+// and it keeps this cheap enough to run at every turn end.
+const turnRecordsSize = 60
+
+// emitTurnRecords pushes the turn that just ended as the RECORD holds it, after the live events
+// have been applied. The record is the authority: the live path is a stream of one-way events, and
+// a single dropped one — the args, or the result — leaves a card 「执行中」 for good, with whatever
+// the record would have turned it into (an attachment card, a diff, a failed call) never appearing.
+// Only a reload ever fixed that; this makes the turn end do the reload, for one turn.
+//
+// The shape is the same one a reload reads (SessionMessages → buildTurns), so both screens rebuild
+// the card with the code they already have. See TODO.md for the evidence.
+func (d *desktopApp) emitTurnRecords(id string) {
+	if !d.watchedSession(id) {
+		return
+	}
+	r := d.runOf(id)
+	if r == nil || r.sm == nil {
+		return
+	}
+	raw, offset := d.tailTurnRecords(r, id)
+	if len(raw) == 0 {
+		return
+	}
+	d.emit("agent:recorded", map[string]any{
+		"sessionId": id,
+		"messages":  buildSessionMessages(raw, offset, sessionTurnStamps(r), (&AgentService{desk: d}).sessionImagePath(id)),
+	})
+}
+
+// tailTurnRecords returns the records of the newest assistant segment: everything after the LAST
+// user record. A steer is recorded as a user message of its own and splits the live turn into two
+// cards, so "the card to reconcile" is the one after the newest prompt — earlier records belong to
+// a card that is already whole.
+//
+// It reads the tail PAGE of the session, not the whole record: a long turn may reach past the page,
+// and then there is no prompt inside it (start stays 0) — the segment is what the page holds, which
+// is exactly the end of the turn that needs repairing.
+func (d *desktopApp) tailTurnRecords(r *sessionRun, id string) ([]session.Message, int) {
+	pool, offset, _ := d.pageSessionMessages(r, id, "", turnRecordsSize)
+	start := 0
+	for i := len(pool) - 1; i >= 0; i-- {
+		if pool[i].Type == session.MessageTypeUser {
+			start = i + 1
+			break
+		}
+	}
+	return pool[start:], offset + start
 }
 
 // ── Simulated fallback (used only when the real agent failed to bootstrap) ──
