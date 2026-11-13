@@ -623,12 +623,19 @@ func (d *desktopApp) handleEventIn(id string, ev agent.AgentEvent, lane runLane)
 		// Push a lightweight tool event carrying the human-readable args summary
 		// (reuses tools.ToolArgsSummary) so the frontend can render the title
 		// and full args.
-		if toTranscript && isCurrent {
+		//
+		// One of the two independent reads of "the frontend sees a session": the window's
+		// CURRENT session, and the launcher's conversation (another window, while this one shows
+		// something else). Without the second, a quick chat's tool cards never learn what they
+		// are — the panel would show a running call and never its arguments. sessionId is what
+		// lets each screen apply the patch to the right conversation.
+		if toTranscript && d.watchedSession(id) {
 			d.emit("agent:tool", map[string]any{
-				"name":   ev.ToolName,
-				"title":  tools.ToolArgsSummary(ev.ToolName, ev.ToolArgs),
-				"args":   ev.ToolArgs,
-				"change": changeVO(ev.ToolName, ev.ToolArgs),
+				"sessionId": id,
+				"name":      ev.ToolName,
+				"title":     tools.ToolArgsSummary(ev.ToolName, ev.ToolArgs),
+				"args":      ev.ToolArgs,
+				"change":    changeVO(ev.ToolName, ev.ToolArgs),
 				// The tool call's own id: a response can call the same tool SEVERAL times, and the
 				// starts arrive before the args (the consumer emits a start per block while the
 				// response streams, the executor the args when it runs them), so the frontend cannot

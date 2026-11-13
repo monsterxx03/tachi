@@ -440,6 +440,24 @@ const AssistantBubble = memo(function AssistantBubble({ m, workDir, elapsedMs, o
 
 function App() {
   const [sessions, setSessions] = useState<SessionItem[]>([])
+  // The launcher's quick conversations, when the reader asks to see them. A separate list rather
+  // than a flag on the main one: the working list stays exactly what it was (every refresh path
+  // keeps setting it), and this is an additive view that can be dropped without touching them.
+  const [showQuick, setShowQuick] = useState(false)
+  const [quickRows, setQuickRows] = useState<SessionItem[]>([])
+
+  // Reading the quick conversations is its own call, not a parameter on ListSessions: the
+  // working list has eight refresh paths and none of them should have to know this view exists.
+  const refreshQuickRows = useCallback(async (on: boolean) => {
+    if (!on) {
+      setQuickRows([])
+      return
+    }
+    const rows = (await AgentService.ListQuickSessions().catch(() => null)) || []
+    setQuickRows(rows.map((r) => ({ ...r, active: false })))
+  }, [])
+
+  useEffect(() => { void refreshQuickRows(showQuick) }, [showQuick, refreshQuickRows])
   const [currentId, setCurrentId] = useState<string>('')
   // The session whose row the sidebar has to bring into view, for the one render that needs it (see
   // the two effects below). '' = nothing pending. It is the session ON SCREEN, set by the effect
@@ -698,13 +716,24 @@ function App() {
   // The grouping is memoized because the reveal effect below reads it: `sessionGroups` builds a
   // fresh array every call, and a dependency that changes on every render would run that effect (and
   // its DOM query) on every render — during a turn, on every streamed frame.
-  const groups = useMemo(() => sessionGroups(sessions, projects), [sessions, projects])
+  // What the sidebar and the palette list: the working conversations, plus the quick ones when
+  // the reader switched them on. Sorted together by the same clock the backend uses, so an aside
+  // sits where it happened instead of in a separate pile.
+  const allSessions = useMemo(() => {
+    if (!showQuick || quickRows.length === 0) return sessions
+    const known = new Set(sessions.map((s) => s.id))
+    const merged = [...sessions, ...quickRows.filter((q) => !known.has(q.id))]
+    merged.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
+    return merged
+  }, [sessions, quickRows, showQuick])
+
+  const groups = useMemo(() => sessionGroups(allSessions, projects), [allSessions, projects])
   // The 无项目 bucket's own count: a project carries its member count in its record, the bucket has
   // no record of its own to ask, so it counts the sessions the sidebar files under it. That is
   // `looseMembers` — the same membership ⌘P's 无项目 row shows — so the two surfaces cannot report
   // two different sizes for the one group (and it is memoized because this renders during a turn,
   // on every streamed frame, over a list with no upper bound).
-  const looseCount = useMemo(() => looseMembers(sessions, projects).length, [sessions, projects])
+  const looseCount = useMemo(() => looseMembers(allSessions, projects).length, [allSessions, projects])
   const [rowWindow, setRowWindow] = useState<Record<string, number>>({})
   const shownRows = (g: SessionGroup<SessionItem>) => {
     const n = rowWindow[groupKey(g)] ?? SIDEBAR_WINDOW_ROWS
@@ -1318,9 +1347,10 @@ function App() {
   useEffect(() => {
     const off = Events.On('agent:sessions_changed', () => {
       void refreshSessionList()
+      if (showQuick) void refreshQuickRows(true)
     })
     return () => off?.()
-  }, [refreshSessionList])
+  }, [refreshSessionList, showQuick, refreshQuickRows])
 
   const toggleCronJob = useCallback(async (job: CronJobVO) => {
     const res = await AgentService.SetCronJobPaused(job.id, job.status === 'active').catch((e) => String(e))
@@ -2312,9 +2342,22 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
     const off = Events.On('ui:open_session', (event) => {
       const sessionId = event.data
       if (!sessionId || sessionId === currentId) return
-      if (!sessions.some((s) => s.id === sessionId)) return
-      setView('chat')
-      void clickSession(sessionId)
+      const known = sessions.find((s) => s.id === sessionId)
+      if (known) {
+        setView('chat')
+        void clickSession(sessionId, known)
+        return
+      }
+      // Not in this list (yet). The launcher's ⌘J clears a conversation's quick flag and asks for
+      // it to be opened in the same breath, so the sidebar's refresh may still be in flight —
+      // asking the backend once is the difference between "just promoted" and "deleted earlier",
+      // and clickSession takes the fresher row so the title and group are right.
+      void AgentService.ListSessions().then((fresh) => {
+        const row = (fresh || []).find((s) => s.id === sessionId)
+        if (!row) return
+        setView('chat')
+        void clickSession(sessionId, row as SessionItem)
+      }).catch(() => {})
     })
     return () => off?.()
   }, [clickSession, currentId, sessions])
@@ -2353,7 +2396,7 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
   // A refusal expands nothing, because nothing was switched.
   const pickProject = useCallback((c: ProjectChoice) => {
     if (c.kind === 'loose') {
-      const latest = newestOf(looseMembers(sessions, projects))
+      const latest = newestOf(looseMembers(allSessions, projects))
       if (latest) {
         void clickSession(latest.id)
         focusAfterPalette()
@@ -2829,8 +2872,8 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
        menu, so it takes role/tabIndex + Enter/Space instead. */
     <div key={s.id} className={`session ${s.active ? 'active' : ''}${runningSet.has(s.id) || unseen[s.id] ? ' is-unseen' : ''}${compacted ? ' is-compacted' : ''}`}
       data-sid={s.id}
-      onClick={() => clickSession(s.id)}
-      role="button" tabIndex={0} onKeyDown={actOnKey(() => clickSession(s.id))}
+      onClick={() => clickSession(s.id, s)}
+      role="button" tabIndex={0} onKeyDown={actOnKey(() => clickSession(s.id, s))}
       onContextMenu={(e) => { e.preventDefault(); setMenu({ sid: s.id, x: e.clientX, y: e.clientY }) }}>
       {editingId === s.id ? (
         <input className="session-rename" autoFocus value={editTitle}
@@ -3206,6 +3249,11 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
             {/* 设置 opens the settings page (a whole view, not a panel — see view in App). The footer
                 used to also carry a 用量 entry, disabled: a dimmed row that names a feature which does
                 not exist yet is a promise the sidebar cannot keep, so it is gone rather than greyed. */}
+            <button className={`footer-item${showQuick ? ' is-on' : ''}`}
+              onClick={() => setShowQuick((v) => !v)}
+              title="在列表里显示快捷对话（启动器里按 Tab 发起、还没搬到主窗口的那些）">
+              <span className="footer-ico">✦</span> 快捷对话
+            </button>
             <button className="footer-item" onClick={() => setView('settings')}
               title="设置：config.yaml 里的可配置项">
               <span className="footer-ico"><SettingsIcon /></span> 设置

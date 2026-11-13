@@ -335,6 +335,7 @@ func main() {
 	// one (Dock/activation ordering), and hidden — it is shown by the global key or the tray
 	// (launcher.go).
 	launcherPanel.install(app)
+	launcherPanel.desk = desk
 	desk.launcher = launcherPanel
 
 	// Clicking the Dock icon while every window is hidden. The framework's own answer

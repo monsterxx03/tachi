@@ -60,6 +60,8 @@ export type {
     PlanStepVO,
     PlanVO,
     ProjectVO,
+    QuickChatVO,
+    QuickPendingVO,
     RemoteAgentRowVO,
     RemoteAgentsVO,
     RemoteAskVO,

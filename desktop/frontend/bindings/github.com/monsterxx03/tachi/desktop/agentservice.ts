@@ -554,6 +554,15 @@ export function ListProviders(): $CancellablePromise<config$0.ProviderConfig[] |
 }
 
 /**
+ * ListQuickSessions answers the sidebar's 「显示快捷对话」 switch: the quick conversations the
+ * working list leaves out, newest first. Same rows, same fields — a quick conversation is a normal
+ * conversation with a `quick` flag, so every row control (rename, pin, delete) works unchanged.
+ */
+export function ListQuickSessions(): $CancellablePromise<$models.SessionInfo[] | null> {
+    return $Call.ByID(1187394930);
+}
+
+/**
  * ListRemoteHosts 只回答「记住了哪些机器」，一次网络都不碰：它是页面打开时画列表用的，
  * 一台离线的机器不该让列表等一个超时。可达性是另一次读取的事（RemoteSessions/RemoteOpen）。
  */
@@ -562,7 +571,8 @@ export function ListRemoteHosts(): $CancellablePromise<$models.RemoteHostVO[] | 
 }
 
 /**
- * ListSessions returns all tachi sessions, most recently updated first.
+ * ListSessions returns the WORKING list: every session except the launcher's quick conversations,
+ * most recently updated first.
  */
 export function ListSessions(): $CancellablePromise<$models.SessionInfo[] | null> {
     return $Call.ByID(3651696153);

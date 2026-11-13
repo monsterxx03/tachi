@@ -45,8 +45,58 @@ export function List(query: string): $CancellablePromise<$models.LauncherItem[] 
 }
 
 /**
- * Resize fits the panel to the rows the page is drawing.
+ * QuickChat answers Tab: resume or start.
  */
-export function Resize(height: number): $CancellablePromise<void> {
-    return $Call.ByID(2800369333, height);
+export function QuickChat(): $CancellablePromise<$models.QuickChatVO> {
+    return $Call.ByID(2603035270);
+}
+
+/**
+ * QuickNew starts a fresh conversation even if the previous one is still resumable (⌘N).
+ */
+export function QuickNew(): $CancellablePromise<$models.QuickChatVO> {
+    return $Call.ByID(2968620398);
+}
+
+/**
+ * QuickNewer moves to the next one (⌘]).
+ */
+export function QuickNewer(): $CancellablePromise<$models.QuickChatVO> {
+    return $Call.ByID(1046466329);
+}
+
+/**
+ * QuickOlder moves to the previous quick conversation (⌘[).
+ */
+export function QuickOlder(): $CancellablePromise<$models.QuickChatVO> {
+    return $Call.ByID(3765338502);
+}
+
+/**
+ * QuickPage is the conversation's transcript, read without touching the window's current session.
+ */
+export function QuickPage(limit: number): $CancellablePromise<$models.SessionPage> {
+    return $Call.ByID(2200936187, limit);
+}
+
+/**
+ * QuickPromote hands the conversation to the main window (⌘J).
+ */
+export function QuickPromote(): $CancellablePromise<string> {
+    return $Call.ByID(2984128340);
+}
+
+/**
+ * QuickStop stops the current turn without closing the panel (⌘.).
+ */
+export function QuickStop(): $CancellablePromise<string> {
+    return $Call.ByID(3254954312);
+}
+
+/**
+ * Resize fits the panel to what the page is drawing: the app list and the conversation are
+ * different surfaces and ask for different rectangles.
+ */
+export function Resize(width: number, height: number): $CancellablePromise<void> {
+    return $Call.ByID(2800369333, width, height);
 }

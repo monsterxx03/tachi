@@ -6,6 +6,7 @@ import {
   type LauncherItem,
 } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import { imeActive, listNav, toLocalAsset, useFilterInput } from './lib'
+import QuickChat from './launcherchat'
 
 // The launcher panel — the page the second window loads (main.tsx picks it by its query string).
 //
@@ -24,6 +25,10 @@ import { imeActive, listNav, toLocalAsset, useFilterInput } from './lib'
 const ROW_HEIGHT = 44
 const PANEL_CHROME = 58 + 34 // the input row plus the hint row
 const MAX_VISIBLE_ROWS = 8
+// The two surfaces are different sizes (see launcher.go's constants — these must agree with them).
+const APP_WIDTH = 660
+const CHAT_WIDTH = 760
+const CHAT_MIN_HEIGHT = 300
 
 // What the panel is when nothing is typed yet: the rows a person reaches for most, which is what
 // the catalog's own order is (usage first, then the alphabet).
@@ -37,10 +42,60 @@ export default function Launcher() {
 
   // The key forces a fresh box — and with it an empty query, a zeroed highlight and an input that
   // has just been focused.
-  return <LauncherBox key={generation} />
+  return <LauncherShell key={generation} />
 }
 
-function LauncherBox() {
+// LauncherShell owns which of the two surfaces is showing and the window's size, because the size
+// belongs to the MODE: the app list is 660 wide, a conversation 760, and only one of them is on
+// screen at a time. Both children stay mounted once used, so each keeps its own draft — the design
+// doc's "两边的草稿各自保留到本次呼出结束".
+function LauncherShell() {
+  const [mode, setMode] = useState<'apps' | 'chat'>('apps')
+  const [chatMounted, setChatMounted] = useState(false)
+  const [seed, setSeed] = useState('')
+  const [seedNonce, setSeedNonce] = useState(0)
+  const [appsHeight, setAppsHeight] = useState(PANEL_CHROME)
+  const [chatHeight, setChatHeight] = useState(CHAT_MIN_HEIGHT)
+
+  useEffect(() => {
+    const width = mode === 'chat' ? CHAT_WIDTH : APP_WIDTH
+    const height = mode === 'chat' ? chatHeight : appsHeight
+    LauncherService.Resize(width, height).catch(() => {})
+  }, [mode, appsHeight, chatHeight])
+
+  const toChat = (text: string) => {
+    setSeed(text)
+    setSeedNonce((n) => n + 1)
+    setChatMounted(true)
+    setMode('chat')
+  }
+
+  return (
+    <div className="launcher-shell">
+      <div className="launcher-mode" data-active={mode === 'apps'}>
+        <LauncherBox active={mode === 'apps'} onTab={toChat} onSize={setAppsHeight} />
+      </div>
+      {chatMounted ? (
+        <div className="launcher-mode" data-active={mode === 'chat'}>
+          <QuickChat
+            seed={seed}
+            seedNonce={seedNonce}
+            active={mode === 'chat'}
+            onBack={() => setMode('apps')}
+            onSize={setChatHeight}
+            onHide={() => { LauncherService.Hide().catch(() => {}) }}
+          />
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+function LauncherBox({ active, onTab, onSize }: {
+  active: boolean
+  onTab: (text: string) => void
+  onSize: (height: number) => void
+}) {
   const filter = useFilterInput()
   const [items, setItems] = useState<LauncherItem[]>([])
   const [selected, setSelected] = useState(0)
@@ -104,11 +159,18 @@ function LauncherBox() {
   }, [filter.committed, catalogVersion])
 
   // The window follows the list: a query that leaves two matches must not leave a tall empty
-  // panel behind, and a full list must not be a window nobody can scroll.
+  // panel behind, and a full list must not be a window nobody can scroll. The shell applies it —
+  // it is the one that knows which mode is on screen.
   useEffect(() => {
     const rows = Math.min(items.length, MAX_VISIBLE_ROWS)
-    LauncherService.Resize(PANEL_CHROME + rows * ROW_HEIGHT).catch(() => {})
-  }, [items.length])
+    onSize(PANEL_CHROME + rows * ROW_HEIGHT)
+  }, [items.length, onSize])
+
+  // Coming back from the conversation: the box must own the keyboard, or the first thing typed
+  // goes to whatever the chat had focused.
+  useEffect(() => {
+    if (active) inputRef.current?.focus()
+  }, [active])
 
   useEffect(() => {
     const row = listRef.current?.querySelector<HTMLElement>(`[data-index="${selected}"]`)
@@ -130,9 +192,17 @@ function LauncherBox() {
     // A composing IME owns these keys until its candidate list lands: Enter that picks 微 must not
     // also open the first row, and ↑↓ belong to the candidate list. Esc is deliberately left to it.
     if (filter.composing() || imeActive(e)) {
-      if (e.key === 'Enter' || e.key.startsWith('Arrow') || e.key === 'Home' || e.key === 'End') {
+      if (e.key === 'Enter' || e.key === 'Tab' || e.key.startsWith('Arrow') || e.key === 'Home' || e.key === 'End') {
         e.preventDefault()
       }
+      return
+    }
+    // Tab enters the conversation, carrying whatever is in the box as the question's draft. It
+    // deliberately does NOT send: this box is an application matcher, and a half-typed word
+    // becoming a prompt is how a launcher spends a turn on nothing (design doc §4.1).
+    if (e.key === 'Tab') {
+      e.preventDefault()
+      onTab(filter.value)
       return
     }
     if (e.key === 'Escape') {
@@ -227,7 +297,7 @@ function LauncherBox() {
         ) : (
           <span>
             <kbd>↑</kbd>
-            <kbd>↓</kbd> 选择 <kbd>⏎</kbd> 打开 <kbd>esc</kbd> 关闭
+            <kbd>↓</kbd> 选择 <kbd>⏎</kbd> 打开 <kbd>⇥</kbd> 问 Tachi <kbd>esc</kbd> 关闭
           </span>
         )}
         <span className="launcher-hotkey">

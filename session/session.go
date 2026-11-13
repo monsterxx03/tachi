@@ -93,6 +93,17 @@ type Session struct {
 	// one, and nobody was asked whether it wants the asks off.
 	SkipApproval bool `json:"skip_approval,omitempty"`
 
+	// Quick marks a conversation the desktop LAUNCHER started (the panel's Tab): a one-off ask
+	// that was never meant to join the working list. It is a VISIBILITY hint and nothing else —
+	// the agent, the tools and the rules are the same ones every other conversation gets.
+	//
+	//   - the sidebar and the phone's list leave it out until the reader asks to see quick
+	//     conversations, so a glance at the launcher does not become a row among real work;
+	//   - promotion (⌘J) CLEARS it: from then on it is an ordinary session, in every list;
+	//   - cleanup may treat it as cheaper to lose than a conversation somebody promoted.
+	//
+	// It is never set by any other entry point, so an old meta.json reads back as false.
+	Quick bool `json:"quick,omitempty"`
 	// NotifyOff is this session's answer to 「这一段对话要不要推到手机上」. true = 不推。
 	//
 	// 默认 false（推），因为推送本身就是这台机器上全局打开之后才有的事；这一段关掉是

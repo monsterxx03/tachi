@@ -229,6 +229,15 @@ driver 那一半有四个陷阱，每一个都会让一次看起来是绿的运�
 - **拼音按字展开多音字**：`音乐` 是 `yinyue` 不是 `yinle`，字典的第一个读音经常不是名字里那个；展开上限 `maxPinyinVariants`，超了就只用首选读音。
 - **扫哪些目录是写死的**（`/Applications`、`/System/Applications` 及它们的 `Utilities`、`/System/Library/CoreServices/Applications`、`~/Applications`），结果按 `EvalSymlinks` 之后的真实路径去重——cask 的 bundle 是指向 Caskroom 的链接。`CoreServices/Applications` 收的是钥匙串访问、无线诊断、归档实用工具这类真能启动的东西；它们的**父目录** `CoreServices` 不能整目录收（118 个包里绝大多数是 Dock、控制中心、loginwindow 这类后台代理），所以 Finder 这种零散的用 `systemBundles` 单独点名。只有 macOS 有发现与打开的实现（`launcher_apps_darwin.go` / `_other.go`），Linux 那边是空实现。
 - **两份状态都在 `~/.tachi`**：`launcher_apps.json`（缓存，按 Info.plist 的 mtime 判断某一条是否过期）和 `launcher_usage.json`（频率与最后使用时间）。都是可手改的文件，写入走 `fileutil.AtomicWriteJSONPrivate`。**缓存带版本号**（`launcherCacheVersion`）：它按 Info.plist 的 mtime 复用条目，而**扫得更好**（名字从哪读、扫哪些目录）不会让磁盘上任何东西变一下，所以不改版本号的话，旧缓存会一直用旧的读法回答下去。改动「一次扫描能从同一个 bundle 身上读出什么」，就在同一轮里把版本号加一。
+- **Tab 进的是真会话，不是聊天玩具**（`desktop/launcher_quick.go`）：`session.Session.Quick` 只决定**可见性**（侧栏与手机列表不收它），agent、工具、权限规则、记忆读取与主窗口是同一套。它**绝不改主窗口的当前会话**——面板读正文走 `QuickPage`，因为 `LoadSession` 会顺手把会话激活；建会话时也不写 `activeID`。工作目录是 `quick.workspace`（默认 `~/workspace`，也是权限规则的来源树），目录不存在要直说，不许悄悄退回家目录。
+- **Tab 只把字带过去，不发送**：应用搜索框是匹配器，半截词（`chr`）变问题就是一段会话加一次调用；回车才是发送。两边的草稿各自保留到本次呼出结束（应用列表与对话各挂一个、只显示一个）。
+- **接上还是新开，由静默时长决定**（`quick.idle_minutes`，默认 10 分钟），但**在跑、或停在一张等你回答的卡上，永远接上**——超时绝不能把一段等你授权的对话丢在后台。`⌘[` / `⌘]` 在这一进程的最近几段快捷对话里来回走（到头时后端返回当前那段，前端按 id 没变就不重载——「无声」就是这条）；`⌘J` 是唯一的出口：清掉 Quick 标记 → 广播列表变化 → 请窗口打开它；窗口那边收到一个列表里还没有的 id 时会问后端一次，因为刷新可能还在路上（`ui:open_session` 的 `clickSession(id, row)` 就是为这种「更鲜的记录」留的）。
+- **`agent:tool` 按「谁在看」发送**（`watchedSession`：窗口当前会话 + 启动器的快捷会话），payload 带 `sessionId`。少了这一半，面板里的工具卡永远拿不到参数；`agent:event` 本来就是按会话广播的，不受影响。主窗口那边的监听也按 `sessionId` 过滤，绝不把别人的工具参数贴到眼前的卡上。
+- **卡片就在面板里答**：授权走 `AgentService.AnswerPermission`，提问走 `AnswerQuestion`，和窗口、手机是同一条路。面板关掉时卡还挂在 `d.asks` 上——`QuickChat()` 开局会把这张卡读回来（`QuickChatVO.Pending`），否则一段停在提问上的对话会永远无法继续。**三个答案和窗口一样**：允许一次、**本会话都允许**（agent 自己的 `AllowAllAsksForSession`——一个会话级批准，不是往文件里写规则；面板不该修改正在审判它的那份策略）、拒绝。要永久放行仍然只能改 `config.yaml` 或目录树里的 `permissions.yaml`。
+- **`⌘R` 是「重答」，走的是窗口那套回退**：`RewindTurns` 拿最后一轮的提问 → `ApplyRewind(..., conversationOnly=true)`（只回退对话，**不动文件**：这是在重写答案，不是撤销它）→ 重新读一遍正文 → 把同一句话再发一次。没有检查点时它会明说，而不是重发一遍变成两问。
+- **侧栏底部的「快捷对话」是一个查看开关**，不是设置项：它读的是单独一条 `ListQuickSessions()`（工作列表的八条刷新路径一条都不用知道它），开着时两组行按 `updatedAt` 合成一张表；关掉就整批消失。**在主窗口里打开一段快捷对话就是把它提升**（`ActivateSession` 顺手清掉 Quick 并广播）：否则 7 天清理会删掉一段你正在用的对话，而且「当前会话」不该是一个不在工作列表里的行。
+- **快捷对话 7 天后清掉，清理发生在新建一段的时候**（`launcher.pruneQuick`），走 `AgentService.DeleteSession` 那一套：正在跑或停在卡上的跳过。这个功能没有后台定时器，一次没人触发的清扫就是一次没人能预期的清扫。
+- **尺寸属于模式**：应用列表 660 宽，对话 760；高度随内容长，同一段对话只长不缩，上限 `min(600, 工作区高度 − 140)`。窗口换模式时保持中心与顶边，横向长大而不是滑动。
 - **一次呼出整块重挂载**（前端靠 React 的 `key` 递增）：热键本身不重置任何状态，`launcher:open` 换掉整棵子树，查询框、滚动位置和高亮才不可能活到下一次。`launcher:changed` 走的是另一条路——它只重列，不动高亮和查询（图标补上了不该把手指下的那一行挪走）。点列表的空白处和按 Esc 同样是关闭。
 
 ## 桌面后端（绑定与路径）

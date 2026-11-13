@@ -1411,6 +1411,7 @@ type Config struct {
 	Web               WebConfig            `yaml:"web"`                             // Web console (tachi web)
 	Badge             BadgeConfig          `yaml:"badge"`                           // Device link (AI Passport: a small screen for parked asks)
 	Mobile            MobileConfig         `yaml:"mobile"`                          // LAN interface the phone app connects to (same conversations, third screen)
+	Quick             QuickConfig          `yaml:"quick"`                           // Desktop launcher's quick conversation (where it runs, how long a pause resumes it)
 	Push              PushConfig           `yaml:"push"`                            // Phone push (Bark for iOS, ntfy for Android) when nobody is looking
 	Node              NodeConfig           `yaml:"node"`                            // Node service for multi-node collaboration
 	Peers             []PeerConfig         `yaml:"peers"`                           // Other Tachi nodes THIS machine may delegate work to
@@ -1505,6 +1506,38 @@ func (m MobileConfig) MaxAttachmentBytes() int64 {
 		mb = 50
 	}
 	return int64(mb) << 20
+}
+
+// QuickConfig is the desktop launcher's quick conversation (the panel's Tab).
+//
+// It is an ordinary conversation with two differences that are both about place rather than
+// power: where it runs, and how long a pause still counts as "the same ask". Neither changes what
+// the agent may do — that is the permission rules, and every entry point reads the same ones.
+type QuickConfig struct {
+	// Workspace is the directory a quick conversation starts in. It is also the tree whose
+	// .tachi/permissions.yaml contributes rules, which is why the panel shows it all the time.
+	// Empty means ~/workspace; a leading ~ is expanded (it is shell syntax, not Go's).
+	Workspace string `yaml:"workspace"`
+	// IdleMinutes is how long a quiet gap still resumes the previous quick conversation when
+	// Tab is pressed again. A turn that is still running, or one parked on a question, always
+	// resumes regardless of the clock. Zero or negative means the default (10 minutes).
+	IdleMinutes int `yaml:"idle_minutes"`
+}
+
+// QuickWorkspace is the directory with the default filled in. The caller expands ~.
+func (q QuickConfig) QuickWorkspace() string {
+	if q.Workspace == "" {
+		return "~/workspace"
+	}
+	return q.Workspace
+}
+
+// QuickIdle is the resume window with the default filled in.
+func (q QuickConfig) QuickIdle() time.Duration {
+	if q.IdleMinutes <= 0 {
+		return 10 * time.Minute
+	}
+	return time.Duration(q.IdleMinutes) * time.Minute
 }
 
 // PushConfig 是「把通知推到手机上」的那一半配置。

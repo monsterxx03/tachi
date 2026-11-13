@@ -1047,6 +1047,10 @@ body.is-resizing { cursor: col-resize; user-select: none; }
   transition: background 0.15s var(--ease), color 0.15s var(--ease);
 }
 .footer-item:hover { background: var(--hover); color: var(--text); }
+/* A footer switch that is ON: the quick conversations are being listed. It is a view, not a
+   setting, so it reads as "this is showing" rather than as a saved preference. */
+.footer-item.is-on { color: var(--accent-2); background: var(--accent-soft); }
+.footer-item.is-on .footer-ico { color: var(--accent-2); }
 .footer-item:disabled { color: var(--text-faint); cursor: default; }
 .footer-item:disabled:hover { background: transparent; color: var(--text-faint); }
 .footer-ico { display: inline-flex; align-items: center; font-size: var(--fs-ui); }

@@ -41,6 +41,16 @@ const (
 	launcherURL = "/?window=launcher"
 
 	launcherWindowWidth = 660
+	// launcherChatWidth is the conversation's width. It is wider than the app list because prose
+	// and tool lines need the room; the window keeps its centre when it switches, so the change
+	// reads as the panel growing rather than sliding.
+	launcherChatWidth = 760
+	// launcherChatHeight is the conversation's ceiling, and launcherChatMinHeight its floor: a
+	// short answer is a short panel (this is a launcher, not a workspace), and a long one stops
+	// growing here and scrolls. The window only ever grows within one conversation — shrinking
+	// under a reader's eyes is what makes a panel feel unstable.
+	launcherChatHeight    = 600
+	launcherChatMinHeight = 300
 	// launcherWindowHeight is the panel's ceiling: launcherIdleResults rows plus the two fixed bars,
 	// i.e. a longer query scrolls this many and no more.
 	launcherWindowHeight = 460
@@ -212,10 +222,22 @@ type launcher struct {
 	app    *application.App
 	window *application.WebviewWindow
 
+	// desk is the process behind the panel. It is set in main (install has no reason to know it)
+	// and only the quick conversation touches it — the app list must keep working with no config
+	// at all, which is what the separate LauncherService was for.
+	desk *desktopApp
+
 	mu     sync.RWMutex
 	apps   []*launcherApp
 	usage  map[string]launcherUse
 	height int
+	width  int
+
+	// quickID is the conversation Tab resumed last. It is memory, not truth: quickCandidate
+	// re-reads the record and falls back to the newest quick session on disk, so a restart keeps
+	// the same answer.
+	quickMu sync.Mutex
+	quickID string
 
 	// icons maps a bundle path to its drawn PNG. It is separate from the catalog because it is
 	// filled LATER — the list must be usable the moment the panel opens, and an icon is a file the
@@ -240,6 +262,7 @@ func newLauncher() *launcher {
 		usage:  make(map[string]launcherUse),
 		icons:  make(map[string]string),
 		height: launcherWindowHeight,
+		width:  launcherWindowWidth,
 	}
 }
 
@@ -360,8 +383,21 @@ func (l *launcher) hide() {
 // while looking at the screen they are working on, and a panel that opens somewhere else costs them
 // a head turn — the same reason Spotlight appears where the mouse is.
 func (l *launcher) place() {
-	width, height := launcherWindowWidth, l.currentHeight()
+	l.placeWidth(l.currentWidth(), l.currentHeight())
+}
+
+// placeWidth puts a panel of this size where it is looked for. Both placement and resizing go
+// through it, because the two must agree: a resize that kept x while changing the width would
+// drag the panel sideways by half the difference.
+func (l *launcher) placeWidth(width, height int) {
+	if l.window == nil {
+		return
+	}
 	area := l.targetWorkArea()
+	// Never taller than the screen it is on: 600 on a large display, less on a short one.
+	if maxH := area.Height - launcherTopInset - 40; maxH > launcherWindowMinHeight && height > maxH {
+		height = maxH
+	}
 	x := area.X + (area.Width-width)/2
 	y := area.Y + launcherTopInset
 
@@ -455,20 +491,40 @@ func (l *launcher) currentHeight() int {
 	return l.height
 }
 
-// resize fits the panel to the rows there are, within [min, ceiling]. The frontend asks after every
-// list, which is what keeps an empty query from opening a tall panel of nothing.
-func (l *launcher) resize(height int) {
+func (l *launcher) currentWidth() int {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	if l.width <= 0 {
+		return launcherWindowWidth
+	}
+	return l.width
+}
+
+// resize fits the panel to what the page is drawing. Width is part of it because the two modes
+// are different surfaces (the list is 660, a conversation 760) — the panel keeps its centre and
+// its top edge, so it grows sideways rather than sliding.
+func (l *launcher) resize(width, height int) {
+	if width <= 0 {
+		width = launcherWindowWidth
+	}
+	if width > launcherChatWidth {
+		width = launcherChatWidth
+	}
+	if width < launcherWindowWidth {
+		width = launcherWindowWidth
+	}
 	if height < launcherWindowMinHeight {
 		height = launcherWindowMinHeight
 	}
-	if height > launcherWindowHeight {
-		height = launcherWindowHeight
+	if height > launcherChatHeight {
+		height = launcherChatHeight
 	}
 	l.mu.Lock()
 	l.height = height
+	l.width = width
 	l.mu.Unlock()
 	if l.window != nil {
-		l.window.SetSize(launcherWindowWidth, height)
+		l.placeWidth(width, height)
 	}
 }
 
@@ -560,14 +616,6 @@ func (l *launcher) launch(path string) error {
 	l.hide()
 	l.recordUse(path)
 	return nil
-}
-
-// knownName is the row's title, for a message about it after it is gone.
-func (l *launcher) knownName(path string) string {
-	if app := l.knownApp(path); app != nil {
-		return app.Name
-	}
-	return filepath.Base(path)
 }
 
 // knownApp is the catalog entry for a path, or nil when the row is gone.
@@ -894,9 +942,10 @@ func (s *LauncherService) Hide() {
 	s.launcher.hide()
 }
 
-// Resize fits the panel to the rows the page is drawing.
-func (s *LauncherService) Resize(height int) {
-	s.launcher.resize(height)
+// Resize fits the panel to what the page is drawing: the app list and the conversation are
+// different surfaces and ask for different rectangles.
+func (s *LauncherService) Resize(width, height int) {
+	s.launcher.resize(width, height)
 }
 
 // Hotkey reports what was bound, so a key somebody else owns is visible instead of looking broken.

@@ -1204,6 +1204,65 @@ export interface ProjectVO {
     "createdAt": string;
 }
 
+/**
+ * QuickChatVO is what Tab asks for: the conversation to show, and why it is that one.
+ */
+export interface QuickChatVO {
+    /**
+     * SessionID is the conversation the panel should render and send into.
+     */
+    "sessionId": string;
+
+    /**
+     * Resumed separates "you are back in the ask you left" from "this is a new one" — the panel
+     * says which in its empty state, and only the second one is worth an animated start.
+     */
+    "resumed": boolean;
+
+    /**
+     * Workspace is the directory the conversation runs in. Shown all the time in the panel: it is
+     * also the tree whose permission rules apply, so a reader who cannot see it cannot predict
+     * what will be asked of them.
+     */
+    "workspace"?: string;
+
+    /**
+     * Error says why no conversation could be started. The panel says it where the answer would
+     * have been; a launcher that silently refuses is worse than one that explains and refuses.
+     */
+    "error"?: string;
+
+    /**
+     * Running says a turn of this conversation is in flight right now. The panel needs it on the
+     * FIRST frame: a resumed conversation produces no new event until something changes, so
+     * without this it would look idle while an answer was being written.
+     */
+    "running"?: boolean;
+
+    /**
+     * Pending is the card the conversation is parked on, if any. Cards arrive as EVENTS, and a
+     * panel that was closed while the turn parked has missed that event — it would sit on a
+     * conversation that can never continue, with nothing to click. Reading the ask table once,
+     * here, is what makes closing the panel during a question safe.
+     */
+    "pending"?: QuickPendingVO | null;
+}
+
+/**
+ * QuickPendingVO is the parked decision as the panel's cards need it: the permission halves come
+ * from the same fields PermissionEvent carries, and Questions is the ask form's own payload.
+ */
+export interface QuickPendingVO {
+    /**
+     * permission | ask
+     */
+    "kind": string;
+    "toolId"?: string;
+    "toolName"?: string;
+    "preview"?: string;
+    "questions"?: tools$0.Question[] | null;
+}
+
 export interface RemoteAgentRowVO {
     "name": string;
     "label": string;
@@ -1674,6 +1733,14 @@ export interface SessionInfo {
      * (跳过 / 恢复), so it travels with the row.
      */
     "skipDream"?: boolean;
+
+    /**
+     * Quick says the launcher started this conversation (session.Session.Quick): a one-off
+     * question that was never meant to join the working list. The sidebar and the phone hide
+     * these rows unless the reader asks for them; the launcher uses it to tell its own sessions
+     * apart from the conversation the window is working in.
+     */
+    "quick"?: boolean;
 
     /**
      * Kind marks a session a SUBSYSTEM owns rather than the person at the keyboard — today a

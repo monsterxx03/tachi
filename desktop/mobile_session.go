@@ -59,7 +59,10 @@ func (d *desktopApp) mobileSessions() ([]mobileSessionSummary, error) {
 	crons := d.cronFactsByLogical()
 	out := make([]mobileSessionSummary, 0, len(list))
 	for _, ss := range list {
-		if parents[ss.ID] {
+		if parents[ss.ID] || ss.Quick {
+			// Quick conversations stay out of the phone's list too: the same asides, the same
+			// reason. A live one still appears wherever "running" is asked for, which is what
+			// keeps work invisible nowhere.
 			continue
 		}
 		out = append(out, d.mobileSummaryWith(ss, busy, crons))

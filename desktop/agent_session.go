@@ -84,6 +84,11 @@ type SessionInfo struct {
 	// (session.Session.SkipDream). The sidebar needs it to label the action correctly
 	// (跳过 / 恢复), so it travels with the row.
 	SkipDream bool `json:"skipDream,omitempty"`
+	// Quick says the launcher started this conversation (session.Session.Quick): a one-off
+	// question that was never meant to join the working list. The sidebar and the phone hide
+	// these rows unless the reader asks for them; the launcher uses it to tell its own sessions
+	// apart from the conversation the window is working in.
+	Quick bool `json:"quick,omitempty"`
 	// Kind marks a session a SUBSYSTEM owns rather than the person at the keyboard — today a
 	// receiving node's A2A execution (session.KindA2AExecution). It travels so the sidebar can
 	// LABEL such a row instead of presenting it as a conversation the reader had; the label is
@@ -174,8 +179,20 @@ type ToolCallVo struct {
 	Arguments string `json:"arguments,omitempty"` // raw JSON args for full view
 }
 
-// ListSessions returns all tachi sessions, most recently updated first.
+// ListSessions returns the WORKING list: every session except the launcher's quick conversations,
+// most recently updated first.
 func (s *AgentService) ListSessions() []SessionInfo {
+	return s.listSessions(false)
+}
+
+// ListQuickSessions answers the sidebar's 「显示快捷对话」 switch: the quick conversations the
+// working list leaves out, newest first. Same rows, same fields — a quick conversation is a normal
+// conversation with a `quick` flag, so every row control (rename, pin, delete) works unchanged.
+func (s *AgentService) ListQuickSessions() []SessionInfo {
+	return s.listSessions(true)
+}
+
+func (s *AgentService) listSessions(quickOnly bool) []SessionInfo {
 	if s.desk.sm == nil {
 		return nil
 	}
@@ -197,6 +214,13 @@ func (s *AgentService) ListSessions() []SessionInfo {
 	cron := s.desk.cronFactsByLogical()
 	infos := make([]SessionInfo, 0, len(list))
 	for _, ss := range list {
+		// Quick conversations (the launcher's Tab) are asides: a glance at the launcher must not
+		// add a row among real work. They are not deleted or hidden from every surface — this one
+		// list simply leaves them out, and ListQuickSessions is the way to see them. The panel
+		// reads its own through LauncherService.QuickPage, and promotion clears the flag.
+		if ss.Quick != quickOnly {
+			continue
+		}
 		info := toSessionInfo(ss)
 		info.WorkspaceChanged = s.desk.workspaceChanged(ss)
 		info.HeldByTask = busy[ss.ID]
@@ -587,8 +611,22 @@ func (s *AgentService) ActivateSession(id string) string {
 	if d.sm == nil {
 		return "no session manager"
 	}
-	if _, err := d.prepareSession(context.Background(), id); err != nil {
+	r, err := d.prepareSession(context.Background(), id)
+	if err != nil {
 		return err.Error()
+	}
+	// Opening a launcher aside in the WINDOW makes it a conversation, not an aside: the quick
+	// flag comes off here. Two things depend on it — the seven-day cleanup (which would otherwise
+	// delete a conversation somebody has been working in), and the sidebar (a row that stays in
+	// the quick list while being the current conversation reads as a bug). Activating from the
+	// launcher's own ⌘J is unaffected: that path cleared the flag first.
+	if r != nil && r.sm != nil {
+		if cur := r.sm.Current(); cur != nil && cur.Quick {
+			cur.Quick = false
+			if err := r.sm.UpdateMeta(cur); err == nil {
+				d.emitSessionsChanged(id)
+			}
+		}
 	}
 	d.mu.Lock()
 	d.activeID = id
@@ -775,6 +813,7 @@ func toSessionInfo(ss *session.Session) SessionInfo {
 		WorktreePath:         worktreePath(ss),
 		Pinned:               ss.Pinned,
 		SkipDream:            ss.SkipDream,
+		Quick:                ss.Quick,
 		Kind:                 ss.Kind,
 		SourceNodeID:         ss.SourceNodeID,
 	}

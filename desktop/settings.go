@@ -311,6 +311,22 @@ var settingsTable = []settingApply{
 		Note:     "手机可下载的单个附件上限（只算 SendFile 交付的）。",
 	},
 
+	// --- the launcher's quick conversation (Tab) ---
+	// Both leaves are read live: quick.workspace when a conversation is started, quick.idle_minutes
+	// when Tab decides whether to resume — so a save applies to the next Tab, not a restart.
+	{
+		Key:      "quick.workspace",
+		Category: catExtend,
+		Mode:     applyLazy,
+		Note:     "快捷对话在哪个目录里工作；它也是权限规则的来源树。",
+	},
+	{
+		Key:      "quick.idle_minutes",
+		Category: catExtend,
+		Mode:     applyLazy,
+		Note:     "隔多久没动就不再接上上一次的快捷对话（默认 10 分钟）。",
+	},
+
 	// --- phone push (Bark for iOS, ntfy for Android) ---
 	// Every leaf is read at the moment a notification is sent (push.go builds the senders
 	// from the live config), so saving the addresses takes effect on the next turn — no
