@@ -355,6 +355,9 @@ function Shell() {
               }}
               onRename={(label) => void m.renameDevice(deviceDetail, label)}
               onSelectAddress={(url) => void m.selectAddress(deviceDetail, url)}
+              onEditAddress={(old, next) => m.editDeviceAddress(deviceDetail, old, next)}
+              onAddAddress={(url) => m.addDeviceAddress(deviceDetail, url)}
+              onRemoveAddress={(url) => m.removeDeviceAddress(deviceDetail, url)}
               awake={m.awakeOf(deviceKey(m.devices[deviceDetail]))}
               onLoadAwake={loadAwakeFor}
               onSetAwake={(on, min) => m.setAwake(deviceDetail, on, min)}

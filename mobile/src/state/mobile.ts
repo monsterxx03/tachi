@@ -1,7 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState } from 'react-native';
-import { api, ApiError, normalizeSnapshot, uploadCapMb, type Pairing } from '../api/client';
-import { fastestPairing, nextAddress, normalizeAddresses } from '../api/addresses';
+import { api, ApiError, normalizeSnapshot, ping, uploadCapMb, type Pairing } from '../api/client';
+import { fastestPairing, nextAddress, normalizeAddresses, PROBE_TIMEOUT_MS } from '../api/addresses';
+import {
+  addAddress as addAddressTo,
+  editAddress as editAddressIn,
+  mergeServerUrls,
+  removeAddress as removeAddressFrom,
+  type AddressBook,
+  type AddressChange,
+} from '../api/deviceUrls';
 import { loadSessionCache, saveSessionCache, type SessionCache } from '../api/cache';
 import { deviceKey, loadDevices, saveDevices, type Device } from '../api/storage';
 import { deviceLabel } from '../api/label';
@@ -37,6 +45,12 @@ const CACHE_SAVE_MS = 2_000;
 // 这一层只管副作用（连接、存储、请求）；事件的归并是纯函数，在 ./chat 里，单独测
 export { applyEvent, emptyChat, emptyLive, messageOfError } from './chat';
 export type { ChatState, Live, ToolRun } from './chat';
+
+/** 地址簿那三个动词的答复：没存下来的原因，或者「存下来了、但这条现在没应答」。 */
+export interface AddressSaveResult {
+  error?: string;
+  note?: string;
+}
 
 export interface MobileApi {
   ready: boolean;
@@ -86,6 +100,13 @@ export interface MobileApi {
    * 手动选中的那条不会被自动切换改掉，直到读者选回自动。
    */
   selectAddress: (index: number, url: string | null) => Promise<void>;
+  /**
+   * 改 / 加 / 删这台电脑的一条地址（详情页）。改一条会顺手把新地址试一遍：通路当场说一声，
+   * 不通也只是「记下了」，不会把改动吞掉。
+   */
+  editDeviceAddress: (index: number, oldUrl: string, next: string) => Promise<AddressSaveResult>;
+  addDeviceAddress: (index: number, url: string) => Promise<AddressSaveResult>;
+  removeDeviceAddress: (index: number, url: string) => Promise<AddressSaveResult>;
   /** 从列表里删掉一台；删的是当前那台时会顺位切到剩下的 */
   removeDevice: (index: number) => Promise<void>;
   refresh: () => Promise<void>;
@@ -313,13 +334,16 @@ export function useMobile(): MobileApi {
       if (at < 0) return;
       // 已经一模一样就不写：聚合刷新每十几秒会复核一次地址，每次都落盘没有意义
       const cur = list[at];
+      // 服务端报的地址表照单全收，但读者自己加 / 删过的那几条要跟着一起算 —— 不然手改的
+      // 地址会在下一次 ping 之后悄悄消失（`api/deviceUrls.ts`）。
+      const merged = mergeServerUrls({ ...cur, baseUrl }, urls);
       const same =
         cur.baseUrl === baseUrl &&
-        [...normalizeAddresses(cur)].sort().join('|') === [...urls].sort().join('|') &&
+        [...normalizeAddresses(cur)].sort().join('|') === [...normalizeAddresses(merged)].sort().join('|') &&
         (!deviceId || cur.deviceId === deviceId);
       if (same) return;
       // deviceId 只在 ping 说了的时候才写：老服务端没有这一项，不能把已经存下的值抹掉。
-      list[at] = { ...cur, baseUrl, urls, ...(deviceId ? { deviceId } : {}) };
+      list[at] = { ...merged, ...(deviceId ? { deviceId } : {}) };
       setDevices(list);
       await saveDevices(list, activeDeviceRef.current);
     },
@@ -872,6 +896,84 @@ export function useMobile(): MobileApi {
       await activate(list, index);
     },
     [activate],
+  );
+
+  /**
+   * 地址簿改完之后的落点：先存，再看要不要重建连接，最后把新地址试一遍。
+   *
+   * 顺序是刻意的——**先落盘**。读者点了保存之后才去探测，一次探测挂了不该把改动静默吞掉：
+   * 那会变成「改了、但下次打开还是旧的」，比「连不上」难查得多。
+   */
+  const saveAddressBook = useCallback(
+    async (index: number, next: Device, probeUrl?: string): Promise<AddressSaveResult> => {
+      const before = devicesRef.current[index];
+      if (!before) return { error: '这台电脑已经不在这台手机上了' };
+      const list = devicesRef.current.slice();
+      list[index] = next;
+      setDevices(list);
+      await saveDevices(list, activeDeviceRef.current);
+
+      if (index === activeDeviceRef.current) {
+        rotateAt.current = 0;
+        dropHealAt.current = 0;
+        if (next.baseUrl !== before.baseUrl) {
+          // 入口换了一条（改的、删的正好是在用的那条）：断开重连。画面上的会话跟着重读，
+          // 不 resetView —— 读者还在那段对话里，没必要把人赶回列表。
+          setPairing({ ...next });
+        } else if (!next.pinned) {
+          // 只是地址簿变了：自动模式下复核一遍，也许正好能救回一条断着的连接
+          void heal(next);
+        }
+      }
+
+      if (!probeUrl) return {};
+      // 「立刻试连一次」：一台没在连的电脑没有 socket 状态可看，所以单独问这条地址一句。
+      // 结论同时写进「这台电脑通不通」—— 否则卡片上刚说「没应答」，页头还写着「在线」。
+      const key = deviceKey(next);
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), PROBE_TIMEOUT_MS);
+      try {
+        await ping(probeUrl, ctrl.signal);
+        setReachable((m) => (m[key] === true ? m : { ...m, [key]: true }));
+        return {};
+      } catch {
+        setReachable((m) => (m[key] === false ? m : { ...m, [key]: false }));
+        // 自动模式下这条不通，就让它再比一遍别的地址：读者刚改的这条不该把整台机器拖死
+        if (index === activeDeviceRef.current && !next.pinned) void heal(next);
+        return { note: '已经记下了，但这条地址现在没应答（那台电脑可能没开，或不在这个网络）' };
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+    [heal],
+  );
+
+  /** 三个动词共用的一段：把改法交给 `api/deviceUrls` 的纯函数，这里只负责落盘与试连 */
+  const changeAddress = useCallback(
+    async (index: number, run: (book: AddressBook) => AddressChange): Promise<AddressSaveResult> => {
+      const dev = devicesRef.current[index];
+      if (!dev) return { error: '这台电脑已经不在这台手机上了' };
+      const r = run(dev);
+      if ('error' in r) return { error: r.error };
+      return saveAddressBook(index, { ...dev, ...r.book }, r.probe);
+    },
+    [saveAddressBook],
+  );
+
+  const editDeviceAddress = useCallback(
+    (index: number, oldUrl: string, next: string) =>
+      changeAddress(index, (book) => editAddressIn(book, oldUrl, next)),
+    [changeAddress],
+  );
+
+  const addDeviceAddress = useCallback(
+    (index: number, url: string) => changeAddress(index, (book) => addAddressTo(book, url)),
+    [changeAddress],
+  );
+
+  const removeDeviceAddress = useCallback(
+    (index: number, url: string) => changeAddress(index, (book) => removeAddressFrom(book, url)),
+    [changeAddress],
   );
 
   const removeDevice = useCallback(
@@ -1469,6 +1571,9 @@ export function useMobile(): MobileApi {
     pair,
     renameDevice,
     selectAddress,
+    editDeviceAddress,
+    addDeviceAddress,
+    removeDeviceAddress,
     removeDevice,
     refresh,
     reloadCurrent,

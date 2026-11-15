@@ -26,6 +26,13 @@ export interface Device extends Pairing {
    * 没有这个字段（协议后加的），所以是可选的。
    */
   hostname?: string;
+  /**
+   * 读者自己加 / 改过的地址（详情页那一页）。服务端每次 ping 都会重报一份地址表，
+   * 合并时要把这一份带上，否则手改的地址会被冲掉 —— 见 `api/deviceUrls.ts`。
+   */
+  custom?: string[];
+  /** 读者删掉的服务端地址：下次 ping 还会报上来，靠它挡着 */
+  hidden?: string[];
 }
 
 /**

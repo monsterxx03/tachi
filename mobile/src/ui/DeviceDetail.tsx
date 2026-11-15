@@ -1,10 +1,12 @@
 import { Feather } from '@expo/vector-icons';
 import { useEffect, useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 import { defaultLabel, hostOf } from '../api/label';
 import type { Device } from '../api/storage';
 import { deviceKey } from '../api/storage';
+import { addressList } from '../api/deviceUrls';
+import type { AddressSaveResult } from '../state/mobile';
 import type { AwakeState } from '../api/types';
 import { useTheme } from '../theme/ThemeContext';
 import { machineColor } from './machineColor';
@@ -16,14 +18,14 @@ import { EdgeBackZone, useEdgeBack } from './edgeBack';
 const AWAKE_DURATIONS = [30, 60, 180, 360, 480, 0];
 
 /**
- * 一台电脑的每一条地址，当前在用的那条排第一。
+ * 一台电脑的每一条地址：在用的那条排第一。
  *
- * 旧数据（或者只连过一条地址的电脑）没有 urls，退回 baseUrl —— 所以这里永远至少有一样东西，
- * 而「等 N 条地址」那种缩写不再出现：读者要能看到完整的 URL 才能自己抄去手输。
+ * 走 `api/deviceUrls` 的 `addressList`：服务端报的、读者自己加的都在这份里，删掉的那些
+ * 不会因为下一次 ping 又冒出来。列表永远不空 —— 最后一条删不掉。
  */
 function addressLines(d: Device): string[] {
-  const all = d.urls && d.urls.length > 0 ? d.urls : [d.baseUrl];
-  return [d.baseUrl, ...all.filter((u) => u !== d.baseUrl)];
+  // 地址簿要和连接逻辑看同一份：读者加的、改过的都在里面，删掉的不会被服务端 ping 带回来
+  return addressList(d);
 }
 
 /** 这条地址是哪一类网络：读者要能一眼判断「出门之后它还通不通」 */
@@ -66,6 +68,9 @@ export function DeviceDetail({
   onRemove,
   onRename,
   onSelectAddress,
+  onEditAddress,
+  onAddAddress,
+  onRemoveAddress,
   awake,
   onLoadAwake,
   onSetAwake,
@@ -83,6 +88,10 @@ export function DeviceDetail({
   onRename: (label: string) => void;
   /** 手动指定这台电脑走哪条地址；null = 交回自动 */
   onSelectAddress: (url: string | null) => void;
+  /** 改这条地址（端口 / IP 变了）；null 那条是「加一条新的」 */
+  onEditAddress: (oldUrl: string, next: string) => Promise<AddressSaveResult>;
+  onAddAddress: (url: string) => Promise<AddressSaveResult>;
+  onRemoveAddress: (url: string) => Promise<AddressSaveResult>;
   /** 这一台的「保持唤醒」；null = 还没读到（那台电脑是旧版本，或者请求还没回来） */
   awake: AwakeState | null;
   onLoadAwake: () => void;
@@ -94,6 +103,14 @@ export function DeviceDetail({
   const [editingName, setEditingName] = useState(false);
   const [draft, setDraft] = useState(device.label);
   const [showingQR, setShowingQR] = useState(false);
+  /**
+   * 正在编辑的地址：`old` 是它原来那条（null = 加一条新的），`draft` 是输入框里的字。
+   * 编辑就在这一行里展开 —— 地址是跟着这一行走的，弹到别处会看不出改的是哪条。
+   */
+  const [addressEdit, setAddressEdit] = useState<{ old: string | null; draft: string } | null>(null);
+  const [addressBusy, setAddressBusy] = useState(false);
+  const [addressErr, setAddressErr] = useState<string | null>(null);
+  const [addressNote, setAddressNote] = useState<string | null>(null);
   const [awakeCustom, setAwakeCustom] = useState('');
   const [awakeErr, setAwakeErr] = useState<string | null>(null);
   const [awakeBusy, setAwakeBusy] = useState(false);
@@ -130,6 +147,108 @@ export function DeviceDetail({
     const wanted = draft.trim();
     onRename(wanted || defaultLabel(device));
     setEditingName(false);
+  }
+
+  function beginAddressEdit(old: string | null, value: string) {
+    setAddressErr(null);
+    setAddressNote(null);
+    setAddressEdit({ old, draft: value });
+  }
+
+  /**
+   * 保存一条地址。
+   *
+   * 成功才收起编辑框：失败的那句原因要留在原地，读者还得接着改。成功之后那句 note
+   * （「记下了，但这条现在没应答」）落在卡片底部 —— 地址已经存下来了，只是这一刻连不上。
+   */
+  async function commitAddress() {
+    if (!addressEdit || addressBusy) return;
+    setAddressBusy(true);
+    setAddressErr(null);
+    setAddressNote(null);
+    const r =
+      addressEdit.old === null
+        ? await onAddAddress(addressEdit.draft)
+        : await onEditAddress(addressEdit.old, addressEdit.draft);
+    setAddressBusy(false);
+    if (r.error) {
+      setAddressErr(r.error);
+      return;
+    }
+    setAddressEdit(null);
+    setAddressNote(r.note ?? null);
+  }
+
+  async function removeAddress(url: string) {
+    if (addressBusy) return;
+    setAddressBusy(true);
+    setAddressErr(null);
+    setAddressNote(null);
+    const r = await onRemoveAddress(url);
+    setAddressBusy(false);
+    if (r.error) {
+      setAddressErr(r.error);
+      return;
+    }
+    setAddressEdit(null);
+    setAddressNote(r.note ?? null);
+  }
+
+  function confirmRemoveAddress(url: string) {
+    // react-native-web 的 Alert 是个空实现（`static alert() {}`）：浏览器里这一下会静默
+    // 没反应，而浏览器是 agent 唯一能自己看见界面的那条路 —— 那里换成系统的确认框。
+    if (Platform.OS === 'web') {
+      if (typeof window !== 'undefined' && window.confirm(`删掉这条地址？\n\n${url}`)) void removeAddress(url);
+      return;
+    }
+    Alert.alert('删掉这条地址？', url, [
+      { text: '取消', style: 'cancel' },
+      { text: '删除', style: 'destructive', onPress: () => void removeAddress(url) },
+    ]);
+  }
+
+  /** 一条地址的编辑框：就长在那一行里，改的哪条、加在哪一目了然 */
+  function renderAddressEditor(url: string | null) {
+    return (
+      <View style={{ flex: 1, minWidth: 0, paddingVertical: 4 }}>
+        <TextInput
+          value={addressEdit?.draft ?? ''}
+          onChangeText={(v) => setAddressEdit((s) => (s ? { ...s, draft: v } : s))}
+          autoFocus
+          autoCapitalize="none"
+          autoCorrect={false}
+          keyboardType="url"
+          returnKeyType="done"
+          onSubmitEditing={() => void commitAddress()}
+          placeholder="http://192.168.1.10:8787"
+          placeholderTextColor={t.faint}
+          style={[styles.nameInput, { marginTop: 0, color: t.text, borderColor: t.borderStrong, backgroundColor: t.bg }]}
+        />
+        {addressErr ? <Text style={{ color: t.red, fontSize: 11.5, marginTop: 6 }}>{addressErr}</Text> : null}
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 16, marginTop: 8 }}>
+          <Pressable disabled={addressBusy} onPress={() => void commitAddress()}>
+            <Text style={{ color: t.accent2, fontSize: 12.5, fontWeight: '600' }}>
+              {addressBusy ? '正在试…' : '保存'}
+            </Text>
+          </Pressable>
+          <Pressable
+            disabled={addressBusy}
+            onPress={() => {
+              setAddressEdit(null);
+              setAddressErr(null);
+            }}
+          >
+            <Text style={{ color: t.faint, fontSize: 12.5 }}>取消</Text>
+          </Pressable>
+          <View style={{ flex: 1 }} />
+          {url ? (
+            <Pressable disabled={addressBusy} onPress={() => confirmRemoveAddress(url)}>
+              <Text style={{ color: t.red, fontSize: 12.5 }}>删除这条</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      </View>
+    );
   }
 
   const urls = addressLines(device);
@@ -182,43 +301,79 @@ export function DeviceDetail({
             </View>
             {auto ? <Feather name="check" size={15} color={t.accent2} /> : null}
           </Pressable>
-          {urls.map((url, i) => {
+          {urls.map((url) => {
             const on = device.pinned && url === device.baseUrl;
             return (
-              <Pressable
-                key={url}
-                onPress={() => onSelectAddress(on ? null : url)}
-                style={[
-                  styles.addrRow,
-                  { borderBottomColor: t.border },
-                  i === urls.length - 1 && { borderBottomWidth: 0 },
-                ]}
-              >
-                <View style={{ flex: 1, minWidth: 0 }}>
-                  <Text
-                    style={{
-                      color: on ? t.accent2 : t.text,
-                      fontSize: 13,
-                      fontFamily: 'monospace',
-                      fontWeight: on ? '600' : '400',
-                    }}
-                    numberOfLines={1}
-                  >
-                    {hostOf(url)}
-                  </Text>
-                  <Text style={{ color: t.faint, fontSize: 11, marginTop: 3 }}>{kindOf(url)}</Text>
-                </View>
-                {on ? <Feather name="check" size={15} color={t.accent2} /> : null}
-              </Pressable>
+              <View key={url} style={[styles.addrRow, { borderBottomColor: t.border }]}>
+                {addressEdit?.old === url ? (
+                  renderAddressEditor(url)
+                ) : (
+                  <>
+                    <Pressable
+                      onPress={() => onSelectAddress(on ? null : url)}
+                      style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 8 }}
+                    >
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text
+                          style={{
+                            color: on ? t.accent2 : t.text,
+                            fontSize: 13,
+                            fontFamily: 'monospace',
+                            fontWeight: on ? '600' : '400',
+                          }}
+                          numberOfLines={1}
+                        >
+                          {hostOf(url)}
+                        </Text>
+                        <Text style={{ color: t.faint, fontSize: 11, marginTop: 3 }}>
+                          {device.custom?.includes(url) ? `${kindOf(url)} · 自己加的` : kindOf(url)}
+                        </Text>
+                      </View>
+                      {on ? <Feather name="check" size={15} color={t.accent2} /> : null}
+                    </Pressable>
+                    <Pressable
+                      onPress={() => beginAddressEdit(url, url)}
+                      hitSlop={12}
+                      accessibilityRole="button"
+                      accessibilityLabel={`编辑地址 ${hostOf(url)}`}
+                      style={styles.pencil}
+                    >
+                      <Feather name="edit-2" size={14} color={t.faint} />
+                    </Pressable>
+                  </>
+                )}
+              </View>
             );
           })}
+
+          {/* 加一条自己的地址（域名、DHCP 换了之后的新 IP）：列表永远以这一行结束 */}
+          {addressEdit?.old === null ? (
+            <View style={styles.addrRow}>{renderAddressEditor(null)}</View>
+          ) : (
+            <Pressable
+              onPress={() => beginAddressEdit(null, '')}
+              style={({ pressed }) => [
+                styles.addrRow,
+                { borderBottomWidth: 0, backgroundColor: pressed ? t.wash : 'transparent' },
+              ]}
+            >
+              <Feather name="plus" size={14} color={t.accent2} />
+              <Text style={{ color: t.accent2, fontSize: 13 }}>添加地址</Text>
+            </Pressable>
+          )}
+
           <Text style={{ color: t.faint, fontSize: 11, lineHeight: 17, paddingVertical: 9 }}>
             {device.pinned
               ? '现在锁在一条地址上，它不会被自动换掉。选「自动」交回给它自己判断。'
               : urls.length > 1
                 ? '两条都通时用局域网；出门它会自己换到 Tailscale。'
                 : '只有这一条地址。换了网络连不上时，回来这里核对一下。'}
+            {'\n'}
+            点地址右边的笔可以改它（端口、IP 变了）、删掉它，也可以自己加一条。
           </Text>
+          {addressNote ? (
+            <Text style={{ color: t.faint, fontSize: 11.5, lineHeight: 17, paddingBottom: 9 }}>{addressNote}</Text>
+          ) : null}
         </View>
 
         <Pressable
@@ -398,6 +553,7 @@ const styles = StyleSheet.create({
   section: { fontSize: 11.5, fontWeight: '600', paddingHorizontal: 6, paddingTop: 16, paddingBottom: 8, letterSpacing: 0.4 },
   card: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 2 },
   addrRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 11, borderBottomWidth: StyleSheet.hairlineWidth },
+  pencil: { width: 30, height: 30, alignItems: 'center', justifyContent: 'center', marginRight: -6 },
   linkRow: { flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 1, borderRadius: 12, paddingHorizontal: 13, paddingVertical: 14, marginTop: 10 },
   seg: { flexDirection: 'row', gap: 7 },
   segItem: { height: 30, borderWidth: 1, borderRadius: 15, paddingHorizontal: 11, alignItems: 'center', justifyContent: 'center' },
