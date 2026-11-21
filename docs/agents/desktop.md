@@ -351,7 +351,9 @@ driver 那一半有四个陷阱，每一个都会让一次看起来是绿的运�
 
 ## 桌面一轮的 steer 检查（工具边界）
 
-- **`AgentEventSteerCheck` 必须被回答，空答复也算答复。** agent 在每次工具结果之后发这个事件，然后**阻塞**等一个 `agent.SteerInput`；`defaultSteerTimeout`（5 秒）只是防呆的兜底，不是正常的等待时长。desktop 的答复是：从该会话的 run 上取 `steerCh`，非阻塞地塞一个**空的** `SteerInput` —— 那就是「没有插话」的信号（`steerFrom` 写之前会先 drain，所以真插话会挤掉这个空值；晚到一步的插话等下一个边界，和 `tui/model_events.go` 是同一个取舍）。
+- **`AgentEventSteerCheck` 必须被回答，空答复也算答复。** agent 在每次工具结果之后发这个事件，然后**阻塞**等一个 `agent.SteerInput`；`defaultSteerTimeout`（5 秒）只是防呆的兜底，不是正常的等待时长。desktop 的答复是：从该会话的 run 上取 `steerCh`，非阻塞地塞一个**空的** `SteerInput` —— 那就是「没有插话」的信号。
+- **一道插话点只收一个答复，`Steer` 只在它还开着时才回 `ok`。** 每个 `steer_check` 在 run 上开一个 `steerPoint`，谁先写进 `steerCh`（窗口自己的答复、手机、或者那个 20ms 的兜底）谁就把它关上；`steerFrom` 在写值的同一把锁里认领它。少了这个判据，`steerCh` 本身分不清「循环正停在这里等」和「循环已经走过去了」——后者也会往缓冲通道里写成功并回 `ok`，前端把话从队列里删掉，而 `endTurn` 把通道整个丢掉：屏幕上留着读者的气泡，模型一个字都没看到。晚到一步的答复是 `steerMissed`（手机协议里的 `steer_missed`），前端把它放回队列，等这一轮自然结束时按**下一条消息**发出去——和 TUI 在 TurnComplete 那次自动发送是同一条规则。
+- **`endTurn` 里如果通道还留着一句话，那是 bug 在说话**：打一条 warn，因为它的症状是看不见的（有气泡、没回答）。
 - **它丢掉时的形态是「变慢」，不是「报错」**：switch 里没有这个 case 时，事件被静默忽略，每一轮带工具调用的回合都多等满 5 秒，屏幕上看着只是「工具跑完了，然后卡一下」。`itest/headless` 的两个审批用例量过它（5.2s → 0.19s）。
 
 ## 桌面一轮结束的记录对齐（`agent:recorded`）

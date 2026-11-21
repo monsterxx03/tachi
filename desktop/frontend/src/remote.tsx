@@ -46,6 +46,7 @@ const REMOTE_ERRORS: Record<string, string> = {
   no_session: '这段对话已经不在了',
   turn_running: '它正在跑；等它结束，或者按停止',
   not_running: '这一轮已经结束了，直接发送',
+  steer_missed: '那一下插话晚了一步，这一句会作为下一条发出',
   steer_unsupported: '这一轮不接受插话，等它结束或停止',
   no_such_pending_request: '已经在别处回答过了',
   read_only: '这段对话由别的任务占用，只能看',
@@ -834,9 +835,10 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
     const why = await AgentService.RemoteSend(hostRef.current, openRef.current, first.text, 'steer', first.attachments).catch((e) => String(e))
     steeringRef.current = false
     if (why && why !== 'ok') {
-      // 这一轮刚结束（或不受理插话）：放回队首，让它按普通消息发出去。
+      // 这一轮刚结束、或者那一下插话晚了一步（missed：稿子已经走到这一步之后了）：放回队首，
+      // 让它按普通消息发出去。missed 不是错，提示只会让人以为自己说错了话。
       setQueue([first, ...pendingRef.current])
-      if (why !== 'not_running' && why !== 'steer_unsupported') flashNotice(remoteErrorText(why))
+      if (why !== 'not_running' && why !== 'steer_unsupported' && why !== 'steer_missed') flashNotice(remoteErrorText(why))
     }
   }, [setQueue])
 

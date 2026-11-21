@@ -15,6 +15,7 @@ import (
 	"github.com/monsterxx03/tachi/llm"
 	"github.com/monsterxx03/tachi/node"
 	"github.com/monsterxx03/tachi/pkg/logger"
+	"github.com/monsterxx03/tachi/pkg/strutil"
 	"github.com/monsterxx03/tachi/session"
 )
 
@@ -112,6 +113,20 @@ func (d *desktopApp) stopAndSendFrom(sessionID, text, display string, origin mes
 	return d.startTurnFrom(id, text, display, origin)
 }
 
+// steerFrom's answers. "ok" is the only one that promises the loop will READ the text; every
+// other one means the text is still nobody's (the frontends put it back in their queue on any
+// non-ok — desktop composer's answerSteer, the phone's steerNext).
+const (
+	steerOK         = "ok"
+	steerNotRunning = "not running"
+	// steerMissed is "the loop is past that steer point". Common and harmless: the reader
+	// typed while the final answer streamed, so the text goes out as the next turn instead
+	// (TUI does the same on turn complete).
+	steerMissed = "missed"
+	// steerDropped is "the slot already held a value we did not put there".
+	steerDropped = "dropped"
+)
+
 // Steer answers the agent's steer_check for a session: it delivers the text
 // the frontend queued while the turn was running so the agent loop can inject
 // it at the current steer point (after the just-finished tool calls, before
@@ -130,6 +145,12 @@ func (d *desktopApp) stopAndSendFrom(sessionID, text, display string, origin mes
 // display is what a transcript shows when the screen attached pictures: text then carries the
 // @-references (what the model must see) and display the words the reader typed. Empty means the
 // two are the same thing.
+//
+// A steer is only delivered while the loop is PARKED at a steer point (see steerPoint). The
+// channel cannot answer that: once the loop has moved on, the empty buffered channel looks
+// exactly like one that is being waited on, and a value written there is read by nobody —
+// endTurn drops it and the reader keeps a bubble the model never saw. That is why the answer is
+// claimed through the point, not through "the turn is running".
 func (s *AgentService) Steer(sessionID, text, display string) string {
 	if display == "" {
 		display = text
@@ -142,35 +163,55 @@ func (d *desktopApp) steerFrom(sessionID, text, display string, origin messageOr
 	r := d.getRun(sessionID)
 	ch := r.steerCh
 	running := r.running
+	point := r.steerPoint
 	// Steered text carries @-file references too, so expand it against the
 	// same root the turn's tools use (the caller already holds the lock).
 	root := d.expansionRoot(r)
 	d.mu.Unlock()
 	if ch == nil || !running {
-		return "not running"
+		return steerNotRunning
+	}
+	if point == nil || point.answered {
+		return steerMissed
 	}
 	// An empty steer stays empty: it is the "nothing queued" signal that
 	// unblocks the agent loop.
 	expanded := atfile.Expand(root, text, atfile.Options{Sessions: d.sessionSource()})
-	select {
-	case <-ch:
-	default:
+	// The expansion happens outside the lock, so the point is claimed in the same breath the
+	// value is written: the grace fallback, or another screen, may have answered in between.
+	d.mu.Lock()
+	claimed := r.steerCh == ch && r.running && r.steerPoint == point && !point.answered
+	written := false
+	if claimed {
+		select {
+		case <-ch:
+		default:
+		}
+		select {
+		case ch <- agent.SteerInput{Text: expanded.Text, Display: display, Images: expanded.Images}:
+			point.answered = true
+			written = true
+		default:
+			claimed = false
+		}
+	}
+	d.mu.Unlock()
+	if !claimed {
+		return steerMissed
+	}
+	if !written {
+		return steerDropped
 	}
 	// A steer is the user being present mid-turn; it releases a stop's hold too.
 	d.resumeWake(d.wakeForSession(sessionID))
-	select {
-	case ch <- agent.SteerInput{Text: expanded.Text, Display: display, Images: expanded.Images}:
-		// The other screens draw a steered message with its own style, so the echo says which
-		// it was. An EMPTY steer is not a message: it is the "nothing is queued" reply that
-		// unblocks the loop (see answerSteer), and echoing it put an empty user bubble on every
-		// other screen at each steer point.
-		if text != "" {
-			d.echoUserMessage(sessionID, text, display, true, origin)
-		}
-		return "ok"
-	default:
-		return "dropped"
+	// The other screens draw a steered message with its own style, so the echo says which
+	// it was. An EMPTY steer is not a message: it is the "nothing is queued" reply that
+	// unblocks the loop (see answerSteer), and echoing it put an empty user bubble on every
+	// other screen at each steer point.
+	if text != "" {
+		d.echoUserMessage(sessionID, text, display, true, origin)
 	}
+	return steerOK
 }
 
 // desktopSteerGrace is how long the loop is left waiting for the PAGE's own answer to a
@@ -424,6 +465,10 @@ func (d *desktopApp) beginTurnWith(parent context.Context, id string, r *session
 	turnDone = make(chan struct{})
 	r.steerCh = steerCh
 	r.turnDone = turnDone
+	// The old turn's steer point belongs to the old turn (and to the old channel): left
+	// standing, a steer could claim it and write into THIS turn's channel before its loop has
+	// asked anything. endTurn clears it too — this is the belt to that pair of braces.
+	r.steerPoint = nil
 	if reloadTree {
 		// Everything whose inputs are FIXED AT BUILD TIME and derived from the
 		// session's tree gets re-pointed here. Two members today, and they are
@@ -467,9 +512,11 @@ func (d *desktopApp) markTreeStale(id string) {
 func (d *desktopApp) endTurn(id, endReason string) {
 	d.mu.Lock()
 	var stoppedLogical string
+	var stranded string
 	if r := d.runs[id]; r != nil {
 		r.running = false
 		r.steerCh = nil
+		r.steerPoint = nil
 		r.turnDone = nil
 		// The scheduled-turn bookkeeping is per turn, like the tool-call count:
 		// a name left behind would label the NEXT turn's notification with the
@@ -484,8 +531,22 @@ func (d *desktopApp) endTurn(id, endReason string) {
 		if endReason == "interrupted" {
 			stoppedLogical = runLogicalID(r)
 		}
+		// Whatever is still in the channel was written by someone the loop never read from
+		// (see steerPoint — a lie that should no longer be possible). Said out loud, because
+		// its symptom is invisible: a user bubble in the transcript, no answer to it.
+		if r.steerCh != nil {
+			select {
+			case in := <-r.steerCh:
+				stranded = in.Text
+			default:
+			}
+		}
 	}
 	d.mu.Unlock()
+	if stranded != "" {
+		logger.New("desktop").Warn(context.Background(), "endTurn: a steer was never read by the loop",
+			"sessionID", id, "text", strutil.Truncate(stranded, 80))
+	}
 	// A turn the user stopped is the one brake on automatic waking: the chain of
 	// tasks it may have started (test → fix → test) must not keep running after
 	// "stop". The next message or steer resumes it (see taskwake.go).
@@ -660,13 +721,21 @@ func (d *desktopApp) handleEventIn(id string, ev agent.AgentEvent, lane runLane)
 		// call being five seconds slower than the same turn in the TUI — and on the phone it looks
 		// like a stall between the tool result and the next token.
 		//
-		// steerFrom drains the channel before writing, so a real steer landing in this same instant
-		// wins the slot. A steer that arrives just after this reply waits for the NEXT boundary
-		// rather than being lost — the same trade the TUI makes (tui/model_events.go).
+		// steerFrom claims the point under the same lock it writes in, so a real steer landing in
+		// this same instant wins the slot. A steer that arrives after this point is answered is
+		// refused (steerMissed) rather than written into a channel nobody will read again — the
+		// frontend then sends it as the next turn, the same trade the TUI makes
+		// (tui/model_events.go).
 		d.mu.Lock()
+		r := d.ownerOfLocked(id)
 		var steerCh chan agent.SteerInput
-		if r := d.ownerOfLocked(id); r != nil {
+		var point *steerPoint
+		if r != nil {
 			steerCh = r.steerCh
+			// A fresh point per check: the previous one was answered (the loop moved on to ask
+			// again), so nothing about it still matters.
+			point = &steerPoint{}
+			r.steerPoint = point
 		}
 		d.mu.Unlock()
 		if steerCh != nil {
@@ -680,6 +749,14 @@ func (d *desktopApp) handleEventIn(id string, ev agent.AgentEvent, lane runLane)
 			// flight — and when nothing IS queued the page answers too, so the fallback below
 			// normally never fires.
 			time.AfterFunc(desktopSteerGrace, func() {
+				d.mu.Lock()
+				defer d.mu.Unlock()
+				// The page (or the phone, or a late text) got there first: the point is
+				// closed, or this run has moved on to another one.
+				if point.answered || r.steerPoint != point {
+					return
+				}
+				point.answered = true
 				select {
 				case steerCh <- agent.SteerInput{}:
 				default:
@@ -1289,6 +1366,16 @@ func (d *desktopApp) setRunHistory(id string, history []llm.Message) {
 // desktopApp holds everything that outlives a single request: the Wails app,
 // the main window, the menu-bar tray, and (in S2) the real tachi agent with its
 // session manager and usage ledger.
+// steerPoint is one steer_check of one turn: the loop parked after a round of tool calls and
+// waits for exactly ONE answer — the queued text, or the empty "nothing queued". answered is
+// what closes it, and whoever closes it first owns the slot: the window's own answer, the
+// phone's, or the grace fallback that answers on a silent page's behalf.
+//
+// Guarded by d.mu, like the run that holds it.
+type steerPoint struct {
+	answered bool
+}
+
 // sessionRun holds per-session runtime state so multiple conversations can run
 // independently (each keeps its own history / in-flight turn / status).
 type sessionRun struct {
@@ -1324,6 +1411,12 @@ type sessionRun struct {
 	// per turn; never closed (a send on a closed channel panics) — cleared to
 	// nil when the turn goroutine exits.
 	steerCh chan agent.SteerInput
+	// steerPoint is the loop's CURRENT steer point, nil whenever the loop is not parked at
+	// one. The channel alone cannot tell "parked and waiting" from "already gone": both look
+	// like a buffered channel with nothing in it, and a value written into the second one is
+	// read by nobody (endTurn drops it). So a steer is claimed through this point, under the
+	// same lock as the write — see steerFrom and the AgentEventSteerCheck case.
+	steerPoint *steerPoint
 	// turnDone is closed once the current turn's goroutine has fully exited
 	// (running already reset, agent:idle already emitted). StopAndSend waits on
 	// it so "stop, then immediately reply" never races a still-running turn.

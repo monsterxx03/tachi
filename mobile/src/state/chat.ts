@@ -204,6 +204,9 @@ export function messageOfError(e: unknown): string {
         return '它正在跑；插话或打断？';
       case 'not_running':
         return '这一轮已经结束了，直接发送？';
+      case 'steer_missed':
+        // 不是错误：插话晚了一步（那一轮已经把队列看过了），这句话会作为下一条发出去
+        return '这一句会作为下一条发出';
       case 'steer_unsupported':
         return '这轮不接受插话，等它结束或打断';
       case 'no_such_pending_request':

@@ -1257,16 +1257,29 @@ export function useMobile(): MobileApi {
   }, [writePending]);
 
   // 队列出去的时候按「新一轮」发；插话只在工具边界由下面的事件路径走。
+  //
+  // 发不出去就放回**队首**：先 takePending 清队列、再发现对面不收，是这句话消失的最短路径
+  // （插话尤其容易——那一下插话晚了一步（steer_missed）或者这一轮刚好结束（not_running））。
+  // 这几种拒绝都不是错，它们的意思只是「按下一轮发」，所以不报错：idle 一到它自然就出去了。
   const flushPending = useCallback(async (mode: 'send' | 'steer'): Promise<void> => {
     const id = openIdRef.current;
     if (!pairing || !id) return;
     const { text, files } = takePending(id);
     if (!text && files.length === 0) return;
-    await withError(async () => {
+    const requeue = () => {
+      writePending(id, [{ text, files }, ...(pendingRef.current[id] ?? [])]);
+    };
+    try {
       await api.send(pairing, id, text, mode, files.map((f) => f.name));
+      setError(null);
       echoLocal(text, files);
-    });
-  }, [pairing, takePending, withError, echoLocal]);
+    } catch (e) {
+      requeue();
+      const code = e instanceof ApiError ? e.code : '';
+      const later = code === 'steer_missed' || code === 'not_running' || code === 'steer_unsupported';
+      if (!later) setError(messageOfError(e));
+    }
+  }, [pairing, takePending, writePending, echoLocal]);
 
   const stop = useCallback(async () => {
     const id = openIdRef.current;

@@ -298,3 +298,53 @@ func TestTrayTodayCostOnlyCountsToday(t *testing.T) {
 		t.Errorf("trayTodayCost(nil) = %v", got)
 	}
 }
+
+// TestSteerOnlyAnswersOKWhileTheLoopIsParked pins what "ok" promises: a steer accepted INSIDE an
+// open steer point will be read by the loop. Outside one — the final answer is already streaming,
+// so there will be no further steer point this turn — the text used to be written into the
+// buffered channel anyway and answered "ok": the frontend dropped it from its queue and kept the
+// bubble, and endTurn threw the channel away. The reader saw their message in the transcript and
+// the model never got a word of it.
+//
+// "missed" is the honest answer, and the frontends already know what to do with it: put the text
+// back in the queue, where the turn's natural end sends it as the next message.
+func TestSteerOnlyAnswersOKWhileTheLoopIsParked(t *testing.T) {
+	d, svc, sid, _ := newDeleteApp(t)
+	run := d.getRun(sid)
+	run.running = true
+	run.steerCh = make(chan agent.SteerInput, 1)
+
+	if got := svc.Steer(sid, "等一下，先看看 X", ""); got != steerMissed {
+		t.Fatalf("Steer with no open steer point = %q, want %q", got, steerMissed)
+	}
+	select {
+	case in := <-run.steerCh:
+		t.Fatalf("the text reached the channel anyway: %+v", in)
+	default:
+	}
+
+	// A parked loop takes the text — once. The point is spent by that answer, so a second steer
+	// belongs to the next tool boundary, not to this one.
+	run.steerPoint = &steerPoint{}
+	if got := svc.Steer(sid, "等一下，先看看 X", ""); got != steerOK {
+		t.Fatalf("Steer at an open steer point = %q, want %q", got, steerOK)
+	}
+	select {
+	case in := <-run.steerCh:
+		if in.Text != "等一下，先看看 X" {
+			t.Errorf("steered text = %q", in.Text)
+		}
+	default:
+		t.Fatal("the steer never reached the loop's channel")
+	}
+	if got := svc.Steer(sid, "还有一条", ""); got != steerMissed {
+		t.Errorf("Steer at an answered steer point = %q, want %q", got, steerMissed)
+	}
+
+	// The turn ending is what closes whatever point was left: a steer after that is not running.
+	run.steerCh = nil
+	run.running = false
+	if got := svc.Steer(sid, "结束了", ""); got != steerNotRunning {
+		t.Errorf("Steer after the turn = %q, want %q", got, steerNotRunning)
+	}
+}

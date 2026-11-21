@@ -144,10 +144,15 @@ func (d *desktopApp) mobileSend(id, text, mode string, attachments []string) (in
 			return http.StatusConflict, "steer_unsupported"
 		}
 		switch d.steerFrom(id, text, shown, originMobile) {
-		case "ok":
+		case steerOK:
 			return 0, ""
-		case "not running":
+		case steerNotRunning:
 			return http.StatusConflict, "not_running"
+		case steerMissed:
+			// The loop is past that steer point (the answer raced the tool boundary). Not a
+			// failure: the phone puts the text back in its queue and sends it as the next
+			// message when the turn ends — see docs/agents/mobile-protocol.md.
+			return http.StatusConflict, "steer_missed"
 		default:
 			return http.StatusConflict, "steer_failed"
 		}
