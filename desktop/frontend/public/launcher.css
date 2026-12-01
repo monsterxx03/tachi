@@ -88,6 +88,17 @@ html.is-launcher #root {
   background: var(--accent-soft);
 }
 
+/* The pointer's own feedback, kept fainter than the ↑↓ highlight: hovering says "a click lands
+   here", not "Enter lands here". Hovering deliberately does not move the selection — a pointer
+   resting on a row (a trackpad drifts) must not change what Enter opens. */
+.launcher-row:hover {
+  background: var(--accent-softer);
+}
+
+.launcher-row[data-selected='true']:hover {
+  background: var(--accent-soft);
+}
+
 .launcher-icon {
   flex: 0 0 auto;
   width: 28px;

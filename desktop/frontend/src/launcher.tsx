@@ -18,13 +18,23 @@ import QuickChat from './launcherchat'
 //   - the IME owns the keyboard while a composition is up — Enter that confirms a candidate must
 //     never also open an app (the same guard the ⌘K palette uses, see palette.tsx);
 //   - the list keeps its own selection: ↑↓ / Ctrl+N·P walk it, and the row the reader sees
-//     highlighted is the row Enter acts on.
+//     highlighted is the row Enter acts on. The POINTER is a second, separate way in: it never
+//     moves that highlight, and a click acts on the row it hit — see MOUSE_ARM_DELAY.
 
 // Panel geometry, in the same numbers the CSS uses. The Go side clamps what it is given (see
 // launcher.resize); these are what the page asks for.
 const ROW_HEIGHT = 44
 const PANEL_CHROME = 58 + 34 // the input row plus the hint row
 const MAX_VISIBLE_ROWS = 8
+// MOUSE_ARM_DELAY is how long the rows ignore the mouse after the panel comes up.
+//
+// The panel is placed under the POINTER's constant rectangle (launcher.go's place), often landing
+// right where the hand already is, and a trackpad's tap-to-click turns a resting palm into a real
+// click. Without this wait, a tap meant for nothing — or for the window that was in front a
+// moment ago — starts whichever row happened to be under the pointer. The cost is a couple of
+// hundred milliseconds during which the pointer does nothing; the keyboard is unaffected (the box
+// has the focus, and Enter/↑↓ work at once).
+const MOUSE_ARM_DELAY = 200
 // The two surfaces are different sizes (see launcher.go's constants — these must agree with them).
 const APP_WIDTH = 660
 const CHAT_WIDTH = 760
@@ -113,6 +123,16 @@ function LauncherBox({ active, onTab, onSize }: {
   // Every query is answered asynchronously, and a fast typist can have three in flight: only the
   // newest answer may land, or the list would settle on a prefix of what the box says.
   const answeredRef = useRef(0)
+  // armed is whether the rows may be clicked yet. It starts false on every mount — and a mount
+  // IS an open (see Launcher's key) — so each press gets its own wait; see MOUSE_ARM_DELAY.
+  const armedRef = useRef(false)
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      armedRef.current = true
+    }, MOUSE_ARM_DELAY)
+    return () => window.clearTimeout(timer)
+  }, [])
 
   useEffect(() => {
     inputRef.current?.focus()
@@ -260,6 +280,7 @@ function LauncherBox({ active, onTab, onSize }: {
         // Clicking the empty part of the list dismisses the panel, the same as clicking outside it
         // or pressing Esc: a launcher whose blank area swallows clicks feels stuck.
         onMouseDown={(e) => {
+          if (!armedRef.current) return
           if (e.target === e.currentTarget) LauncherService.Hide().catch(() => {})
         }}
       >
@@ -271,11 +292,14 @@ function LauncherBox({ active, onTab, onSize }: {
             aria-selected={index === selected}
             className="launcher-row"
             data-selected={index === selected}
-            onMouseMove={() => setSelected(index)}
+            // No hover handler, on purpose: a pointer resting over a row must not become the row
+            // Enter opens. The highlight belongs to ↑↓, the pointer acts only by clicking — and
+            // the faint `:hover` tint shows which row that click would hit.
             onMouseDown={(e) => {
               // mousedown, not click: the panel hides on focus loss, and a click that starts a
               // focus change would take the row away before the click landed.
               e.preventDefault()
+              if (!armedRef.current) return
               launch(item)
             }}
           >
