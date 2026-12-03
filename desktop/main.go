@@ -29,8 +29,8 @@ import (
 // moment before the page arrives. Setting it at full alpha is what makes that
 // moment look like the app rather than like the desktop.
 var (
-	windowBgLight = application.NewRGB(0xff, 0xff, 0xff)
-	windowBgDark  = application.NewRGB(0x25, 0x2a, 0x35)
+	windowBgLight = application.NewRGB(0xfc, 0xfb, 0xf8)
+	windowBgDark  = application.NewRGB(0x1e, 0x1d, 0x1a)
 )
 
 // windowBackground is the colour behind the page for the theme the reader is in.

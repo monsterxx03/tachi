@@ -1,98 +1,58 @@
-/* ── Settings page ─────────────────────────────────────────────────────────────
-   A whole view rather than a panel: it replaces the conversation area, because
-   the decision tree for "is this a modal or a page" lands on page for a task this
-   long (design §四) — and a tabbed modal is exactly the shape that does not work.
-
-   Two things about how it sits in the window:
-
-   • It is FIXED and opaque, above every floating surface the chat view can leave
-     open (ctx-menu 60 / confirm 70 / rewind chain 80 / preview lightbox 90 — see
-     overlays.css). Those surfaces render as siblings of .app-body, so hiding the
-     body does not hide them; covering them is what makes "the settings page is
-     what is on screen" true regardless of what was open a moment ago.
-
-   • It covers the WHOLE window, the toolbar included. The toolbar belongs to the
-     content column (the sidebar runs the window's full height), so leaving it
-     visible would have left a strip of the conversation's own chrome — its title
-     and its toggles — above this page, next to a rail that is not the sidebar.
-     Nothing is lost by covering it: this page has its own way out (左栏的返回),
-     and the window's top strip stays draggable whatever is painted there — natively
-     on macOS (Wails' InvisibleTitleBarHeight — desktop/main.go), and off it through
-     the rail's own .window-strip, which is why that strip had to become a real
-     element. The rail's clearance is what keeps its first control out from under the
-     traffic lights.
-
-   • The chat view stays MOUNTED and is only made INERT (.app-body[inert],
-     layout.css). Its local state — collapsed project groups, the composer's
-     draft, the transcript's scroll position — is not worth rebuilding just to
-     come back to it, and `inert` (rather than `display` or `visibility`) leaves
-     the box AND the paint alone, so the scrollport's offset survives the round
-     trip. It must leave the paint alone: hiding the subtree is what made WebKit
-     drop the sidebar's ellipsized titles for good (issue #27 — see layout.css). */
+/* ── Settings page (macOS Inset-Grouped Warm Editorial) ──────────────────────
+   Full-window view replacing the conversation shell (which stays mounted and inert).
+   The left rail sits directly on the window's seamless frosted veil (--rail-veil), while
+   the right pane floats as a rounded warm-paper inset canvas (--app-bg + --shadow-canvas)
+   holding macOS-style inset-grouped cards, toggle switches, and refined select controls. */
 
 .settings-view {
   position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
+  inset: 0;
   z-index: var(--z-page);
   display: flex;
-  /* This layer COVERS the window rather than sitting in it, so it paints the page itself. On the
-     glass window (macOS) the two halves say different things about that: the rail is a veil over
-     the frost (--rail-veil) and the pane beside it is the opaque content plane (--app-bg, onto
-     .settings-pane below) — the same split the chat view has between .sidebar and .main. */
-  background: transparent;
+  background: var(--rail-veil);
 }
 
-/* ── Left rail: the groups, and the way out ─────────────────────────────────── */
+/* ── Left rail: categories and the way back ─────────────────────────────────── */
 
 .settings-rail {
-  width: 214px;
+  width: 224px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
   gap: 2px;
-  /* The top clearance is the traffic lights': this rail is the page's left column, and they sit
-     over it exactly as they sit over the sidebar. It is a .window-strip element rather than this
-     box's padding because off macOS the window is frameless and that strip is the ONLY drag
-     handle this whole page has — the rail's own children are buttons. See base.css. */
   padding: 0 10px 12px;
   overflow-y: auto;
-  /* The recessed plane, like the sidebar: the form next to it is the page — and on the glass
-     window this is the rail that shows the frost (see --rail-veil). */
-  background: var(--rail-veil);
-  border-right: 1px solid var(--border);
+  background: transparent;
 }
 
-/* A real <button>, flat into the rail — the same treatment .footer-item gets, and
-   for the same reason (keyboard reachable, no chrome). */
 .settings-back {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 7px 8px;
-  margin-bottom: 8px;
-  border: none;
-  background: transparent;
+  padding: 7px 10px;
+  margin-bottom: 10px;
+  border: 1px solid var(--border);
+  background: var(--active-row-bg);
+  box-shadow: var(--active-row-shadow);
   font-family: inherit;
   font-size: var(--fs-ui);
+  font-weight: 520;
   text-align: left;
-  color: var(--text-dim);
+  color: var(--text);
   border-radius: var(--radius-sm);
   cursor: pointer;
+  transition: background 0.14s var(--ease), border-color 0.14s var(--ease), transform 0.1s var(--ease);
 }
-.settings-back:hover { background: var(--hover); color: var(--text); }
+.settings-back:hover { background: var(--panel-solid); border-color: var(--border-2); }
+.settings-back:active { transform: scale(0.985); }
 
-/* The rail's title. It was 11.5px with the uppercase/letter-spacing treatment the sidebar's
-   section labels use — which made a page's own heading smaller than the items it heads (and
-   letter-spacing does nothing for CJK but push the glyphs apart). It reads as a TITLE now:
-   larger than the entries below it, like a sidebar group header is larger than its rows. */
+/* Must stay strictly larger than .settings-cat (14px vs 13px) — pinned by settings smoke. */
 .settings-group-label {
-  padding: 8px 8px 6px;
+  padding: 6px 10px 6px;
   font-size: var(--fs-body);
-  font-weight: 600;
+  font-weight: 620;
   color: var(--text);
+  letter-spacing: -0.01em;
 }
 
 .settings-cat {
@@ -101,89 +61,147 @@
   justify-content: space-between;
   gap: 8px;
   width: 100%;
-  padding: 7px 8px;
+  padding: 7px 10px;
   border: none;
   background: transparent;
   font-family: inherit;
-  /* An entry in the rail, not a heading: it stays one step under .settings-group-label (15), which
-     is the whole hierarchy this column has. It used to be 14.5 against 15 — half a pixel, which the
-     smoke scenario caught as "标题 15px vs 分类 15px" the moment the scale was collapsed. */
   font-size: var(--fs-ui);
   text-align: left;
   color: var(--text-dim);
   border-radius: var(--radius-sm);
   cursor: pointer;
+  transition: background 0.14s var(--ease), color 0.14s var(--ease), box-shadow 0.14s var(--ease);
 }
 .settings-cat:hover { background: var(--hover); color: var(--text); }
-/* The selected group. It carries a left rule as well as a wash: at this size the
-   wash alone is easy to miss while scanning, and the rule is what makes the
-   column read as "you are here". */
+/* Selected category: elevated warm card matching the main sidebar's active session row. */
 .settings-cat.is-active {
-  background: var(--accent-soft);
-  color: var(--accent-2);
-  font-weight: 560;
-  box-shadow: inset 2px 0 0 var(--accent);
+  background: var(--active-row-bg);
+  box-shadow: var(--active-row-shadow);
+  color: var(--text);
+  font-weight: 580;
 }
-.settings-cat-count { font-size: var(--fs-meta); color: var(--text-faint); font-weight: 400; }
-.settings-cat.is-active .settings-cat-count { color: var(--accent-2); }
+.settings-cat-count { font-size: var(--fs-meta); color: var(--text-faint); font-weight: 400; font-variant-numeric: tabular-nums; }
+.settings-cat.is-active .settings-cat-count { color: var(--accent-2); font-weight: 540; }
 
-/* ── Right pane: one group's form ───────────────────────────────────────────── */
+/* ── Right pane: inset warm-paper canvas ────────────────────────────────────── */
 
 .settings-pane {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  /* The opaque half — see .settings-view. */
   background: var(--app-bg);
+  margin: 6px 6px 6px 0;
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-canvas);
+  overflow: hidden;
 }
 
 .settings-head {
   flex-shrink: 0;
-  padding: 20px 28px 12px;
+  padding: 22px 32px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--titlebar-bg);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
 }
-.settings-title { margin: 0; font-size: var(--fs-title); font-weight: 600; }
-.settings-sub { margin-top: 5px; font-size: var(--fs-label); color: var(--text-faint); }
+.settings-title {
+  margin: 0;
+  max-width: 860px;
+  font-size: 18px;
+  font-weight: 640;
+  letter-spacing: -0.015em;
+  color: var(--text);
+}
+.settings-sub {
+  margin-top: 5px;
+  max-width: 860px;
+  font-size: var(--fs-label);
+  line-height: 1.5;
+  color: var(--text-faint);
+}
 
-/* The scrolling half. `min-height: 0` because a flex child will not shrink below
-   its content otherwise, which would push the footer off the window. */
+/* Scrolling body: capped comfortable measure via child max-width so rows never stretch
+   awkwardly across ultrawide displays while the scrollbar stays cleanly on the pane edge. */
 .settings-form {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 0 28px 20px;
+  padding: 20px 32px 28px;
+}
+.settings-form > .set-row,
+.settings-form > .set-section,
+.settings-form > .set-elem,
+.settings-form > .settings-empty,
+.settings-form > .settings-error {
+  max-width: 860px;
 }
 
+/* ── Inset-grouped rows (macOS System Settings card rhythm) ─────────────────── */
 .set-row {
   display: grid;
-  /* The label column is a MAX rather than a width: a long key like
-     `mcp_tool_search.max_deferred_schema_bytes` would otherwise either overflow or
-     squeeze the input, and both are worse than a wider label. */
-  grid-template-columns: minmax(0, 320px) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 300px) minmax(0, 1fr);
   gap: 20px;
-  padding: 13px 0;
-  border-bottom: 1px solid var(--border);
+  padding: 14px 18px;
   align-items: start;
+  background: var(--panel-solid);
+  border-left: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  position: relative;
+  transition: background 0.14s var(--ease);
 }
-.set-row:last-child { border-bottom: none; }
+
+/* Consecutive direct .set-row items form one rounded inset card automatically without
+   altering DOM hierarchy (preserves settings smoke assertions on .settings-form children). */
+.settings-form > .set-row:first-child,
+.settings-form > :not(.set-row) + .set-row,
+.set-section > .set-section-head + .set-row,
+.set-section > :not(.set-row) + .set-row {
+  border-top: 1px solid var(--border);
+  border-top-left-radius: var(--radius-lg);
+  border-top-right-radius: var(--radius-lg);
+}
+.settings-form > .set-row:last-child,
+.settings-form > .set-row:has(+ :not(.set-row)),
+.set-section > .set-row:last-child,
+.set-section > .set-row:has(+ :not(.set-row)) {
+  border-bottom-left-radius: var(--radius-lg);
+  border-bottom-right-radius: var(--radius-lg);
+  box-shadow: var(--shadow-1);
+}
+
+/* Inside an expanded ElementCard, the card already owns the outer frame. */
+.set-elem-body .set-row {
+  background: transparent;
+  border-left: none;
+  border-right: none;
+  border-top: none;
+  border-radius: 0;
+  box-shadow: none;
+  padding: 13px 6px;
+  grid-template-columns: minmax(0, 230px) minmax(0, 1fr);
+}
+.set-elem-body .set-row:last-child { border-bottom: none; }
 
 .set-key {
   font-family: "SF Mono", ui-monospace, Menlo, monospace;
   font-size: var(--fs-ui);
+  font-weight: 500;
   line-height: 1.5;
   color: var(--text);
   word-break: break-all;
 }
-/* The ⟳ badge: this value lands only after a restart. Derived on the BACKEND
-   (settingApply.needsRestart), so it cannot disagree with what the apply code
-   does. */
 .set-restart {
   display: inline-block;
   margin-left: 6px;
-  padding: 0 5px;
-  border: 1px solid var(--amber);
+  padding: 0 6px;
+  border: 1px solid rgba(155, 91, 16, 0.34);
+  background: var(--amber-wash);
   border-radius: var(--radius-pill);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
   font-size: var(--fs-meta);
+  font-weight: 520;
   color: var(--amber);
   vertical-align: 1px;
   white-space: nowrap;
@@ -191,18 +209,20 @@
 .set-note {
   margin-top: 4px;
   font-size: var(--fs-label);
-  line-height: 1.5;
+  line-height: 1.55;
   color: var(--text-faint);
 }
-/* A field with no input: the value is shown, the reader is told why it cannot be
-   changed here, and the alternative (hiding it) is worse — a page that looks
-   complete while some of the config has no way to be reached. */
 .set-readonly {
-  padding: 6px 0;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
   font-family: "SF Mono", ui-monospace, Menlo, monospace;
   font-size: var(--fs-ui);
-  color: var(--text-faint);
+  color: var(--text-dim);
 }
+
+/* ── Inputs, selects, and tactile macOS toggle switches ─────────────────────── */
 
 .set-input,
 .set-textarea {
@@ -211,33 +231,37 @@
   font-family: inherit;
   font-size: var(--fs-body);
   color: var(--text);
-  background: var(--panel-solid);
+  background: var(--bg);
   border: 1px solid var(--border-2);
   border-radius: var(--radius-sm);
-  padding: 7px 10px;
+  padding: 7px 11px;
   outline: none;
+  transition: border-color 0.15s var(--ease), box-shadow 0.15s var(--ease), background 0.15s var(--ease);
+}
+.set-input:hover:not(:disabled),
+.set-textarea:hover:not(:disabled) {
+  border-color: var(--accent-line-soft);
 }
 .set-input:focus,
-.set-textarea:focus { border-color: var(--accent-line); box-shadow: 0 0 0 3px var(--accent-ring); }
+.set-textarea:focus {
+  background: var(--panel-solid);
+  border-color: var(--accent-line);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
 .set-textarea {
   font-family: "SF Mono", ui-monospace, Menlo, monospace;
   font-size: var(--fs-ui);
   line-height: 1.6;
   resize: vertical;
-  min-height: 62px;
+  min-height: 68px;
 }
 
-/* A credential's box: the same input, masked, with the eye INSIDE its right edge. The button
-   overlays the input rather than sitting in a column of its own — a second grid column for a 26px
-   control would push every later field's left edge away from the ones above it, and this page is
-   read as a column of identical boxes. The input keeps room for it, so a long key scrolls under
-   the button instead of behind it. */
 .set-secret { position: relative; }
-.set-secret .set-input { padding-right: 34px; }
+.set-secret .set-input { padding-right: 36px; }
 .set-secret-eye {
   position: absolute;
   top: 50%;
-  right: 4px;
+  right: 5px;
   transform: translateY(-50%);
   display: flex;
   align-items: center;
@@ -247,73 +271,128 @@
   padding: 0;
   border: none;
   border-radius: var(--radius-sm);
-  background: none;
+  background: transparent;
   color: var(--text-faint);
   cursor: pointer;
+  transition: color 0.14s var(--ease), background 0.14s var(--ease);
 }
 .set-secret-eye:hover { color: var(--text); background: var(--hover); }
 .set-secret-eye:focus-visible { outline: 2px solid var(--accent-line); outline-offset: 1px; }
 
-/* Changed but not saved: the row says so where the change is, because the footer's
-   count only says how many there are. */
-.set-row.is-dirty { box-shadow: inset 2px 0 0 var(--accent); }
+/* Dirty row indicator: clean terracotta left bar + subtle warm tint. */
+.set-row.is-dirty {
+  background: linear-gradient(90deg, var(--accent-softer) 0%, var(--panel-solid) 42%);
+}
+.set-row.is-dirty::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 8px;
+  bottom: 8px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--accent);
+}
 .set-row.is-dirty .set-key { color: var(--accent-2); }
-/* A value the form itself refused (a number that is not a number): the field is
-   marked, and the batch is never sent — see fieldError. */
 .set-row.is-invalid .set-input,
 .set-row.is-invalid .set-textarea { border-color: var(--red); }
-.set-field-error { margin-top: 4px; font-size: var(--fs-label); color: var(--red); }
+.set-field-error { margin-top: 5px; font-size: var(--fs-label); color: var(--red); }
 
+/* Tactile macOS-style toggle switch built directly on the native <input type="checkbox">. */
 .set-check {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   font-size: var(--fs-ui);
   color: var(--text-dim);
   cursor: pointer;
   padding: 4px 0;
+  user-select: none;
 }
-.set-check input { accent-color: var(--accent); width: 16px; height: 16px; cursor: pointer; }
+.set-check input {
+  -webkit-appearance: none;
+  appearance: none;
+  position: relative;
+  width: 36px;
+  height: 20px;
+  margin: 0;
+  flex-shrink: 0;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-2);
+  background: var(--wash-2);
+  cursor: pointer;
+  transition: background 0.18s var(--ease), border-color 0.18s var(--ease);
+}
+.set-check input::after {
+  content: "";
+  position: absolute;
+  top: 1px;
+  left: 1px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
+  transition: transform 0.18s var(--ease);
+}
+.set-check input:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.set-check input:checked::after {
+  transform: translateX(16px);
+}
+.set-check input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 
-/* One list item per line. The hint is inside the control column rather than in the
-   label, because it is about the BOX, not about the key. */
-.set-list-hint { margin-top: 4px; font-size: var(--fs-meta); color: var(--text-faint); }
+.set-list-hint { margin-top: 5px; font-size: var(--fs-meta); color: var(--text-faint); }
 
-/* ── A block of one category ────────────────────────────────────────────────── */
-/* One heading per top-level config key (`web_search`, `debug.pprof`), so a category with several
-   blocks in it reads as structure instead of one flat run of paths. The rows below it drop the
-   prefix they share with it — the heading already said it. */
-.set-section { margin-top: 22px; }
-/* A HEADING, set in the UI face at the rail title's size — deliberately NOT the mono the keys use.
-   It was mono/13px/dim, which made `web_fetch` sit on the page as one more config key that
-   simply had no input next to it: the reader sees a key-shaped line and looks for its box. The
-   family is what separates "this line names a block" from "this line is a setting". */
+/* Refined native <select>: keeps full native accessibility & option lists while dropping raw HTML chrome. */
+.set-select {
+  -webkit-appearance: none;
+  appearance: none;
+  background-color: var(--bg);
+  background-image: var(--icon-caret);
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 12px 12px;
+  padding-right: 30px;
+  cursor: pointer;
+}
+.set-select:disabled { cursor: default; opacity: 0.55; }
+
+/* ── Section headings ───────────────────────────────────────────────────────── */
+.set-section { margin-top: 26px; }
+.set-section:first-child { margin-top: 0; }
+/* Sans-serif heading strictly distinct from monospace .set-key (pinned by settings smoke). */
 .set-section-head {
-  padding: 0 0 8px;
-  font-family: inherit;
+  padding: 0 4px 10px;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", sans-serif;
   font-size: var(--fs-body);
   font-weight: 640;
   color: var(--text);
-  border-bottom: 1px solid var(--border-2);
+  letter-spacing: -0.01em;
 }
 
-/* ── One item of a config list ──────────────────────────────────────────────── */
-/* `providers.0` addresses an item; this is what the reader sees instead. The header is a real
-   button (click to fold), and the path is demoted to a dimmed subtitle — still there for anyone
-   editing config.yaml by hand, no longer the thing in front of them. */
+/* ── Config list item cards (providers, web_search, etc.) ───────────────────── */
 .set-elem {
-  margin: 12px 0;
-  border: 1px solid var(--border-2);
-  border-radius: var(--radius-sm);
-  background: var(--veil);
+  margin: 10px 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--panel-solid);
+  box-shadow: var(--shadow-1);
   overflow: hidden;
+  transition: border-color 0.15s var(--ease);
 }
+.set-elem:hover { border-color: var(--border-2); }
 .set-elem-head {
   display: flex;
   align-items: center;
   gap: 9px;
   width: 100%;
-  padding: 9px 12px;
+  padding: 11px 14px;
   border: none;
   background: transparent;
   font-family: inherit;
@@ -321,124 +400,98 @@
   text-align: left;
   color: var(--text);
   cursor: pointer;
+  transition: background 0.14s var(--ease);
 }
 .set-elem-head:hover { background: var(--hover); }
 .set-elem-caret { display: inline-flex; align-items: center; color: var(--text-faint); }
-.set-elem-name { font-weight: 560; }
+.set-elem-name { font-weight: 580; }
 .set-elem-path {
   font-family: "SF Mono", ui-monospace, Menlo, monospace;
   font-size: var(--fs-label);
   color: var(--text-faint);
 }
-/* The FILE an item is stored in — a provider lives in its own `provider.*.json`, so a card has to
-   say which one (每张卡在折叠状态也必须说得清楚：正文里不会再出现这个信息). Dimmer than the item
-   path beside it: it is a location, not a name. */
 .set-elem-source {
   font-family: "SF Mono", ui-monospace, Menlo, monospace;
   font-size: var(--fs-meta);
   color: var(--text-faint);
-  opacity: 0.85;
-  padding: 1px 6px;
+  padding: 1px 7px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-2xs);
+  border-radius: var(--radius-pill);
+  background: var(--panel-2);
   white-space: nowrap;
 }
-/* The item's own state, pushed to the end of the header: an item whose edits are hidden inside a
-   fold still has to say that it holds some (and a refused value has to say that too — a card
-   with an error is forced open, so this is the case where the fold was already overridden). */
 .set-elem-flags { margin-left: auto; flex-shrink: 0; }
-.set-elem-count { font-size: var(--fs-label); color: var(--accent-2); }
-.set-elem-bad { font-size: var(--fs-label); color: var(--red); }
-.set-elem-body { padding: 2px 12px 6px; border-top: 1px solid var(--border); }
-/* Inside a card the labels are the tails of the paths, so the column can be narrower than the
-   page's. */
-.set-elem-body .set-row { grid-template-columns: minmax(0, 240px) minmax(0, 1fr); }
-.set-elem-body .set-row:last-child { border-bottom: none; }
+.set-elem-count { font-size: var(--fs-label); color: var(--accent-2); font-weight: 540; }
+.set-elem-bad { font-size: var(--fs-label); color: var(--red); font-weight: 540; }
+.set-elem-body {
+  padding: 4px 14px 10px;
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+}
 
 /* ── Growing and shrinking a list ───────────────────────────────────────────── */
-/* ＋ sits at the END of the block that draws the list, where the item it makes will appear. An
-   empty list has no cards at all, so the line says whose list it is — that is the one case the
-   page cannot show with fields (the backend declares these lists for it). */
 .set-add {
   display: flex;
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
-  padding: 10px 0 2px;
+  padding: 10px 2px 2px;
 }
 .set-add-empty { font-size: var(--fs-label); color: var(--text-faint); }
 
-/* Removing takes the card out of the list at once and leaves this line in its place — the list IS
-   the pending change, and the button is the way back. Nothing is written until the save, so the
-   sentence says where it went rather than warning about what already happened. */
 .set-removed {
   display: flex;
   align-items: center;
   gap: 10px;
   flex-basis: 100%;
-  padding: 6px 0 0;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--red-wash);
   font-size: var(--fs-label);
   color: var(--text-dim);
 }
-.set-removed .set-removed-item { text-decoration: line-through; color: var(--text-faint); }
+.set-removed .set-removed-item { text-decoration: line-through; color: var(--text-faint); font-family: "SF Mono", ui-monospace, Menlo, monospace; }
 .set-removed .btn { padding: 2px 8px; font-size: var(--fs-meta); }
-.set-elem-body > .btn { margin: 8px 0 4px; padding: 3px 10px; font-size: var(--fs-meta); }
+.set-elem-body > .btn { margin: 10px 0 4px; padding: 4px 11px; font-size: var(--fs-meta); }
 
-/* A dropdown in place of a text box: same box, same focus ring. `appearance` is left alone —
-   the platform's own chevron is the affordance, and drawing one by hand would be a second thing
-   to keep in step with the theme. */
-.set-select { cursor: pointer; }
-.set-select:disabled { cursor: default; }
-
-/* ── The save's preview ─────────────────────────────────────────────────────── */
-/* Between the form and the foot on purpose: the reader presses 预览 at the bottom, and the answer
-   appears where they are already looking — with the form still above it, because both are needed to
-   decide (the diff says what will happen, the form says to which values). It scrolls on its own
-   rather than pushing the foot off screen, and it is capped at a share of the viewport so that a
-   large diff cannot bury the form it belongs to. */
-
+/* ── Save preview panel ─────────────────────────────────────────────────────── */
 .set-preview {
   flex-shrink: 0;
   max-height: 46vh;
   overflow-y: auto;
-  margin: 0 28px 6px;
-  padding: 10px 12px 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
+  margin: 0 32px 10px;
+  max-width: 860px;
+  padding: 12px 14px 14px;
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius-lg);
   background: var(--panel-solid);
+  box-shadow: var(--shadow-1);
 }
-.set-preview-head { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
-.set-preview-title { font-size: var(--fs-label); font-weight: 560; color: var(--text); }
+.set-preview-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.set-preview-title { font-size: var(--fs-label); font-weight: 600; color: var(--text); }
 .set-preview-counts { display: inline-flex; gap: 6px; font-size: var(--fs-meta); }
-/* The way out of the panel rides the right end: the same place the form's own rows put theirs. */
 .set-preview-head .btn { margin-left: auto; padding: 2px 10px; font-size: var(--fs-meta); }
-/* A preview of a form that moved on. Amber, because it is not an error and not a fact — it is a
-   warning that what is below is no longer about what is above. */
 .set-preview-stale,
 .set-preview-warn {
   display: flex;
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
-  padding: 6px 8px;
-  margin-bottom: 6px;
+  padding: 7px 10px;
+  margin-bottom: 8px;
   border-radius: var(--radius-sm);
-  background: var(--wash);
+  background: var(--amber-wash);
   font-size: var(--fs-meta);
   line-height: 1.5;
   color: var(--text-dim);
 }
 .set-preview-stale { color: var(--amber); }
 .set-preview-stale .btn { padding: 1px 8px; font-size: var(--fs-meta); }
-/* The path is a path: it is what the reader will look for in Finder if they want the original. */
 .set-preview-path {
   font-family: "SF Mono", ui-monospace, Menlo, monospace;
   font-size: var(--fs-meta);
   color: var(--text);
 }
-/* One file of a save that writes more than one: a heading (which file, and its counts), then that
-   file's own diff. config.yaml and each provider.*.json get one apiece — the reader's question
-   「这次改动去了哪儿」 has one answer per file, and a name is what they would go and open. */
 .set-preview-file { padding: 6px 0 2px; }
 .set-preview-file + .set-preview-file { border-top: 1px solid var(--border); }
 .set-preview-file-head { display: flex; align-items: center; gap: 8px; padding: 0 0 2px; }
@@ -452,40 +505,49 @@
 }
 .set-preview-refused { padding: 4px 0; font-size: var(--fs-label); color: var(--red); }
 .set-preview-empty { padding: 4px 0; font-size: var(--fs-label); color: var(--text-faint); }
-/* The diff itself is the app's own renderer, so it brings chat.css's line styles with it; the ONLY
-   thing overridden here is the body's padding, which exists there to separate file groups. */
 .set-preview-diff .diff-body { padding: 2px 0 0; }
 
-/* ── Footer: what the save did, and the save ───────────────────────────────── */
-
+/* ── Footer: translucent warm action bar ────────────────────────────────────── */
 .settings-foot {
   flex-shrink: 0;
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 12px 28px;
+  gap: 12px;
+  padding: 12px 32px;
   border-top: 1px solid var(--border);
-  background: var(--chrome-2);
-  box-shadow: inset 0 1px 0 var(--sheen);
+  background: var(--titlebar-bg);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
 }
-/* The save's answer. `flex: 1` so the sentence gets the room and the button keeps
-   its place at the end — the sentence is regularly long (it names the keys that
-   need a restart). */
 .settings-notice { flex: 1; min-width: 0; font-size: var(--fs-ui); line-height: 1.5; color: var(--text-dim); }
-/* A refusal is red; a save that landed is not, because most of what the sentence
-   says is "3 项已生效，2 项需重启后生效" — which is information, not a warning. */
 .settings-notice.is-bad { color: var(--red); }
-.settings-dirty-count { flex-shrink: 0; font-size: var(--fs-label); color: var(--text-faint); }
+.settings-dirty-count { flex-shrink: 0; font-size: var(--fs-label); color: var(--accent-2); font-weight: 520; }
+.settings-save {
+  background: var(--accent-strong);
+  border-color: transparent;
+  color: var(--on-accent);
+  font-weight: 560;
+  padding: 6px 18px;
+  border-radius: var(--radius-pill);
+}
+.settings-save:hover:not(:disabled) {
+  background: var(--accent-strong);
+  border-color: transparent;
+  color: var(--on-accent);
+  filter: brightness(1.06);
+  box-shadow: var(--shadow-1);
+}
+.settings-save:disabled {
+  background: var(--wash-2);
+  border-color: var(--border);
+  color: var(--text-faint);
+  opacity: 0.65;
+}
 
 .settings-empty { padding: 24px 0; font-size: var(--fs-body); color: var(--text-faint); }
 .settings-error { padding: 24px 0; font-size: var(--fs-body); color: var(--red); }
 
-/* ── MCP servers (the one block that is not a config leaf) ─────────────────── */
-/* MCP servers live in mcp.json, so this block is not a row: it writes its own file, saves per
-   entry and immediately, and says so. The list is the page's only surface for a server that has
-   never been configured — an empty one has no rows to draw, which is why the hint above it is
-   always there rather than only when something is wrong. */
-
+/* ── MCP servers editor (mcp.json) ──────────────────────────────────────────── */
 .mcp-servers-file {
   margin-left: 10px;
   font-family: "SF Mono", ui-monospace, Menlo, monospace;
@@ -494,38 +556,39 @@
   color: var(--text-faint);
 }
 .mcp-servers-hint {
-  padding: 8px 0 2px;
+  padding: 0 4px 8px;
   font-size: var(--fs-label);
-  line-height: 1.5;
+  line-height: 1.55;
   color: var(--text-faint);
 }
 .mcp-servers-list { display: flex; flex-direction: column; }
 
-/* One server. A closed row is a line of facts — name, transport, which file it is in — with its
-   actions at the end; opening it puts the form underneath, inside the same frame, so the row being
-   edited never loses its name. */
 .mcp-entry {
-  border: 1px solid var(--border-2);
-  border-radius: var(--radius-sm);
-  background: var(--veil);
-  margin: 10px 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--panel-solid);
+  box-shadow: var(--shadow-1);
+  margin: 8px 0;
   overflow: hidden;
+  transition: border-color 0.15s var(--ease);
 }
-.mcp-entry.is-open { border-color: var(--accent-line); }
+.mcp-entry:hover { border-color: var(--border-2); }
+.mcp-entry.is-open { border-color: var(--accent-line-soft); }
 .mcp-entry-head {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 9px 12px;
+  padding: 11px 14px;
 }
 .mcp-entry.is-open .mcp-entry-head { border-bottom: 1px solid var(--border); }
-.mcp-entry-name { font-weight: 560; font-size: var(--fs-ui); color: var(--text); }
+.mcp-entry-name { font-weight: 580; font-size: var(--fs-ui); color: var(--text); }
 .mcp-entry-type {
   font-family: "SF Mono", ui-monospace, Menlo, monospace;
   font-size: var(--fs-meta);
-  padding: 1px 6px;
-  border-radius: var(--radius-sm);
-  background: var(--wash);
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
   color: var(--text-dim);
 }
 .mcp-entry-src {
@@ -533,16 +596,9 @@
   font-size: var(--fs-meta);
   color: var(--text-faint);
 }
-/* A disabled server is not an error: it is a choice the panel's toggle wrote into the file, so it
-   reads as a muted fact rather than as a warning. */
 .mcp-entry-off { font-size: var(--fs-meta); color: var(--amber); }
-/* The row's actions ride the right end, and the 授权 button sits among them because an oauth
-   server is a row that cannot connect until a browser round trip. */
-.mcp-entry-head .btn { margin-left: 0; padding: 2px 10px; font-size: var(--fs-meta); }
+.mcp-entry-head .btn { margin-left: 0; padding: 3px 10px; font-size: var(--fs-meta); }
 .mcp-entry-head .btn:first-of-type { margin-left: auto; }
-/* 删除要先确认一次：确认这一步就长在这一行里（和定时任务那一排同一个做法），不做弹窗 ——
-   弹窗会盖住「删的是哪一条、在哪个文件里」。`.mcp-entry-head .btn:first-of-type` 的
-   margin-left 在这里要让位给这个容器的右对齐。 */
 .mcp-confirm-row { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .mcp-confirm-hint {
   font-size: var(--fs-meta);
@@ -553,28 +609,30 @@
   text-overflow: ellipsis;
 }
 .mcp-entry-head .mcp-confirm-row .btn:first-of-type { margin-left: 0; }
-.mcp-entry-auth { padding: 0 12px 8px; font-size: var(--fs-label); color: var(--text-dim); }
+.mcp-entry-auth { padding: 0 14px 10px; font-size: var(--fs-label); color: var(--text-dim); }
 
-.mcp-form { padding: 12px; border-top: 1px solid var(--border); }
-/* Two columns where there are two fields to a row; a single field keeps the left one. The grid is
-   the page's own row shape (a label column and a value column), so a form here does not read as a
-   different kind of thing from the rows above it. */
+.mcp-form { padding: 14px; border-top: 1px solid var(--border); background: var(--bg); }
 .mcp-form-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 10px 18px;
-  margin-bottom: 10px;
+  gap: 12px 18px;
+  margin-bottom: 12px;
 }
-.mcp-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.mcp-field-label { font-size: var(--fs-label); color: var(--text-dim); }
-.mcp-check { flex-direction: row; align-items: center; gap: 7px; font-size: var(--fs-label); color: var(--text-dim); }
-.mcp-form-actions { display: flex; align-items: center; gap: 10px; padding-top: 4px; }
-.mcp-form-actions .btn { padding: 4px 14px; font-size: var(--fs-label); }
+.mcp-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.mcp-field-label { font-size: var(--fs-label); color: var(--text-dim); font-weight: 520; }
+.mcp-check { flex-direction: row; align-items: center; gap: 8px; font-size: var(--fs-label); color: var(--text-dim); }
+.mcp-form-actions { display: flex; align-items: center; gap: 10px; padding-top: 6px; }
+.mcp-form-actions .btn { padding: 5px 14px; font-size: var(--fs-label); }
 
-/* ── 手机配对 ─────────────────────────────────────────────────────────────── */
-/* 不是一行配置：地址与令牌来自 mobile.json（一份凭据文件），二维码是那条 payload 的渲染。
-   所以它跟 MCP 编辑器一样是一块自己拿数据的卡片，而不是 SaveSettings 的一个叶子。 */
-.mobile-pair { display: grid; gap: 10px; margin-top: 8px; }
+/* ── Phone pairing card (mobile.json) ───────────────────────────────────────── */
+.mobile-pair-block .mobile-pair {
+  padding: 16px 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--panel-solid);
+  box-shadow: var(--shadow-1);
+}
+.mobile-pair { display: grid; gap: 12px; margin-top: 4px; }
 .mobile-pair-row { display: grid; grid-template-columns: 92px minmax(0, 1fr) auto; gap: 10px; align-items: center; }
 .mobile-pair-label { font-size: var(--fs-label); color: var(--text-faint); }
 .mobile-pair-value {
@@ -584,7 +642,21 @@
 }
 .mobile-pair-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .mobile-pair-qr { display: flex; gap: 16px; align-items: flex-start; margin-top: 2px; }
-.mobile-pair-qr img { width: 168px; height: 168px; border-radius: var(--radius-sm); background: #fff; padding: 6px; }
-.mobile-pair-qr-hint { font-size: var(--fs-label); line-height: 1.6; color: var(--text-faint); max-width: 320px; }
-.mobile-pair-warn { font-size: var(--fs-label); line-height: 1.6; color: var(--amber); }
+.mobile-pair-qr img {
+  width: 168px;
+  height: 168px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background: #fff;
+  padding: 8px;
+}
+.mobile-pair-qr-hint { font-size: var(--fs-label); line-height: 1.6; color: var(--text-faint); max-width: 340px; }
+.mobile-pair-warn {
+  padding: 8px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--amber-wash);
+  font-size: var(--fs-label);
+  line-height: 1.6;
+  color: var(--amber);
+}
 .mobile-pair-ok { font-size: var(--fs-label); color: var(--accent-2); }

@@ -110,7 +110,8 @@
     `padding-left=${barPadOpen}px（侧栏已展开 ${Math.round(box('.sidebar').width)}px）`)
 
   // ── 设置页：也是通高的一页，红绿灯还是压在左栏上 ─────────────────────────
-  if (!smoke.click('.sidebar-footer .footer-item')) return smoke.finish()
+  const settingsBtn = smoke.qa('.sidebar-footer .footer-item').find((b) => smoke.text(b) === '设置')
+  if (!settingsBtn || !smoke.click(settingsBtn)) return smoke.finish()
   if (!(await smoke.waitFor('.settings-view', '设置页出现', 5000))) return smoke.finish()
 
   const sv = box('.settings-view')

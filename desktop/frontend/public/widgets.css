@@ -78,29 +78,30 @@
 .assistant-text li { margin: 0.3em 0; }
 .assistant-text li::marker { color: var(--accent); }
 .assistant-text code {
-  background: var(--accent-soft);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
   color: var(--code-ink);
-  padding: 0.15em 0.42em;
+  padding: 0.1em 0.42em;
   border-radius: var(--radius-sm);
   font-family: "SF Mono", ui-monospace, Menlo, monospace;
-  font-size: 0.88em;
+  font-size: 0.87em;
 }
 .assistant-text pre {
-  background: linear-gradient(180deg, var(--wash), var(--wash-2));
-  border: 1px solid var(--border-2);
-  border-radius: var(--radius-sm);
-  padding: 12px 14px;
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 13px 15px;
   overflow-x: auto;
-  margin: 0.8em 0;
-  box-shadow: inset 0 1px 3px var(--wash);
+  margin: 0.9em 0;
+  box-shadow: none;
 }
-.assistant-text pre code { background: none; padding: 0; color: var(--text); font-size: 0.806em; line-height: 1.6; }
+.assistant-text pre code { background: none; border: none; padding: 0; color: var(--text); font-size: 0.82em; line-height: 1.62; }
 .assistant-text blockquote {
-  border-left: 3px solid var(--accent);
+  border-left: 2.5px solid var(--accent-line);
   border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
   background: var(--accent-softer);
-  margin: 0.8em 0;
-  padding: 0.5em 1em;
+  margin: 0.85em 0;
+  padding: 0.55em 1em;
   color: var(--text-dim);
 }
 .assistant-text a { color: var(--accent-2); text-decoration: none; border-bottom: 1px solid var(--accent-line-soft); }
@@ -233,30 +234,19 @@
   display: flex;
   align-items: center;
   gap: var(--sp-2);
-  /* It HUGS its content. A full-width pill is what made this row read as a table header: the wash
-     ran the whole column and the toggle sat at the far end of it, so a one-line fact ("1 步 · 跑了
-     1 条命令") looked like a divider between things rather than a note about the turn above it.
-     Sized to its text it is a chip, which is what it is — and a long live status truncates at the
-     column instead of pushing the clock out of the window, because `fit-content` never exceeds
-     `max-width`. */
   width: fit-content;
   max-width: 100%;
-  padding: var(--sp-1) var(--sp-3) var(--sp-1) var(--sp-2);
-  margin-left: -4px; /* pull the pill back to the text start, like the notice head */
-  border-radius: var(--radius-pill);
-  background: var(--wash);
+  padding: 5px 10px 5px 8px;
+  margin-left: -2px;
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+  box-shadow: inset 0 0 0 1px var(--border);
   color: var(--text-dim);
   font-size: var(--fs-meta);
-  /* ONE line tall, and DECLARED as a length. The row is the same row in four states — reporting
-     what is happening, reporting what happened, foldable, not foldable — and the transcript is
-     pinned to the bottom, so a state that is one pixel taller moves everything on screen
-     (transcript-live measures exactly this). A length here is what makes that hold: every child
-     inherits the same 16px line box whatever its own font size is, so the 12px toggle no longer
-     makes the foldable row a pixel taller than the status row that has no toggle. `.roll`'s `1lh`
-     resolves against this value too. */
+  /* Constant declared line-height so live/settled/foldable transitions never shift the transcript. */
   line-height: 16px;
   cursor: pointer;
-  transition: background 0.15s var(--ease), color 0.15s var(--ease);
+  transition: background 0.15s var(--ease), color 0.15s var(--ease), box-shadow 0.15s var(--ease);
 }
 .process-head:hover { background: var(--wash-2); color: var(--text); }
 /* Running: the row reports the CURRENT state instead of the finished counts — one turn, one
@@ -529,10 +519,12 @@
   min-width: 176px;
   max-width: 320px;
   padding: 5px;
-  background: var(--panel-solid);
+  background: var(--surface-glass);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
   border: 1px solid var(--border-2);
-  border-radius: var(--radius-sm);
-  box-shadow: var(--shadow-2);
+  border-radius: var(--radius-lg);
+  box-shadow: inset 0 0.5px 0 var(--sheen), var(--shadow-2);
   font-size: var(--fs-meta);
   animation: panel-in 0.15s var(--ease) both;
 }
@@ -725,33 +717,31 @@
    hint out of the row. */
 .cmd-desc { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-faint); font-size: var(--fs-meta); }
 
-/* ── Syntax highlighting (rehype-highlight / highlight.js tokens) ─────────── */
-/* Mapped onto the app's semantic tokens rather than a vendored hljs theme, so
-   light and dark both stay legible without a second stylesheet. */
+/* ── Syntax highlighting (warm editorial palette) ─────────────────────────── */
 .hljs-comment,
-.hljs-quote { color: var(--text-faint); font-style: italic; }
+.hljs-quote { color: var(--syn-cm); font-style: italic; }
 .hljs-keyword,
 .hljs-literal,
 .hljs-built_in,
 .hljs-type,
 .hljs-selector-tag,
 .hljs-section,
-.hljs-doctag { color: var(--accent-2); }
+.hljs-doctag { color: var(--syn-kw); }
 .hljs-string,
 .hljs-attr,
 .hljs-addition,
 .hljs-regexp,
-.hljs-meta .hljs-string { color: var(--green); }
+.hljs-meta .hljs-string { color: var(--syn-str); }
 .hljs-number,
 .hljs-symbol,
 .hljs-bullet,
 .hljs-meta,
-.hljs-variable.constant_ { color: var(--amber); }
+.hljs-variable.constant_ { color: var(--syn-num); }
 .hljs-title,
 .hljs-name,
 .hljs-selector-id,
 .hljs-selector-class,
-.hljs-function .hljs-title { color: var(--code-ink); font-weight: 600; }
+.hljs-function .hljs-title { color: var(--syn-fn); font-weight: 560; }
 .hljs-attribute,
 .hljs-property,
 .hljs-variable,
@@ -793,12 +783,12 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 1px 6px 1px 10px;
-  min-height: 24px;
-  background: var(--wash);
-  border: 1px solid var(--border-2);
+  padding: 4px 8px 4px 12px;
+  min-height: 28px;
+  background: var(--code-head);
+  border: 1px solid var(--border);
   border-bottom: none;
-  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
   font-size: var(--fs-micro);
   color: var(--text-faint);
 }

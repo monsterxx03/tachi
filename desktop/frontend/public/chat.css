@@ -40,9 +40,9 @@
   display: flex;
   flex-direction: column;
 }
-.chat-content > .msg { margin-top: 20px; }
+.chat-content > .msg { margin-top: 24px; }
 .chat-content > .msg:first-child { margin-top: 0; }
-.chat-content > .msg-user + .msg-assistant { margin-top: 12px; }
+.chat-content > .msg-user + .msg-assistant { margin-top: 14px; }
 
 /* Shown only when the user has scrolled away from the bottom — clicking it
    re-arms auto-follow. */
@@ -57,16 +57,18 @@
   padding: 6px 12px;
   border: 1px solid var(--border-2);
   border-radius: var(--radius-pill);
-  background: var(--panel-solid);
+  background: var(--surface-glass);
+  backdrop-filter: blur(18px) saturate(180%);
+  -webkit-backdrop-filter: blur(18px) saturate(180%);
   color: var(--text-dim);
   font-size: var(--fs-meta);
   font-weight: 550;
   cursor: pointer;
-  box-shadow: var(--shadow-2);
+  box-shadow: inset 0 0.5px 0 var(--sheen), var(--shadow-2);
   transition: color 0.15s var(--ease), border-color 0.15s var(--ease), box-shadow 0.15s var(--ease);
 }
-.jump-latest:hover { color: var(--accent-2); border-color: var(--accent-line); box-shadow: var(--shadow-2); }
-.jump-ico { font-size: var(--fs-meta); line-height: 1; }
+.jump-latest:hover { color: var(--accent-2); border-color: var(--accent-line); }
+.jump-ico { display: inline-flex; align-items: center; font-size: var(--fs-meta); line-height: 1; }
 
 /* ── Messages ────────────────────────────────────────────────────────────── */
 .msg {
@@ -164,22 +166,13 @@
 .msg-user .msg-content {
   background: var(--user-fill);
   color: var(--user-ink);
-  padding: 7px 11px;
-  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  padding: 9px 13px;
+  border-radius: 14px 14px 4px 14px;
   font-size: var(--fs-bubble);
-  line-height: 1.45;
-  max-width: 520px;
-  /* A pasted link has no space to break at, so the default `normal` lets it run straight out
-     of the bubble (measured: a 265-char URL made the content 1733px wide inside a 520px
-     bubble). `anywhere` breaks it — and unlike `break-word` it also lets the bubble shrink to
-     the room it has, because min-content is computed with the break opportunity included
-     (same rule as the findings pane; see .finding-text). */
+  line-height: 1.54;
+  max-width: 540px;
   overflow-wrap: anywhere;
-  /* The reader's own line breaks are theirs. A bubble renders the message as PLAIN TEXT
-     (App.tsx's UserBubble — the composer's Shift+Enter and a pasted multi-line block both
-     arrive as `\n`), so nothing else gives those newlines a line box: under the default
-     `normal` each one collapses into a space, and a two-line prompt reads as one long
-     paragraph. `pre-wrap` keeps the breaks and still wraps a line that is too long. */
   white-space: pre-wrap;
 }
 /* Re-tint the bits that inherit dim/faint colours inside the tinted bubble. */
@@ -251,16 +244,9 @@
    comfortable to read rather than merely legible. */
 .assistant-text {
   font-size: var(--fs-prose);
-  line-height: 1.62;
+  line-height: 1.68;
   color: var(--text);
-  letter-spacing: 0.002em;
-  /* Nothing in a reply is guaranteed to have a space in it: a path, a URL, a long
-     identifier, a diff line pasted into prose. The default `normal` lets one of those run
-     straight out of the reading column, and the bubble's own rule does not reach here (the
-     assistant has no bubble). `anywhere` breaks it and lets the box shrink to the room it
-     has — the same reason the reader's own bubble uses it. Code and tables opt back out
-     below: a `pre` has no soft wrap opportunity to apply this to, and a table's columns
-     should scroll rather than be shredded into one character per line. */
+  letter-spacing: 0.004em;
   overflow-wrap: anywhere;
 }
 
@@ -348,20 +334,28 @@
 }
 .stopped-note .stop-square { font-size: var(--fs-micro); }
 
-/* ── Composer ────────────────────────────────────────────────────────────── */
-/* The bar spans the window (it is chrome, like the titlebar), but the blocks
-   inside it — queue, input box, status row — are held to the same
-   --reading-width column as the transcript, so the input lines up with the
-   messages above instead of stretching to the window edges. */
+/* ── Composer (floating warm dock) ───────────────────────────────────────── */
+/* Stays in the content column's flex flow (so growing the input yields height cleanly from the
+   transcript) while visually floating over the warm paper: no grey footer strip and no full-width
+   top rule. A soft gradient veil above the dock melts scrolling text smoothly into the paper. */
 .composer {
-  border-top: 1px solid var(--border);
-  padding: 10px 20px 8px;
-  background: var(--chrome-2);
-  /* Same lit top edge as the titlebar — the two bars are the same plane. */
-  box-shadow: inset 0 1px 0 var(--sheen);
+  border-top: none;
+  padding: 6px 20px 14px;
+  background: transparent;
+  box-shadow: none;
   flex-shrink: 0;
   position: relative;
   z-index: var(--z-sticky);
+}
+.composer::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -22px;
+  height: 22px;
+  background: linear-gradient(180deg, transparent, var(--bg));
+  pointer-events: none;
 }
 .pending-bar,
 .composer-box,
@@ -481,30 +475,23 @@
   display: flex;
   flex-direction: column;
   background: var(--panel-solid);
-  border: 1px solid var(--border-2);
-  border-radius: var(--radius-lg);
-  /* The top padding is also where the resize strip lives — that strip is an overlay
-     (see .composer-resizer), so it costs the box no height of its own. */
-  padding: 6px 9px 7px;
-  box-shadow: var(--shadow-1);
+  border: 1px solid transparent;
+  border-radius: var(--radius-xl);
+  /* The top padding holds the invisible 8px resize strip overlay without costing an extra row. */
+  padding: 9px 11px 9px 14px;
+  box-shadow: var(--shadow-dock);
   transition: border-color 0.18s var(--ease), box-shadow 0.18s var(--ease);
   /* Anchors the @-file picker, which floats above the input. */
   position: relative;
 }
-/* The box's one row: the input, and the controls BESIDE it instead of on a row of their own.
-   That second row charged every draft its height — on a one-line message the blank it left
-   under the text was the taller half of the box. Bottom-aligned, so as the box grows with the
-   draft the controls ride the last line the way they do in every other composer. */
 .composer-row {
   display: flex;
   align-items: flex-end;
   gap: 8px;
 }
-/* Focus ring instead of a bare border colour swap — the accent halo is the
-   macOS convention for "this field is live". */
+/* Restrained warm terracotta edge + lifted depth shadow instead of a thick web focus halo. */
 .composer-box:focus-within {
-  border-color: var(--accent-line);
-  box-shadow: 0 0 0 3.5px var(--accent-ring), var(--shadow-2);
+  box-shadow: var(--shadow-dock-focus);
 }
 .composer-input {
   background: transparent;
@@ -597,15 +584,16 @@
   left: 50%;
   top: 3px;
   transform: translateX(-50%);
-  width: 30px;
-  height: 3px;
+  width: 28px;
+  height: 2.5px;
   border-radius: var(--radius-pill);
   background: var(--border-2);
-  transition: background 0.15s var(--ease);
+  opacity: 0;
+  transition: opacity 0.15s var(--ease), background 0.15s var(--ease);
 }
 .composer-resizer:hover::after,
 .composer-resizer:focus-visible::after,
-.composer-resizer.is-dragging::after { background: var(--accent-2); }
+.composer-resizer.is-dragging::after { opacity: 1; background: var(--accent-2); }
 .composer-resizer:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--accent-ring); border-radius: var(--radius-sm); }
 /* While a drag is in flight the pointer is over text: no selection, and the resize cursor stays
    even where the strip is not under the pointer. Mirrors body.is-resizing for the side panel. */
@@ -663,19 +651,18 @@ body.is-resizing-y { cursor: row-resize; user-select: none; }
   display: flex;
   align-items: center;
   gap: 6px;
-  /* The flat "go" recipe (see .pending-send): a solid fill, nothing else. */
   background: var(--accent-strong);
   color: var(--on-accent);
   border: none;
-  /* Sized to sit in the input's own row: as tall as the mic circle beside it. */
-  padding: 6px 14px;
-  border-radius: var(--radius-sm);
+  padding: 5px 14px;
+  height: 28px;
+  border-radius: var(--radius-pill);
   font-size: var(--fs-label);
-  font-weight: 580;
+  font-weight: 560;
   cursor: pointer;
   transition: filter 0.15s var(--ease), transform 0.08s var(--ease);
 }
-.send-btn:hover { filter: brightness(1.05); }
+.send-btn:hover { filter: brightness(1.06); }
 .send-btn:active { transform: translateY(1px) scale(0.96); }
 .send-btn:disabled {
   opacity: 0.42;
@@ -683,11 +670,6 @@ body.is-resizing-y { cursor: row-resize; user-select: none; }
   filter: saturate(0.6);
 }
 
-/* ── Voice input (the microphone button) ─────────────────────────────────────── */
-/* One button, four states, and the states are drawn from what the BACKEND says (desktop/voice.go):
-   the page cannot know whether the microphone is actually open. It sits next to the send button
-   because the text it produces lands in the box above — the two are two halves of one gesture.
-   Only rendered on a machine that can transcribe at all. */
 .mic-btn {
   display: flex;
   align-items: center;
@@ -696,14 +678,14 @@ body.is-resizing-y { cursor: row-resize; user-select: none; }
   height: 28px;
   padding: 0;
   flex-shrink: 0;
-  border: 1px solid var(--border-2);
+  border: 1px solid var(--border);
   border-radius: 50%;
   background: transparent;
   color: var(--text-dim);
   cursor: pointer;
   transition: color 0.15s var(--ease), border-color 0.15s var(--ease), background 0.15s var(--ease);
 }
-.mic-btn:hover { color: var(--text); border-color: var(--text-dim); }
+.mic-btn:hover { color: var(--text); border-color: var(--border-2); background: var(--hover); }
 .mic-btn:active { transform: scale(0.96); }
 /* Preparing and transcribing are WAITS, not actions: the click is ignored (the app is either
    asking for a system permission or running the recognizer), so the button reads as inert. */
@@ -730,8 +712,8 @@ body.is-resizing-y { cursor: row-resize; user-select: none; }
   display: flex;
   align-items: center;
   flex-wrap: nowrap;
-  gap: 7px;
-  padding: 9px 6px 2px;
+  gap: 6px;
+  padding: 8px 6px 0;
   font-size: var(--fs-meta);
   color: var(--text-dim);
   min-width: 0;
@@ -765,8 +747,8 @@ body.is-resizing-y { cursor: row-resize; user-select: none; }
   max-width: 260px;
   transition: background 0.15s var(--ease), color 0.15s var(--ease);
 }
-.work-dir:hover { background: var(--accent-soft); color: var(--accent-2); }
-.work-dir-ico { color: var(--text-faint); }
+.work-dir:hover { background: var(--hover); color: var(--text); }
+.work-dir-ico { display: inline-flex; align-items: center; color: var(--text-faint); }
 /* A member session's chip wears the PROJECT's name (design §7.2): the directory belongs to
    the project, and naming it is what tells the reader that an edit here moves neighbours too.
    The full path stays in the chip's title. */

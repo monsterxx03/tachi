@@ -137,9 +137,7 @@
   inset: 0;
   z-index: var(--z-page);
   display: flex;
-  /* Same split as the chat view: the rail shows the glass window's frost, the main column is the
-     opaque page (see .cron-main and --rail-veil). */
-  background: transparent;
+  background: var(--rail-veil);
 }
 
 .cron-rail {
@@ -147,8 +145,7 @@
   flex: 0 0 286px;
   display: flex;
   flex-direction: column;
-  background: var(--rail-veil);
-  border-right: 1px solid var(--border);
+  background: transparent;
   min-height: 0;
 }
 .cron-back {
@@ -177,24 +174,32 @@
   background: transparent; color: var(--text-dim); text-align: left; cursor: pointer;
 }
 .cron-nav-row:hover { background: var(--hover); }
-/* The selected task: the same filled accent row the sidebar's selected session wears
-   (see layout.css .session.active). It used to be a warm-white gradient with a gloss
-   highlight, which was the last hand-mixed light surface outside base.css — it read
-   as a lit card and it went stale the moment the palette moved. */
 .cron-nav-row.is-active {
-  background: var(--accent-strong);
-  color: var(--on-accent);
+  background: var(--active-row-bg);
+  box-shadow: var(--active-row-shadow);
+  color: var(--text);
 }
-.cron-nav-row.is-active .cron-nav-name { color: var(--on-accent); }
-.cron-nav-row.is-active .cron-nav-meta { color: rgba(255, 255, 255, 0.8); }
-.cron-nav-row.is-active.is-paused .cron-nav-name { color: rgba(255, 255, 255, 0.72); }
+.cron-nav-row.is-active .cron-nav-name { color: var(--text); }
+.cron-nav-row.is-active .cron-nav-meta { color: var(--text-dim); }
+.cron-nav-row.is-active.is-paused .cron-nav-name { color: var(--text-faint); }
 .cron-nav-row .cron-dot { margin-top: 5px; }
 .cron-nav-row.is-paused .cron-nav-name { color: var(--text-faint); }
 .cron-nav-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .cron-nav-name { font-size: var(--fs-label); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cron-nav-meta { font-size: var(--fs-micro); color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.cron-main { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; background: var(--app-bg); }
+.cron-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  background: var(--app-bg);
+  margin: 6px 6px 6px 0;
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-canvas);
+  overflow: hidden;
+}
 .cron-toolbar {
   height: 52px; flex: 0 0 52px;
   display: flex; align-items: center; gap: 10px;

@@ -13,9 +13,7 @@
   inset: 0;
   z-index: var(--z-page);
   display: flex;
-  /* Same split as the chat view: the rail shows the glass window's frost, the main column is the
-     opaque page (see .remote-main and --rail-veil). */
-  background: transparent;
+  background: var(--rail-veil);
 }
 
 /* ── Left column: machines, then that machine's conversations ──────────────── */
@@ -26,8 +24,7 @@
   display: flex;
   flex-direction: column;
   padding: 0 10px 12px;
-  background: var(--rail-veil);
-  border-right: 1px solid var(--border);
+  background: transparent;
   overflow: hidden;
 }
 
@@ -93,7 +90,10 @@
   border-radius: var(--radius-sm);
 }
 .remote-host:hover { background: var(--hover); }
-.remote-host.is-on { background: var(--accent-soft); }
+.remote-host.is-on {
+  background: var(--active-row-bg);
+  box-shadow: var(--active-row-shadow);
+}
 
 .remote-host-pick {
   flex: 1 1 auto;
@@ -227,7 +227,11 @@
   cursor: pointer;
 }
 .remote-session:hover { background: var(--hover); }
-.remote-session.is-on { background: var(--accent-soft); color: var(--text); }
+.remote-session.is-on {
+  background: var(--active-row-bg);
+  box-shadow: var(--active-row-shadow);
+  color: var(--text);
+}
 
 .remote-session-title {
   font-size: var(--fs-ui);
@@ -261,6 +265,10 @@
   display: flex;
   flex-direction: column;
   background: var(--app-bg);
+  margin: 6px 6px 6px 0;
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-canvas);
+  overflow: hidden;
 }
 
 .remote-header {

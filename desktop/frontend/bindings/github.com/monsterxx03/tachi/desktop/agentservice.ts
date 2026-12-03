@@ -1464,6 +1464,12 @@ export function SettingsRemovalWarning(elementPath: string): $CancellablePromise
  * display is what a transcript shows when the screen attached pictures: text then carries the
  * @-references (what the model must see) and display the words the reader typed. Empty means the
  * two are the same thing.
+ * 
+ * A steer is only delivered while the loop is PARKED at a steer point (see steerPoint). The
+ * channel cannot answer that: once the loop has moved on, the empty buffered channel looks
+ * exactly like one that is being waited on, and a value written there is read by nobody —
+ * endTurn drops it and the reader keeps a bubble the model never saw. That is why the answer is
+ * claimed through the point, not through "the turn is running".
  */
 export function Steer(sessionID: string, text: string, display: string): $CancellablePromise<string> {
     return $Call.ByID(2451555629, sessionID, text, display);

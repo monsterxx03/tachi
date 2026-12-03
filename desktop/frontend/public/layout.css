@@ -11,16 +11,12 @@
      the conversation keeps its own floor (see sidebar.tsx), and a collapsed sidebar is 0 wide. */
   width: 280px;
   flex: 0 0 auto;
-  background: var(--rail-veil);
-  border-right: 1px solid var(--border);
+  /* .app-body paints --rail-veil once across the whole glass window so the rail and the inset
+     canvas margin share one seamless frosted backdrop without double-stacking veils. */
+  background: transparent;
   display: flex;
   flex-direction: column;
-  /* The column runs the window's FULL height, so the traffic lights are painted onto its top
-     strip and that strip has to be theirs. It is a .window-strip ELEMENT (see base.css) rather
-     than this box's own padding, because off macOS the same strip is the window's drag handle and
-     a drag region has to be a real element — `--wails-draggable` inherits, so a draggable .sidebar
-     would make every click on a row a window drag. The 12px below it is this column's own. */
-  padding: 0 12px 12px;
+  padding: 0 10px 10px;
   overflow: hidden;
   transition: width 0.22s var(--ease), min-width 0.22s var(--ease), padding 0.22s var(--ease);
 }
@@ -66,8 +62,7 @@
   position: relative; /* the resize handle is anchored to this edge */
   display: flex;
   flex-direction: column;
-  background: var(--rail-veil);
-  border-left: 1px solid var(--border);
+  background: transparent;
   overflow: hidden;
 }
 
@@ -102,8 +97,7 @@ body.is-resizing { cursor: col-resize; user-select: none; }
   position: relative;  /* 拖拽把手锚在这条边上 */
   display: flex;
   flex-direction: column;
-  background: var(--rail-veil);
-  border-left: 1px solid var(--border);
+  background: transparent;
   overflow: hidden;
 }
 /* 与 .oneoff-resizer 同一套：把手在面板内（面板自己裁溢出），6px 是因为指针要落得上去。 */
@@ -499,12 +493,9 @@ body.is-resizing { cursor: col-resize; user-select: none; }
   cursor: pointer;
   transition: background 0.15s var(--ease), color 0.15s var(--ease);
 }
-.sidebar-toggle:hover { background: var(--accent-soft); color: var(--accent-2); }
+.sidebar-toggle:hover { background: var(--hover); color: var(--text); }
 
-/* The ＋ glyph inside the sidebar's labelled create button (新建项目). It is a size of its own because
-   that button carries text: the glyph sits beside the label at the same 14px the group headers draw
-   their own ＋ at (.proj-add) — one gesture, "＋ 新建 X", at two ends of the list. */
-.new-chat-plus { font-size: var(--fs-ui); }
+.new-chat-plus { display: inline-flex; align-items: center; font-size: var(--fs-ui); }
 
 .session-list {
   flex: 1;
@@ -518,35 +509,28 @@ body.is-resizing { cursor: col-resize; user-select: none; }
    where the state and the timestamp were indistinguishable neighbours. */
 .session {
   position: relative;
-  padding: 5px 8px;
+  padding: 6px 9px;
   border-radius: var(--radius-sm);
   cursor: pointer;
-  margin-bottom: 1px;
-  transition: background 0.15s var(--ease);
+  margin-bottom: 2px;
+  transition: background 0.15s var(--ease), box-shadow 0.15s var(--ease);
 }
 .session:hover { background: var(--hover); }
-/* Active session: the native source list's selection — one flat accent fill with
-   white ink, the shape Finder and Mail use. It replaced a quiet accent wash on
-   2026-11-07: the wash said "this one" and nothing else, while a filled row is
-   what every other window on the machine does, and matching the system is most of
-   what makes a list read as native. The fill is --accent-strong, not --accent:
-   the row carries white text, and #007AFF only reaches 4.0:1 with it (see
-   base.css). Nothing else on the row may be drawn in accent ink — it would
-   disappear into the fill — so the marks are re-inked below. */
-.session.active { background: var(--accent-strong); }
-.session.active .session-title { color: var(--on-accent); font-weight: 590; }
-.session.active .session-meta { color: rgba(255, 255, 255, 0.82); }
+/* Active session: elevated warm paper card on the frosted rail (Bear / Apple Notes style)
+   instead of a full-bleed blue bar. Keeps secondary metadata and status marks legible in
+   their own semantic colours without re-inking everything to white. */
+.session.active {
+  background: var(--active-row-bg);
+  box-shadow: var(--active-row-shadow);
+}
+.session.active .session-title { color: var(--text); font-weight: 580; }
+.session.active .session-meta { color: var(--text-dim); }
 .session.active .session-pin,
-.session.active .session-cron { color: rgba(255, 255, 255, 0.9); }
-.session.active .session-tag { color: rgba(255, 255, 255, 0.86); border-color: rgba(255, 255, 255, 0.38); }
-/* The waiting dot stays amber (it is the one mark that asks for something) but
-   lifted: --amber is tuned to carry ink on a light plane, and on this fill it
-   would read as a dark smudge. */
-.session.active .wait-dot { background: #ffd166; }
-/* The spinner is drawn from the accent pair, i.e. the same blue as the fill.
-   On the selected row it is white-on-white unless it is re-pointed here. */
+.session.active .session-cron { color: var(--accent-2); }
+.session.active .session-tag { color: var(--text-dim); border-color: var(--border-2); }
+.session.active .wait-dot { background: var(--amber); }
 .session.active .spin-dot {
-  background: conic-gradient(#fff 0.72turn, rgba(255, 255, 255, 0.32) 0.72turn);
+  background: conic-gradient(var(--accent) 0.72turn, var(--accent-ring) 0.72turn);
 }
 /* A turn in flight in a conversation that is NOT the one on screen — or one whose work finished
    while the reader was elsewhere and which they have not opened since. This is the one case where
@@ -603,19 +587,19 @@ body.is-resizing { cursor: col-resize; user-select: none; }
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 2px 8px 6px 11px;
+  padding: 0 4px 8px 8px;
 }
 .sidebar-brand {
-  font-size: var(--fs-title);
-  font-weight: 650;
-  letter-spacing: -0.3px;
-  color: var(--text);
+  font-size: var(--fs-body);
+  font-weight: 620;
+  letter-spacing: -0.01em;
+  color: var(--text-dim);
 }
 .sidebar-search {
   display: grid;
   place-items: center;
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   border: none;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -623,37 +607,33 @@ body.is-resizing { cursor: col-resize; user-select: none; }
   cursor: pointer;
   transition: background 0.15s var(--ease), color 0.15s var(--ease);
 }
-.sidebar-search:hover { background: var(--hover); color: var(--accent-2); }
-/* The sidebar's own chrome: search and 定时任务 sit together at the end of the
-   top row. A wrapper keeps the brand's space-between from pulling them apart
-   as the second button appears. */
+.sidebar-search:hover { background: var(--hover); color: var(--text); }
 .sidebar-actions { display: flex; align-items: center; gap: 2px; }
 .sidebar-search.is-on { background: var(--accent-soft); color: var(--accent-2); }
 
-/* 新会话: the sidebar's own create row, under the search. It is the most repeated action in the
-   app, so it gets a full-width row with a word on it rather than a ＋ — the ＋ belongs to a group
-   (it makes a session IN that project, which is a binding, not just a create). A plain line, not a
-   filled button: the sidebar is a list, and a solid block above it competes with the conversations. */
+/* 新会话: elevated warm card CTA — crisp and inviting without shouting. */
 .new-chat {
   display: flex;
   align-items: center;
-  gap: 9px;
-  width: calc(100% - 6px);
-  margin: 0 3px 10px;
-  padding: 7px 9px;
-  border: none;
+  gap: 8px;
+  width: calc(100% - 4px);
+  margin: 0 2px 12px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-dim);
+  background: var(--active-row-bg);
+  box-shadow: var(--active-row-shadow);
+  color: var(--text);
   font-family: inherit;
   font-size: var(--fs-ui);
+  font-weight: 540;
   text-align: left;
   cursor: pointer;
-  transition: background 0.15s var(--ease), color 0.15s var(--ease);
+  transition: background 0.15s var(--ease), border-color 0.15s var(--ease), transform 0.1s var(--ease);
 }
-.new-chat:hover { background: var(--hover); color: var(--text); }
-.new-chat svg { flex: none; color: var(--text-faint); }
-.new-chat:hover svg { color: var(--accent-2); }
+.new-chat:hover { border-color: var(--border-2); background: var(--panel-solid); }
+.new-chat:active { transform: scale(0.985); }
+.new-chat svg { flex: none; color: var(--accent); }
 
 /* The sidebar's organising action, at the foot of the list: a quiet line, not a dashed box. It was
    a box above the conversations — the most prominent thing on the first screen, for the action a
@@ -790,16 +770,22 @@ body.is-resizing { cursor: col-resize; user-select: none; }
 }
 .proj-add {
   flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
   border: none;
   background: transparent;
   color: var(--text-faint);
   font-size: var(--fs-ui);
-  padding: 0 4px;
+  padding: 0;
   border-radius: var(--radius-sm);
   cursor: pointer;
   font-family: inherit;
+  transition: background 0.12s var(--ease), color 0.12s var(--ease);
 }
-.proj-add:hover { background: var(--accent-soft); color: var(--accent-2); }
+.proj-add:hover { background: var(--hover-2); color: var(--text); }
 .project-rename {
   flex: 1;
   min-width: 0;
@@ -1055,23 +1041,31 @@ body.is-resizing { cursor: col-resize; user-select: none; }
 .footer-item:disabled:hover { background: transparent; color: var(--text-faint); }
 .footer-ico { display: inline-flex; align-items: center; font-size: var(--fs-ui); }
 
-/* ── Main ────────────────────────────────────────────────────────────────── */
-/* The content column paints the paper the conversation is read on. It used to be `transparent`
-   with .app painting the colour behind it; on the glass window (macOS) .app paints nothing, so
-   THIS is where the opaque content plane has to be — otherwise the desktop would show through
-   the transcript, which is the one place it must never do. */
+/* ── Main (macOS Inset Canvas) ───────────────────────────────────────────── */
+/* The content column is an inset warm-paper canvas floating on top of the frosted window shell
+   (.app-body paints --rail-veil once). Rounding and a soft ambient ring give the window a native
+   macOS Sequoia/Tahoe card depth instead of two flat rectangles stitched together. */
 .main {
   flex: 1;
   display: flex;
   flex-direction: column;
   min-width: 0;
   background: var(--app-bg);
+  margin: 6px 6px 6px 0;
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-canvas);
+  overflow: hidden;
+  transition: margin-left 0.22s var(--ease);
+}
+.app-body.sidebar-folded .main {
+  margin-left: 6px;
 }
 
 .app-body {
   display: flex;
   flex: 1;
   min-height: 0;
+  background: var(--rail-veil);
 }
 /* While a page COVERS this shell (settings / cron / remote) the shell keeps its layout but stops
    painting: `content-visibility: hidden` skips the subtree's PAINT (and layout, which it re-runs
@@ -1104,38 +1098,25 @@ body.is-resizing { cursor: col-resize; user-select: none; }
    tree — which is what `visibility` was there for in the first place, and what it did only by
    disabling the paint WebKit cannot undo. */
 
-/* Toolbar: the CONTENT column's own bar (the sidebar runs the window's full height beside it, and
-   carries the traffic lights — see .sidebar-brand). Flat chrome matching the sidebar, with a
-   hairline along the bottom edge so the chrome/content boundary reads as a fold rather than a
-   drawn line. No blur, no compositing-layer tricks — the 1px inset highlight along the top edge is
-   what keeps the bar looking lit rather than pasted on. */
+/* Toolbar: translucent warm paper seamlessly blending into the content canvas instead of a heavy
+   grey web header bar. A quiet hairline defines the reading plane boundary. */
 .titlebar {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 0 16px;
+  gap: 10px;
+  padding: 0 14px;
   height: var(--titlebar-h);
   border-bottom: 1px solid var(--border);
-  background: var(--chrome-2);
-  box-shadow: inset 0 1px 0 var(--sheen);
+  background: var(--titlebar-bg);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   flex-shrink: 0;
   position: relative;
   z-index: var(--z-sticky);
-  /* The lights' room belongs to the sidebar while it is open. Fold it away and the whole content
-     column, this bar included, slides under them — so the left padding has to become their
-     clearance, on the sidebar's own curve and duration. The two animate together, which is what
-     keeps the first control from passing under a light on the way (the padding only ever grows as
-     the column's left edge moves left, so the control's x is monotonically >= the lights' edge).
-     `--titlebar-fold-pad` is where a platform that has no lights says so — see base.css. */
   transition: padding-left 0.22s var(--ease);
 }
 .app-body.sidebar-folded .titlebar { padding-left: var(--titlebar-fold-pad); }
 
-/* Which conversation this is. With the sidebar folded there was otherwise nothing on screen saying
-   so; here it is the one thing in the bar that can be long, so it takes the room and yields it
-   back with an ellipsis (`min-width: 0`: a flex item refuses to shrink below its content). The
-   full name stays reachable as the tooltip. It is NOT no-drag — the bar is the window's handle,
-   and the title is the widest part of it to grab. */
 .titlebar-title {
   flex: 1;
   min-width: 0;
@@ -1147,106 +1128,57 @@ body.is-resizing { cursor: col-resize; user-select: none; }
   text-overflow: ellipsis;
 }
 
-/* Right-hand cluster: the side-panel toggle and the theme switch sit at the far
-   edge (one auto margin, so nothing else can drift between them mid-window). */
 .titlebar-right {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 6px;
   margin-left: auto;
 }
 
-/* The run's numbers (throughput, context, cache, cost, credit). They belong to the
-   conversation the title names, not to the composer's row — that row says what the
-   NEXT message will use. The cluster never shrinks: the title yields its room with
-   an ellipsis instead, which is the same bargain the title already made. */
 .titlebar-metrics {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   flex-shrink: 0;
   font-size: var(--fs-meta);
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--wash);
 }
+.titlebar-metrics:empty { display: none; }
 .titlebar-sep {
   width: 1px;
-  height: 16px;
+  height: 14px;
   background: var(--border);
+  margin: 0 2px;
   flex-shrink: 0;
 }
-/* The shared popover shell opens UPWARD because its triggers sit on the composer's
-   bottom row. A ring in the titlebar has nothing above it, so its panel drops down. */
-/* A titlebar popover (the context ring's breakdown) opens DOWNWARD, but that is not a rule
-   here any more: placement + flip in src/popover.ts decide it from the room there is, and the
-   same answer holds for every other panel. A titlebar-only rule would now be dead weight that
-   still reads as "the titlebar is special". */
 
 /* ── Theme switch (light / dark) ─────────────────────────────────────────── */
-/* A two-slot pill with a sliding thumb: which side is "on" reads at a glance,
-   and the thumb is the affordance that says "click to move it". The active
-   slot's icon takes the accent ink, the idle one fades back — no text, so it
-   costs 54px of titlebar and stays legible in both themes.
-
-   The well uses --chrome (the recessed plane) and the thumb --panel-solid (the
-   raised one), which keeps "thumb sits above the well" true in BOTH themes —
-   a light-veil background would have made the dark thumb the darker of the
-   two and read as a hole. */
+/* Compact icon button matching the rest of the titlebar controls — replaces the 54px web pill
+   toggle so the top bar reads as calm native macOS chrome. */
 .theme-toggle {
   position: relative;
-  display: inline-flex;
-  align-items: center;
-  width: 54px;
-  height: 26px;
-  padding: 0;
-  border: 1px solid var(--border-2);
-  border-radius: var(--radius-pill);
-  background: var(--chrome);
-  color: var(--text-faint);
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: border-color 0.15s var(--ease);
-}
-.theme-toggle:hover { border-color: var(--accent-line); }
-.theme-ico {
-  position: relative;
-  z-index: var(--z-base); /* above the thumb */
   display: grid;
   place-items: center;
-  width: 26px; /* two slots fill the 52px content box exactly */
-  height: 100%;
-  transition: color 0.2s var(--ease), opacity 0.2s var(--ease);
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s var(--ease), color 0.15s var(--ease);
 }
-.theme-toggle[data-state="light"] .theme-ico-sun,
-.theme-toggle[data-state="dark"] .theme-ico-moon { color: var(--accent-2); }
-.theme-toggle[data-state="light"] .theme-ico-moon,
-.theme-toggle[data-state="dark"] .theme-ico-sun { opacity: 0.5; }
-.theme-thumb {
-  position: absolute;
-  top: 1px;
-  left: 2px;
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  background: var(--panel-solid);
-  box-shadow: var(--shadow-1);
-  transition: transform 0.22s var(--ease);
+.theme-toggle:hover { background: var(--hover); color: var(--text); }
+.theme-ico {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
 }
-.theme-toggle[data-state="dark"] .theme-thumb { transform: translateX(26px); }
-.theme-toggle[data-state="light"] .theme-ico-sun,
-.theme-toggle[data-state="dark"] .theme-ico-moon { color: var(--accent-2); }
-.theme-toggle[data-state="light"] .theme-ico-moon,
-.theme-toggle[data-state="dark"] .theme-ico-sun { opacity: 0.5; }
-.theme-thumb {
-  position: absolute;
-  top: 1px;
-  left: 2px;
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  background: var(--panel-solid);
-  box-shadow: var(--shadow-1);
-  transition: transform 0.22s var(--ease);
-}
-.theme-toggle[data-state="dark"] .theme-thumb { transform: translateX(26px); }
 
 /* A conversation working in its own checkout. The branch is the one fact that makes 「the edits are
    not in the main directory」 visible from the list; it is recorded on the session (never probed

@@ -47,182 +47,115 @@
      the 16px of padding it has in every other state (the rule below). */
   --titlebar-fold-pad: 78px;
 
-  /* Flat, opaque surfaces — and above them, on macOS, one that is not opaque.
-     The window is GLASS there (main.go uses MacBackdropTranslucent): macOS frosts
-     the desktop behind the window, and whatever the page leaves unpainted shows
-     through as that frost. So the rails (sidebar and the two side panels) paint a
-     VEIL instead of --chrome, and the content plane stays plain white on top of the
-     frost — the reader reads messages on paper, and the app's edges carry the
-     desktop's presence. Off macOS there is no frost: the veil is opaque there (see
-     --rail-veil) and the window is the same flat ladder it always was.
-     The light theme is a NATIVE SYSTEM ladder: the content plane is plain white,
-     the bars a light neutral grey, and the sidebar one step recessed — the palette
-     a Mac window's own controls come from, so nothing on screen reads as "warm
-     paper under a website". The identity lives in the shapes and the type, not in
-     a tint.
-     Lightest-first: panel-solid (raised cards/popovers) > chrome-2
-     (titlebar/composer bars) > bg (content plane) > chrome (the flat stand-in for
-     the rails off macOS).
-     The accent is the system blue: it is what every other window on the
-     machine uses, and matching it is most of what makes the app read as a
-     native one. --accent-strong stays a step darker because it carries white
-     text (see below). */
-  --bg: #ffffff;         /* app background — agent messages sit directly on it */
-  --chrome: #e9e9eb;     /* sidebar, flat — off macOS, and behind the veil's own test */
-  --chrome-2: #f2f2f4;   /* titlebar / composer */
-  --panel-solid: #ffffff; /* cards/popovers: plain white, above the bars */
-  --panel-2: #f4f4f6;    /* second raised tone — avatar / keycap gradients */
-  --panel-veil-a: rgba(255, 255, 255, 0.96);  /* active session card, top */
-  --panel-veil-b: rgba(255, 255, 255, 0.85);  /* …and bottom */
-  --veil: rgba(255, 255, 255, 0.8);           /* quiet filled buttons */
-  /* No inset top highlight: a glossy lit edge is a web-control cue, and a
-     native window's bars are flat. Dark keeps its own (see the dark block) —
-     there a light veil is a surface step, not gloss. */
-  --sheen: transparent;
-  /* Text carried by a saturated fill. White in both themes — the *fill* is
-     what moves (see --accent-strong / --red-strong), not the ink. */
+  /* Warm editorial palette (Claude / Bear inspired) paired with macOS inset-canvas vibrancy.
+     Light mode sits on warm paper (--bg #fcfbf8) framed by frosted warm-stone rails (--rail-veil)
+     and elevated pure-white cards (--panel-solid). Accents use restrained terracotta (#c45d3b /
+     #ad4c2d) so interactive controls feel intentional without shouting over reading prose. */
+  --bg: #fcfbf8;          /* warm editorial paper — agent messages sit directly on it */
+  --chrome: #f1ede6;      /* flat rail fallback off macOS */
+  --chrome-2: #f5f2eb;    /* secondary warm chrome (banners, subtle strips) */
+  --titlebar-bg: rgba(252, 251, 248, 0.86); /* translucent warm paper header/footer */
+  --panel-solid: #ffffff; /* raised cards, settings groups, composer dock */
+  --panel-2: #f4f0e8;     /* inset subtle surface — keycaps, pills, secondary fills */
+  --surface-glass: rgba(255, 254, 251, 0.86); /* frosted popovers, menus, command palettes */
+  --panel-veil-a: rgba(255, 255, 255, 0.96);
+  --panel-veil-b: rgba(255, 255, 255, 0.86);
+  --veil: rgba(255, 255, 255, 0.78);          /* quiet filled buttons & secondary cards */
+  --sheen: rgba(255, 255, 255, 0.76);         /* subtle top edge inner highlight */
   --on-accent: #ffffff;
 
-  /* Borders, washes and shadows are neutral black veils: the surfaces are grey,
-     so an ink with a hue in it would be the only warm thing left. */
-  --border: rgba(0, 0, 0, 0.10);
-  --border-2: rgba(0, 0, 0, 0.16);
+  /* Active sidebar/rail selection card — soft elevated paper instead of loud full-bleed blue. */
+  --active-row-bg: rgba(255, 255, 255, 0.88);
+  --active-row-shadow: 0 1px 3px rgba(36, 28, 18, 0.08), 0 0 0 0.5px rgba(36, 28, 18, 0.07);
 
-  /* Inset washes (tool output, args, code blocks) and row hovers — always a
-     *light* or *dark* veil, never a fixed colour, so they survive dark mode. */
-  --wash: rgba(0, 0, 0, 0.045);
-  --wash-2: rgba(0, 0, 0, 0.07);
-  --hover: rgba(0, 0, 0, 0.05);
-  --hover-2: rgba(0, 0, 0, 0.075);
+  /* Warm neutral ink veils for borders, washes and hover surfaces. */
+  --border: rgba(42, 34, 24, 0.085);
+  --border-2: rgba(42, 34, 24, 0.14);
 
-  --text: #1d1d1f;
-  --text-dim: #55555a;
-  /* Metadata (timestamps, session times, tool durations, thinking label) runs
-     at 11–12px, so it needs the 4.5:1 of small text — and it is the *lightest*
-     grey that clears it on every surface the rail can end up being: --bg, the
-     flat --chrome, and (on macOS) the frosted rail, whose brightness follows the
-     wallpaper. That last one is what pins it: --rail-veil over the darker frosts
-     composites to #e0e0e1, where #5c5c62 measures 4.68 — 5.48 on --chrome, 6.7 on
-     --bg. The greys people reach for first (#7d7d83) land at 3.4 on --chrome and
-     are not usable here at all. */
-  --text-faint: #5c5c62;
+  --wash: rgba(42, 34, 24, 0.045);
+  --wash-2: rgba(42, 34, 24, 0.075);
+  --hover: rgba(42, 34, 24, 0.048);
+  --hover-2: rgba(42, 34, 24, 0.08);
 
-  /* Accent roles are split because dark mode pulls them apart: a colour that
-     reads well as *ink* on the surface is too light to carry white text, and
-     vice versa. The hue is the SYSTEM blue (macOS #007AFF family) — the same
-     one every other window on the machine uses.
-     --strong is the flat fill behind a button's label (and behind the sidebar's
-     selected row): #007AFF itself only carries white at 4.0:1, so the fill is
-     one step darker and lands at 5.8. It is the ONE fill to tune when the
-     buttons want to sit calmer on the page. */
-  --accent: #007aff;         /* fills, rings, status dots, soft washes */
-  --accent-2: #0066d6;       /* accent as ink (links, icons, labels) */
-  --accent-strong: #0062cc;  /* saturated fill that carries white text */
-  --accent-soft: rgba(0, 122, 255, 0.13);
-  --accent-softer: rgba(0, 122, 255, 0.08);
-  --accent-ring: rgba(0, 122, 255, 0.28);
-  --accent-line-soft: rgba(0, 122, 255, 0.32);  /* resting tinted border */
-  --accent-line: rgba(0, 122, 255, 0.5);        /* hover/focus tinted border */
-  --accent-tint-a: rgba(0, 122, 255, 0.18);     /* tinted button wash */
+  --text: #22201d;
+  --text-dim: #5c574f;
+  /* Metadata at 12px: clears 4.5:1 on --bg, --chrome and frosted macOS rails over dark wallpapers. */
+  --text-faint: #656058;
 
-  /* What the rails paint when the window is glass (macOS only — main.go's
-     MacBackdropTranslucent). The window frost is NOT a colour we choose: macOS
-     blurs whatever is behind the window into a near-neutral frost, which our own
-     same surface measures anywhere between #cecdcc (a dark wallpaper) and
-     #e8e8e9 (a white one). Bare frost under 12px metadata would sit at 3.5–4.4:1,
-     i.e. under the 4.5 the lightest ink needs, so the rails keep a veil on top of
-     it — tuned to that WORST case, not to the wallpaper behind it: 0.65 of the
-     flat rail colour lands the darker frosts at #e0e0e1 and a wallpaper with a
-     warm cast at #e2e2e3, where --text-faint measures 4.68:1. What is left over
-     (~35%) is the frost's own colour and blur, which is the point of having it:
-     it moves with the wallpaper instead of being a fixed grey — across the frosts
-     we measured (a black wallpaper to a white one) the rail shifts by about 9
-     levels, and it stays a step BELOW the white content plane, which is what the
-     ladder says the rail is.
-     Off macOS there is no frost behind anything, so the veil IS the flat colour —
-     a platform that cannot frost must not pay for a translucency it cannot show. */
+  /* Warm terracotta accent — restrained ink and saturated fill carrying white >= 5:1. */
+  --accent: #c45d3b;
+  --accent-2: #ae4c2c;
+  --accent-strong: #ad4c2d;
+  --accent-soft: rgba(196, 93, 59, 0.12);
+  --accent-softer: rgba(196, 93, 59, 0.075);
+  --accent-ring: rgba(196, 93, 59, 0.24);
+  --accent-line-soft: rgba(196, 93, 59, 0.30);
+  --accent-line: rgba(196, 93, 59, 0.48);
+  --accent-tint-a: rgba(196, 93, 59, 0.16);
+
+  /* Flat rail fallback off macOS; macOS overrides this to a translucent veil below. */
   --rail-veil: var(--chrome);
 
-  /* Semantic colours, tuned to clear 4.5:1 as small text on --bg. The
-     "-strong" variants back white text and so must stay dark. */
-  --green: #0d6f45;
-  /* The wash a "this worked" surface takes, beside --red-wash / --amber-wash. It was the one
-     notice colour with no token, spelled out where it was used — which is how it ended up as a
-     light-theme rgba() with no dark counterpart. */
-  --green-wash: rgba(13, 111, 69, 0.08);
-  --red: #bf2831;
-  --red-strong: #bf2831;
-  --red-line: rgba(191, 40, 49, 0.45);
-  --red-wash: rgba(191, 40, 49, 0.11);
-  /* Diff rows: the whole line is washed, so these sit a step lighter than the
-     -wash tokens used for chips and notices. */
-  --diff-add-wash: rgba(13, 111, 69, 0.09);
-  --diff-del-wash: rgba(191, 40, 49, 0.08);
-  --amber: #8a4b08;
-  /* A quiet fill for "this is a warning, not an error" surfaces (a closed scheduler, a
-     pending dedicated conversation). Kept beside the ink it washes. */
-  --amber-wash: rgba(138, 75, 8, 0.1);
+  /* Semantic colours, tuned to clear 4.5:1 as small text on warm paper. */
+  --green: #25704a;
+  --green-wash: rgba(37, 112, 74, 0.09);
+  --red: #b93538;
+  --red-strong: #b03134;
+  --red-line: rgba(185, 53, 56, 0.42);
+  --red-wash: rgba(185, 53, 56, 0.10);
+  --diff-add-wash: rgba(37, 112, 74, 0.09);
+  --diff-del-wash: rgba(185, 53, 56, 0.085);
+  --amber: #9b5b10;
+  --amber-wash: rgba(155, 91, 16, 0.10);
 
-  /* ⌘F hits. Amber, not the accent: a hit has to be findable inside a diff, where green and red
-     already mean added and removed, and inside prose, where the accent means a link or inline
-     code. The current one is a solid plane with dark ink — it is painted over the other one. */
-  --find-hit: rgba(255, 199, 61, 0.42);
-  --find-hit-current: #f0b429;
+  /* ⌘F hits. Amber stands apart from green/red diffs and terracotta prose links. */
+  --find-hit: rgba(245, 194, 66, 0.42);
+  --find-hit-current: #e8a825;
   --find-hit-current-ink: #2a2010;
 
-  /* Inline code in an assistant reply. */
-  --code-ink: #2350b8;
+  /* Inline code & warm editor syntax highlighting palette. */
+  --code-ink: #a6462b;
+  --code-bg: #f5f2eb;
+  --code-head: #ede9e0;
+  --syn-kw: #a6462b;
+  --syn-fn: #365c85;
+  --syn-str: #2f6d49;
+  --syn-num: #98601c;
+  --syn-cm: #7d776d;
 
-  /* Modal scrims: a neutral ink veil (dark mode has no choice but to go black). */
-  --scrim: rgba(0, 0, 0, 0.14);
-  --scrim-strong: rgba(0, 0, 0, 0.2);
+  /* Modal scrims. */
+  --scrim: rgba(26, 22, 16, 0.16);
+  --scrim-strong: rgba(26, 22, 16, 0.24);
 
-  /* User bubble: ONE flat neutral fill with dark ink — present but quiet, so it
-     never out-shouts the agent's answer. Not a gradient and not a tinted wash:
-     the reader's message is a block in a document, and a filled gradient card
-     was the chat-app idiom this theme deliberately drops. */
-  --user-fill: #e9e9eb;
-  --user-ink: #1d1d1f;
-  --user-ink-dim: rgba(29, 29, 31, 0.66);
-  --user-code-bg: rgba(0, 0, 0, 0.08);
-  --user-code-ink: #1d1d1f;
+  /* User bubble: warm linen block, soft and quiet beside editorial replies. */
+  --user-fill: #f2eee6;
+  --user-ink: #22201d;
+  --user-ink-dim: rgba(34, 32, 29, 0.62);
+  --user-code-bg: rgba(42, 34, 24, 0.075);
+  --user-code-ink: #22201d;
 
-  /* Context-breakdown palette (the ring's popover, see ContextMeter): one hue
-     per bucket, in the order /usage lists them. The three "infrastructure"
-     buckets share a blue ramp — they are all scaffolding rather than things the
-     user wrote — and the content buckets get their own hues. Every colour is
-     opaque so it reads both as a bar segment and as a 8px dot. */
-  --ctx-system: #0066d6;
-  --ctx-internal-tools: #5c80ef;
-  --ctx-mcp-tools: #93a6e8;
-  --ctx-user-messages: #0d6f45;
-  --ctx-assistant-messages: #96550a;
-  --ctx-tool-results: #0b6a75;
-  --ctx-other: #6d6d73;
+  /* Context-breakdown palette. */
+  --ctx-system: #ad4c2d;
+  --ctx-internal-tools: #d47b59;
+  --ctx-mcp-tools: #e2a78d;
+  --ctx-user-messages: #25704a;
+  --ctx-assistant-messages: #9b5b10;
+  --ctx-tool-results: #2f6f78;
+  --ctx-other: #757068;
 
-  /* Two depths, not four. A surface that only has to look slightly raised (the
-     composer bar) takes --shadow-1; anything that floats OVER the page and must
-     read as "above" (popovers, drawers, the palette) takes --shadow-2. The light
-     theme leans on the hairline, not the shadow: a native window's controls sit
-     flat on their plane, and a drop shadow under every card is the web idiom
-     this theme drops. Dark keeps its two levels as they were (there a shadow is
-     a surface step, not decoration). */
-  --shadow-1: 0 1px 1px rgba(0, 0, 0, 0.04);
-  --shadow-2: 0 8px 22px rgba(0, 0, 0, 0.12), 0 2px 6px rgba(0, 0, 0, 0.06);
-  /* The one upward shadow (the 意见 pane's sticky send bar, chat.css) — a
-     token so it follows the same ink as the others in both themes. */
-  --shadow-up: 0 -8px 16px -12px rgba(0, 0, 0, 0.14);
+  /* Tactile multi-layer shadows calibrated for warm paper surfaces. */
+  --shadow-1: 0 1px 2px rgba(36, 28, 18, 0.055), 0 0 0 0.5px rgba(36, 28, 18, 0.05);
+  --shadow-2: 0 14px 36px -6px rgba(36, 28, 18, 0.14), 0 3px 10px rgba(36, 28, 18, 0.06);
+  --shadow-canvas: 0 2px 12px rgba(36, 28, 18, 0.065), 0 0 0 0.5px rgba(36, 28, 18, 0.09);
+  --shadow-dock: 0 8px 26px -6px rgba(36, 28, 18, 0.10), 0 2px 6px rgba(36, 28, 18, 0.045), 0 0 0 1px rgba(42, 34, 24, 0.09);
+  --shadow-dock-focus: 0 12px 32px -6px rgba(36, 28, 18, 0.13), 0 2px 8px rgba(36, 28, 18, 0.05), 0 0 0 1px rgba(196, 93, 59, 0.42);
+  --shadow-up: 0 -8px 16px -12px rgba(36, 28, 18, 0.14);
 
-  /* Radius scale: two steps and two exceptions. Controls (rows, buttons, inputs, chips)
-     take --radius-sm; panels that hold other surfaces (popovers, drawers, overlays) take
-     --radius-lg. --radius-2xs is not a step down the same ladder — it belongs to micro
-     pieces (badges, keycaps, the checkbox mark).
-     Values are the native ones: a Mac control's corners are much tighter than a web card's,
-     and this is most of why a row of controls reads as "settled" rather than as floating.
-     Anything rounder than "pill" (avatars, status dots) uses 50% directly. */
-  --radius-2xs: 3px;
-  --radius-sm: 6px;
-  --radius-lg: 8px;
+  /* Soft native corner scale. */
+  --radius-2xs: 4px;
+  --radius-sm: 7px;
+  --radius-lg: 11px;
+  --radius-xl: 16px;
   --radius-pill: 999px;
 
   /* Stacking order, named. There were fourteen bare numbers across six files, which is how a
@@ -261,9 +194,8 @@
      small to make out"). .caret uses this number for its box. */
   --caret-size: 11px;
 
-  /* Disclosure caret for the borderless <select>s. An icon rather than a
-     drawn border, so it is a token too — its stroke mirrors --text-faint. */
-  --icon-caret: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.6 4.6 6 8l3.4-3.4' fill='none' stroke='%235c5c62' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  /* Disclosure caret for borderless <select>s — stroke mirrors --text-faint. */
+  --icon-caret: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.6 4.6 6 8l3.4-3.4' fill='none' stroke='%23656058' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 
   /* Reading column: messages and the composer share this width, so the input
      lines up with the transcript instead of stretching to the window edge
@@ -354,115 +286,93 @@
   color-scheme: light;
 }
 
-/* Dark: the same flat system, inverted. Raised surfaces get *lighter* rather
-   than lighter-than-white, and every wash flips from an ink veil to a light
-   one. Selected by the runtime theme (see the :root comment above); Go mirrors
-   the same choice for the window's pre-paint colour and native appearance
-   (main.go + desktop_ui.json). */
+/* Dark: warm charcoal editorial canvas with tactile inner top edge highlights. */
 :root[data-theme="dark"] {
-  /* Ayu Mirage, lifted. The family is that theme's blue-grey — surface.base
-     #1F2430, panel #282E3B, panel shadow black @0.2 — but every plane sits one
-     OKLCH step higher (bg is ~#252a35 rather than #1f2430) so the app reads as
-     graphite instead of black, and the chroma is raised from the old neutral
-     grey to Ayu's ~0.022 blue cast. The ladder keeps the light theme's shape:
-     chrome (sidebar) is the most recessed plane, then bg, then the chrome-2
-     bars, then raised panels.
-     The ink is split the way Ayu splits it: CONTENT (--text) is that theme's
-     warm grey editor fg (#CCCAC2 family), while CHROME (--text-dim/-faint,
-     metadata, labels) stays cool in its ui.fg (#707A8C) family.
-     Contrast is deliberately low — body text runs ~9:1, against ~12.8:1 before
-     — and it is --text-faint that bounds the whole palette: its 4.5:1 floor
-     (placeholders, MCP labels, the 10.5–11.5px metadata) is what pins the ink
-     at ~#9ca3b1 and the top of the ladder at ~#303541. Lower the planes any
-     further and THAT is what breaks first; --text has room to spare. */
-  --bg: #252a35;
-  --chrome: #1e222b;
-  --chrome-2: #2b303b;
-  --panel-solid: #303541;
-  --panel-2: #343944;
-  --panel-veil-a: rgba(255, 255, 255, 0.075);
-  --panel-veil-b: rgba(255, 255, 255, 0.045);
-  --veil: rgba(255, 255, 255, 0.05);
-  --sheen: rgba(255, 255, 255, 0.06);
+  --bg: #1e1d1a;
+  --chrome: #161513;
+  --chrome-2: #252320;
+  --titlebar-bg: rgba(30, 29, 26, 0.84);
+  --panel-solid: #282622;
+  --panel-2: #2e2c27;
+  --surface-glass: rgba(39, 37, 33, 0.86);
+  --panel-veil-a: rgba(255, 248, 236, 0.085);
+  --panel-veil-b: rgba(255, 248, 236, 0.045);
+  --veil: rgba(255, 248, 236, 0.055);
+  --sheen: rgba(255, 248, 236, 0.085);
 
-  --border: rgba(255, 255, 255, 0.09);
-  --border-2: rgba(255, 255, 255, 0.14);
+  --active-row-bg: rgba(255, 248, 236, 0.10);
+  --active-row-shadow: inset 0 0.5px 0 rgba(255, 250, 240, 0.11), 0 1px 3px rgba(0, 0, 0, 0.28);
 
-  --wash: rgba(255, 255, 255, 0.045);
-  --wash-2: rgba(255, 255, 255, 0.07);
-  --hover: rgba(255, 255, 255, 0.05);
-  --hover-2: rgba(255, 255, 255, 0.08);
+  --border: rgba(255, 245, 230, 0.08);
+  --border-2: rgba(255, 245, 230, 0.14);
 
+  --wash: rgba(255, 245, 230, 0.048);
+  --wash-2: rgba(255, 245, 230, 0.078);
+  --hover: rgba(255, 248, 236, 0.05);
+  --hover-2: rgba(255, 248, 236, 0.085);
 
-  --text: #cecdc6;
-  --text-dim: #a9b0bd;
-  /* Same job as the light theme's --text-faint, against the DARK frost: the
-     brightest that frost gets is #565554 (a white wallpaper), where #a6adba
-     measures 5.04 — 7.06 on the flat --chrome, 6.37 on --bg. */
-  --text-faint: #a6adba;
+  --text: #eeeae1;
+  --text-dim: #b4ada1;
+  --text-faint: #a19a8e;
 
-  --accent: #7c96ff;
-  --accent-2: #9db1ff;
-  /* The flat button fill. Ayu's blue with the chroma pulled back (0.18 → 0.11):
-     on the lifted grey planes the SATURATION was what made a primary button pop
-     out of the page, not its lightness (fill vs --bg was 2.2:1 either way) —
-     and a flat fill carrying white at 6.6:1 is the legibility the old gradient
-     never had (its light end was 3.1:1). */
-  --accent-strong: #4c589c;
-  --accent-soft: rgba(124, 150, 255, 0.16);
-  --accent-softer: rgba(124, 150, 255, 0.10);
-  --accent-ring: rgba(124, 150, 255, 0.3);
-  --accent-line-soft: rgba(124, 150, 255, 0.3);
-  --accent-line: rgba(124, 150, 255, 0.48);
-  --accent-tint-a: rgba(124, 150, 255, 0.2);
+  --accent: #dc7b5b;
+  --accent-2: #e79476;
+  --accent-strong: #c25b39;
+  --accent-soft: rgba(220, 123, 91, 0.16);
+  --accent-softer: rgba(220, 123, 91, 0.10);
+  --accent-ring: rgba(220, 123, 91, 0.28);
+  --accent-line-soft: rgba(220, 123, 91, 0.30);
+  --accent-line: rgba(220, 123, 91, 0.48);
+  --accent-tint-a: rgba(220, 123, 91, 0.20);
 
-  --green: #46c98a;
-  --green-wash: rgba(70, 201, 138, 0.12);
-  --red: #ff7a82;
-  --red-strong: #b7283a;
-  --red-line: rgba(255, 122, 130, 0.45);
-  --red-wash: rgba(255, 122, 130, 0.14);
-  --diff-add-wash: rgba(70, 201, 138, 0.11);
-  --diff-del-wash: rgba(255, 122, 130, 0.11);
-  --amber: #e2a355;
-  --amber-wash: rgba(226, 163, 85, 0.13);
+  --green: #69be8c;
+  --green-wash: rgba(105, 190, 140, 0.12);
+  --red: #ec7779;
+  --red-strong: #b8333a;
+  --red-line: rgba(236, 119, 121, 0.45);
+  --red-wash: rgba(236, 119, 121, 0.14);
+  --diff-add-wash: rgba(105, 190, 140, 0.11);
+  --diff-del-wash: rgba(236, 119, 121, 0.11);
+  --amber: #e2a556;
+  --amber-wash: rgba(226, 165, 86, 0.13);
 
   --find-hit: rgba(255, 200, 80, 0.30);
   --find-hit-current: #d8a13a;
   --find-hit-current-ink: #241c10;
 
-  --code-ink: #b9c6ff;
+  --code-ink: #e79476;
+  --code-bg: #171613;
+  --code-head: #22201c;
+  --syn-kw: #e28769;
+  --syn-fn: #8cb4de;
+  --syn-str: #84c094;
+  --syn-num: #dfb16c;
+  --syn-cm: #857f74;
 
-  --scrim: rgba(9, 11, 15, 0.42);
-  --scrim-strong: rgba(9, 11, 15, 0.52);
+  --scrim: rgba(10, 9, 8, 0.44);
+  --scrim-strong: rgba(10, 9, 8, 0.56);
 
-  /* The bubble sits ABOVE the content plane in dark (a raised blue note) —
-     the light theme makes the same move in the opposite direction, where it is a
-     neutral block a step *deeper* than the page. Both inks stay legible on it
-     (~8:1). */
-  --user-fill: #2c3246;
-  --user-ink: #dde3ff;
-  --user-ink-dim: rgba(221, 227, 255, 0.68);
-  --user-code-bg: rgba(124, 150, 255, 0.18);
-  --user-code-ink: #dfe5ff;
+  --user-fill: #2a2824;
+  --user-ink: #f0ece4;
+  --user-ink-dim: rgba(240, 236, 228, 0.65);
+  --user-code-bg: rgba(255, 245, 230, 0.11);
+  --user-code-ink: #f0ece4;
 
-  /* Same buckets, lifted for a dark surface (see the light block). */
-  --ctx-system: #8ea7ff;
-  --ctx-internal-tools: #b3c1ff;
-  --ctx-mcp-tools: #d3daf8;
-  --ctx-user-messages: #46c98a;
-  --ctx-assistant-messages: #e2a355;
-  --ctx-tool-results: #4fc3d4;
-  --ctx-other: #a2a9b6;
+  --ctx-system: #dc7b5b;
+  --ctx-internal-tools: #e79d82;
+  --ctx-mcp-tools: #f0c2af;
+  --ctx-user-messages: #69be8c;
+  --ctx-assistant-messages: #e2a556;
+  --ctx-tool-results: #58b8c4;
+  --ctx-other: #9c958a;
 
-  /* Dark surfaces swallow ambient shadows, so these carry more weight than the
-     light theme's — but in a blue-black, and lighter than they used to be: a
-     low-contrast palette loses its calm the moment popovers wear hard black
-     edges. Ayu Mirage shadows its panels with black at 0.2–0.3. */
-  --shadow-1: 0 1px 2px rgba(8, 10, 14, 0.34), 0 1px 1px rgba(8, 10, 14, 0.24);
-  --shadow-2: 0 6px 16px rgba(8, 10, 14, 0.42), 0 16px 40px rgba(8, 10, 14, 0.36);
-  --shadow-up: 0 -8px 16px -12px rgba(8, 10, 14, 0.4);
-  --icon-caret: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.6 4.6 6 8l3.4-3.4' fill='none' stroke='%23a6adba' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  --shadow-1: inset 0 0.5px 0 rgba(255, 248, 236, 0.06), 0 1px 3px rgba(0, 0, 0, 0.32);
+  --shadow-2: inset 0 0.5px 0 rgba(255, 248, 236, 0.09), 0 14px 36px -4px rgba(0, 0, 0, 0.52), 0 4px 12px rgba(0, 0, 0, 0.34);
+  --shadow-canvas: inset 0 0.5px 0 rgba(255, 248, 236, 0.08), 0 2px 16px rgba(0, 0, 0, 0.35), 0 0 0 0.5px rgba(255, 245, 230, 0.09);
+  --shadow-dock: inset 0 0.5px 0 rgba(255, 248, 235, 0.10), 0 14px 36px -6px rgba(0, 0, 0, 0.50), 0 0 0 1px rgba(255, 245, 230, 0.09);
+  --shadow-dock-focus: inset 0 0.5px 0 rgba(255, 248, 235, 0.12), 0 16px 40px -6px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(220, 123, 91, 0.45);
+  --shadow-up: 0 -8px 16px -12px rgba(0, 0, 0, 0.44);
+  --icon-caret: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.6 4.6 6 8l3.4-3.4' fill='none' stroke='%23a19a8e' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 
   color-scheme: dark;
 }
@@ -528,19 +438,26 @@ body {
 html:not([data-platform='darwin']) { --titlebar-fold-pad: 16px; }
 
 /* The glass window's rails (see --rail-veil in :root, and main.go's Backdrop). Only macOS gets
-   these: everywhere else --rail-veil already resolves to the flat colour, i.e. nothing changes.
-   Kept in one block so "is this surface translucent" is answerable in one place — a rail that
-   forgot it would be a hole cut into the window rather than a surface on it.
-   The value is the measured veil, not the frost: --rail-veil must stay opaque enough that the
-   DARKEST ink (--text-faint at 12px) clears 4.5:1 on the frosts this OS hands us. */
+   these: everywhere else --rail-veil already resolves to the flat warm stone --chrome.
+   54% veil lets the real macOS desktop frost breathe warmly behind the sidebar while keeping
+   --text-faint (#656058 / #a19a8e) well above 4.5:1 even over extreme wallpapers. */
 html[data-platform='darwin'] {
-  --rail-veil: rgba(233, 233, 235, 0.65);
+  --rail-veil: rgba(243, 239, 231, 0.54);
 }
-/* Dark's frost is the dark one (~#565554 under a white wallpaper, darker under a dark one), so its
-   veil is the flat --chrome itself, which is what the ladder says the rail is: the most recessed
-   plane. 0.65 of #1e222b lands the worst case at #323439, where --text-faint measures 5.52:1. */
 html[data-platform='darwin'][data-theme='dark'] {
-  --rail-veil: rgba(30, 34, 43, 0.65);
+  --rail-veil: rgba(22, 21, 18, 0.54);
+}
+
+/* Native macOS inactive-window softening: when the window loses focus, selection cards and
+   primary fills gently step back just like AppKit source lists. */
+html.is-window-inactive .session.active,
+html.is-window-inactive .settings-cat.is-active,
+html.is-window-inactive .cron-nav-row.is-active {
+  opacity: 0.78;
+}
+html.is-window-inactive .send-btn,
+html.is-window-inactive .settings-save:not(:disabled) {
+  filter: saturate(0.45);
 }
 
 /* ── Layout ──────────────────────────────────────────────────────────────── */
@@ -586,11 +503,13 @@ html[data-platform='darwin'] .app {
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 4px 6px;
-  background: var(--panel-solid);
+  padding: 5px 7px;
+  background: var(--surface-glass);
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
   border: 1px solid var(--border-2);
-  border-radius: var(--radius-sm);
-  box-shadow: var(--shadow-2);
+  border-radius: var(--radius-lg);
+  box-shadow: inset 0 0.5px 0 var(--sheen), var(--shadow-2);
   z-index: var(--z-bar);
 }
 /* The body's own padding would let content show through above a sticky bar pinned at 0. */

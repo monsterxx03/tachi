@@ -1,8 +1,10 @@
 import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { ArrowLeft } from 'lucide-react'
 import { AgentService } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import type { SettingFieldVO, SettingListVO, SettingsPreviewVO, SettingsSchemaVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import { Caret, EyeIcon } from './components'
 import { DiffLines } from './diff'
+import { Icon, ICON_SM } from './icons'
 import { MCPServersEditor } from './mcpeditor'
 import { MobilePairingCard } from './mobilepairing'
 import { IS_MAC } from './platform'
@@ -752,7 +754,7 @@ export function SettingsPage({ onBack, onSaved }: { onBack: () => void; onSaved?
             included). */}
         <div className={`window-strip${IS_MAC ? '' : ' drag-region'}`} aria-hidden="true" />
         <button className="settings-back" onClick={back} title="返回对话（设置已保存的部分不受影响）">
-          <span aria-hidden="true">←</span> 返回对话
+          <Icon as={ArrowLeft} size={ICON_SM} /> 返回对话
         </button>
         <div className="settings-group-label">设置</div>
         {groups.map((g) => (

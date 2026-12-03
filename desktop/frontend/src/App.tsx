@@ -18,8 +18,8 @@ import {
   type TurnMenuItem, type WorktreeFormState,
 } from './components'
 import { usePopoverPosition } from './popover'
-import { Icon, ICON_MD, ICON_XS } from './icons'
-import { Clock, FileText, PanelLeft, PanelRight, PenLine, Search, Server } from 'lucide-react'
+import { Icon, ICON_MD, ICON_SM, ICON_XS } from './icons'
+import { ArrowDown, Clock, FileDiff, FileText, Folder, PanelLeft, PanelRight, PenLine, Plus, Search, Server, Sparkles } from 'lucide-react'
 import { TurnPart } from './parts'
 import { UserImageStrip } from './markdown'
 import { TurnDiffOverlay } from './diff'
@@ -399,7 +399,8 @@ const AssistantBubble = memo(function AssistantBubble({ m, workDir, elapsedMs, o
                   if (!allDiffsOpen) setProcessOpen(true)
                   onToggleAllDiffs?.(!allDiffsOpen)
                 }}>
-                🧾 {chip.files} files
+                <Icon as={FileDiff} size={ICON_XS} />
+                <span>{chip.files} files</span>
                 {chip.added > 0 ? <span className="diff-count is-add">+{chip.added}</span> : null}
                 {chip.removed > 0 ? <span className="diff-count is-del">−{chip.removed}</span> : null}
                 {chip.source === 'tools' && diffStat.shell ? <span className="diff-chip-shell">· 含 shell</span> : null}
@@ -3213,7 +3214,10 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
                   ) : null}
                   <button type="button" className="proj-add"
                     title={group.project ? '在该项目里新建会话' : '新建一个不属于任何项目的会话'}
-                    onClick={(e) => { e.stopPropagation(); void newChat(group.project?.id ?? '') }}>＋</button>
+                    aria-label={group.project ? '在该项目里新建会话' : '新建无项目会话'}
+                    onClick={(e) => { e.stopPropagation(); void newChat(group.project?.id ?? '') }}>
+                    <Icon as={Plus} size={ICON_SM} />
+                  </button>
                 </div>
                 {projectNotice && projectNotice.id === group.project?.id ? (
                   <div className="proj-notice">⚠ {projectNotice.msg}</div>
@@ -3243,7 +3247,7 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
               is its weight and position (it used to be a dashed box above the conversations). */}
           <button className="new-project" onClick={() => openProjectEditor()}
             title="新建项目：一组会话共用工作区的容器">
-            <span className="new-chat-plus">＋</span> 新建项目
+            <span className="new-chat-plus"><Icon as={Plus} size={ICON_SM} /></span> 新建项目
           </button>
           <footer className="sidebar-footer">
             {/* 设置 opens the settings page (a whole view, not a panel — see view in App). The footer
@@ -3252,7 +3256,7 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
             <button className={`footer-item${showQuick ? ' is-on' : ''}`}
               onClick={() => setShowQuick((v) => !v)}
               title="在列表里显示快捷对话（启动器里按 Tab 发起、还没搬到主窗口的那些）">
-              <span className="footer-ico">✦</span> 快捷对话
+              <span className="footer-ico"><Icon as={Sparkles} size={ICON_SM} /></span> 快捷对话
             </button>
             <button className="footer-item" onClick={() => setView('settings')}
               title="设置：config.yaml 里的可配置项">
@@ -3438,7 +3442,7 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
             </div>
             {showJump && (
               <button className="jump-latest" onClick={() => scrollToBottom(true)} title="回到最新消息">
-                <span className="jump-ico">↓</span>回到最新
+                <span className="jump-ico"><Icon as={ArrowDown} size={ICON_XS} /></span>回到最新
               </button>
             )}
           </div>
@@ -3469,7 +3473,7 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
                 <button type="button" className="work-dir" aria-expanded={rootsOpen}
                   title={workDir ? `工作区目录：${workDir}（点击管理）` : '工作区目录（点击管理）'}
                   onClick={() => { setRootsError(''); setRootsOpen((v) => !v) }}>
-                  <span className="work-dir-ico">⌂</span>
+                  <span className="work-dir-ico"><Icon as={Folder} size={ICON_XS} /></span>
                   {/* The chip names the DIRECTORY, not the project: the directory is the session's
                       own now, and two sessions of one project routinely stand in different trees
                       (one of them may be in a worktree). The full path is the chip's title. */}
@@ -3648,7 +3652,7 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
           ? rewindMenu.turns?.find((t) => t.turn === rt.turn)
           : undefined
         return (
-          <div className="ctx-menu" role="menu" style={{ left: rewindMenu.x, top: rewindMenu.y }} onMouseLeave={() => setRewindMenu(null)}>
+          <div className="ctx-menu" role="menu" style={{ left: rewindMenu.x, top: rewindMenu.y }}>
             <button className="ctx-item" role="menuitem" disabled={rt.kind !== 'ok'}
               title={why}
               onClick={() => { if (rt.kind === 'ok' && rt.turn != null) void openRewindCard(rewindMenu.sid, rt.turn) }}>回退到这里</button>
@@ -3751,7 +3755,7 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
         </div>
       )}
       {menu && (
-        <div className="ctx-menu" role="menu" style={{ left: menu.x, top: menu.y }} onMouseLeave={() => setMenu(null)}>
+        <div className="ctx-menu" role="menu" style={{ left: menu.x, top: menu.y }}>
           {/* 置顶 first: it is the item a reader reaches for while scanning the list, and the only
               one here that is about WHERE the row sits rather than what happens to it. */}
           <button className="ctx-item" role="menuitem"
@@ -3781,7 +3785,7 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
       )}
       {actionNotice && <div className="app-toast" role="status" aria-live="polite">{actionNotice}</div>}
       {projectMenu && (
-        <div className="ctx-menu" role="menu" style={{ left: projectMenu.x, top: projectMenu.y }} onMouseLeave={() => setProjectMenu(null)}>
+        <div className="ctx-menu" role="menu" style={{ left: projectMenu.x, top: projectMenu.y }}>
           <button className="ctx-item" role="menuitem"
             onClick={() => {
               const p = projects.find((x) => x.id === projectMenu.id)

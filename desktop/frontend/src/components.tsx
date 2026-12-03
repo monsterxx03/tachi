@@ -698,14 +698,6 @@ function PinIcon() {
   return <Icon as={Pin} size={ICON_XS} />
 }
 
-function SunIcon() {
-  return <Icon as={Sun} size={ICON_XS} />
-}
-
-function MoonIcon() {
-  return <Icon as={Moon} size={ICON_XS} />
-}
-
 // EyeIcon is the reveal control on a credential field, and it says the STATE the box is in — a
 // struck-through eye while the value is masked, an open one while it is in the clear — because that
 // is what a reader glancing at a row of inputs needs to know about it. The two readings ("currently
@@ -718,10 +710,8 @@ function EyeIcon({ open }: { open: boolean }) {
   return <Icon as={open ? Eye : EyeOff} />
 }
 
-// ThemeToggle is the titlebar light/dark switch: a two-slot pill with a sliding
-// thumb, so the state reads as "which side is on" even before the icons are
-// parsed. The label states the ACTION (what a click does), matching how the
-// sidebar toggle is labelled.
+// ThemeToggle is the titlebar light/dark switch: a compact single-icon button matching the other
+// titlebar controls (showing the icon for the mode a click will enter).
 function ThemeToggle({ theme, onToggle }: { theme: Theme; onToggle: () => void }) {
   const dark = theme === 'dark'
   const label = dark ? '切换到浅色模式' : '切换到深色模式'
@@ -736,9 +726,9 @@ function ThemeToggle({ theme, onToggle }: { theme: Theme; onToggle: () => void }
       title={label}
       onClick={onToggle}
     >
-      <span className="theme-ico theme-ico-sun" aria-hidden="true"><SunIcon /></span>
-      <span className="theme-ico theme-ico-moon" aria-hidden="true"><MoonIcon /></span>
-      <span className="theme-thumb" aria-hidden="true" />
+      <span className="theme-ico" aria-hidden="true">
+        {dark ? <Icon as={Sun} size={15} /> : <Icon as={Moon} size={15} />}
+      </span>
     </button>
   )
 }
