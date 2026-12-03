@@ -1,0 +1,602 @@
+package agent
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"sync"
+	"testing"
+
+	acp "github.com/coder/acp-go-sdk"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/monsterxx03/tachi/agent/acpclient"
+	"github.com/monsterxx03/tachi/agent/permission"
+	"github.com/monsterxx03/tachi/agent/tools"
+	"github.com/monsterxx03/tachi/config"
+	"github.com/monsterxx03/tachi/llm"
+	"github.com/monsterxx03/tachi/pkg/logger"
+	"github.com/monsterxx03/tachi/session"
+)
+
+type mockExternalACPAgent struct {
+	acp.Agent
+
+	mu       sync.Mutex
+	conn     *acp.AgentSideConnection
+	sessions map[string]bool
+	resumed  []string
+	closed   []string
+	prompts  []string
+	nextSeq  int
+	onPrompt func(ctx context.Context, conn *acp.AgentSideConnection, req acp.PromptRequest) (acp.PromptResponse, error)
+}
+
+func newMockExternalACPAgent() *mockExternalACPAgent {
+	return &mockExternalACPAgent{
+		sessions: make(map[string]bool),
+	}
+}
+
+func (m *mockExternalACPAgent) Initialize(_ context.Context, _ acp.InitializeRequest) (acp.InitializeResponse, error) {
+	return acp.InitializeResponse{
+		ProtocolVersion: acp.ProtocolVersionNumber,
+		AgentCapabilities: acp.AgentCapabilities{
+			LoadSession:        true,
+			PromptCapabilities: acp.PromptCapabilities{Image: true},
+			SessionCapabilities: acp.SessionCapabilities{
+				Resume:                &acp.SessionResumeCapabilities{},
+				Close:                 &acp.SessionCloseCapabilities{},
+				AdditionalDirectories: &acp.SessionAdditionalDirectoriesCapabilities{},
+			},
+		},
+	}, nil
+}
+
+func (m *mockExternalACPAgent) NewSession(_ context.Context, _ acp.NewSessionRequest) (acp.NewSessionResponse, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.nextSeq++
+	id := fmt.Sprintf("remote-%d", m.nextSeq)
+	m.sessions[id] = true
+	return acp.NewSessionResponse{SessionId: acp.SessionId(id)}, nil
+}
+
+func (m *mockExternalACPAgent) ResumeSession(_ context.Context, req acp.ResumeSessionRequest) (acp.ResumeSessionResponse, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	id := string(req.SessionId)
+	if !m.sessions[id] {
+		return acp.ResumeSessionResponse{}, fmt.Errorf("missing session %s", id)
+	}
+	m.resumed = append(m.resumed, id)
+	return acp.ResumeSessionResponse{}, nil
+}
+
+func (m *mockExternalACPAgent) CloseSession(_ context.Context, req acp.CloseSessionRequest) (acp.CloseSessionResponse, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	id := string(req.SessionId)
+	delete(m.sessions, id)
+	m.closed = append(m.closed, id)
+	return acp.CloseSessionResponse{}, nil
+}
+
+func (m *mockExternalACPAgent) Cancel(_ context.Context, _ acp.CancelNotification) error {
+	return nil
+}
+
+func (m *mockExternalACPAgent) Prompt(ctx context.Context, req acp.PromptRequest) (acp.PromptResponse, error) {
+	var text string
+	for _, b := range req.Prompt {
+		if b.Text != nil {
+			text += b.Text.Text
+		}
+	}
+	m.mu.Lock()
+	m.prompts = append(m.prompts, text)
+	m.mu.Unlock()
+
+	if m.onPrompt != nil {
+		return m.onPrompt(ctx, m.conn, req)
+	}
+	return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+}
+
+func newPipeACPClient(t *testing.T, srv *mockExternalACPAgent) *acpclient.Client {
+	t.Helper()
+	c2aR, c2aW := io.Pipe()
+	a2cR, a2cW := io.Pipe()
+
+	srv.conn = acp.NewAgentSideConnection(srv, a2cW, c2aR)
+	client, err := acpclient.NewWithStreams(t.Context(), acpclient.Config{ClientName: "tachi-test"}, c2aW, a2cR)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_ = client.Close()
+		_ = a2cW.Close()
+		_ = c2aR.Close()
+		_ = a2cR.Close()
+	})
+	return client
+}
+
+func newTestACPAgent(t *testing.T, client *acpclient.Client, sm SessionManager, mode PermissionMode, fullCfg *config.Config) *AIAgent {
+	t.Helper()
+	rp, err := llm.NewProviderFromConfig(&config.ProviderConfig{
+		Name:    "alpha",
+		Type:    config.ProviderTypeACP,
+		Command: "alpha-cli",
+		Args:    []string{"acp", "--stdio"},
+	})
+	require.NoError(t, err)
+
+	a, _, err := NewAIAgentWithConfig(t.Context(), AgentConfig{
+		Resolved:       rp,
+		PermissionMode: mode,
+		SessionManager: sm,
+		FullConfig:     fullCfg,
+		SkipConfigure:  true,
+		Logger:         logger.New("test"),
+		UsageRecorder:  llm.NewUsageRecorder(t.TempDir()),
+	})
+	require.NoError(t, err)
+	a.SetTitleGenEnabled(false)
+	a.acp.override = client
+	t.Cleanup(a.Close)
+	return a
+}
+
+func TestRunACPLoop_StreamsToolsDiffsAndPersistsSession(t *testing.T) {
+	srv := newMockExternalACPAgent()
+	srv.onPrompt = func(ctx context.Context, conn *acp.AgentSideConnection, req acp.PromptRequest) (acp.PromptResponse, error) {
+		_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: req.SessionId,
+			Update:    acp.UpdateAgentThoughtText("analyzing workspace"),
+		})
+		_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: req.SessionId,
+			Update:    acp.UpdateAgentMessageText("Let me edit main.go. "),
+		})
+		_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: req.SessionId,
+			Update: acp.StartToolCall(
+				"call-edit-1",
+				"Edit main.go",
+				acp.WithStartKind(acp.ToolKindEdit),
+				acp.WithStartStatus(acp.ToolCallStatusInProgress),
+				acp.WithStartContent([]acp.ToolCallContent{
+					acp.ToolDiffContent("/work/main.go", "package main\n// updated\n", "package main\n"),
+				}),
+			),
+		})
+		_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: req.SessionId,
+			Update: acp.UpdateToolCall(
+				"call-edit-1",
+				acp.WithUpdateStatus(acp.ToolCallStatusCompleted),
+				acp.WithUpdateContent([]acp.ToolCallContent{
+					acp.ToolContent(acp.TextBlock("updated 1 line")),
+				}),
+			),
+		})
+		_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: req.SessionId,
+			Update:    acp.UpdateAgentMessageText("All done!"),
+		})
+		return acp.PromptResponse{
+			StopReason: acp.StopReasonEndTurn,
+			Usage:      &acp.Usage{InputTokens: 120, OutputTokens: 45},
+		}, nil
+	}
+
+	store, err := session.NewFileStore(t.TempDir())
+	require.NoError(t, err)
+	sm := session.NewManagerWithStore(store, nil)
+	workDir := t.TempDir()
+	sess, err := sm.New("alpha", workDir)
+	require.NoError(t, err)
+
+	client := newPipeACPClient(t, srv)
+	a := newTestACPAgent(t, client, sm, PermissionModeSkip, nil)
+
+	var events []AgentEvent
+	for ev := range a.RunConversationStream(t.Context(), nil, "update main.go", "ignored built-in prompt", llm.ChatOptions{}) {
+		events = append(events, ev)
+	}
+
+	var sawThink, sawToolStart, sawToolArgs, sawToolRes, sawComplete bool
+	for _, ev := range events {
+		switch ev.Type {
+		case AgentEventThinkingDelta:
+			sawThink = true
+			assert.Equal(t, "analyzing workspace", ev.ThinkingDelta)
+		case AgentEventToolCallStart:
+			sawToolStart = true
+			assert.Equal(t, tools.ToolNameEdit, ev.ToolName)
+		case AgentEventToolCallArgs:
+			sawToolArgs = true
+			assert.Contains(t, ev.ToolArgs, `"old_string":"package main\n"`)
+			assert.Contains(t, ev.ToolArgs, `"new_string":"package main\n// updated\n"`)
+		case AgentEventToolResult:
+			sawToolRes = true
+			assert.Equal(t, "updated 1 line", ev.ToolResult)
+		case AgentEventTurnComplete:
+			sawComplete = true
+			require.NotNil(t, ev.Result)
+			assert.Equal(t, "Let me edit main.go. All done!", ev.Result.Response)
+			assert.Equal(t, ExitReasonStop, ev.Result.ExitReason)
+		}
+	}
+	assert.True(t, sawThink && sawToolStart && sawToolArgs && sawToolRes && sawComplete)
+
+	// ExternalSessionID persisted to meta.json
+	reloadedMeta, err := store.LoadMeta(sess.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "remote-1", reloadedMeta.ExternalSessionID)
+
+	// Persisted messages cover user, thinking, assistant preamble, tool call/result, final assistant
+	msgs, err := sm.LoadMessages()
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, len(msgs), 5)
+
+	// Simulate process restart: a fresh client + agent loading the session resumes remote-1
+	client2 := newPipeACPClient(t, srv)
+	sm2 := session.NewManagerWithStore(store, nil)
+	_, err = sm2.Load(sess.ID)
+	require.NoError(t, err)
+	a2 := newTestACPAgent(t, client2, sm2, PermissionModeSkip, nil)
+
+	srv.onPrompt = func(_ context.Context, _ *acp.AgentSideConnection, _ acp.PromptRequest) (acp.PromptResponse, error) {
+		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+	}
+	for range a2.RunConversationStream(t.Context(), nil, "follow up", "", llm.ChatOptions{}) {
+	}
+
+	srv.mu.Lock()
+	assert.Equal(t, []string{"remote-1"}, srv.resumed)
+	assert.Equal(t, "follow up", srv.prompts[len(srv.prompts)-1], "resumed session should not re-inject conversation-history seed")
+	srv.mu.Unlock()
+}
+
+func TestRunACPLoop_PermissionsAndDenyPolicy(t *testing.T) {
+	srv := newMockExternalACPAgent()
+	var lastOutcome acp.RequestPermissionOutcome
+
+	askCmd := func(command string) func(context.Context, *acp.AgentSideConnection, acp.PromptRequest) (acp.PromptResponse, error) {
+		return func(ctx context.Context, conn *acp.AgentSideConnection, req acp.PromptRequest) (acp.PromptResponse, error) {
+			title := "Run command"
+			resp, err := conn.RequestPermission(ctx, acp.RequestPermissionRequest{
+				SessionId: req.SessionId,
+				ToolCall: acp.ToolCallUpdate{
+					ToolCallId: "perm-1",
+					Title:      &title,
+					RawInput:   map[string]any{"CommandLine": command},
+				},
+				Options: []acp.PermissionOption{
+					{OptionId: "once", Name: "Allow", Kind: acp.PermissionOptionKindAllowOnce},
+					{OptionId: "always", Name: "Always", Kind: acp.PermissionOptionKindAllowAlways},
+					{OptionId: "reject", Name: "Reject", Kind: acp.PermissionOptionKindRejectOnce},
+				},
+			})
+			if err != nil {
+				return acp.PromptResponse{}, err
+			}
+			lastOutcome = resp.Outcome
+			return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+		}
+	}
+
+	client := newPipeACPClient(t, srv)
+
+	// 1. Local deny rule blocks dangerous command even in PermissionModeSkip
+	aSkip := newTestACPAgent(t, client, nil, PermissionModeSkip, nil)
+	aSkip.SetPermissionPolicy(permission.NewPolicy(permission.Rules{Deny: []string{"rm -rf /*"}}, permission.Rules{}))
+	srv.onPrompt = askCmd("rm -rf /tmp/x")
+	// /tmp/x matches "rm -rf /*" glob
+	for range aSkip.RunConversationStream(t.Context(), nil, "clean", "", llm.ChatOptions{}) {
+	}
+	require.NotNil(t, lastOutcome.Selected)
+	assert.Equal(t, acp.PermissionOptionId("reject"), lastOutcome.Selected.OptionId)
+
+	// 2. PermissionModeTUI parks on AgentEventToolConfirmation and ConfirmAllowSession maps to allow_always
+	aTUI := newTestACPAgent(t, client, nil, PermissionModeTUI, nil)
+	srv.onPrompt = askCmd("go test ./...")
+	ch := aTUI.RunConversationStream(t.Context(), nil, "run tests", "", llm.ChatOptions{})
+	confirmed := false
+	for ev := range ch {
+		if ev.Type == AgentEventToolConfirmation {
+			confirmed = true
+			aTUI.ConfirmTool(ConfirmAllowSession)
+		}
+	}
+	assert.True(t, confirmed)
+	assert.True(t, aTUI.PermState.AllowAllAsks)
+	require.NotNil(t, lastOutcome.Selected)
+	assert.Equal(t, acp.PermissionOptionId("always"), lastOutcome.Selected.OptionId)
+}
+
+func TestRunACPLoop_RewindResetsExternalSessionAndSeedsNextTurn(t *testing.T) {
+	srv := newMockExternalACPAgent()
+	srv.onPrompt = func(ctx context.Context, conn *acp.AgentSideConnection, req acp.PromptRequest) (acp.PromptResponse, error) {
+		_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: req.SessionId,
+			Update:    acp.UpdateAgentMessageText("reply"),
+		})
+		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+	}
+
+	store, err := session.NewFileStore(t.TempDir())
+	require.NoError(t, err)
+	sm := session.NewManagerWithStore(store, nil)
+	workDir := t.TempDir()
+	sess, err := sm.New("alpha", workDir)
+	require.NoError(t, err)
+
+	enabled := true
+	fullCfg := config.DefaultConfig()
+	fullCfg.Checkpoints.Enabled = &enabled
+
+	client := newPipeACPClient(t, srv)
+	a := newTestACPAgent(t, client, sm, PermissionModeSkip, fullCfg)
+
+	// Turn 1 & Turn 2
+	var hist []llm.Message
+	for ev := range a.RunConversationStream(t.Context(), hist, "first question", "", llm.ChatOptions{}) {
+		if ev.Type == AgentEventTurnComplete {
+			hist = ev.Messages
+		}
+	}
+	for range a.RunConversationStream(t.Context(), hist, "second question", "", llm.ChatOptions{}) {
+	}
+	assert.Equal(t, "remote-1", sm.Current().ExternalSessionID)
+
+	// Rewind turn 2 (conversation-only) → truncates turn 2 and drops remote-1
+	res, err := a.RewindConversationOnly(t.Context(), 2)
+	require.NoError(t, err)
+	assert.Empty(t, sm.Current().ExternalSessionID)
+	reloaded, err := store.LoadMeta(sess.ID)
+	require.NoError(t, err)
+	assert.Empty(t, reloaded.ExternalSessionID)
+
+	// Next turn opens remote-2 and seeds turn 1's history into the prompt
+	for range a.RunConversationStream(t.Context(), res.History, "new second question", "", llm.ChatOptions{}) {
+	}
+	assert.Equal(t, "remote-2", sm.Current().ExternalSessionID)
+
+	srv.mu.Lock()
+	lastPrompt := srv.prompts[len(srv.prompts)-1]
+	srv.mu.Unlock()
+	assert.Contains(t, lastPrompt, "<conversation-history>")
+	assert.Contains(t, lastPrompt, "first question")
+	assert.NotContains(t, lastPrompt, "second question\n")
+	assert.Contains(t, lastPrompt, "new second question")
+}
+
+func TestRunACPLoop_LateDiffInToolCallUpdate(t *testing.T) {
+	srv := newMockExternalACPAgent()
+	srv.onPrompt = func(ctx context.Context, conn *acp.AgentSideConnection, req acp.PromptRequest) (acp.PromptResponse, error) {
+		// Start announces raw input first (no diff yet).
+		_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: req.SessionId,
+			Update: acp.StartToolCall(
+				"call-late-1",
+				"Edit app.go",
+				acp.WithStartKind(acp.ToolKindEdit),
+				acp.WithStartStatus(acp.ToolCallStatusInProgress),
+				acp.WithStartRawInput(map[string]any{"file": "/work/app.go"}),
+			),
+		})
+		// Completion delivers the diff block with no separate text block.
+		_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: req.SessionId,
+			Update: acp.UpdateToolCall(
+				"call-late-1",
+				acp.WithUpdateStatus(acp.ToolCallStatusCompleted),
+				acp.WithUpdateContent([]acp.ToolCallContent{
+					acp.ToolDiffContent("/work/app.go", "new line\n", "old line\n"),
+				}),
+			),
+		})
+		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+	}
+
+	client := newPipeACPClient(t, srv)
+	a := newTestACPAgent(t, client, nil, PermissionModeSkip, nil)
+
+	var diffArgsEvent *AgentEvent
+	var resultEvent *AgentEvent
+	for ev := range a.RunConversationStream(t.Context(), nil, "edit app.go", "", llm.ChatOptions{}) {
+		ev := ev
+		if ev.Type == AgentEventToolCallArgs && ev.ToolName == tools.ToolNameEdit {
+			diffArgsEvent = &ev
+		}
+		if ev.Type == AgentEventToolResult && ev.ToolID == "call-late-1" {
+			resultEvent = &ev
+		}
+	}
+	require.NotNil(t, diffArgsEvent, "late diff in ToolCallUpdate should emit normalized EditFile args")
+	assert.Contains(t, diffArgsEvent.ToolArgs, `"old_string":"old line\n"`)
+	assert.Contains(t, diffArgsEvent.ToolArgs, `"new_string":"new line\n"`)
+	require.NotNil(t, resultEvent)
+	assert.Equal(t, tools.ToolNameEdit, resultEvent.ToolName)
+	assert.Equal(t, "edited /work/app.go", resultEvent.ToolResult)
+}
+
+func TestRunACPLoop_ProviderSwitchAndNonACPTurnResetExternalSession(t *testing.T) {
+	srv := newMockExternalACPAgent()
+	srv.onPrompt = func(ctx context.Context, conn *acp.AgentSideConnection, req acp.PromptRequest) (acp.PromptResponse, error) {
+		_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: req.SessionId,
+			Update:    acp.UpdateAgentMessageText("acp reply"),
+		})
+		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+	}
+
+	store, err := session.NewFileStore(t.TempDir())
+	require.NoError(t, err)
+	sm := session.NewManagerWithStore(store, nil)
+	workDir := t.TempDir()
+	_, err = sm.New("alpha", workDir)
+	require.NoError(t, err)
+
+	fullCfg := &config.Config{
+		Provider: "alpha",
+		Providers: []config.ProviderConfig{
+			{Name: "alpha", Type: config.ProviderTypeACP, Command: "alpha-cli"},
+			{Name: "beta", Type: config.ProviderTypeACP, Command: "beta-cli"},
+		},
+	}
+	client := newPipeACPClient(t, srv)
+	a := newTestACPAgent(t, client, sm, PermissionModeSkip, fullCfg)
+
+	// Turn 1 on ACP provider "alpha"
+	var hist []llm.Message
+	for ev := range a.RunConversationStream(t.Context(), hist, "hello alpha", "", llm.ChatOptions{}) {
+		if ev.Type == AgentEventTurnComplete {
+			hist = ev.Messages
+		}
+	}
+	assert.Equal(t, "remote-1", sm.Current().ExternalSessionID)
+	assert.Equal(t, "alpha", sm.Current().ExternalSessionProvider)
+
+	// Switch to a different ACP provider "beta": must NOT resume alpha's remote-1
+	_, err = a.SetResolvedProvider("beta")
+	require.NoError(t, err)
+	for ev := range a.RunConversationStream(t.Context(), hist, "hello beta", "", llm.ChatOptions{}) {
+		if ev.Type == AgentEventTurnComplete {
+			hist = ev.Messages
+		}
+	}
+	assert.Equal(t, "remote-2", sm.Current().ExternalSessionID)
+	assert.Equal(t, "beta", sm.Current().ExternalSessionProvider)
+	srv.mu.Lock()
+	assert.Empty(t, srv.resumed, "switching to a different ACP provider must open a fresh session")
+	assert.Contains(t, srv.prompts[len(srv.prompts)-1], "hello alpha")
+	srv.mu.Unlock()
+
+	// A non-ACP turn clears ExternalSessionID so switching back to ACP seeds the new turns
+	a.Config.Resolved = &llm.ResolvedProvider{
+		Provider: &mockStreamProvider{
+			name:      config.ProviderTypeOpenAI,
+			sequences: [][]llm.StreamEvent{textSeq("local reply")},
+		},
+		Type:  config.ProviderTypeOpenAI,
+		Name:  "local-llm",
+		Model: "gpt-test",
+	}
+	for ev := range a.RunConversationStream(t.Context(), hist, "local question", "", llm.ChatOptions{}) {
+		if ev.Type == AgentEventTurnComplete {
+			hist = ev.Messages
+		}
+	}
+	assert.Empty(t, sm.Current().ExternalSessionID)
+	assert.Empty(t, sm.Current().ExternalSessionProvider)
+
+	// Switch back to "beta": must open remote-3 and seed the local turn's history
+	_, err = a.SetResolvedProvider("beta")
+	require.NoError(t, err)
+	for range a.RunConversationStream(t.Context(), hist, "back to beta", "", llm.ChatOptions{}) {
+	}
+	assert.Equal(t, "remote-3", sm.Current().ExternalSessionID)
+	srv.mu.Lock()
+	assert.Contains(t, srv.prompts[len(srv.prompts)-1], "local question")
+	srv.mu.Unlock()
+}
+
+func TestRunACPLoop_ZeroOutputErrorAndPlanAndOneOffRouting(t *testing.T) {
+	t.Run("zero-output prompt error returns nil messages", func(t *testing.T) {
+		srv := newMockExternalACPAgent()
+		srv.onPrompt = func(_ context.Context, _ *acp.AgentSideConnection, _ acp.PromptRequest) (acp.PromptResponse, error) {
+			return acp.PromptResponse{}, fmt.Errorf("backend unavailable")
+		}
+		client := newPipeACPClient(t, srv)
+		a := newTestACPAgent(t, client, nil, PermissionModeSkip, nil)
+
+		var errEv *AgentEvent
+		for ev := range a.RunConversationStream(t.Context(), nil, "ping", "", llm.ChatOptions{}) {
+			ev := ev
+			if ev.Type == AgentEventError {
+				errEv = &ev
+			}
+		}
+		require.NotNil(t, errEv)
+		assert.Nil(t, errEv.Messages)
+	})
+
+	t.Run("plan update emits AgentEventPlanUpdated instead of orphan ToolResult", func(t *testing.T) {
+		srv := newMockExternalACPAgent()
+		srv.onPrompt = func(ctx context.Context, conn *acp.AgentSideConnection, req acp.PromptRequest) (acp.PromptResponse, error) {
+			_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: req.SessionId,
+				Update: acp.UpdatePlan(
+					acp.PlanEntry{Content: "step one", Status: acp.PlanEntryStatusInProgress, Priority: acp.PlanEntryPriorityMedium},
+				),
+			})
+			return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+		}
+		store, err := session.NewFileStore(t.TempDir())
+		require.NoError(t, err)
+		sm := session.NewManagerWithStore(store, nil)
+		_, err = sm.New("alpha", t.TempDir())
+		require.NoError(t, err)
+
+		client := newPipeACPClient(t, srv)
+		a := newTestACPAgent(t, client, sm, PermissionModeSkip, nil)
+
+		var sawPlan, sawToolRes bool
+		for ev := range a.RunConversationStream(t.Context(), nil, "make a plan", "", llm.ChatOptions{}) {
+			if ev.Type == AgentEventPlanUpdated {
+				sawPlan = true
+				assert.Contains(t, ev.ToolArgs, "step one")
+			}
+			if ev.Type == AgentEventToolResult {
+				sawToolRes = true
+			}
+		}
+		assert.True(t, sawPlan)
+		assert.False(t, sawToolRes)
+	})
+
+	t.Run("one-off with dedicated ACP provider routes to ACP even on non-ACP main agent", func(t *testing.T) {
+		srv := newMockExternalACPAgent()
+		srv.onPrompt = func(ctx context.Context, conn *acp.AgentSideConnection, req acp.PromptRequest) (acp.PromptResponse, error) {
+			_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: req.SessionId,
+				Update:    acp.UpdateAgentMessageText("one-off acp ok"),
+			})
+			return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+		}
+		client := newPipeACPClient(t, srv)
+		a, _, err := NewAIAgentWithConfig(t.Context(), AgentConfig{
+			Resolved: &llm.ResolvedProvider{
+				Provider: &mockStreamProvider{},
+				Type:     config.ProviderTypeOpenAI,
+				Name:     "main-openai",
+				Model:    "gpt-test",
+			},
+			PermissionMode: PermissionModeSkip,
+			SkipConfigure:  true,
+			Logger:         logger.New("test"),
+			UsageRecorder:  llm.NewUsageRecorder(t.TempDir()),
+		})
+		require.NoError(t, err)
+		a.acp.override = client
+		t.Cleanup(a.Close)
+
+		acpRP, err := llm.NewProviderFromConfig(&config.ProviderConfig{
+			Name:    "review-acp",
+			Type:    config.ProviderTypeACP,
+			Command: "review-cli",
+		})
+		require.NoError(t, err)
+
+		var final string
+		for ev := range a.RunOneOffStream(t.Context(), acpRP.Provider, "sys", "review diff", llm.ChatOptions{}) {
+			if ev.Type == AgentEventTurnComplete && ev.Result != nil {
+				final = ev.Result.Response
+			}
+		}
+		assert.Equal(t, "one-off acp ok", final)
+	})
+}

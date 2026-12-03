@@ -934,8 +934,8 @@ func TestProviderTypeOptionsAreAClosedSet(t *testing.T) {
 		byKey[f.Key] = f
 	}
 	want := config.ProviderTypes()
-	if len(want) != 3 {
-		t.Fatalf("config.ProviderTypes() = %v, want the three the code constructs", want)
+	if len(want) != 4 {
+		t.Fatalf("config.ProviderTypes() = %v, want the four the code constructs", want)
 	}
 	for _, key := range []string{"providers.0.type", "providers.1.type"} {
 		if got := byKey[key].Options; !slices.Equal(got, want) {

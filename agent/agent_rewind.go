@@ -247,6 +247,10 @@ func (a *AIAgent) rewind(ctx context.Context, turn int, conversationOnly bool) (
 		return RewindResult{Preview: preview}, fmt.Errorf("已还原文件但截断会话失败（可用 git 自行恢复）: %w", err)
 	}
 
+	// An external ACP agent still holds the turns that were just cut: forget the binding so the
+	// next turn opens a fresh remote session seeded from the truncated history.
+	a.resetExternalSession(ctx)
+
 	// Where a failure from here on leaves the reader. Both modes have cut the
 	// conversation by now, but only one has touched the workspace — and the message
 	// is exactly what a reader reads to find out what state their disk is in, so it

@@ -37,7 +37,7 @@ func buildModelConfigOption(cfg *config.Config, currentProviderName string) (*ac
 	currentValue := ""
 	options := make([]acp.SessionConfigSelectOption, 0, len(cfg.Providers))
 	for _, p := range cfg.Providers {
-		if p.Name == "" || p.Model == "" {
+		if p.Name == "" || (p.Model == "" && p.Type != config.ProviderTypeACP) {
 			continue
 		}
 		if p.Name == currentProviderName {

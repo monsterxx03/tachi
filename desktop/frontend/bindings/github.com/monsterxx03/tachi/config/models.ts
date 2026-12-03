@@ -294,5 +294,14 @@ export interface ProviderConfig {
     "model"?: string;
     "base_url"?: string;
     "api_key"?: string;
+
+    /**
+     * External ACP agent subprocess configuration (used when Type == ProviderTypeACP).
+     * Env entries follow "KEY=VALUE" syntax (matching os/exec.Cmd.Env) so the settings
+     * page can edit them as an ordinary string_list leaf.
+     */
+    "command"?: string;
+    "args"?: string[] | null;
+    "env"?: string[] | null;
     "spec"?: ModelSpec;
 }

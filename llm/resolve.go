@@ -36,6 +36,10 @@ func NewProviderFromConfig(pCfg *config.ProviderConfig) (*ResolvedProvider, erro
 	if err != nil {
 		return nil, fmt.Errorf("resolve provider %q: %w", pCfg.Name, err)
 	}
+	if resolved.Type == config.ProviderTypeACP {
+		resolved.Provider = newACPMetadataProvider(resolved.Name, resolved.Model, resolved.ACP)
+		return resolved, nil
+	}
 	// Map the resolved fields onto NewNamedProvider's positional args
 	// (type, name, apiKey, baseURL, model — the order matches the signature),
 	// plus provider options resolved from the spec (retry / timeout).
@@ -152,6 +156,27 @@ func DefaultProvider(cfg *config.Config) (*ResolvedProvider, error) {
 	return BuildProvider(cfg, "")
 }
 
+// ACPBackendSpec carries the subprocess launch parameters of a `type: "acp"`
+// provider entry. Kept on ResolvedProvider so the agent layer can spawn and
+// compare external ACP runners without re-reading the raw config list.
+type ACPBackendSpec struct {
+	Command string
+	Args    []string
+	Env     []string
+}
+
+// Equal reports whether two ACP backend specs describe the exact same launch
+// configuration. Used by SetResolvedProvider to keep an idle ACP subprocess
+// alive when unrelated provider entries are edited.
+func (s *ACPBackendSpec) Equal(other *ACPBackendSpec) bool {
+	if s == nil || other == nil {
+		return s == other
+	}
+	return s.Command == other.Command &&
+		slices.Equal(s.Args, other.Args) &&
+		slices.Equal(s.Env, other.Env)
+}
+
 // ResolvedProvider carries a constructed provider instance plus its resolved
 // config in one object — the return type of BuildProvider / DefaultProvider.
 type ResolvedProvider struct {
@@ -159,6 +184,10 @@ type ResolvedProvider struct {
 	// failure). Embedded so callers get provider + resolved config in one
 	// object.
 	Provider Provider
+
+	// ACP is non-nil when Type == config.ProviderTypeACP; conversation turns
+	// dispatch through the external ACP client loop rather than Provider.
+	ACP *ACPBackendSpec
 
 	Type          string
 	Model         string
@@ -191,12 +220,21 @@ type ResolvedProvider struct {
 	MaxIterations int
 }
 
+// IsACP reports whether this resolved provider delegates turns to an external
+// ACP agent subprocess rather than running Tachi's built-in LLM loop.
+func (r *ResolvedProvider) IsACP() bool {
+	return r != nil && r.Type == config.ProviderTypeACP && r.ACP != nil
+}
+
 // resolveProviderConfig resolves a single ProviderConfig into a
 // ResolvedProvider. Package-internal: callers use the named entry points
 // (BuildProvider / DefaultProvider / NewProvider).
 func resolveProviderConfig(pCfg *config.ProviderConfig) (*ResolvedProvider, error) {
 	if pCfg.Type == "" {
 		return nil, fmt.Errorf("provider %q has no type set", pCfg.Name)
+	}
+	if pCfg.Type == config.ProviderTypeACP {
+		return resolveACPProviderConfig(pCfg)
 	}
 	if pCfg.Model == "" {
 		return nil, fmt.Errorf("model is required for provider %q", pCfg.Name)
@@ -293,18 +331,72 @@ func resolveProviderConfig(pCfg *config.ProviderConfig) (*ResolvedProvider, erro
 }
 
 // ProviderConfigSupportsVision reports whether a provider config's model
-// accepts image input: an explicit spec.vision override wins, otherwise the
-// built-in model-name capability table (ModelSupportsVision) is consulted.
-// This is the single source of truth shared by ResolvedProvider resolution
-// and the agent's vision-fallback delegate selection.
+// accepts image input for stateless LLM calls: an explicit spec.vision override
+// wins, otherwise the built-in model-name capability table (ModelSupportsVision)
+// is consulted. External ACP providers are excluded here so vision_fallback
+// never selects an ACP entry as a stateless image-description delegate.
 func ProviderConfigSupportsVision(pCfg *config.ProviderConfig) bool {
-	if pCfg == nil {
+	if pCfg == nil || pCfg.Type == config.ProviderTypeACP {
 		return false
 	}
 	if pCfg.Spec.Vision != nil {
 		return *pCfg.Spec.Vision
 	}
 	return ModelSupportsVision(pCfg.Model)
+}
+
+// resolveACPProviderConfig resolves a `type: "acp"` provider entry. Unlike
+// stateless HTTP providers, authentication and model selection belong to the
+// external ACP agent CLI, so `command` is required while `api_key` and `model`
+// are optional (`model` defaults to the binary basename for display).
+func resolveACPProviderConfig(pCfg *config.ProviderConfig) (*ResolvedProvider, error) {
+	cmd := strings.TrimSpace(pCfg.Command)
+	if cmd == "" {
+		return nil, fmt.Errorf("command is required for acp provider %q", pCfg.Name)
+	}
+	model := strings.TrimSpace(pCfg.Model)
+	if model == "" {
+		model = filepath.Base(cmd)
+	}
+
+	contextWindow := defaultContextWindow
+	if pCfg.Spec.ContextWindow != nil && *pCfg.Spec.ContextWindow > 0 {
+		contextWindow = *pCfg.Spec.ContextWindow
+	} else if cw := ModelContextWindow(model); cw > 0 {
+		contextWindow = cw
+	}
+
+	var thinking *bool
+	var thinkingEffort string
+	switch pCfg.Spec.ThinkingLevel {
+	case "":
+	case "none":
+		v := false
+		thinking = &v
+	default:
+		thinkingEffort = pCfg.Spec.ThinkingLevel
+	}
+
+	supportsVision := true
+	if pCfg.Spec.Vision != nil {
+		supportsVision = *pCfg.Spec.Vision
+	}
+
+	return &ResolvedProvider{
+		ACP: &ACPBackendSpec{
+			Command: cmd,
+			Args:    slices.Clone(pCfg.Args),
+			Env:     slices.Clone(pCfg.Env),
+		},
+		Type:            pCfg.Type,
+		Model:           model,
+		ContextWindow:   contextWindow,
+		Name:            pCfg.Name,
+		Thinking:        thinking,
+		ThinkingEffort:  thinkingEffort,
+		ThinkingEfforts: slices.Clone(pCfg.Spec.ThinkingEfforts),
+		SupportsVision:  supportsVision,
+	}, nil
 }
 
 func resolveAPIKey(pCfg *config.ProviderConfig) (key string, envName string) {

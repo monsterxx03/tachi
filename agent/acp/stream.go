@@ -204,6 +204,14 @@ func streamToACP(
 				// NEXT model response and must start a fresh message ID.
 				textMsgID, thoughtMsgID = "", ""
 
+			case agent.AgentEventPlanUpdated:
+				if planUpdate := buildPlanUpdateFromArgs(event.ToolArgs); planUpdate != nil {
+					_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+						SessionId: sessionID,
+						Update:    *planUpdate,
+					})
+				}
+
 			case agent.AgentEventTurnComplete:
 				// Clear buffers for the next turn.
 				clear(toolArgs)

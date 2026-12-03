@@ -714,6 +714,10 @@ func (d *desktopApp) handleEventIn(id string, ev agent.AgentEvent, lane runLane)
 		if toTranscript && isCurrent && ev.ToolName == tools.ToolNameSavePlan && !ev.ToolIsError {
 			d.emit("agent:plan", map[string]any{"sessionId": id})
 		}
+	case agent.AgentEventPlanUpdated:
+		if toTranscript && isCurrent {
+			d.emit("agent:plan", map[string]any{"sessionId": id})
+		}
 	case agent.AgentEventSteerCheck:
 		// The loop parks here between tool calls, waiting for the frontend to answer "is anything
 		// queued?". Silence is not an answer: with nobody writing to the channel the loop waits out

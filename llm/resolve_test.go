@@ -229,3 +229,50 @@ func TestResolveProviderConfig_SupportsVision(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, resolved.SupportsVision)
 }
+
+func TestResolveACPProviderConfig(t *testing.T) {
+	t.Run("requires command", func(t *testing.T) {
+		_, err := NewProviderFromConfig(&config.ProviderConfig{
+			Name: "ext",
+			Type: config.ProviderTypeACP,
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "command is required")
+	})
+
+	t.Run("defaults model to command basename and requires no api key", func(t *testing.T) {
+		rp, err := NewProviderFromConfig(&config.ProviderConfig{
+			Name:    "alpha",
+			Type:    config.ProviderTypeACP,
+			Command: "/usr/local/bin/alpha-cli",
+			Args:    []string{"acp", "--stdio"},
+			Env:     []string{"ALPHA_MODE=1"},
+		})
+		require.NoError(t, err)
+		require.True(t, rp.IsACP())
+		require.NotNil(t, rp.ACP)
+		assert.Equal(t, "/usr/local/bin/alpha-cli", rp.ACP.Command)
+		assert.Equal(t, []string{"acp", "--stdio"}, rp.ACP.Args)
+		assert.Equal(t, []string{"ALPHA_MODE=1"}, rp.ACP.Env)
+		assert.Equal(t, "alpha-cli", rp.Model)
+		assert.True(t, rp.SupportsVision)
+
+		require.NotNil(t, rp.Provider)
+		assert.Equal(t, config.ProviderTypeACP, rp.Provider.Name())
+		assert.Equal(t, "alpha", rp.Provider.ProviderName())
+		assert.Equal(t, "alpha-cli", rp.Provider.Model())
+		assert.True(t, rp.ACP.Equal(ACPSpecOf(rp.Provider)))
+		wrapped := WrapRecordingProvider(NewRetryProvider(rp.Provider, RetryConfig{}), NewUsageRecorder(t.TempDir()), nil, nil)
+		assert.True(t, rp.ACP.Equal(ACPSpecOf(wrapped)))
+
+		_, chatErr := rp.Provider.CreateChat(t.Context(), nil, nil, ChatOptions{})
+		assert.ErrorIs(t, chatErr, ErrACPBackend)
+
+		// Stateless vision fallback must never pick an ACP provider as image delegate.
+		assert.False(t, ProviderConfigSupportsVision(&config.ProviderConfig{
+			Name:    "alpha",
+			Type:    config.ProviderTypeACP,
+			Command: "alpha-cli",
+		}))
+	})
+}

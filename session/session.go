@@ -177,6 +177,21 @@ type Session struct {
 	// session written before this field existed reads back correctly, and only a compaction has
 	// to carry a value to the child.
 	LogicalID string `json:"logical_id,omitempty"`
+
+	// ExternalSessionID is the session identifier assigned by an external ACP agent
+	// (session/new) when this conversation runs against a `type: "acp"` provider.
+	//
+	// Persisted so a reload (--resume, a desktop restart, an evicted channel agent)
+	// reconnects to the external agent's own server-side conversation via
+	// session/resume or session/load. Deliberately NOT copied by fork or compaction
+	// (both start a distinct conversation branch), and cleared on rewind or when a
+	// non-ACP turn advances the conversation so the updated history seeds a fresh
+	// external session on the next ACP turn.
+	ExternalSessionID string `json:"external_session_id,omitempty"`
+
+	// ExternalSessionProvider names the provider config that owns ExternalSessionID,
+	// so switching to a different ACP provider does not try to resume another agent's ID.
+	ExternalSessionProvider string `json:"external_session_provider,omitempty"`
 }
 
 // LogicalConversationID is the identity to file anything conversation-scoped under.

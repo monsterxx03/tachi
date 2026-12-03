@@ -144,9 +144,11 @@ func (a *AIAgent) initMemoryBackend(ctx context.Context, memCfg config.MemoryCon
 	a.Config.Memory = &MemoryState{Backend: backend}
 	a.Config.Logger.Info(ctx, "Memory: using backend", "type", memCfg.Type)
 
-	// Wire keyword extractor for topic backend. Requires an LLM provider — skip when nil
-	// (e.g. `tachi tools`).
-	if tb, ok := backend.(*memory.TopicBackend); ok && a.Provider() != nil {
+	// Wire keyword extractor for topic backend. Requires a stateless LLM provider —
+	// skip when nil (e.g. `tachi tools`) or when the main backend is an external ACP
+	// agent (a dedicated memory.keyword_provider, if configured, is wired separately
+	// by resolveKeywordProvider).
+	if tb, ok := backend.(*memory.TopicBackend); ok && a.Provider() != nil && !a.IsACP() {
 		ext := NewLLMKeywordExtractor(a.Provider(), a.Model(), keywordExtractionBudget(memCfg), a.Config.Logger)
 		ext.SetSessionIDResolver(a.sessionID)
 		tb.SetKeywordExtractor(ext)

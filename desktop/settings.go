@@ -792,8 +792,8 @@ func providerNames(cfg *config.Config) []string {
 	return out
 }
 
-// providerTypes is the closed set of provider TYPES (openai / openai-res / anthropic), from the
-// constants config and llm share. It is static where providerNames is config-derived, and the
+// providerTypes is the closed set of provider TYPES (openai / openai-res / anthropic / acp), from
+// the constants config and llm share. It is static where providerNames is config-derived, and the
 // reason it is worth a dropdown either way: nothing validates this field at load time, so a
 // typo survives parsing and then fails when a session resolves its provider
 // ("unsupported provider type: …") — a config that loads and then cannot talk to anything.

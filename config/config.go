@@ -270,6 +270,13 @@ type ProviderConfig struct {
 	BaseURL string `yaml:"base_url" json:"base_url,omitzero"`
 	APIKey  string `yaml:"api_key" json:"api_key,omitzero"`
 
+	// External ACP agent subprocess configuration (used when Type == ProviderTypeACP).
+	// Env entries follow "KEY=VALUE" syntax (matching os/exec.Cmd.Env) so the settings
+	// page can edit them as an ordinary string_list leaf.
+	Command string   `yaml:"command,omitempty" json:"command,omitzero"`
+	Args    []string `yaml:"args,omitempty" json:"args,omitzero"`
+	Env     []string `yaml:"env,omitempty" json:"env,omitzero"`
+
 	Spec ModelSpec `yaml:"spec" json:"spec,omitzero"`
 
 	// SourceFile is the provider.*.json this entry was READ from — and therefore the file a save

@@ -130,6 +130,7 @@ const (
 	AgentEventAutoCompactStart = "auto_compact_start" // agent is about to begin auto-compaction
 	AgentEventAutoCompactDone  = "auto_compact_done"  // agent completed auto-compaction
 	AgentEventSubagentToolCall = "subagent_tool_call" // real-time subagent internal tool call
+	AgentEventPlanUpdated      = "plan_updated"       // external agent updated the session plan
 )
 
 type AgentEvent struct {
@@ -368,11 +369,25 @@ func (a *AIAgent) RunOneOffStream(
 			opts.MaxTokens = config.DefaultMaxTokens
 		}
 
-		// Fresh history (nil) — one-off runs never inherit messages.
-		// One-off runs never delegate: they have no conversation to file work under, and the
-		// command templates that use them (/commit, /review) are not the user asking for remote
-		// work. Nil here is that decision, made where the run is.
-		messages, reminderPieces := a.prepareTurnMessages(ctx, nil, nil, userMessage, systemPrompt)
+		acpSpec := llm.ACPSpecOf(provider)
+		if acpSpec == nil && a.IsACP() && (provider == nil || provider.Name() == config.ProviderTypeACP) {
+			acpSpec = a.Config.Resolved.ACP
+		}
+		useACP := acpSpec != nil
+
+		var (
+			messages       []llm.Message
+			reminderPieces []systemreminder.Piece
+		)
+		if useACP {
+			messages = []llm.Message{{Role: "user", Content: userMessage}}
+		} else {
+			// Fresh history (nil) — one-off runs never inherit messages.
+			// One-off runs never delegate: they have no conversation to file work under, and the
+			// command templates that use them (/commit, /review) are not the user asking for remote
+			// work. Nil here is that decision, made where the run is.
+			messages, reminderPieces = a.prepareTurnMessages(ctx, nil, nil, userMessage, systemPrompt)
+		}
 		reminderBlock := systemreminder.RenderPieces(reminderPieces)
 
 		// Create RunState with SkipSessionWrites=true. One-off runs never
@@ -425,12 +440,18 @@ func (a *AIAgent) RunOneOffStream(
 			UserMessage: userMessage,
 		})
 
-		a.runLoop(ctx, rs, &runInput{
+		run := &runInput{
 			Provider: provider,
+			ACPSpec:  acpSpec,
 			Messages: messages,
 			Opts:     opts,
 			Params:   params,
-		}, ch)
+		}
+		if useACP {
+			a.runACPLoop(ctx, rs, run, ch)
+		} else {
+			a.runLoop(ctx, rs, run, ch)
+		}
 	}()
 
 	return ch
@@ -467,7 +488,19 @@ func (a *AIAgent) RunConversationStream(ctx context.Context, history []llm.Messa
 			opts.MaxTokens = config.DefaultMaxTokens
 		}
 
-		messages, reminderPieces := a.prepareTurnMessages(ctx, params.delegatorForRun(), history, userMessage, systemPrompt)
+		var (
+			messages       []llm.Message
+			reminderPieces []systemreminder.Piece
+		)
+		if a.IsACP() {
+			// An external agent has its own system prompt, tools and reminders: handing it
+			// Tachi's (which name tools it does not have) would only confuse it. The turn is
+			// the plain history plus the user's message (see agent_acp.go).
+			messages = append(append(make([]llm.Message, 0, len(history)+1), history...),
+				llm.Message{Role: "user", Content: userMessage})
+		} else {
+			messages, reminderPieces = a.prepareTurnMessages(ctx, params.delegatorForRun(), history, userMessage, systemPrompt)
+		}
 		reminderBlock := systemreminder.RenderPieces(reminderPieces)
 
 		// Attach pending images from params as multi-modal content parts
@@ -563,13 +596,23 @@ func (a *AIAgent) RunConversationStream(ctx context.Context, history []llm.Messa
 		})
 
 		a.EstimateAndUpdateTokens(rs, messages)
-		a.runLoop(ctx, rs, &runInput{
+		var acpSpec *llm.ACPBackendSpec
+		if a.IsACP() {
+			acpSpec = a.Config.Resolved.ACP
+		}
+		run := &runInput{
 			Provider: a.Provider(),
+			ACPSpec:  acpSpec,
 			Messages: messages,
 			Opts:     opts,
 			Params:   params,
 			UserText: userMessage,
-		}, ch)
+		}
+		if acpSpec != nil {
+			a.runACPLoop(ctx, rs, run, ch)
+		} else {
+			a.runLoop(ctx, rs, run, ch)
+		}
 
 		// The turn is over, however it ended — completed, stopped, or errored: record where
 		// its writes left the workspace. That is what makes this turn's changes readable
@@ -794,6 +837,7 @@ func (a *AIAgent) ensureSessionAndRecordUser(
 // (tool view, pending images, steer channel, one-off meta).
 type runInput struct {
 	Provider llm.Provider
+	ACPSpec  *llm.ACPBackendSpec
 	Messages []llm.Message
 	Opts     llm.ChatOptions
 	Params   *runParams
@@ -836,6 +880,12 @@ func (a *AIAgent) runLoop(
 	}
 	if opts.ThinkingEffort == "" {
 		opts.ThinkingEffort = a.Config.Resolved.ThinkingEffort
+	}
+
+	// A non-ACP turn advancing the main session diverges from any previous external ACP
+	// session; clear the binding so switching back to ACP later seeds the updated history.
+	if !rs.SkipSessionWrites {
+		a.resetExternalSession(ctx)
 	}
 
 	// Inject the current session ID so it can be forwarded as the

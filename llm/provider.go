@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/monsterxx03/tachi/config"
@@ -281,7 +282,61 @@ func NewNamedProvider(providerType, name, apiKey, baseURL, model string, opts ..
 		p := NewAnthropicProvider(apiKey, baseURL, model, opts...)
 		p.name = name
 		return p, nil
+	case config.ProviderTypeACP:
+		return newACPMetadataProvider(name, model, nil), nil
 	default:
 		return nil, fmt.Errorf("unsupported provider type: %s", providerType)
 	}
+}
+
+// ErrACPBackend is returned when a stateless LLM call (CreateChat / CreateChatStream)
+// is attempted against a metadata stub representing an external ACP agent.
+// Conversation turns route through AIAgent's ACP client loop instead; auxiliary
+// callers (e.g. title generation when no dedicated title_provider is set) inspect
+// or fall back on this error cleanly.
+var ErrACPBackend = errors.New("acp provider runs an external agent loop; stateless LLM calls are not supported")
+
+// acpMetadataProvider satisfies Provider's identity contract (Name / ProviderName /
+// Model) for `type: "acp"` entries so status bars, model pickers, and session
+// metadata call sites never encounter a nil Provider. It also carries the launch
+// spec so one-off runs passed a dedicated ACP provider can route to the right backend.
+type acpMetadataProvider struct {
+	name  string
+	model string
+	spec  *ACPBackendSpec
+}
+
+func newACPMetadataProvider(name, model string, spec *ACPBackendSpec) *acpMetadataProvider {
+	return &acpMetadataProvider{name: name, model: model, spec: spec}
+}
+
+func (p *acpMetadataProvider) Name() string         { return config.ProviderTypeACP }
+func (p *acpMetadataProvider) ProviderName() string { return p.name }
+func (p *acpMetadataProvider) Model() string        { return p.model }
+
+func (p *acpMetadataProvider) CreateChat(context.Context, []Message, []Tool, ChatOptions) (*Response, error) {
+	return nil, ErrACPBackend
+}
+
+func (p *acpMetadataProvider) CreateChatStream(context.Context, []Message, []Tool, ChatOptions) (<-chan StreamEvent, error) {
+	return nil, ErrACPBackend
+}
+
+// ACPSpecOf unwraps decorator providers (RecordingProvider, RetryProvider) and
+// returns the ACPBackendSpec when p represents an external ACP provider, or nil
+// for ordinary stateless LLM providers.
+func ACPSpecOf(p Provider) *ACPBackendSpec {
+	for p != nil {
+		switch v := p.(type) {
+		case *acpMetadataProvider:
+			return v.spec
+		case *RecordingProvider:
+			p = v.inner
+		case *RetryProvider:
+			p = v.inner
+		default:
+			return nil
+		}
+	}
+	return nil
 }

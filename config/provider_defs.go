@@ -9,6 +9,7 @@ const (
 	ProviderTypeOpenAI          = "openai"
 	ProviderTypeOpenAIResponses = "openai-res"
 	ProviderTypeAnthropic       = "anthropic"
+	ProviderTypeACP             = "acp"
 )
 
 // ProviderTypes lists every provider type this code can construct, in the order a form should
@@ -18,13 +19,13 @@ const (
 // nothing validates a provider's `type` at LOAD time, so a misspelling shows up later — when a
 // session resolves its provider and llm.NewNamedProvider reaches its default branch with
 // "unsupported provider type: …". A list here is not a second source of truth, it is the same
-// three constants the construction switch dispatches on: adding a type means adding it in both
+// four constants the construction switch dispatches on: adding a type means adding it in both
 // places, which is one decision.
 //
 // A fresh slice each call: the caller is a bound method whose payload is serialized, and a
 // package-level slice would be shared with it.
 func ProviderTypes() []string {
-	return []string{ProviderTypeOpenAI, ProviderTypeOpenAIResponses, ProviderTypeAnthropic}
+	return []string{ProviderTypeOpenAI, ProviderTypeOpenAIResponses, ProviderTypeAnthropic, ProviderTypeACP}
 }
 
 // ProviderOptions collects optional behavioral parameters for provider

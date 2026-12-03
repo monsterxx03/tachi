@@ -180,6 +180,11 @@ type AIAgent struct {
 	// visionDelegateOverride（仅测试）直接替换 config 解析的 delegate，
 	// 用于单测描述转换逻辑而不触发真实 provider 构建。
 	visionDelegateOverride llm.Provider
+
+	// acp is the external ACP agent process behind a `type: "acp"` provider (agent_acp.go).
+	// Started on the first turn, replaced when the provider's launch spec changes, closed with
+	// the agent.
+	acp acpBackend
 }
 
 // NewAIAgentWithConfig creates an AIAgent from a structured config.
@@ -466,6 +471,7 @@ func (a *AIAgent) SetResolvedProvider(providerName string) (*llm.ResolvedProvide
 	c.Provider = wrapForUsage(c.Provider, a.usageRecorder(), a.Config.FullConfig)
 	a.Config.Resolved = &c
 	a.rebindCompactStrategy()
+	a.syncACPBackend()
 	return rp, nil
 }
 
@@ -1466,6 +1472,8 @@ func (a *AIAgent) Close() {
 	// Fire session_end hook before tearing down, so integrations (e.g. Herdr)
 	// can mark the agent as idle before the process exits.
 	a.dispatchEvent(context.Background(), hooks.EventSessionEnd, hooks.Payload{})
+
+	a.closeACP()
 
 	if a.Config.ProcessManager != nil {
 		a.Config.ProcessManager.KillAll()
