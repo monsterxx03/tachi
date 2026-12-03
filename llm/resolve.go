@@ -156,13 +156,18 @@ func DefaultProvider(cfg *config.Config) (*ResolvedProvider, error) {
 	return BuildProvider(cfg, "")
 }
 
-// ACPBackendSpec carries the subprocess launch parameters of a `type: "acp"`
-// provider entry. Kept on ResolvedProvider so the agent layer can spawn and
-// compare external ACP runners without re-reading the raw config list.
+// ACPBackendSpec carries the subprocess launch parameters and optional explicit
+// model override of a `type: "acp"` provider entry. Kept on ResolvedProvider so
+// the agent layer can spawn and compare external ACP runners without re-reading
+// the raw config list.
 type ACPBackendSpec struct {
 	Command string
 	Args    []string
 	Env     []string
+	// Model is the explicitly configured model ID (empty when omitted in config).
+	// Intentionally excluded from Equal so switching between two entries that
+	// share a binary reuses the live subprocess and session.
+	Model string
 }
 
 // Equal reports whether two ACP backend specs describe the exact same launch
@@ -354,7 +359,8 @@ func resolveACPProviderConfig(pCfg *config.ProviderConfig) (*ResolvedProvider, e
 	if cmd == "" {
 		return nil, fmt.Errorf("command is required for acp provider %q", pCfg.Name)
 	}
-	model := strings.TrimSpace(pCfg.Model)
+	explicitModel := strings.TrimSpace(pCfg.Model)
+	model := explicitModel
 	if model == "" {
 		model = filepath.Base(cmd)
 	}
@@ -387,6 +393,7 @@ func resolveACPProviderConfig(pCfg *config.ProviderConfig) (*ResolvedProvider, e
 			Command: cmd,
 			Args:    slices.Clone(pCfg.Args),
 			Env:     slices.Clone(pCfg.Env),
+			Model:   explicitModel,
 		},
 		Type:            pCfg.Type,
 		Model:           model,

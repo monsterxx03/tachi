@@ -16,12 +16,14 @@ import (
 type fakeACPAgent struct {
 	acp.Agent
 
-	mu        sync.Mutex
-	conn      *acp.AgentSideConnection
-	sessions  map[string][]string // sessionID -> additionalDirs
-	nextSeq   int
-	cancelled chan string
-	onPrompt  func(ctx context.Context, conn *acp.AgentSideConnection, req acp.PromptRequest) (acp.PromptResponse, error)
+	mu            sync.Mutex
+	conn          *acp.AgentSideConnection
+	sessions      map[string][]string // sessionID -> additionalDirs
+	nextSeq       int
+	cancelled     chan string
+	configOptions []acp.SessionConfigOption
+	setConfigReqs []acp.SetSessionConfigOptionRequest
+	onPrompt      func(ctx context.Context, conn *acp.AgentSideConnection, req acp.PromptRequest) (acp.PromptResponse, error)
 }
 
 func newFakeACPAgent() *fakeACPAgent {
@@ -55,7 +57,26 @@ func (f *fakeACPAgent) NewSession(_ context.Context, req acp.NewSessionRequest) 
 	f.nextSeq++
 	id := fmt.Sprintf("ext-sess-%d", f.nextSeq)
 	f.sessions[id] = append([]string(nil), req.AdditionalDirectories...)
-	return acp.NewSessionResponse{SessionId: acp.SessionId(id)}, nil
+	return acp.NewSessionResponse{
+		SessionId:     acp.SessionId(id),
+		ConfigOptions: append([]acp.SessionConfigOption(nil), f.configOptions...),
+	}, nil
+}
+
+func (f *fakeACPAgent) SetSessionConfigOption(_ context.Context, req acp.SetSessionConfigOptionRequest) (acp.SetSessionConfigOptionResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.setConfigReqs = append(f.setConfigReqs, req)
+	if req.ValueId != nil {
+		for i := range f.configOptions {
+			if f.configOptions[i].Select != nil && f.configOptions[i].Select.Id == req.ValueId.ConfigId {
+				f.configOptions[i].Select.CurrentValue = req.ValueId.Value
+			}
+		}
+	}
+	return acp.SetSessionConfigOptionResponse{
+		ConfigOptions: append([]acp.SessionConfigOption(nil), f.configOptions...),
+	}, nil
 }
 
 func (f *fakeACPAgent) ResumeSession(_ context.Context, req acp.ResumeSessionRequest) (acp.ResumeSessionResponse, error) {
@@ -205,6 +226,62 @@ func TestClient_PromptPermissionAndCancel(t *testing.T) {
 	cancelResp, err := client.Prompt(turnCtx, sid, []acp.ContentBlock{acp.TextBlock("slow")}, TurnCallbacks{})
 	require.NoError(t, err)
 	assert.Equal(t, acp.StopReasonCancelled, cancelResp.StopReason)
+}
+
+func TestClient_SyncSessionConfig(t *testing.T) {
+	srv := newFakeACPAgent()
+	modelCat := acp.SessionConfigOptionCategoryModel
+	thoughtCat := acp.SessionConfigOptionCategoryThoughtLevel
+	modelOpts := acp.SessionConfigSelectOptionsUngrouped{
+		{Value: "gemini-4-neon", Name: "Neon"},
+		{Value: "gemini-4-carbon", Name: "Carbon"},
+	}
+	thoughtOpts := acp.SessionConfigSelectOptionsUngrouped{
+		{Value: "low", Name: "Low"},
+		{Value: "high", Name: "High"},
+	}
+	srv.configOptions = []acp.SessionConfigOption{
+		{Select: &acp.SessionConfigOptionSelect{
+			Id:           "model",
+			Name:         "Model",
+			Category:     &modelCat,
+			CurrentValue: "gemini-4-neon",
+			Options:      acp.SessionConfigSelectOptions{Ungrouped: &modelOpts},
+		}},
+		{Select: &acp.SessionConfigOptionSelect{
+			Id:           "thought_level",
+			Name:         "Thinking Level",
+			Category:     &thoughtCat,
+			CurrentValue: "high",
+			Options:      acp.SessionConfigSelectOptions{Ungrouped: &thoughtOpts},
+		}},
+	}
+
+	client := setupPipeClient(t, srv)
+	sid, _, err := client.EnsureSession(t.Context(), "", "/work", nil)
+	require.NoError(t, err)
+
+	// Matching current values should not emit any SetSessionConfigOption RPC.
+	require.NoError(t, client.SyncSessionConfig(t.Context(), sid, "gemini-4-neon", "high"))
+	srv.mu.Lock()
+	assert.Empty(t, srv.setConfigReqs)
+	srv.mu.Unlock()
+
+	// Changing model + supported thought level emits two SetSessionConfigOption calls.
+	require.NoError(t, client.SyncSessionConfig(t.Context(), sid, "gemini-4-carbon", "low"))
+	srv.mu.Lock()
+	require.Len(t, srv.setConfigReqs, 2)
+	assert.Equal(t, acp.SessionConfigId("model"), srv.setConfigReqs[0].ValueId.ConfigId)
+	assert.Equal(t, acp.SessionConfigValueId("gemini-4-carbon"), srv.setConfigReqs[0].ValueId.Value)
+	assert.Equal(t, acp.SessionConfigId("thought_level"), srv.setConfigReqs[1].ValueId.ConfigId)
+	assert.Equal(t, acp.SessionConfigValueId("low"), srv.setConfigReqs[1].ValueId.Value)
+	srv.mu.Unlock()
+
+	// Unsupported thought level (e.g. "xhigh") is gracefully skipped without error.
+	require.NoError(t, client.SyncSessionConfig(t.Context(), sid, "gemini-4-carbon", "xhigh"))
+	srv.mu.Lock()
+	assert.Len(t, srv.setConfigReqs, 2)
+	srv.mu.Unlock()
 }
 
 func TestClient_PermissionFailsClosedWithoutHandler(t *testing.T) {

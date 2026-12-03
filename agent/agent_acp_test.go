@@ -23,14 +23,16 @@ import (
 type mockExternalACPAgent struct {
 	acp.Agent
 
-	mu       sync.Mutex
-	conn     *acp.AgentSideConnection
-	sessions map[string]bool
-	resumed  []string
-	closed   []string
-	prompts  []string
-	nextSeq  int
-	onPrompt func(ctx context.Context, conn *acp.AgentSideConnection, req acp.PromptRequest) (acp.PromptResponse, error)
+	mu            sync.Mutex
+	conn          *acp.AgentSideConnection
+	sessions      map[string]bool
+	resumed       []string
+	closed        []string
+	prompts       []string
+	configOptions []acp.SessionConfigOption
+	setConfigReqs []acp.SetSessionConfigOptionRequest
+	nextSeq       int
+	onPrompt      func(ctx context.Context, conn *acp.AgentSideConnection, req acp.PromptRequest) (acp.PromptResponse, error)
 }
 
 func newMockExternalACPAgent() *mockExternalACPAgent {
@@ -60,7 +62,26 @@ func (m *mockExternalACPAgent) NewSession(_ context.Context, _ acp.NewSessionReq
 	m.nextSeq++
 	id := fmt.Sprintf("remote-%d", m.nextSeq)
 	m.sessions[id] = true
-	return acp.NewSessionResponse{SessionId: acp.SessionId(id)}, nil
+	return acp.NewSessionResponse{
+		SessionId:     acp.SessionId(id),
+		ConfigOptions: append([]acp.SessionConfigOption(nil), m.configOptions...),
+	}, nil
+}
+
+func (m *mockExternalACPAgent) SetSessionConfigOption(_ context.Context, req acp.SetSessionConfigOptionRequest) (acp.SetSessionConfigOptionResponse, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.setConfigReqs = append(m.setConfigReqs, req)
+	if req.ValueId != nil {
+		for i := range m.configOptions {
+			if m.configOptions[i].Select != nil && m.configOptions[i].Select.Id == req.ValueId.ConfigId {
+				m.configOptions[i].Select.CurrentValue = req.ValueId.Value
+			}
+		}
+	}
+	return acp.SetSessionConfigOptionResponse{
+		ConfigOptions: append([]acp.SessionConfigOption(nil), m.configOptions...),
+	}, nil
 }
 
 func (m *mockExternalACPAgent) ResumeSession(_ context.Context, req acp.ResumeSessionRequest) (acp.ResumeSessionResponse, error) {
@@ -371,6 +392,93 @@ func TestRunACPLoop_RewindResetsExternalSessionAndSeedsNextTurn(t *testing.T) {
 	assert.Contains(t, lastPrompt, "first question")
 	assert.NotContains(t, lastPrompt, "second question\n")
 	assert.Contains(t, lastPrompt, "new second question")
+}
+
+func TestRunACPLoop_SyncsModelAndThinkingAcrossProviderSwitch(t *testing.T) {
+	srv := newMockExternalACPAgent()
+	modelCat := acp.SessionConfigOptionCategoryModel
+	thoughtCat := acp.SessionConfigOptionCategoryThoughtLevel
+	modelOpts := acp.SessionConfigSelectOptionsUngrouped{
+		{Value: "gemini-4-carbon", Name: "Carbon"},
+		{Value: "claude-opus-5-5", Name: "Opus"},
+	}
+	thoughtOpts := acp.SessionConfigSelectOptionsUngrouped{
+		{Value: "medium", Name: "Medium"},
+		{Value: "high", Name: "High"},
+	}
+	srv.configOptions = []acp.SessionConfigOption{
+		{Select: &acp.SessionConfigOptionSelect{
+			Id:           "model",
+			Name:         "Model",
+			Category:     &modelCat,
+			CurrentValue: "gemini-4-carbon",
+			Options:      acp.SessionConfigSelectOptions{Ungrouped: &modelOpts},
+		}},
+		{Select: &acp.SessionConfigOptionSelect{
+			Id:           "thought_level",
+			Name:         "Thinking Level",
+			Category:     &thoughtCat,
+			CurrentValue: "high",
+			Options:      acp.SessionConfigSelectOptions{Ungrouped: &thoughtOpts},
+		}},
+	}
+	srv.onPrompt = func(_ context.Context, _ *acp.AgentSideConnection, _ acp.PromptRequest) (acp.PromptResponse, error) {
+		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+	}
+
+	fullCfg := config.DefaultConfig()
+	fullCfg.Providers = []config.ProviderConfig{
+		{Name: "ext-carbon", Type: config.ProviderTypeACP, Command: "alpha-cli", Args: []string{"acp", "--stdio"}, Model: "gemini-4-carbon"},
+		{Name: "ext-opus", Type: config.ProviderTypeACP, Command: "alpha-cli", Args: []string{"acp", "--stdio"}, Model: "claude-opus-5-5"},
+	}
+	fullCfg.Provider = "ext-carbon"
+
+	store, err := session.NewFileStore(t.TempDir())
+	require.NoError(t, err)
+	sm := session.NewManagerWithStore(store, nil)
+	_, err = sm.New("ext-carbon", t.TempDir())
+	require.NoError(t, err)
+
+	client := newPipeACPClient(t, srv)
+	rp, err := llm.BuildProvider(fullCfg, "ext-carbon")
+	require.NoError(t, err)
+	a, _, err := NewAIAgentWithConfig(t.Context(), AgentConfig{
+		Resolved:       rp,
+		PermissionMode: PermissionModeSkip,
+		SessionManager: sm,
+		FullConfig:     fullCfg,
+		SkipConfigure:  true,
+		Logger:         logger.New("test"),
+		UsageRecorder:  llm.NewUsageRecorder(t.TempDir()),
+	})
+	require.NoError(t, err)
+	a.SetTitleGenEnabled(false)
+	a.acp.override = client
+	t.Cleanup(a.Close)
+
+	// Turn 1: matches initial remote defaults (gemini-4-carbon / high) -> no SetSessionConfigOption
+	for range a.RunConversationStream(t.Context(), nil, "hello", "", llm.ChatOptions{}) {
+	}
+	assert.Equal(t, "remote-1", sm.Current().ExternalSessionID)
+	srv.mu.Lock()
+	assert.Empty(t, srv.setConfigReqs)
+	srv.mu.Unlock()
+
+	// Switch provider to ext-opus and thinking to medium -> reuses client & remote-1, syncs both options
+	_, err = a.SetResolvedProvider("ext-opus")
+	require.NoError(t, err)
+	a.SetThinking(nil, "medium")
+
+	for range a.RunConversationStream(t.Context(), nil, "switch model", "", llm.ChatOptions{}) {
+	}
+	assert.Equal(t, "remote-1", sm.Current().ExternalSessionID)
+	srv.mu.Lock()
+	require.Len(t, srv.setConfigReqs, 2)
+	assert.Equal(t, acp.SessionConfigId("model"), srv.setConfigReqs[0].ValueId.ConfigId)
+	assert.Equal(t, acp.SessionConfigValueId("claude-opus-5-5"), srv.setConfigReqs[0].ValueId.Value)
+	assert.Equal(t, acp.SessionConfigId("thought_level"), srv.setConfigReqs[1].ValueId.ConfigId)
+	assert.Equal(t, acp.SessionConfigValueId("medium"), srv.setConfigReqs[1].ValueId.Value)
+	srv.mu.Unlock()
 }
 
 func TestRunACPLoop_LateDiffInToolCallUpdate(t *testing.T) {

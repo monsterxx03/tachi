@@ -60,6 +60,9 @@ type TurnCallbacks struct {
 type openSession struct {
 	cwd            string
 	additionalDirs []string
+	configOptions  []acp.SessionConfigOption
+	appliedModel   string
+	appliedThought string
 }
 
 // tailBuffer keeps the trailing maxStderrBytes written to a subprocess's stderr
@@ -299,19 +302,19 @@ func (c *Client) EnsureSession(
 				return existingID, true, nil
 			}
 			if c.supportsResume() {
-				if _, resumeErr := c.conn.ResumeSession(ctx, acp.ResumeSessionRequest{
+				if resumeResp, resumeErr := c.conn.ResumeSession(ctx, acp.ResumeSessionRequest{
 					SessionId:             acp.SessionId(existingID),
 					Cwd:                   cwd,
 					AdditionalDirectories: dirs,
 					McpServers:            []acp.McpServer{},
 				}); resumeErr == nil {
-					c.recordSession(existingID, cwd, dirs)
+					c.recordSession(existingID, cwd, dirs, resumeResp.ConfigOptions)
 					return existingID, true, nil
 				}
 			}
 		} else {
-			if ok := c.tryRestoreSession(ctx, existingID, cwd, dirs); ok {
-				c.recordSession(existingID, cwd, dirs)
+			if opts, ok := c.tryRestoreSession(ctx, existingID, cwd, dirs); ok {
+				c.recordSession(existingID, cwd, dirs, opts)
 				return existingID, true, nil
 			}
 		}
@@ -326,45 +329,198 @@ func (c *Client) EnsureSession(
 		return "", false, c.wrapError("session/new", err)
 	}
 	id := string(resp.SessionId)
-	c.recordSession(id, cwd, dirs)
+	c.recordSession(id, cwd, dirs, resp.ConfigOptions)
 	return id, false, nil
 }
 
-func (c *Client) tryRestoreSession(ctx context.Context, sessionID, cwd string, dirs []string) bool {
+func (c *Client) tryRestoreSession(ctx context.Context, sessionID, cwd string, dirs []string) ([]acp.SessionConfigOption, bool) {
 	if c.supportsResume() {
-		_, err := c.conn.ResumeSession(ctx, acp.ResumeSessionRequest{
+		resp, err := c.conn.ResumeSession(ctx, acp.ResumeSessionRequest{
 			SessionId:             acp.SessionId(sessionID),
 			Cwd:                   cwd,
 			AdditionalDirectories: dirs,
 			McpServers:            []acp.McpServer{},
 		})
 		if err == nil {
-			return true
+			return resp.ConfigOptions, true
 		}
 		c.log.Warn(ctx, "acpclient: session/resume failed, falling back to session/new",
 			"session", sessionID, "err", err)
-		return false
+		return nil, false
 	}
 	if c.caps.LoadSession {
-		_, err := c.conn.LoadSession(ctx, acp.LoadSessionRequest{
+		resp, err := c.conn.LoadSession(ctx, acp.LoadSessionRequest{
 			SessionId:             acp.SessionId(sessionID),
 			Cwd:                   cwd,
 			AdditionalDirectories: dirs,
 			McpServers:            []acp.McpServer{},
 		})
 		if err == nil {
-			return true
+			return resp.ConfigOptions, true
 		}
 		c.log.Warn(ctx, "acpclient: session/load failed, falling back to session/new",
 			"session", sessionID, "err", err)
 	}
-	return false
+	return nil, false
 }
 
-func (c *Client) recordSession(id, cwd string, dirs []string) {
+func (c *Client) recordSession(id, cwd string, dirs []string, opts []acp.SessionConfigOption) {
 	c.mu.Lock()
-	c.sessions[id] = openSession{cwd: cwd, additionalDirs: append([]string(nil), dirs...)}
+	prev := c.sessions[id]
+	if opts != nil {
+		prev.configOptions = append([]acp.SessionConfigOption(nil), opts...)
+	}
+	prev.cwd = cwd
+	prev.additionalDirs = append([]string(nil), dirs...)
+	c.sessions[id] = prev
 	c.mu.Unlock()
+}
+
+// SyncSessionConfig applies explicit model and thinking effort overrides to the
+// remote ACP session via session/set_config_option when supported. Values that
+// already match the remote currentValue (or the last applied value) are no-ops.
+//
+// Model errors are returned to the caller because an explicit model choice must
+// not silently run on the wrong model; unsupported thought levels are logged and
+// skipped so switching between models with different effort sets stays smooth.
+func (c *Client) SyncSessionConfig(ctx context.Context, sessionID, model, thoughtLevel string) error {
+	if c == nil || sessionID == "" || (model == "" && thoughtLevel == "") {
+		return nil
+	}
+	if model != "" {
+		if err := c.syncSelectOption(ctx, sessionID, true, model); err != nil {
+			return err
+		}
+	}
+	if thoughtLevel != "" {
+		if err := c.syncSelectOption(ctx, sessionID, false, thoughtLevel); err != nil {
+			c.log.Warn(ctx, "acpclient: failed to sync thought_level, keeping remote default",
+				"session", sessionID, "thought_level", thoughtLevel, "err", err)
+		}
+	}
+	return nil
+}
+
+func (c *Client) syncSelectOption(ctx context.Context, sessionID string, isModel bool, want string) error {
+	c.mu.Lock()
+	open, ok := c.sessions[sessionID]
+	if !ok {
+		c.mu.Unlock()
+		return nil
+	}
+	var applied string
+	if isModel {
+		applied = open.appliedModel
+	} else {
+		applied = open.appliedThought
+	}
+	if applied == want {
+		c.mu.Unlock()
+		return nil
+	}
+	opt := findSelectConfigOption(open.configOptions, isModel)
+	c.mu.Unlock()
+
+	if opt == nil {
+		return nil
+	}
+	if string(opt.CurrentValue) == want {
+		c.markAppliedOption(sessionID, isModel, want)
+		return nil
+	}
+	if !isModel && !selectHasValue(opt.Options, want) {
+		c.log.Warn(ctx, "acpclient: remote model does not support thought_level, keeping remote default",
+			"session", sessionID, "thought_level", want)
+		return nil
+	}
+
+	resp, err := c.conn.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{
+		ValueId: &acp.SetSessionConfigOptionValueId{
+			SessionId: acp.SessionId(sessionID),
+			ConfigId:  opt.Id,
+			Value:     acp.SessionConfigValueId(want),
+		},
+	})
+	if err != nil {
+		return c.wrapError("session/set_config_option", err)
+	}
+
+	c.mu.Lock()
+	if cur, exists := c.sessions[sessionID]; exists {
+		if len(resp.ConfigOptions) > 0 {
+			cur.configOptions = append([]acp.SessionConfigOption(nil), resp.ConfigOptions...)
+		}
+		if isModel {
+			cur.appliedModel = want
+		} else {
+			cur.appliedThought = want
+		}
+		c.sessions[sessionID] = cur
+	}
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *Client) markAppliedOption(sessionID string, isModel bool, val string) {
+	c.mu.Lock()
+	if cur, exists := c.sessions[sessionID]; exists {
+		if isModel {
+			cur.appliedModel = val
+		} else {
+			cur.appliedThought = val
+		}
+		c.sessions[sessionID] = cur
+	}
+	c.mu.Unlock()
+}
+
+func findSelectConfigOption(opts []acp.SessionConfigOption, isModel bool) *acp.SessionConfigOptionSelect {
+	for _, opt := range opts {
+		if opt.Select == nil {
+			continue
+		}
+		cat := opt.Select.Category
+		id := string(opt.Select.Id)
+		if isModel {
+			if (cat != nil && *cat == acp.SessionConfigOptionCategoryModel) || id == "model" {
+				return opt.Select
+			}
+		} else {
+			if (cat != nil && *cat == acp.SessionConfigOptionCategoryThoughtLevel) ||
+				id == "thought_level" || id == "reasoning_effort" {
+				return opt.Select
+			}
+		}
+	}
+	return nil
+}
+
+func selectHasValue(opts acp.SessionConfigSelectOptions, want string) bool {
+	if opts.Ungrouped != nil {
+		if len(*opts.Ungrouped) == 0 {
+			return true
+		}
+		for _, o := range *opts.Ungrouped {
+			if string(o.Value) == want {
+				return true
+			}
+		}
+		return false
+	}
+	if opts.Grouped != nil {
+		if len(*opts.Grouped) == 0 {
+			return true
+		}
+		for _, g := range *opts.Grouped {
+			for _, o := range g.Options {
+				if string(o.Value) == want {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return true
 }
 
 // Prompt executes one user turn on sessionID, routing SessionUpdate and

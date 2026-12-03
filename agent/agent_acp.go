@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/monsterxx03/tachi/agent/permission"
 	"github.com/monsterxx03/tachi/agent/tools"
 	"github.com/monsterxx03/tachi/agent/wdctx"
+	"github.com/monsterxx03/tachi/config"
 	"github.com/monsterxx03/tachi/llm"
 	"github.com/monsterxx03/tachi/session"
 )
@@ -720,7 +722,7 @@ func (a *AIAgent) runACPLoop(ctx context.Context, rs *RunState, in *runInput, ch
 
 	existing := ""
 	if cur != nil && cur.ExternalSessionID != "" {
-		if cur.ExternalSessionProvider == "" || providerName == "" || cur.ExternalSessionProvider == providerName {
+		if sameACPBackendProvider(a.Config.FullConfig, cur.ExternalSessionProvider, providerName) {
 			existing = cur.ExternalSessionID
 		}
 	}
@@ -740,6 +742,21 @@ func (a *AIAgent) runACPLoop(ctx context.Context, rs *RunState, in *runInput, ch
 		cur.ExternalSessionProvider = providerName
 		if uerr := sm.UpdateMeta(cur); uerr != nil {
 			a.Config.Logger.Error(ctx, "Agent: failed to persist external session id", uerr)
+		}
+	}
+
+	if spec != nil {
+		thoughtLevel := a.Config.Resolved.ThinkingEffort
+		if thoughtLevel == "" && a.Config.Resolved.Thinking != nil && !*a.Config.Resolved.Thinking {
+			thoughtLevel = "none"
+		}
+		if err := client.SyncSessionConfig(ctx, sid, spec.Model, thoughtLevel); err != nil {
+			reason := ExitReasonError
+			if ctx.Err() != nil {
+				reason = ExitReasonInterrupted
+			}
+			fail(reason, err, nil)
+			return
 		}
 	}
 
@@ -829,6 +846,21 @@ func (a *AIAgent) runACPLoop(ctx context.Context, rs *RunState, in *runInput, ch
 		CheckpointTurn: rs.CheckpointTurn(), Result: result,
 	})
 	a.dispatchEvent(ctx, hooks.EventTurnComplete, hooks.Payload{TurnCount: rs.APICalls})
+}
+
+func sameACPBackendProvider(cfg *config.Config, prevName, nextName string) bool {
+	if prevName == "" || nextName == "" || prevName == nextName {
+		return true
+	}
+	if cfg == nil {
+		return false
+	}
+	prev := cfg.ProviderConfig(prevName)
+	next := cfg.ProviderConfig(nextName)
+	if prev == nil || next == nil || prev.Type != config.ProviderTypeACP || next.Type != config.ProviderTypeACP {
+		return false
+	}
+	return prev.Command == next.Command && slices.Equal(prev.Args, next.Args) && slices.Equal(prev.Env, next.Env)
 }
 
 // extraSystemPrompt is the user's configured addition to the system prompt, the one piece of

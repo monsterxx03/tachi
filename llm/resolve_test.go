@@ -254,6 +254,7 @@ func TestResolveACPProviderConfig(t *testing.T) {
 		assert.Equal(t, "/usr/local/bin/alpha-cli", rp.ACP.Command)
 		assert.Equal(t, []string{"acp", "--stdio"}, rp.ACP.Args)
 		assert.Equal(t, []string{"ALPHA_MODE=1"}, rp.ACP.Env)
+		assert.Empty(t, rp.ACP.Model)
 		assert.Equal(t, "alpha-cli", rp.Model)
 		assert.True(t, rp.SupportsVision)
 
