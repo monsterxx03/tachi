@@ -690,7 +690,7 @@ func (d *desktopApp) handleEventIn(id string, ev agent.AgentEvent, lane runLane)
 		// something else). Without the second, a quick chat's tool cards never learn what they
 		// are — the panel would show a running call and never its arguments. sessionId is what
 		// lets each screen apply the patch to the right conversation.
-		if toTranscript && d.watchedSession(id) {
+		if toTranscript {
 			d.emit("agent:tool", map[string]any{
 				"sessionId": id,
 				"name":      ev.ToolName,
@@ -889,8 +889,10 @@ func (d *desktopApp) handleEventIn(id string, ev agent.AgentEvent, lane runLane)
 		cronName, cronSilent := r.cronJobName, r.cronSilent
 		wakeTurn := r.wakeTurn
 		d.mu.Unlock()
-		if toTranscript && ev.Result != nil && isCurrent {
-			d.emit("agent:result", ev.Result)
+		if toTranscript && ev.Result != nil {
+			if isCurrent {
+				d.emit("agent:result", ev.Result)
+			}
 			d.emit("agent:turn", map[string]any{
 				"sessionId":  id,
 				"durationMs": ev.Result.Duration.Milliseconds(),
@@ -1043,9 +1045,6 @@ const turnRecordsSize = 60
 // The shape is the same one a reload reads (SessionMessages → buildTurns), so both screens rebuild
 // the card with the code they already have. See TODO.md for the evidence.
 func (d *desktopApp) emitTurnRecords(id string) {
-	if !d.watchedSession(id) {
-		return
-	}
 	r := d.runOf(id)
 	if r == nil || r.sm == nil {
 		return

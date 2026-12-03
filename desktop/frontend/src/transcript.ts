@@ -268,8 +268,9 @@ export interface TurnView {
 }
 
 export interface TurnViewOptions {
-  // The tool call a permission card is parked on (matched by call id).
+  // The tool call(s) a permission card is parked on (matched by call id).
   permissionToolCallId?: string
+  permissionToolCallIds?: string[]
   // An AskUserQuestion form is waiting for an answer.
   pendingAsk?: boolean
 }
@@ -301,11 +302,18 @@ export function turnView(parts: Part[] | undefined, opts: TurnViewOptions = {}):
   if (opts.pendingAsk) {
     askIndex = list.findIndex((p) => p.type === 'tool' && p.name === 'AskUserQuestion' && !p.done)
   }
-  // A call parked on a permission card is WAITING, not running: its card is replaced by the form
-  // (which says so itself), and the live row must not claim it is 正在执行.
-  let parkedIndex = -1
-  if (opts.permissionToolCallId) {
-    parkedIndex = list.findIndex((p) => p.type === 'tool' && p.toolCallId === opts.permissionToolCallId)
+  // Calls parked on a permission card are WAITING, not running: their cards are replaced by forms
+  // (which say so themselves), and the live row must not claim they are 正在执行.
+  const parkedIndices = new Set<number>()
+  const parkedIds = new Set<string>()
+  if (opts.permissionToolCallId) parkedIds.add(opts.permissionToolCallId)
+  for (const id of opts.permissionToolCallIds || []) {
+    if (id) parkedIds.add(id)
+  }
+  if (parkedIds.size > 0) {
+    list.forEach((p, idx) => {
+      if (p.type === 'tool' && p.toolCallId && parkedIds.has(p.toolCallId)) parkedIndices.add(idx)
+    })
   }
 
   const summary: ProcessSummary = { steps: 0, thinking: 0, notes: 0, failed: 0, files: 0, edits: 0, sent: 0, commands: 0, searches: 0, other: 0 }
@@ -319,7 +327,7 @@ export function turnView(parts: Part[] | undefined, opts: TurnViewOptions = {}):
     if (part.type === 'tool') {
       summary.steps++
       if (!part.done) unfinished++
-      if (index === runningIndex && index !== parkedIndex && index !== askIndex) {
+      if (index === runningIndex && !parkedIndices.has(index) && index !== askIndex) {
         live = { name: part.name || '', title: part.title, step: summary.steps }
       }
       if (part.done && !part.ok) summary.failed++
@@ -352,7 +360,7 @@ export function turnView(parts: Part[] | undefined, opts: TurnViewOptions = {}):
       (part.type === 'tool' && part.expand === true) ||
       index === conclusionIndex ||
       index === askIndex ||
-      index === parkedIndex ||
+      parkedIndices.has(index) ||
       (part.type === 'tool' && part.done && !part.ok)
     if (staysVisible) exposed.push({ part, index })
     else folded.push({ part, index })

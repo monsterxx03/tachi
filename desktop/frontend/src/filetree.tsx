@@ -17,6 +17,7 @@ import { onRevealFile } from './filereveal'
 import { FileKindIcon, Icon, ICON_SM, ICON_XS } from './icons'
 import { clampPanelWidth, copyText, fmtBytes, panelRoom } from './lib'
 import { REVEAL_LABEL } from './platform'
+import { clampMenu } from './popover'
 import type { FileTreeApi, OpenFile } from './useFileTree'
 
 // The column's width and its bounds, mirrored by Go (desktop/filetree.go's fileTreeMinWidth /
@@ -573,7 +574,7 @@ export function FileTreePanel({ api, roots, width, onResizeCommit, onOpenFile, o
 				})}
 			</div>
 			{menu ? (
-				<div className="ctx-menu" role="menu" style={{ left: menu.x, top: menu.y }}>
+				<div className="ctx-menu" role="menu" ref={clampMenu(menu.x, menu.y)} style={{ left: menu.x, top: menu.y }}>
 					<button className="ctx-item" role="menuitem" onClick={() => menuAct(menu.row, 'open')}>打开</button>
 					<button className="ctx-item" role="menuitem" onClick={() => menuAct(menu.row, 'reveal')}>{REVEAL_LABEL}</button>
 					<button className="ctx-item" role="menuitem" onClick={() => menuAct(menu.row, 'copy')}>复制路径</button>

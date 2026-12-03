@@ -206,7 +206,7 @@ export function MCPServersEditor() {
     await load()
   }, [load, open])
 
-  const pending = useMemo(() => (open === NEW ? '新 server' : `编辑「${open}」`), [open])
+  const pending = useMemo(() => (open === null ? '' : open === NEW ? '新 server' : `编辑「${open}」`), [open])
 
   return (
     <div className="set-section mcp-servers">

@@ -82,3 +82,16 @@ export function usePopoverPosition(open = true): PopoverPosition {
     style: { ...floatingStyles, right: 'auto', bottom: 'auto' },
   }
 }
+
+/** Callback ref that clamps a fixed `.ctx-menu` inside the viewport after mount. */
+export function clampMenu(x: number, y: number) {
+  return (el: HTMLDivElement | null) => {
+    if (!el) return
+    const rect = el.getBoundingClientRect()
+    const pad = VIEWPORT_PADDING
+    const left = Math.max(pad, Math.min(x, window.innerWidth - rect.width - pad))
+    const top = Math.max(pad, Math.min(y, window.innerHeight - rect.height - pad))
+    el.style.left = `${Math.round(left)}px`
+    el.style.top = `${Math.round(top)}px`
+  }
+}

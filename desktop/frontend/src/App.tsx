@@ -17,7 +17,7 @@ import {
   SettingsIcon, MCPIcon, AgentsIcon, PinIcon, ThemeToggle, RootsPanel, Caret, MoreRows, WorktreeForm, BranchIcon,
   type TurnMenuItem, type WorktreeFormState,
 } from './components'
-import { usePopoverPosition } from './popover'
+import { clampMenu, usePopoverPosition } from './popover'
 import { Icon, ICON_MD, ICON_SM, ICON_XS } from './icons'
 import { ArrowDown, Clock, FileDiff, FileText, Folder, PanelLeft, PanelRight, PenLine, Plus, Search, Server, Sparkles, Square } from 'lucide-react'
 import { TurnPart } from './parts'
@@ -117,7 +117,7 @@ function useElapsedMs(ts: string | undefined, running: boolean): number {
   return Number.isNaN(start) ? 0 : Math.max(0, now - start)
 }
 
-const AssistantBubble = memo(function AssistantBubble({ m, workDir, elapsedMs, onFoldToggle, ask, onAnswer, perm, onPermAnswer, onToggleDiff, onToggleAllDiffs, onOpenDiffPanel, onReviewChanges, onReviewAll, onOpenOneOff, reviewPending, reviewDone, reviewNotice, allReviewPending, allReviewDone, allReviewNotice, allReviewFiles, sessionBusy }: {
+const AssistantBubble = memo(function AssistantBubble({ m, workDir, elapsedMs, onFoldToggle, ask, onAnswer, perms, onPermAnswer, onToggleDiff, onToggleAllDiffs, onOpenDiffPanel, onReviewChanges, onReviewAll, onOpenOneOff, reviewPending, reviewDone, reviewNotice, allReviewPending, allReviewDone, allReviewNotice, allReviewFiles, sessionBusy }: {
   m: Message
   workDir: string
   // Diff interaction: one card at a time, or the whole turn from the footer chip.
@@ -161,10 +161,10 @@ const AssistantBubble = memo(function AssistantBubble({ m, workDir, elapsedMs, o
   // tool card that asked them, so they appear in the transcript where they belong.
   ask?: Question[] | null
   onAnswer?: (answers: Record<string, string> | null) => void
-  // A bash permission request for THIS session: the confirm card replaces the tool
+  // Permission requests for THIS session: each confirm card replaces the tool
   // card whose call is waiting (matched by toolId, below).
-  perm?: { req: PermissionRequest; busy?: boolean; err?: string } | null
-  onPermAnswer?: (decision: PermissionDecision) => void
+  perms?: { req: PermissionRequest; busy?: boolean; err?: string }[]
+  onPermAnswer?: (toolId: string, decision: PermissionDecision) => void
 }) {
   // Render the form in place of the pending AskUserQuestion card. Any other
   // unfinished card of the same tool is left alone; the loop only ever asks one
@@ -272,7 +272,7 @@ const AssistantBubble = memo(function AssistantBubble({ m, workDir, elapsedMs, o
     : (reviewDone || allReviewDone) ? '已评审' : ''
 
   let askShown = false
-  let permShown = false
+  const shownPermIds = new Set<string>()
   // One part → one piece of the transcript, with the two substitutions that put a blocking
   // form IN the flow: a parked permission replaces the card of the call that is waiting
   // (matched by tool CALL ID, not by name — the model emits a whole batch of calls before
@@ -280,9 +280,12 @@ const AssistantBubble = memo(function AssistantBubble({ m, workDir, elapsedMs, o
   // and a pending AskUserQuestion replaces the card that asked.
   const renderPart = (it: IndexedPart, key: string) => {
     const p = it.part
-    if (perm && onPermAnswer && !permShown && p.type === 'tool' && !p.done && p.toolCallId === perm.req.toolId) {
-      permShown = true
-      return <PermissionForm key={key} perm={perm} onAnswer={onPermAnswer} />
+    if (perms?.length && onPermAnswer && p.type === 'tool' && !p.done && p.toolCallId) {
+      const matched = perms.find((pe) => pe.req.toolId === p.toolCallId && !shownPermIds.has(pe.req.toolId))
+      if (matched) {
+        shownPermIds.add(matched.req.toolId)
+        return <PermissionForm key={key} perm={matched} onAnswer={(dec) => onPermAnswer(matched.req.toolId, dec)} />
+      }
     }
     if (ask && onAnswer && !askShown && p.type === 'tool' && !p.done && p.name === 'AskUserQuestion') {
       askShown = true
@@ -296,7 +299,7 @@ const AssistantBubble = memo(function AssistantBubble({ m, workDir, elapsedMs, o
   // happened and whether anything failed, the conclusion stays visible, and the parts that
   // must never be hidden — failures, the call that is running, a blocking form's call —
   // stay outside the fold whether or not it is open.
-  const view = turnView(m.parts, { permissionToolCallId: perm?.req.toolId, pendingAsk: !!ask })
+  const view = turnView(m.parts, { permissionToolCallIds: perms?.map((pe) => pe.req.toolId), pendingAsk: !!ask })
   // The fold's own layout change, on the frame it lands in. A layout effect (not an effect, not
   // a rAF): the pin then happens before the browser paints the new height, so the view never
   // gets a frame to slide up in — and it does not depend on rAF being delivered, which an
@@ -356,10 +359,12 @@ const AssistantBubble = memo(function AssistantBubble({ m, workDir, elapsedMs, o
         {ask && onAnswer && !askShown && m.running ? (
           <AskForm questions={ask} onSubmit={onAnswer} onCancel={() => onAnswer(null)} />
         ) : null}
-        {/* Same fallback for a parked permission: a turn must never be left waiting on a
+        {/* Same fallback for parked permissions: a turn must never be left waiting on a
             card that is not on screen. */}
-        {perm && onPermAnswer && !permShown && m.running ? (
-          <PermissionForm perm={perm} onAnswer={onPermAnswer} />
+        {perms && onPermAnswer && m.running ? (
+          perms
+            .filter((pe) => !shownPermIds.has(pe.req.toolId))
+            .map((pe) => <PermissionForm key={pe.req.toolId} perm={pe} onAnswer={(dec) => onPermAnswer(pe.req.toolId, dec)} />)
         ) : null}
         {/* The turn's running state is the strip's (see above) — there is deliberately no second
             status row here. It used to sit exactly here, under the prose being written, saying
@@ -772,7 +777,10 @@ function App() {
       //     layer down. Every way of switching lands here: ⌘K / ⌘P pick the OLDEST conversation in
       //     the list, a delete hands over to a neighbour, compaction makes a brand-new row.
       const owner = groups.find((g) => g.rows.some((r) => r.session.id === revealRow))
-      if (owner && (!owner.project || expandedProjects[owner.project.id])) growRows(owner)
+      if (owner && expandedProjects[groupKey(owner)]) {
+        const shown = rowWindow[groupKey(owner)] ?? SIDEBAR_WINDOW_ROWS
+        if (shown < owner.rows.length) growRows(owner)
+      }
       return
     }
     setRevealRow('')
@@ -1875,6 +1883,7 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
     if (!t) return
     await (AgentService as any).RenameSession?.(id, t).catch(() => {})
     setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, title: t } : s)))
+    setQuickRows((prev) => prev.map((s) => (s.id === id ? { ...s, title: t } : s)))
   }, [editTitle])
 
   // togglePin pins or unpins a session (the row's 置顶 / 取消置顶).
@@ -1886,8 +1895,12 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
   // than leaving the UI claiming something the disk does not say.
   const togglePin = useCallback(async (sid: string, pinned: boolean) => {
     setSessions((prev) => prev.map((s) => (s.id === sid ? { ...s, pinned } : s)))
+    setQuickRows((prev) => prev.map((s) => (s.id === sid ? { ...s, pinned } : s)))
     const res = await (AgentService as any).SetSessionPinned?.(sid, pinned).catch((e: unknown) => String(e))
-    if (res && res !== 'ok') setSessions((prev) => prev.map((s) => (s.id === sid ? { ...s, pinned: !pinned } : s)))
+    if (res && res !== 'ok') {
+      setSessions((prev) => prev.map((s) => (s.id === sid ? { ...s, pinned: !pinned } : s)))
+      setQuickRows((prev) => prev.map((s) => (s.id === sid ? { ...s, pinned: !pinned } : s)))
+    }
   }, [])
 
   // actionNotice is a one-line, transient acknowledgement for actions whose only
@@ -1909,9 +1922,11 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
   // and a refusal (a session a subsystem owns) puts it back.
   const toggleSkipDream = useCallback(async (sid: string, skip: boolean) => {
     setSessions((prev) => prev.map((s) => (s.id === sid ? { ...s, skipDream: skip } : s)))
+    setQuickRows((prev) => prev.map((s) => (s.id === sid ? { ...s, skipDream: skip } : s)))
     const res = await (AgentService as any).SetSessionSkipDream?.(sid, skip).catch((e: unknown) => String(e))
     if (res && res !== 'ok') {
       setSessions((prev) => prev.map((s) => (s.id === sid ? { ...s, skipDream: !skip } : s)))
+      setQuickRows((prev) => prev.map((s) => (s.id === sid ? { ...s, skipDream: !skip } : s)))
       flashAction(res)
       return
     }
@@ -2039,7 +2054,8 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
     // closes over the old array), and leaving the title and the group to a lookup that misses would
     // show the wrong name AND leave the new row inside a folded group — indistinguishable from a
     // fork that was never created.
-    const arrived = row || sessions.find((s) => s.id === id)
+    const arrived = row || allSessions.find((s) => s.id === id)
+    setView((v) => (v === 'file' ? 'chat' : v))
     setCurrentId(id)
     setCurrentTitle(arrived?.title || 'Tachi')
     setSessions((prev) => prev.map((s) => ({ ...s, active: s.id === id })))
@@ -2070,7 +2086,7 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
     refreshProvider()
     refreshMCP()
     refreshWorkspace(id)
-  }, [sessions, projects, focusGroup, msgCache, setSessionPage, scrollToBottom, refreshRunning, refreshProvider, refreshUsage, refreshMCP, refreshWorkspace, flashAction])
+  }, [allSessions, projects, focusGroup, msgCache, setSessionPage, scrollToBottom, refreshRunning, refreshProvider, refreshUsage, refreshMCP, refreshWorkspace, flashAction])
 
   // forkFrom copies the conversation up to the start of `turn` into a NEW session and lands in it.
   //
@@ -2242,6 +2258,7 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
     // session, and a zero struct is truthy — continuing with its empty id would switch to "",
     // fail ActivateSession, and leave the reader on an empty conversation with no explanation.
     if (ns && ns.id) {
+      setView((v) => (v === 'file' ? 'chat' : v))
       setCurrentId(ns.id); setCurrentTitle(ns.title || 'Tachi')
       // The row and its `active` land HERE — in the same render as `currentId`, not after the
       // `ListSessions` read below. That read is an IPC round trip, and in between the sidebar can
@@ -2347,7 +2364,11 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
   useEffect(() => {
     const off = Events.On('ui:open_session', (event) => {
       const sessionId = event.data
-      if (!sessionId || sessionId === currentId) return
+      if (!sessionId) return
+      if (sessionId === currentId) {
+        setView('chat')
+        return
+      }
       const known = sessions.find((s) => s.id === sessionId)
       if (known) {
         setView('chat')
@@ -2997,7 +3018,7 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
   // 未命名会话, which would flash a name that is about to be replaced by the real one. A session
   // that IS listed with no title yet shows 未命名会话 — the same words its row carries, because a
   // conversation's name is one fact and two surfaces must not spell it differently.
-  const currentSessionItem = sessions.find((s) => s.id === currentId)
+  const currentSessionItem = allSessions.find((s) => s.id === currentId)
   const sessionTitle = currentSessionItem ? currentSessionItem.title || '未命名会话' : ''
 
   // A session a SUBSYSTEM drives (today a receiving node's A2A execution — see lib.ts). It can be
@@ -3014,7 +3035,7 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
   // 取消置顶) and its target read from it. Undefined when the row is gone (deleted while the
   // menu stood open) — then the toggle is offered for a session that no longer exists, and the
   // backend answers for it, which is the same path every other stale target takes.
-  const menuSession = menu ? sessions.find((s) => s.id === menu.sid) : undefined
+  const menuSession = menu ? allSessions.find((s) => s.id === menu.sid) : undefined
 
   return (
     // data-session-id is the ONLY place the displayed session's id is readable now that the
@@ -3422,7 +3443,7 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
                       onFoldToggle={repinAfterFoldToggle}
                       ask={m.running ? (composer.ask?.questions || null) : null}
                       onAnswer={composer.answerCurrent}
-                      perm={m.running ? composer.perm : null}
+                      perms={m.running ? composer.perms : undefined}
                       onPermAnswer={composer.answerPerm}
                       onToggleDiff={(i) => patchMessage(m.id, (msg) => togglePartDiff(msg, i))}
                       onToggleAllDiffs={(v) => patchMessage(m.id, (msg) => setPartDiffs(msg, v))}
@@ -3657,7 +3678,7 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
           ? rewindMenu.turns?.find((t) => t.turn === rt.turn)
           : undefined
         return (
-          <div className="ctx-menu" role="menu" style={{ left: rewindMenu.x, top: rewindMenu.y }}>
+          <div className="ctx-menu" role="menu" ref={clampMenu(rewindMenu.x, rewindMenu.y)} style={{ left: rewindMenu.x, top: rewindMenu.y }}>
             <button className="ctx-item" role="menuitem" disabled={rt.kind !== 'ok'}
               title={why}
               onClick={() => { if (rt.kind === 'ok' && rt.turn != null) void openRewindCard(rewindMenu.sid, rt.turn) }}>回退到这里</button>
@@ -3760,7 +3781,7 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
         </div>
       )}
       {menu && (
-        <div className="ctx-menu" role="menu" style={{ left: menu.x, top: menu.y }}>
+        <div className="ctx-menu" role="menu" ref={clampMenu(menu.x, menu.y)} style={{ left: menu.x, top: menu.y }}>
           {/* 置顶 first: it is the item a reader reaches for while scanning the list, and the only
               one here that is about WHERE the row sits rather than what happens to it. */}
           <button className="ctx-item" role="menuitem"
@@ -3774,7 +3795,7 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
             onClick={() => { void toggleSkipDream(menu.sid, !menuSession?.skipDream); setMenu(null) }}>
             {menuSession?.skipDream ? '恢复记忆整理' : '跳过记忆整理'}
           </button>
-          <button className="ctx-item" role="menuitem" onClick={() => { void openChain(menu.sid, sessions.find((x) => x.id === menu.sid)?.title || '会话') }}>回退链…</button>
+          <button className="ctx-item" role="menuitem" onClick={() => { void openChain(menu.sid, menuSession?.title || '会话') }}>回退链…</button>
           <button className="ctx-item" role="menuitem" onClick={() => { AgentService.OpenSessionDir(menu.sid).catch(() => {}); setMenu(null) }}>打开会话目录</button>
           {/* No 「已复制」 flash: the menu is gone by the time the promise settles, and the click
               closing it IS the acknowledgement — the same bargain the titlebar's affordance made.
@@ -3782,15 +3803,15 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
               reads as a no-op there (the clipboard stayed empty — see lib.ts). */}
           <button className="ctx-item" role="menuitem"
             onClick={() => { copyText(menu.sid); setMenu(null) }}>复制 session id</button>
-          <button className="ctx-item" role="menuitem" onClick={() => { setEditingId(menu.sid); setEditTitle(sessions.find((x) => x.id === menu.sid)?.title || ''); setMenu(null) }}>重命名</button>
+          <button className="ctx-item" role="menuitem" onClick={() => { setEditingId(menu.sid); setEditTitle(menuSession?.title || ''); setMenu(null) }}>重命名</button>
           <button className="ctx-item danger" role="menuitem" disabled={runningSet.has(menu.sid)}
             title={runningSet.has(menu.sid) ? '会话正在运行，请先停止这一轮' : undefined}
-            onClick={() => { const row = sessions.find((x) => x.id === menu.sid); setConfirmDel({ sid: menu.sid, title: row?.title || '', cron: row?.cronCount || 0, worktreePath: row?.worktreePath || '', alsoWorktree: false }); setMenu(null) }}>删除</button>
+            onClick={() => { setConfirmDel({ sid: menu.sid, title: menuSession?.title || '', cron: menuSession?.cronCount || 0, worktreePath: menuSession?.worktreePath || '', alsoWorktree: false }); setMenu(null) }}>删除</button>
         </div>
       )}
       {actionNotice && <div className="app-toast" role="status" aria-live="polite">{actionNotice}</div>}
       {projectMenu && (
-        <div className="ctx-menu" role="menu" style={{ left: projectMenu.x, top: projectMenu.y }}>
+        <div className="ctx-menu" role="menu" ref={clampMenu(projectMenu.x, projectMenu.y)} style={{ left: projectMenu.x, top: projectMenu.y }}>
           <button className="ctx-item" role="menuitem"
             onClick={() => {
               const p = projects.find((x) => x.id === projectMenu.id)
@@ -3925,11 +3946,11 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
         </div>
       )}
       {paletteOpen && (
-        <ProjectPalette projects={projects} sessions={sessions}
+        <ProjectPalette projects={projects} sessions={allSessions}
           onPick={pickProject} onClose={() => setPaletteOpen(false)} />
       )}
       {sessionPaletteOpen && (
-        <SessionPalette sessions={sessions} projects={projects} activeId={currentId}
+        <SessionPalette sessions={allSessions} projects={projects} activeId={currentId}
           waitingOf={waitingOf} running={runningSet}
           onPick={pickSession} onClose={() => setSessionPaletteOpen(false)} />
       )}
@@ -3988,6 +4009,7 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
       {turnDiff ? <TurnDiffOverlay sessionId={turnDiff.sessionId} turn={turnDiff.turn} paths={turnDiff.paths}
         onClose={() => setTurnDiff(null)} /> : null}
       {chain ? <RewindChainOverlay turns={chain.turns} title={chain.title} position={chain.position ?? -1}
+        blocked={chain.blocked}
         onPick={(turn) => { const sid = chain.sid; setChain(null); void openRewindCard(sid, turn) }}
         onClose={() => setChain(null)} /> : null}
       {/* Last, so it is above the floating chat surfaces as well as over them by z-index (see

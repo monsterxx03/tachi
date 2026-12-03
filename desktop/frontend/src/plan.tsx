@@ -17,6 +17,7 @@ import { AgentService, type PlanEntryVO, type PlanVO } from '../bindings/github.
 import { FilePreviewOverlay } from './filepreview'
 import { Icon, ICON_XS } from './icons'
 import { MarkdownBlock } from './markdown'
+import { CloseButton, ViewerOverlay } from './viewer'
 
 // STEP_META is the three statuses SavePlan accepts, in the order they take over a step's
 // life. The icon carries the meaning; the colour only reinforces it.
@@ -82,11 +83,13 @@ export const PlanPanel = memo(function PlanPanel({ plan, workDir, onSelect, onDe
   // delete confirmation is part of the panel, so Esc closes it first.
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
+      if (peek) return
       const t = e.target as HTMLElement | null
       if (!t || floating.isInside(t) || t.closest('.plan-chip')) return
       onClose()
     }
     const onKey = (e: KeyboardEvent) => {
+      if (peek) return
       if (e.key !== 'Escape') return
       if (confirm) { setConfirm(null); return }
       onClose()
@@ -97,7 +100,7 @@ export const PlanPanel = memo(function PlanPanel({ plan, workDir, onSelect, onDe
       document.removeEventListener('mousedown', onDown)
       document.removeEventListener('keydown', onKey)
     }
-  }, [onClose, confirm, floating.isInside])
+  }, [onClose, confirm, peek, floating.isInside])
 
   const steps = plan?.steps || []
   const { done, total } = planProgress(plan)
@@ -165,7 +168,18 @@ export const PlanPanel = memo(function PlanPanel({ plan, workDir, onSelect, onDe
             onClick={() => { AgentService.OpenPath(path).catch(() => {}) }}>打开</button>
         </div>
       ) : null}
-      {peek && path ? (
+      {peek && plan?.content ? (
+        <ViewerOverlay label={plan.title || '计划'} onClose={() => setPeek(false)} stageClass="is-doc" findable
+          selectionSource={path || plan.title || '计划'} controls={<>
+            {path ? (
+              <button className="viewer-btn" title="用系统默认应用打开"
+                onClick={() => { AgentService.OpenPath(path).catch(() => {}) }}>打开</button>
+            ) : null}
+            <CloseButton onClose={() => setPeek(false)} />
+          </>}>
+          <div className="viewer-doc"><MarkdownBlock text={plan.content} workDir={workDir} /></div>
+        </ViewerOverlay>
+      ) : peek && path ? (
         <FilePreviewOverlay path={path} name={path.split('/').pop()} onClose={() => setPeek(false)} />
       ) : null}
       {confirm ? (

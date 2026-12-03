@@ -352,8 +352,10 @@ export function useAgentStream(deps: AgentStreamDeps) {
       // toolCallId is what tells one card from another when the same tool is called several times
       // in one response (see matchToolPart) — without it every parallel call's args landed on the
       // newest card (issue #39).
-      const t = event.data as { toolCallId?: string; name: string; title: string; args: string; change?: FileChangeVO | null }
-      updateSession(currentId, (list) => {
+      const t = event.data as { sessionId?: string; toolCallId?: string; name: string; title: string; args: string; change?: FileChangeVO | null }
+      const sid = t.sessionId || currentId
+      if (!sid) return
+      updateSession(sid, (list) => {
         const target = [...list].reverse().find((m) => m.role === 'assistant' && m.running)
         if (!target) return list
         return list.map((m) => (m.id === target.id ? updateToolPart(m, t.toolCallId || '', t.name, t.title, t.args, t.change) : m))
@@ -371,8 +373,8 @@ export function useAgentStream(deps: AgentStreamDeps) {
         // pair for it — the footer then falls back to the tool-call fragments).
         changes?: TurnChangesVO | null
       }
-      if (d.sessionId !== currentId) return
-      updateSession(currentId, (list) => {
+      if (!d.sessionId) return
+      updateSession(d.sessionId, (list) => {
         const target = [...list].reverse().find((m) => m.role === 'assistant')
         // The turn is also the moment we learn WHICH checkpoint it was, and the newest
         // non-steer user bubble is the prompt that started it — so this is where a live
@@ -389,15 +391,14 @@ export function useAgentStream(deps: AgentStreamDeps) {
       })
     })
     return () => off?.()
-  }, [currentId, updateSession])
+  }, [updateSession])
 
   useEffect(() => {
     const off = Events.On('agent:error', (event) => {
       const d = event.data as { sessionId: string; error: string; interrupted?: boolean; checkpointTurn?: number }
-      // The turn is over, so its question cannot still be waiting — in EVERY session, which
-      // is why this runs before the current-session guard below.
+      // The turn is over, so its question cannot still be waiting — in EVERY session.
       clearAsk(d.sessionId)
-      if (d.sessionId !== currentId) return
+      if (!d.sessionId) return
       const interrupted = !!d.interrupted
       // A stopped or failed turn concludes HERE and never through agent:turn, and the live
       // user bubble learns which checkpoint it started from that event alone (it has no
@@ -405,7 +406,7 @@ export function useAgentStream(deps: AgentStreamDeps) {
       // BEFORE the assistant bubble is looked for: a turn stopped before it produced a card
       // at all is exactly the one a reader wants to go back to.
       const turn = d.checkpointTurn || undefined
-      updateSession(currentId, (list) => {
+      updateSession(d.sessionId, (list) => {
         const bubble = turn ? [...list].reverse().find((m) => m.role === 'user' && !m.steer) : undefined
         const stamped = bubble ? list.map((m) => (m.id === bubble.id ? { ...m, checkpointTurn: turn } : m)) : list
         // The turn being concluded is the newest assistant message. Unlike a running-scan,

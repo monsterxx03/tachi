@@ -606,6 +606,7 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
     setLive(null)
     setAsks([])
     setQueue([])
+    setFiles([])
     flashNotice('')
     setListError('')
     setProviders([])
@@ -650,6 +651,7 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
     const hostNow = hostRef.current
     if (!hostNow || !id) return
     setQueue([])
+    setFiles([])
     setOpening(true)
     setOpenError('')
     flashNotice('')
@@ -880,7 +882,19 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
         case 'disconnected':
           setConnected(false)
           setBusy(false)
+          setReconnectAttempt(0)
           flashNotice('连接断开了：' + (ev.message || ''));
+          return
+        case 'reconnecting':
+          setConnected(false)
+          setReconnectAttempt(Number(ev.attempt || 1))
+          return
+        case 'reconnected':
+          setConnected(true)
+          setReconnectAttempt(0)
+          flashNotice('')
+          void refreshSessions(hostRef.current)
+          if (openRef.current) void reload()
           return
         case 'sessions_changed':
           void refreshSessions(hostRef.current)

@@ -678,7 +678,7 @@ export function DiffFindingsPane({ diff, loading, findings, note, report, hasPat
   // from the DOM, so a folded file's findings are still reachable (see jumpRank).
   const fileOrder = new Map<string, number>()
   ;(diff?.files || []).forEach((f, i) => fileOrder.set(f.path, i))
-  const jumpOrder = [...items, ...outsideItems]
+  const jumpOrder = [...items]
     .sort((a, b) => {
       const [fa, la] = jumpRank(a.finding, fileOrder, diff?.root || '')
       const [fb, lb] = jumpRank(b.finding, fileOrder, diff?.root || '')

@@ -17,6 +17,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { FileDiff, X } from 'lucide-react'
 import type { RewindTurnVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import { Icon, ICON_SM, ICON_XS } from './icons'
+import { imeActive } from './lib'
 
 // REWIND_CHAIN_TAIL is how many of the newest turns are listed before the rest are folded
 // behind one line. The reader almost always goes back a few turns; the full list is one click
@@ -90,6 +91,9 @@ export function RewindChainOverlay({ turns, title, position, blocked, onPick, on
   const [sel, setSel] = useState(0)
   const bodyRef = useRef<HTMLDivElement>(null)
 
+  // Focus the dialog on mount — WebKit ignores autoFocus on non-form elements (div with tabIndex=-1).
+  useEffect(() => { bodyRef.current?.focus() }, [])
+
   // The keyboard walk is over the rows ON SCREEN (a folded row is not a target: Enter has to
   // mean "this one I can see").
   useEffect(() => { setSel(0) }, [turns, expanded])
@@ -102,9 +106,14 @@ export function RewindChainOverlay({ turns, title, position, blocked, onPick, on
   // a card about undoing turns that do not exist any more.
   const pick = (turn: number) => { if (!blocked && turn !== here) onPick(turn) }
   const onKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'ArrowDown') { e.preventDefault(); setSel((s) => Math.min(s + 1, shown.length - 1)) }
-    else if (e.key === 'ArrowUp') { e.preventDefault(); setSel((s) => Math.max(s - 1, 0)) }
-    else if (e.key === 'Enter') {
+    if (imeActive(e)) return
+    if (e.key === 'ArrowDown' || (e.ctrlKey && e.key === 'n')) {
+      e.preventDefault()
+      setSel((s) => Math.min(s + 1, shown.length - 1))
+    } else if (e.key === 'ArrowUp' || (e.ctrlKey && e.key === 'p')) {
+      e.preventDefault()
+      setSel((s) => Math.max(s - 1, 0))
+    } else if (e.key === 'Enter') {
       e.preventDefault()
       const row = shown[sel]
       if (row) pick(row.turn)

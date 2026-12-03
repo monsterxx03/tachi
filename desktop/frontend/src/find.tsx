@@ -31,6 +31,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } fro
 import { ChevronDown, ChevronUp, Search, X } from 'lucide-react'
 
 import { Icon, ICON_XS } from './icons'
+import { imeActive } from './lib'
 import { isMod, MOD_KEY } from './platform'
 
 // The two highlight names. They are registered on `CSS.highlights` (a process-wide registry keyed
@@ -280,13 +281,30 @@ export function useFind(rootRef: RefObject<HTMLElement | null> | null, scope?: s
 // renders it where the bar belongs on ITS surface (sticky inside the panel's scroller, floating
 // over a viewer's stage) — the class it carries is the only difference.
 export function FindBar({ find, className }: { find: Find; className?: string }) {
+  const [draft, setDraft] = useState(find.query)
+  const composingRef = useRef(false)
+  useEffect(() => {
+    if (!composingRef.current) setDraft(find.query)
+  }, [find.query])
   const empty = !!find.query && find.count === 0
   return (
     <div ref={find.barRef} className={`find-bar${className ? ' ' + className : ''}`} role="search">
-      <input ref={find.inputRef} className="find-input" value={find.query} placeholder="查找…"
+      <input ref={find.inputRef} className="find-input" value={draft} placeholder="查找…"
         spellCheck={false} autoComplete="off" autoCorrect="off" aria-label="在本页查找"
-        onChange={(e) => find.setQuery(e.target.value)}
+        onCompositionStart={() => { composingRef.current = true }}
+        onCompositionEnd={(e) => {
+          composingRef.current = false
+          const v = e.currentTarget.value
+          setDraft(v)
+          find.setQuery(v)
+        }}
+        onChange={(e) => {
+          const v = e.target.value
+          setDraft(v)
+          if (!composingRef.current) find.setQuery(v)
+        }}
         onKeyDown={(e) => {
+          if (imeActive(e) || composingRef.current) return
           if (e.key !== 'Enter') return // Esc is consumed by the module-level owner, never reaching here
           e.preventDefault()
           if (e.shiftKey) find.prev()

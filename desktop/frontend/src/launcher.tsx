@@ -149,10 +149,10 @@ function LauncherBox({ active, onTab, onSize }: {
   // focus state across that: when the window becomes key again the box must already own the
   // keyboard, or the first thing typed after a press goes to whatever was focused before.
   useEffect(() => {
-    const refocus = () => inputRef.current?.focus()
+    const refocus = () => { if (active) inputRef.current?.focus() }
     window.addEventListener('focus', refocus)
     return () => window.removeEventListener('focus', refocus)
-  }, [])
+  }, [active])
 
   // A new query starts at the top of the list; a re-list of the SAME query (icons arriving) must
   // not move the highlight out from under the reader's finger.

@@ -1359,7 +1359,7 @@ function AtFilePicker({ mark, query, items, selected, loading, refCount, onPick,
 // CommandPicker lists the slash commands a bare "/" prefix matches. It shares the
 // @-file picker's shell (the two never show at once — one is triggered by "@",
 // the other by a leading "/"), so the composer has a single floating-picker look.
-function CommandPicker({ items, selected, onPick }: { items: CommandVO[]; selected: number; onPick: (i: number) => void }) {
+function CommandPicker({ items, selected, onPick, onHover }: { items: CommandVO[]; selected: number; onPick: (i: number) => void; onHover: (i: number) => void }) {
   return (
     <div className="at-picker">
       <div className="at-picker-head">
@@ -1374,8 +1374,8 @@ function CommandPicker({ items, selected, onPick }: { items: CommandVO[]; select
             <div
               key={c.name}
               className={`at-picker-item${i === selected ? ' is-selected' : ''}`}
-              onClick={() => onPick(i)}
-              onMouseEnter={() => onPick(i)}
+              onMouseDown={(e) => { e.preventDefault(); onPick(i) }}
+              onMouseEnter={() => onHover(i)}
               role="option"
               aria-selected={i === selected}
             >

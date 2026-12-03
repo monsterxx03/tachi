@@ -475,46 +475,64 @@ export function useComposer(deps: ComposerDeps) {
   // ask was already answered) must stay visible with its reason instead of vanishing into a
   // turn that will never move again.
   type PermEntry = { req: PermissionRequest; busy?: boolean; err?: string }
-  const [perms, setPerms] = useState<Record<string, PermEntry>>({})
-  const clearPerm = useCallback((sid: string) => {
+  const [perms, setPerms] = useState<Record<string, PermEntry[]>>({})
+  const clearPerm = useCallback((sid: string, toolId?: string) => {
     setPerms((prev) => {
-      if (!prev[sid]) return prev
+      const list = prev[sid]
+      if (!list || list.length === 0) return prev
       const next = { ...prev }
-      delete next[sid]
+      if (!toolId) {
+        delete next[sid]
+        return next
+      }
+      const kept = list.filter((e) => e.req.toolId !== toolId)
+      if (kept.length === list.length) return prev
+      if (kept.length === 0) delete next[sid]
+      else next[sid] = kept
       return next
     })
   }, [])
   const answerPerm = useCallback((sid: string, req: PermissionRequest, decision: PermissionDecision) => {
     setPerms((prev) => {
-      const cur = prev[sid]
-      // Only ever answer the ask that is on screen: a late click on a replaced card must not
-      // mark the new one busy (or clear it when it fails).
-      if (!cur || cur.req.toolId !== req.toolId || cur.busy) return prev
-      return { ...prev, [sid]: { ...cur, busy: true, err: undefined } }
+      const list = prev[sid]
+      if (!list) return prev
+      const idx = list.findIndex((e) => e.req.toolId === req.toolId)
+      if (idx < 0 || list[idx].busy) return prev
+      const nextList = list.slice()
+      nextList[idx] = { ...list[idx], busy: true, err: undefined }
+      return { ...prev, [sid]: nextList }
     })
     AgentService.AnswerPermission(sid, req.toolId, decision)
       .then((res) => {
         if (res === 'ok') {
-          clearPerm(sid) // the backend took the decision: nothing is waiting any more
+          clearPerm(sid, req.toolId) // the backend took the decision: this call is no longer waiting
           return
         }
         setPerms((prev) => {
-          const cur = prev[sid]
-          if (!cur || cur.req.toolId !== req.toolId) return prev
-          return { ...prev, [sid]: { req: cur.req, err: res || '回答失败' } }
+          const list = prev[sid]
+          if (!list) return prev
+          const idx = list.findIndex((e) => e.req.toolId === req.toolId)
+          if (idx < 0) return prev
+          const nextList = list.slice()
+          nextList[idx] = { req: list[idx].req, err: res || '回答失败' }
+          return { ...prev, [sid]: nextList }
         })
       })
       .catch(() => {
         setPerms((prev) => {
-          const cur = prev[sid]
-          if (!cur || cur.req.toolId !== req.toolId) return prev
-          return { ...prev, [sid]: { req: cur.req, err: '回答失败（后端不可达）' } }
+          const list = prev[sid]
+          if (!list) return prev
+          const idx = list.findIndex((e) => e.req.toolId === req.toolId)
+          if (idx < 0) return prev
+          const nextList = list.slice()
+          nextList[idx] = { req: list[idx].req, err: '回答失败（后端不可达）' }
+          return { ...prev, [sid]: nextList }
         })
       })
   }, [clearPerm])
   // answerPermCurrent is the stable callback the transcript form uses for the session on screen.
-  const answerPermCurrent = useCallback((decision: PermissionDecision) => {
-    const cur = perms[currentId]
+  const answerPermCurrent = useCallback((toolId: string, decision: PermissionDecision) => {
+    const cur = (perms[currentId] || []).find((e) => e.req.toolId === toolId)
     if (cur) answerPerm(currentId, cur.req, decision)
   }, [currentId, perms, answerPerm])
 
@@ -581,11 +599,11 @@ export function useComposer(deps: ComposerDeps) {
   //
   // The bubble is drawn from DISPLAY, so a message that attached pictures shows the reader's own
   // words (plus the pictures) rather than the references folded into what the model receives.
-  const sendText = useCallback((out: Outgoing) => {
+  const sendText = useCallback((out: Outgoing, targetSid?: string) => {
     const text = out.text.trim()
     if (!text) return
     const display = out.display.trim() || text
-    const sid = currentId
+    const sid = targetSid || currentId
     const ts = Date.now()
     const tsStr = new Date().toISOString()
     const placeholder = `a-${ts}`
@@ -599,7 +617,7 @@ export function useComposer(deps: ComposerDeps) {
     // from disk, and this send can land in that window (see useTranscript's holdLocal).
     holdLocal(sid, [bubble, waiting])
     markRunning(sid, true)
-    scrollToBottom(true)
+    if (sid === currentId) scrollToBottom(true)
     // The backend is told WHICH session this belongs to and answers with a reason when no turn
     // starts (no such session, or one already running). Rendering that reason in the placeholder
     // this call just opened is what keeps a message that never went out from looking like one that
@@ -928,21 +946,27 @@ export function useComposer(deps: ComposerDeps) {
   // 回答成功后端就广播一次，这里按 kind 撤对应的那张。
   useEffect(() => {
     const off = Events.On('agent:ask_answered', (event) => {
-      const d = event.data as { sessionId?: string; kind?: string } | undefined
+      const d = event.data as { sessionId?: string; toolId?: string; kind?: string } | undefined
       if (!d?.sessionId) return
-      if (d.kind === 'permission') clearPerm(d.sessionId)
+      if (d.kind === 'permission') clearPerm(d.sessionId, d.toolId)
       else clearAsk(d.sessionId)
     })
     return () => off?.()
   }, [clearAsk, clearPerm])
 
   // A permission request arrives while the turn is parked; same placement and same
-  // follow-into-view rule as the questions above.
+  // follow-into-view rule as the questions above. Multiple parallel tool calls can
+  // park concurrently under the same session, so each is tracked by its own toolId.
   useEffect(() => {
     const off = Events.On('agent:permission', (event) => {
       const d = event.data as PermissionRequest | undefined
       if (!d?.sessionId || !d.toolId) return
-      setPerms((prev) => ({ ...prev, [d.sessionId]: { req: d } }))
+      setPerms((prev) => {
+        const list = prev[d.sessionId] || []
+        const idx = list.findIndex((e) => e.req.toolId === d.toolId)
+        const nextList = idx >= 0 ? list.map((e, i) => (i === idx ? { req: d } : e)) : [...list, { req: d }]
+        return { ...prev, [d.sessionId]: nextList }
+      })
       // Only while the user is already parked at the bottom (see the ask listener).
       if (d.sessionId === currentId) scrollToBottom()
     })
@@ -957,20 +981,16 @@ export function useComposer(deps: ComposerDeps) {
     const off = Events.On('agent:idle', (event) => {
       const d = event.data as { sessionId: string; reason: string; current?: boolean }
       clearAsk(d.sessionId) // the turn is over: nothing can still be waiting
-      clearPerm(d.sessionId) // same fact for a parked permission
+      clearPerm(d.sessionId) // same fact for parked permissions
       // The read that the switch performed for the COMPACTION window is over by now — anything held
       // for this session either made it into the window or never had a page to land on (see
       // holdLocal). Dropping it here is what keeps the hold from outliving the send it was made for.
       releaseLocal(d.sessionId)
-      // `current` comes from the backend (was this the displayed session?) rather than being
-      // compared against this closure's currentId: an auto-compaction switch can move the
-      // session between the two events, and React state read through a stale closure would
-      // then silently drop the queued message.
-      if (!d.current || d.reason !== 'complete') return
+      if (d.reason !== 'complete') return
       const queued = pendingRef.current[d.sessionId] || []
       if (queued.length === 0) return
       const out = takePending(d.sessionId)
-      if (out) sendText(out)
+      if (out) sendText(out, d.sessionId)
     })
     return () => off?.()
   }, [sendText, takePending, clearAsk, clearPerm, releaseLocal])
@@ -1147,7 +1167,7 @@ export function useComposer(deps: ComposerDeps) {
     // questions
     ask: asks[currentId] || null, answer, answerCurrent, clearAsk,
     // bash permission (a policy `ask` rule parked the turn on the user)
-    perm: perms[currentId] || null, answerPerm: answerPermCurrent, clearPerm,
+    perms: perms[currentId] || [], answerPerm: answerPermCurrent, clearPerm,
     // sending
     send, submit, insertDraft, answerSteer, noticeCommandResult,
     // pasted/dropped images (the strip above the box; folded into the text at send)
@@ -1339,6 +1359,7 @@ export function Composer({ api, running, cronRunning, onStop, onPageTurn }: { ap
             items={cmdMatches}
             selected={Math.min(cmdIdx, Math.max(0, cmdMatches.length - 1))}
             onPick={(i) => acceptCommand(cmdMatches[i])}
+            onHover={(i) => setCmdIdx(i)}
           />
         )}
         {at && (
