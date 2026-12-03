@@ -283,8 +283,9 @@ const AssistantBubble = memo(function AssistantBubble({ m, workDir, elapsedMs, o
     if (perms?.length && onPermAnswer && p.type === 'tool' && !p.done && p.toolCallId) {
       const matched = perms.find((pe) => pe.req.toolId === p.toolCallId && !shownPermIds.has(pe.req.toolId))
       if (matched) {
+        const isFirst = shownPermIds.size === 0
         shownPermIds.add(matched.req.toolId)
-        return <PermissionForm key={key} perm={matched} onAnswer={(dec) => onPermAnswer(matched.req.toolId, dec)} />
+        return <PermissionForm key={key} perm={matched} hotkey={isFirst} onAnswer={(dec) => onPermAnswer(matched.req.toolId, dec)} />
       }
     }
     if (ask && onAnswer && !askShown && p.type === 'tool' && !p.done && p.name === 'AskUserQuestion') {
@@ -364,7 +365,7 @@ const AssistantBubble = memo(function AssistantBubble({ m, workDir, elapsedMs, o
         {perms && onPermAnswer && m.running ? (
           perms
             .filter((pe) => !shownPermIds.has(pe.req.toolId))
-            .map((pe) => <PermissionForm key={pe.req.toolId} perm={pe} onAnswer={(dec) => onPermAnswer(pe.req.toolId, dec)} />)
+            .map((pe, idx) => <PermissionForm key={pe.req.toolId} perm={pe} hotkey={shownPermIds.size === 0 && idx === 0} onAnswer={(dec) => onPermAnswer(pe.req.toolId, dec)} />)
         ) : null}
         {/* The turn's running state is the strip's (see above) — there is deliberately no second
             status row here. It used to sit exactly here, under the prose being written, saying
@@ -1189,8 +1190,8 @@ function App() {
   // root it belongs to (AbsPath / RootPath / Root). Opening it goes through the same door a click in
   // the tree uses — the selection lives in useFileTree, so the two cannot disagree about what is on
   // screen (and the remembered "file I was reading" follows either way).
-  const openSearchedFile = useCallback((f: FileMatchVO) => {
-    openTreeFile({ path: f.absPath, name: f.path.split('/').pop() || f.absPath, root: f.rootPath, label: f.root, mode: 'preview' })
+  const openSearchedFile = useCallback((f: FileMatchVO, mode: 'preview' | 'diff' = 'preview') => {
+    openTreeFile({ path: f.absPath, name: f.path.split('/').pop() || f.absPath, root: f.rootPath, label: f.root, mode })
   }, [openTreeFile])
 
   // 选中一段文字就能「问当前会话」：菜单浮出来的地方有两个（文件视图、附件卡片展开的预览，
@@ -2421,24 +2422,28 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
   // them. A second copy here is how ⌘P's group comes to disagree with the row's own click.
   //
   // A refusal expands nothing, because nothing was switched.
-  const pickProject = useCallback((c: ProjectChoice) => {
+  const pickProject = useCallback((c: ProjectChoice, forceNew = false) => {
     if (c.kind === 'loose') {
-      const latest = newestOf(looseMembers(allSessions, projects))
-      if (latest) {
-        void clickSession(latest.id)
-        focusAfterPalette()
-        return ''
+      if (!forceNew) {
+        const latest = newestOf(looseMembers(allSessions, projects))
+        if (latest) {
+          void clickSession(latest.id)
+          focusAfterPalette()
+          return ''
+        }
       }
       void newChat()
       focusAfterPalette()
       return ''
     }
     const p = c.project
-    const latest = latestSessionOf(sessions, p.id)
-    if (latest) {
-      void clickSession(latest.id)
-      focusAfterPalette()
-      return ''
+    if (!forceNew) {
+      const latest = latestSessionOf(allSessions, p.id)
+      if (latest) {
+        void clickSession(latest.id)
+        focusAfterPalette()
+        return ''
+      }
     }
     if (!p.rootsUsable) {
       return `「${p.name}」的主目录已不可用，不能在这里新建会话；请先在项目组上右键「编辑目录」修好它`
@@ -2446,7 +2451,7 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
     void newChat(p.id)
     focusAfterPalette()
     return ''
-  }, [sessions, projects, clickSession, newChat, focusAfterPalette])
+  }, [allSessions, projects, clickSession, newChat, focusAfterPalette])
 
   // pickSession answers the ⌘K palette (see palette.tsx): switch to the chosen conversation.
   // Nothing can refuse it — ⌘P's reason string exists for the projects that cannot be opened into
@@ -2490,6 +2495,23 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
   useLayoutEffect(() => {
     chatCoveredRef.current?.toggleAttribute('inert', view === 'file')
   }, [view])
+
+  // jumpToAttention switches to the next session that needs the user's attention: waiting on a
+  // permission/question first, falling back to unseen finished conversations. Cycles cleanly when
+  // several sessions are waiting at once.
+  const jumpToAttention = useCallback(() => {
+    const waiting = allSessions.filter((s) => !!waitingOf[s.id])
+    const pool = waiting.length > 0 ? waiting : allSessions.filter((s) => !!unseen[s.id])
+    const others = pool.filter((s) => s.id !== currentId)
+    if (others.length === 0) {
+      flashAction(pool.length > 0 ? '当前会话正在等待处理' : '没有等待处理或未读的会话')
+      return
+    }
+    const curIdx = pool.findIndex((s) => s.id === currentId)
+    const target = curIdx >= 0 ? pool[(curIdx + 1) % pool.length] : others[0]
+    setRevealRow(target.id)
+    void clickSession(target.id, target)
+  }, [allSessions, waitingOf, unseen, currentId, clickSession, flashAction])
 
   // Keyboard shortcuts: Cmd+/ focuses the composer, Cmd+B toggles the sidebar,
   // Cmd+N starts a new session like the one on screen, Cmd+Shift+N one that belongs to no
@@ -2583,7 +2605,11 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
       // off anything the app already binds.
       else if (e.shiftKey && e.key.toLowerCase() === 'h') {
         e.preventDefault()
-        void openChain(currentId, sessions.find((x) => x.id === currentId)?.title || '会话')
+        void openChain(currentId, allSessions.find((x) => x.id === currentId)?.title || '会话')
+      }
+      else if (e.shiftKey && e.key.toLowerCase() === 'j') {
+        e.preventDefault()
+        jumpToAttention()
       }
       // Voice input: the same toggle the microphone button calls, so the two entry points cannot
       // disagree about what a press means. `repeat` is checked on this one and nowhere else because
@@ -2598,7 +2624,7 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [newChat, newChatLikeCurrent, askDeleteCurrent, shortcutsOpen, confirmDel, menu, rewindMenu, rewindCard, reminderModal, chain, openChain, currentId, sessions,
+  }, [newChat, newChatLikeCurrent, askDeleteCurrent, jumpToAttention, shortcutsOpen, confirmDel, menu, rewindMenu, rewindCard, reminderModal, chain, openChain, currentId, allSessions,
     projectMenu, projectForm, confirmDelProject, editingProject, paletteOpen, sessionPaletteOpen, filePaletteOpen, view,
     // ⌘E carries the column's own state (it is a toggle), so both halves are dependencies.
     fileTreeOpen, setFileTreeVisible,
@@ -3644,7 +3670,8 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
               needs the width the conversation was using, which is the whole reason it is not a panel
               in the right-hand column (design §1). */}
           {view === 'file' ? (
-            <FileView api={tree} sessionId={currentId} onBack={() => setView('chat')} />
+            <FileView api={tree} sessionId={currentId} onBack={() => setView('chat')}
+              onInsertRef={(p) => { void insertTreeRef(p) }} />
           ) : null}
           </div>
         </main>
@@ -3679,6 +3706,10 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
           : undefined
         return (
           <div className="ctx-menu" role="menu" ref={clampMenu(rewindMenu.x, rewindMenu.y)} style={{ left: rewindMenu.x, top: rewindMenu.y }}>
+            <button className="ctx-item" role="menuitem" disabled={!rewindMenu.msg.text}
+              onClick={() => { copyText(rewindMenu.msg.text || ''); flashAction('已复制消息'); setRewindMenu(null) }}>复制内容</button>
+            <button className="ctx-item" role="menuitem" disabled={!rewindMenu.msg.text}
+              onClick={() => { composer.setInput(rewindMenu.msg.text || ''); composer.focusInput(); setRewindMenu(null) }}>填入输入框</button>
             <button className="ctx-item" role="menuitem" disabled={rt.kind !== 'ok'}
               title={why}
               onClick={() => { if (rt.kind === 'ok' && rt.turn != null) void openRewindCard(rewindMenu.sid, rt.turn) }}>回退到这里</button>
@@ -3955,7 +3986,7 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
           onPick={pickSession} onClose={() => setSessionPaletteOpen(false)} />
       )}
       {filePaletteOpen && (
-        <FilePalette sessionId={currentId} onPick={openSearchedFile}
+        <FilePalette sessionId={currentId} gitStatus={tree.gitStatus} onPick={openSearchedFile}
           onClose={() => setFilePaletteOpen(false)} />
       )}
       {shortcutsOpen && (
@@ -3977,6 +4008,7 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
               <div className="shortcut-row"><kbd>{MOD_KEY} K</kbd><span>会话搜索（按标题过滤，回车切到该会话）</span></div>
               <div className="shortcut-row"><kbd>{MOD_KEY} O</kbd><span>文件搜索（模糊匹配工作区里的文件名或路径，回车打开预览）</span></div>
               <div className="shortcut-row"><kbd>{MOD_KEY} ⇧ ↑ / ↓</kbd><span>加高 / 变矮输入框（在输入框里按）</span></div>
+              <div className="shortcut-row"><kbd>{MOD_KEY} ⇧ J</kbd><span>跳到下一个等待审批/提问或未读的会话</span></div>
               <div className="shortcut-row"><kbd>{MOD_KEY} ⇧ H</kbd><span>回退链（本会话的可回退点）</span></div>
               <div className="shortcut-row"><kbd>{MOD_KEY} ⇧ M</kbd><span>语音输入：开始 / 结束录音（文字进输入框，不自动发送）</span></div>
               <div className="shortcut-row"><kbd>{MOD_KEY} B</kbd><span>折叠 / 展开侧栏</span></div>
@@ -3988,6 +4020,7 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
               <div className="shortcut-row"><kbd>G</kbd><span>跳到最新消息</span></div>
               <div className="shortcut-row"><kbd>gg</kbd><span>回到顶部</span></div>
               <div className="shortcut-row"><kbd>Ctrl U / D</kbd><span>上 / 下翻半页（焦点在消息区或输入框时都生效）</span></div>
+              <div className="shortcut-row"><kbd>Y / A / N</kbd><span>审批等待中的权限卡片（允许一次 / 本会话都允许 / 拒绝）</span></div>
             </div>
             <div className="confirm-actions">
               <button className="btn ghost" onClick={() => setShortcutsOpen(false)}>关闭（Esc）</button>

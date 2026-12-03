@@ -248,8 +248,9 @@ func (l *launcher) quickPromote() string {
 	if cur == nil {
 		return "这个对话打不开了"
 	}
-	if cur.Quick {
+	if cur.Quick || cur.SkipDream {
 		cur.Quick = false
+		cur.SkipDream = false
 		if err := r.sm.UpdateMeta(cur); err != nil {
 			return fmt.Sprintf("取消快捷标记失败：%v", err)
 		}

@@ -84,9 +84,10 @@ export type FileTreeApi = {
 	// CONVERSATION rather than from a row (see filetree.tsx's revealPathInTree).
 	reveal: (path: string) => void
 	// reload re-lists ONE directory (a change the poll noticed); refresh re-lists everything expanded
-	// (the header's ↻).
+	// (the header's ↻); collapseAll folds every nested directory back to the primary root.
 	reload: (dir: string) => void
 	refresh: () => void
+	collapseAll: () => void
 	// polledState is what the last poll said about one path — how the file view decides whether what
 	// it is showing is still what is on disk.
 	polledState: (path: string) => PathStateVO | undefined
@@ -385,7 +386,7 @@ export function useFileTree({ sessionId, roots, open, fileVisible }: {
 			if (inFlight) return // a slow answer must not stack up behind the next tick
 			// The rows' git marks ride on the same tick but not on the same question: they are
 			// asked only while the COLUMN is on screen, because that is the only place they show.
-			if (open) void loadGitStatus()
+			void loadGitStatus()
 			const paths = [...expanded]
 			if (selected?.path) paths.push(selected.path)
 			if (!paths.length) return
@@ -457,12 +458,16 @@ export function useFileTree({ sessionId, roots, open, fileVisible }: {
 		setRevealRequest(path)
 	}, [roots])
 
+	const collapseAll = useCallback(() => {
+		setExpanded(() => (roots?.primary ? new Set([roots.primary]) : new Set()))
+	}, [roots])
+
 	const clearReveal = useCallback(() => setRevealRequest(null), [])
 	const polledState = useCallback((path: string) => states[path], [states])
 	const listing = useCallback((dir: string) => listings[dir], [listings])
 
 	return useMemo(() => ({
 		expanded, listing, toggle, dirty, selected, openFile, cursor, setCursor,
-		revealRequest, clearReveal, reveal, reload, refresh, polledState, memoReady, gitStatus, gitStatusReady,
-	}), [expanded, listing, toggle, dirty, selected, openFile, cursor, revealRequest, clearReveal, reveal, reload, refresh, polledState, memoReady, gitStatus, gitStatusReady])
+		revealRequest, clearReveal, reveal, reload, refresh, collapseAll, polledState, memoReady, gitStatus, gitStatusReady,
+	}), [expanded, listing, toggle, dirty, selected, openFile, cursor, revealRequest, clearReveal, reveal, reload, refresh, collapseAll, polledState, memoReady, gitStatus, gitStatusReady])
 }

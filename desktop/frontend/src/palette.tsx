@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Command } from 'cmdk'
-import { AgentService, type FileMatchVO, type ProjectVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
+import { AgentService, type FileMatchVO, type GitStatusVO, type ProjectVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import { fmtTime, imeActive, latestSessionOf, looseMatches, looseMembers, newestOf, projectMatches, sessionChoices, sessionMatches, useFilterInput, LOOSE_LABEL, LOOSE_LABEL_HINT, LOOSE_GROUP_KEY } from './lib'
 import { MOD_KEY } from './platform'
 import type { SessionItem } from './types'
@@ -42,7 +42,7 @@ function paletteKeys({ keys, value, setValue, onClose, onEnter, composingRef }: 
   setValue: React.Dispatch<React.SetStateAction<string>>
   onClose: () => void
   /** Enter acts on a ROW KEY, resolved here rather than by cmdk (see below). */
-  onEnter: (key: string) => void
+  onEnter: (key: string, shift: boolean) => void
   composingRef: React.MutableRefObject<boolean>
 }) {
   return (e: React.KeyboardEvent) => {
@@ -70,7 +70,7 @@ function paletteKeys({ keys, value, setValue, onClose, onEnter, composingRef }: 
       e.preventDefault()
       const at = keys.indexOf(value)
       const key = keys[at < 0 ? 0 : at]
-      if (key !== undefined) onEnter(key)
+      if (key !== undefined) onEnter(key, e.shiftKey)
       return
     }
     // Cmd+N is 「新建会话」 and must reach the app; only the plain Ctrl pair switches rows.
@@ -133,7 +133,8 @@ export function ProjectPalette({ projects, sessions, onPick, onClose }: {
   sessions: SessionItem[]
   // onPick handles the chosen row. It returns "" when the palette should close, or the
   // reason to show IN PLACE of closing (a refusal must not look like success).
-  onPick: (c: ProjectChoice) => string
+  // forceNew (Shift+Enter) starts a fresh session in the project instead of jumping to its latest.
+  onPick: (c: ProjectChoice, forceNew?: boolean) => string
   onClose: () => void
 }) {
   // The selected row is cmdk's `value`: a row's KEY, not an index. A re-filter that drops rows
@@ -191,8 +192,8 @@ export function ProjectPalette({ projects, sessions, onPick, onClose }: {
   // (the project cannot be opened into anything right now) is shown where the reader is
   // looking instead: dismissing the box on it would read as "done", and the next ⌘P would
   // present the same project with the same problem.
-  const pick = (c: ProjectChoice) => {
-    const reason = onPick(c)
+  const pick = (c: ProjectChoice, forceNew = false) => {
+    const reason = onPick(c, forceNew)
     if (reason) setNotice(reason)
     else onClose()
   }
@@ -228,9 +229,9 @@ export function ProjectPalette({ projects, sessions, onPick, onClose }: {
   const keys = useMemo(() => rows.map(choiceKey), [rows])
   const onKeyDown = paletteKeys({
     keys, value, setValue, onClose, composingRef,
-    onEnter: (key) => {
+    onEnter: (key, shift) => {
       const c = rows.find((x) => choiceKey(x) === key)
-      if (c) pick(c)
+      if (c) pick(c, shift)
     },
   })
 
@@ -266,7 +267,7 @@ export function ProjectPalette({ projects, sessions, onPick, onClose }: {
           </Command.List>
         </Command>
         {notice ? <div className="palette-notice">{notice}</div> : null}
-        <div className="palette-hint">↑↓ 选择 · Enter 打开（该组最近的会话，没有就新建）· Esc 关闭</div>
+        <div className="palette-hint">↑↓ 选择 · Enter 打开（没有就新建）· Shift+Enter 新建会话 · Esc 关闭</div>
       </div>
     </div>
   )
@@ -311,10 +312,22 @@ export function SessionPalette({ sessions, projects, activeId, waitingOf, runnin
 }) {
   const { committed: query, composingRef, inputProps } = useFilterInput()
 
-  const rows = useMemo(
-    () => sessionChoices(sessions, (id) => running.has(id) || !!waitingOf(id)).filter((s) => sessionMatches(s, query)),
-    [sessions, running, waitingOf, query],
-  )
+  const projectNameById = useMemo(() => {
+    const m = new Map<string, string>()
+    for (const p of projects) m.set(p.id, p.name.toLowerCase())
+    return m
+  }, [projects])
+
+  const rows = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    return sessionChoices(sessions, (id) => running.has(id) || !!waitingOf(id)).filter((s) => {
+      if (!q || sessionMatches(s, query)) return true
+      const pname = s.projectId ? projectNameById.get(s.projectId) : ''
+      if (pname && pname.includes(q)) return true
+      if (s.worktreeBranch && s.worktreeBranch.toLowerCase().includes(q)) return true
+      return false
+    })
+  }, [sessions, running, waitingOf, query, projectNameById])
 
   // Start on the FIRST row, and keep the selection inside the list after every re-filter — cmdk
   // only picks a row once, on mount (see ProjectPalette for the whole story: a one-shot query
@@ -370,7 +383,7 @@ export function SessionPalette({ sessions, projects, activeId, waitingOf, runnin
         <Command loop shouldFilter={false} vimBindings={false}
           value={value} onValueChange={setValue} onKeyDown={onKeyDown}>
           <input ref={inputRef} className="palette-input" {...inputProps}
-            placeholder="搜索会话标题" />
+            placeholder="搜索会话标题、项目名或分支" />
           <Command.List ref={listRef} className="palette-list" aria-label="会话">
             {rows.length === 0 ? (
               // The empty state names the OTHER search: a reader who typed a project (or a word from
@@ -434,10 +447,12 @@ const FILE_PALETTE_DEBOUNCE_MS = 120
 //     relative path, and resolving against the wrong one would open a file the reader never saw.
 //   • the search is DEBOUNCED and its answers are sequence-guarded: a slow answer for an earlier
 //     query must never replace the rows of a later one.
-export function FilePalette({ sessionId, onPick, onClose }: {
+export function FilePalette({ sessionId, gitStatus, onPick, onClose }: {
   // The session whose workspace is searched — the one on screen.
   sessionId: string
-  onPick: (f: FileMatchVO) => void
+  // Optional git status map keyed by absolute path to show modified badges on matching rows.
+  gitStatus?: Record<string, GitStatusVO>
+  onPick: (f: FileMatchVO, mode?: 'preview' | 'diff') => void
   onClose: () => void
 }) {
   // The list filters by the COMMITTED query, exactly as the other two palettes do: an IME's
@@ -495,9 +510,9 @@ export function FilePalette({ sessionId, onPick, onClose }: {
   const keys = useMemo(() => rows.map((f) => f.absPath), [rows])
   const onKeyDown = paletteKeys({
     keys, value, setValue, onClose, composingRef,
-    onEnter: (key) => {
+    onEnter: (key, shift) => {
       const f = rows.find((x) => x.absPath === key)
-      if (f) { onPick(f); onClose() }
+      if (f) { onPick(f, shift ? 'diff' : 'preview'); onClose() }
     },
   })
 
@@ -519,18 +534,26 @@ export function FilePalette({ sessionId, onPick, onClose }: {
           <Command.List ref={listRef} className="palette-list" aria-label="文件">
             {rows.length === 0 ? (
               <div className="palette-empty">{loading ? '搜索中…' : '没有匹配的文件'}</div>
-            ) : rows.map((f) => (
-              <Command.Item key={f.absPath} value={f.absPath} className="palette-row"
-                onSelect={() => { onPick(f); onClose() }}>
-                <div className="palette-main">
-                  <div className="palette-name">{nameOf(f)}</div>
-                  <div className="palette-path" title={f.absPath}>{where(f)}</div>
-                </div>
-              </Command.Item>
-            ))}
+            ) : rows.map((f) => {
+              const git = gitStatus?.[f.absPath]
+              return (
+                <Command.Item key={f.absPath} value={f.absPath} className="palette-row"
+                  onSelect={() => { onPick(f, 'preview'); onClose() }}>
+                  <div className="palette-main">
+                    <div className="palette-name">{nameOf(f)}</div>
+                    <div className="palette-path" title={f.absPath}>{where(f)}</div>
+                  </div>
+                  {git ? (
+                    <div className="palette-side">
+                      <span className="palette-proj" title={`未提交改动：${git.label}`}>{git.code}</span>
+                    </div>
+                  ) : null}
+                </Command.Item>
+              )
+            })}
           </Command.List>
         </Command>
-        <div className="palette-hint">↑↓ 选择 · Enter 打开预览 · Esc 关闭（搜的是这个会话的工作区）</div>
+        <div className="palette-hint">↑↓ 选择 · Enter 打开预览 · Shift+Enter 看改动 · Esc 关闭</div>
       </div>
     </div>
   )

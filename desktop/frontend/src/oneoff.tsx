@@ -11,7 +11,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AgentService, type FilePreviewVO, type OneOffDetailVO, type OneOffVO, type TurnDiffVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import type { OneOffRun } from './agentEvents'
-import { buildTurns, fmtTime, panelRoom as panelRoomFor, clampPanelWidth as clampSharedWidth } from './lib'
+import { buildTurns, copyText, fmtTime, panelRoom as panelRoomFor, clampPanelWidth as clampSharedWidth } from './lib'
 import { TurnPart } from './parts'
 import { DiffFindingsPane } from './diff'
 import { MarkdownBlock } from './markdown'
@@ -170,7 +170,10 @@ export function useOneOffs(sessionId: string, open: boolean, live: OneOffRun | n
   // panel into its "读取记录中…" state once a second.
   const loadDetail = useCallback(async (name: string, silent = false) => {
     if (!name) return
-    if (!silent) setDetailLoading(true)
+    if (!silent) {
+      setDetailLoading(true)
+      setError('')
+    }
     try {
       const d = await AgentService.LoadOneOff(sessionId, name)
       if (selectedRef.current === name) setDetail(d)
@@ -260,6 +263,7 @@ export function useOneOffs(sessionId: string, open: boolean, live: OneOffRun | n
   // and will not widen to the whole tree under a turn's heading (see its comment).
   const wholeTree = !!detail?.header.wholeTree
   const diffRunRef = useRef('')
+  const [diffNonce, setDiffNonce] = useState(0)
   useEffect(() => {
     if (tab !== 'findings' || !runKey) return
     const files = pathsKey ? pathsKey.split('\n') : []
@@ -269,7 +273,7 @@ export function useOneOffs(sessionId: string, open: boolean, live: OneOffRun | n
       diffRunRef.current = ''
       return
     }
-    const key = `${runKey}\n${runTurn}\n${pathsKey}\n${wholeTree}`
+    const key = `${runKey}\n${runTurn}\n${pathsKey}\n${wholeTree}\n${diffNonce}`
     if (diffRunRef.current === key) return
     diffRunRef.current = key
     let alive = true
@@ -294,7 +298,7 @@ export function useOneOffs(sessionId: string, open: boolean, live: OneOffRun | n
     // are): it decides WHICH entry is read, and the key below records that choice — a re-render
     // where only the flag changed would then read the wrong diff and cache it under a key that
     // looks right. Derived-so-it-cannot-change-alone is a coincidence, not a guarantee.
-  }, [tab, sessionId, runKey, pathsKey, runTurn, wholeTree])
+  }, [tab, sessionId, runKey, pathsKey, runTurn, wholeTree, diffNonce])
 
   // openReport shows the pane; readReport does the reading. The read is driven by the PANE and
   // not by the click: every fact that can change the answer — which run is selected, whether the
@@ -368,7 +372,12 @@ export function useOneOffs(sessionId: string, open: boolean, live: OneOffRun | n
   // Memoized: App destructures this object and derives a callback from it that reaches a
   // memoized message bubble, so a fresh identity on every render would break that memo and
   // re-render the whole transcript on every streaming delta.
-  const refreshCurrent = useCallback(() => void refresh(sessionId), [refresh, sessionId])
+  const refreshCurrent = useCallback(() => {
+    void refresh(sessionId)
+    if (selectedRef.current) void loadDetail(selectedRef.current)
+    diffRunRef.current = ''
+    setDiffNonce((n) => n + 1)
+  }, [refresh, loadDetail, sessionId])
   return useMemo(() => ({
     items, note, selected, detail, listLoading, detailLoading, error, live,
     select: setSelected, refresh: refreshCurrent, tab, setTab, pathsKey, runTurn, wholeTree, diff,
@@ -410,6 +419,12 @@ export function OneOffPanel({ api, workDir, busy, width, onResizeCommit, onSend,
   onClose: () => void
 }) {
   const { items, note, selected, detail, listLoading, detailLoading, error, live, select, refresh, tab, setTab, pathsKey, runTurn, wholeTree, diff, diffLoading, reportText, reportNote, openReport, reloadReport } = api
+  const [copiedReport, setCopiedReport] = useState(false)
+  useEffect(() => {
+    if (!copiedReport) return
+    const t = window.setTimeout(() => setCopiedReport(false), 1200)
+    return () => window.clearTimeout(t)
+  }, [copiedReport])
   // Whether this run recorded a scope at all: a typed /review covers the whole tree and has
   // nothing to name, which is a different thing from "the scope could not be read". A TURN is a
   // scope too — a turn whose changes came from a shell command declared no paths, and saying "no
@@ -677,6 +692,10 @@ export function OneOffPanel({ api, workDir, busy, width, onResizeCommit, onSend,
                 <>
                   <div className="oneoff-meta">
                     <span title={detail.header.report}>{(detail.header.report || '').split('/').pop()}</span>
+                    <button type="button" className="oneoff-open-report" title="复制完整报告内容"
+                      onClick={() => { copyText(reportText); setCopiedReport(true) }}>
+                      {copiedReport ? '已复制' : '复制'}
+                    </button>
                     <button type="button" className="oneoff-open-report" title="用系统默认应用打开"
                       onClick={() => { if (detail.header.report) AgentService.OpenPath(detail.header.report).catch(() => {}) }}>
                       打开

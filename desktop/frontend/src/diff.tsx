@@ -19,7 +19,9 @@ import { FilePreviewOverlay } from './filepreview'
 import { Icon, ICON_XS, SeverityIcon } from './icons'
 import { CloseButton, ViewerOverlay } from './viewer'
 import { Caret } from './components'
+import { copyText } from './lib'
 import { InlineMd } from './markdown'
+import { REVEAL_LABEL } from './platform'
 
 // DIFF_FOLD_LINES is how much of a change shows before folding.
 const DIFF_FOLD_LINES = 24
@@ -425,9 +427,9 @@ export const DiffBlock = memo(function DiffBlock({ change }: { change: FileChang
         {change.replaceAll ? <span className="diff-note">多处替换，整段对照</span> : null}
       </div>
       <DiffLines hunks={shown} lineNumbers={false} />
-      {folded ? (
-        <button type="button" className="diff-more" onClick={() => setOpen(true)}>
-          还有 {hunks.length - DIFF_FOLD_LINES} 行，展开
+      {hunks.length > DIFF_FOLD_LINES ? (
+        <button type="button" className="diff-more" onClick={() => setOpen((v) => !v)}>
+          {open ? '收起' : `还有 ${hunks.length - DIFF_FOLD_LINES} 行，展开`}
         </button>
       ) : null}
     </div>
@@ -1027,6 +1029,21 @@ export function DiffFindingsPane({ diff, loading, findings, note, report, hasPat
             aria-pressed={split} title="左右：旧的一列、新的一列，一行一行对齐着看"
             onClick={() => setDiffSplit(true)}>左右</button>
         </span>
+        {(diff?.files || []).length > 1 ? (() => {
+          const files = diff?.files || []
+          const anyClosed = files.some((f) => !(fileOpen[keyOf(f)] ?? (expandAll || findingsOf(f).length > 0)))
+          return (
+            <button type="button" className="diff-open"
+              title={anyClosed ? '展开全部文件' : '折叠全部文件'}
+              onClick={() => {
+                const next: Record<string, boolean> = {}
+                for (const f of files) next[keyOf(f)] = anyClosed
+                setFileOpen(next)
+              }}>
+              {anyClosed ? '全部展开' : '全部折叠'}
+            </button>
+          )
+        })() : null}
         {onRerun ? (
           <button type="button" className="diff-open" title="按同一批文件再评审一次（改动还可以更新）"
             onClick={onRerun}>重新评审</button>
@@ -1350,6 +1367,12 @@ function FileDiffGroup({ file, root, multiRoot, findings, picks, onPick, open, o
         <DiffCounts added={file.added} removed={file.removed} />
         {/* Two ways into the file, both borrowed from the attachment card: preview it
             here, or hand it to the system. */}
+        <button type="button" className="diff-open" title="复制文件路径"
+          onClick={() => copyText(abs)}>复制路径</button>
+        {!file.deleted ? (
+          <button type="button" className="diff-open" title={REVEAL_LABEL}
+            onClick={() => { AgentService.RevealPath(abs).catch(() => {}) }}>{REVEAL_LABEL}</button>
+        ) : null}
         <button type="button" className="diff-open" title="在这里预览" onClick={() => setPeek(true)}>预览</button>
         <button type="button" className="diff-open" title="用系统默认应用打开"
           onClick={() => { AgentService.OpenPath(abs).catch(() => {}) }}>打开</button>

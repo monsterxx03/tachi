@@ -70,18 +70,39 @@ function splitLines(html: string): string[] {
 // rowsHtml is the whole body as one string. It is handed to the container as innerHTML rather than
 // rendered as one React element per line: a previewed file can be 20k lines, and 20k elements is a
 // lot of React for a list nobody will ever diff — one parse of the same text is cheap.
-function rowsHtml(lines: string[]): string {
+const WRAP_STORAGE_KEY = 'tachi-codeview-wrap'
+
+function storedWrap(): boolean {
+  try { return localStorage.getItem(WRAP_STORAGE_KEY) === '1' } catch { return false }
+}
+
+function rowsHtml(lines: string[], clickableLn: boolean): string {
+  const lnAttrs = clickableLn ? ' data-ln-click="1" title="点击复制文件路径与行号" style="cursor:pointer"' : ''
   return lines
     .map((line, i) =>
-      `<div class="cv-line"><span class="cv-ln" data-find-skip aria-hidden="true">${i + 1}</span>` +
+      `<div class="cv-line"><span class="cv-ln" data-ln="${i + 1}"${lnAttrs} data-find-skip aria-hidden="true">${i + 1}</span>` +
       `<span class="cv-src">${line}</span></div>`)
     .join('')
 }
 
 // CodeView is the reader itself. `language` is the backend's highlight.js name (preview.go's
 // langByExt); anything the bundle does not know, or a file past the tokenising cap, is shown plain.
-export function CodeView({ text, language }: { text: string; language: string }) {
-  const [wrapped, setWrapped] = useState(false)
+export function CodeView({ text, language, path }: { text: string; language: string; path?: string }) {
+  const [wrapped, setWrapped] = useState(storedWrap)
+  const [copiedLn, setCopiedLn] = useState<number | null>(null)
+  useEffect(() => {
+    if (copiedLn == null) return
+    const t = window.setTimeout(() => setCopiedLn(null), 1200)
+    return () => window.clearTimeout(t)
+  }, [copiedLn])
+
+  const toggleWrap = () => {
+    setWrapped((v) => {
+      const next = !v
+      try { localStorage.setItem(WRAP_STORAGE_KEY, next ? '1' : '0') } catch { /* ignore */ }
+      return next
+    })
+  }
   // CRLF and lone CR are normalised before anything else: the split below is on \n, and a stray
   // \r would end up in the rendered text of a line.
   const source = useMemo(() => text.replace(/\r\n?/g, '\n').replace(/\n$/, ''), [text])
@@ -90,23 +111,33 @@ export function CodeView({ text, language }: { text: string; language: string })
     const colour = known && source.length <= TEXT_HIGHLIGHT_MAX
     const html = colour ? hljs.highlight(source, { language: known }).value : escapeHtml(source)
     const lines = splitLines(html)
-    return { rows: rowsHtml(lines), count: lines.length, lang: known }
-  }, [source, language])
+    return { rows: rowsHtml(lines, !!path), count: lines.length, lang: known }
+  }, [source, language, path])
+
+  const onLinesClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!path) return
+    const lnEl = (e.target as HTMLElement | null)?.closest<HTMLElement>('.cv-ln[data-ln]')
+    if (!lnEl) return
+    const n = Number(lnEl.dataset.ln)
+    if (!n) return
+    copyText(`${path}:${n}`)
+    setCopiedLn(n)
+  }
 
   return (
     <div className={`codeview${wrapped ? ' is-wrapped' : ''}`}
       style={{ '--cv-gutter': `${String(count).length}ch` } as CSSProperties}>
       <div className="cv-bar">
         <span className="cv-lang">{lang || '纯文本'}</span>
-        <span className="cv-count">{count} 行</span>
+        <span className="cv-count">{copiedLn != null ? `已复制第 ${copiedLn} 行` : `${count} 行`}</span>
         <span className="cv-tools">
           <button type="button" className="cv-tool" aria-pressed={wrapped}
             title={wrapped ? '关掉自动折行（恢复横向滚动）' : '自动折行：长行换行显示，而不是横向滚动'}
-            onClick={() => setWrapped((v) => !v)}>折行</button>
+            onClick={toggleWrap}>折行</button>
           <CopyTool text={source} />
         </span>
       </div>
-      <div className="cv-lines" dangerouslySetInnerHTML={{ __html: rows }} />
+      <div className="cv-lines" onClick={onLinesClick} dangerouslySetInnerHTML={{ __html: rows }} />
     </div>
   )
 }

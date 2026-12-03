@@ -234,6 +234,10 @@ function LauncherBox({ active, onTab, onSize }: {
     }
     if (e.key === 'Enter') {
       e.preventDefault()
+      if (items.length === 0 && filter.value.trim()) {
+        onTab(filter.value)
+        return
+      }
       launch(items[selected] ?? items[0])
       return
     }
@@ -312,7 +316,26 @@ function LauncherBox({ active, onTab, onSize }: {
             )}
           </div>
         ))}
-        {items.length === 0 && <div className="launcher-empty">没有匹配的应用</div>}
+        {items.length === 0 && (
+          filter.value.trim() ? (
+            <div
+              className="launcher-row"
+              data-selected={true}
+              role="option"
+              aria-selected={true}
+              onMouseDown={(e) => {
+                e.preventDefault()
+                if (!armedRef.current) return
+                onTab(filter.value)
+              }}
+            >
+              <span className="launcher-name">问 Tachi：「{filter.value.trim()}」</span>
+              <span className="launcher-detail">⏎ 进入快捷对话</span>
+            </div>
+          ) : (
+            <div className="launcher-empty">没有匹配的应用</div>
+          )
+        )}
       </div>
 
       <div className="launcher-hint">

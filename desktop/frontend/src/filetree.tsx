@@ -10,7 +10,7 @@
 // Design: docs/2026-10-13-desktop-file-tree-design.md §4.
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { FileDiff, Link2, RefreshCw, X } from 'lucide-react'
+import { FileDiff, FoldVertical, Link2, RefreshCw, X } from 'lucide-react'
 import { AgentService, type FileNodeVO, type GitStatusVO, type SessionRootsVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import { Caret } from './components'
 import { onRevealFile } from './filereveal'
@@ -166,7 +166,7 @@ export function FileTreePanel({ api, roots, width, onResizeCommit, onOpenFile, o
 	onInsertRef: (path: string) => void
 	onClose: () => void
 }) {
-	const { expanded, listing, toggle, dirty, selected, cursor, setCursor, revealRequest, clearReveal, reload, refresh, openFile, gitStatus, gitStatusReady } = api
+	const { expanded, listing, toggle, dirty, selected, cursor, setCursor, revealRequest, clearReveal, reload, refresh, collapseAll, openFile, gitStatus, gitStatusReady } = api
 	const [menu, setMenu] = useState<{ x: number; y: number; row: TreeRow } | null>(null)
 	const [room, setRoom] = useState(() => panelRoom(FILE_TREE_MIN_WIDTH, FILE_TREE_MAX_WIDTH))
 	// 只看改动: the tree shows the working tree's uncommitted files instead of the directory listing —
@@ -425,6 +425,25 @@ export function FileTreePanel({ api, roots, width, onResizeCommit, onOpenFile, o
 	const revealedRef = useRef<string | null>(null)
 	useEffect(() => {
 		if (!revealRequest) return
+		// If changesOnly is active and the requested path is not in gitStatus, switch to full tree
+		// so the reveal lands instead of hanging invisibly until the user toggles changesOnly later.
+		if (changesOnly && gitStatusReady && !gitStatus[revealRequest]) {
+			setChangesOnly(false)
+			storeChangesOnly(false)
+			return
+		}
+		// If changesOnly is active and an ancestor was folded by the user, unfold it.
+		if (changesOnly && collapsed.size > 0) {
+			const blocked = Array.from(collapsed).filter((dir) => revealRequest.startsWith(dir.replace(/\/+$/, '') + '/'))
+			if (blocked.length > 0) {
+				setCollapsed((prev) => {
+					const next = new Set(prev)
+					for (const dir of blocked) next.delete(dir)
+					return next
+				})
+				return
+			}
+		}
 		const at = rows.find((r) => r.path === revealRequest)
 		if (!at) return
 		if (revealedRef.current !== revealRequest) {
@@ -435,7 +454,7 @@ export function FileTreePanel({ api, roots, width, onResizeCommit, onOpenFile, o
 			openFile({ path: at.path, name: at.name }, at.root, at.label)
 		}
 		clearReveal()
-	}, [revealRequest, rows, focusRow, openFile, clearReveal])
+	}, [revealRequest, rows, changesOnly, gitStatusReady, gitStatus, collapsed, focusRow, openFile, clearReveal])
 
 	// The module-level channel (see filereveal.ts), registered while this panel is mounted — which is
 	// exactly while there is a tree to reveal something in.
@@ -497,8 +516,22 @@ export function FileTreePanel({ api, roots, width, onResizeCommit, onOpenFile, o
 		onResizeCommit(clampPanelWidth(shownWidth + step, room, FILE_TREE_MIN_WIDTH))
 	}
 
-	const menuAct = (row: TreeRow, what: 'open' | 'reveal' | 'copy' | 'ref') => {
+	const changeCount = useMemo(() => Object.keys(gitStatus).length, [gitStatus])
+
+	const collapseTree = () => {
+		if (changesOnly) {
+			setCollapsed(new Set(rows.filter((r) => r.isDir && r.depth > 0).map((r) => r.path)))
+			return
+		}
+		collapseAll()
+	}
+
+	const menuAct = (row: TreeRow, what: 'open' | 'reveal' | 'copy' | 'ref' | 'diff' | 'preview') => {
 		setMenu(null)
+		if (what === 'diff' || what === 'preview') {
+			onOpenFile({ path: row.path, name: row.name, root: row.root, label: row.label, mode: what })
+			return
+		}
 		if (what === 'open') { AgentService.OpenPath(row.path).catch(() => {}); return }
 		if (what === 'reveal') { AgentService.RevealPath(row.path).catch(() => {}); return }
 		if (what === 'copy') { copyText(row.path); return }
@@ -518,9 +551,13 @@ export function FileTreePanel({ api, roots, width, onResizeCommit, onOpenFile, o
 				    only looks like a button is one the reader cannot tell is on. */}
 				<button type="button" className={`filetree-icon filetree-changes-toggle${changesOnly ? ' is-on' : ''}`}
 					aria-pressed={changesOnly}
-					title={changesOnly ? '只看改动：开（点一下看全部文件）' : '只看 git 有改动的文件'}
+					title={changesOnly ? `只看改动：开（${changeCount} 处改动，点一下看全部文件）` : `只看 git 有改动的文件${changeCount > 0 ? `（${changeCount} 处）` : ''}`}
 					onClick={() => setChangesOnly((prev) => { storeChangesOnly(!prev); return !prev })}>
 					<Icon as={FileDiff} size={ICON_SM} />
+					{changeCount > 0 ? <span style={{ fontSize: 10, marginLeft: 2, fontVariantNumeric: 'tabular-nums' }}>{changeCount}</span> : null}
+				</button>
+				<button type="button" className="filetree-icon" title="折叠全部子目录" onClick={collapseTree}>
+					<Icon as={FoldVertical} size={ICON_SM} />
 				</button>
 				<button type="button" className="filetree-icon" title="重新读取已展开的目录" onClick={refresh}>
 					<Icon as={RefreshCw} size={ICON_SM} />
@@ -573,17 +610,33 @@ export function FileTreePanel({ api, roots, width, onResizeCommit, onOpenFile, o
 					)
 				})}
 			</div>
-			{menu ? (
-				<div className="ctx-menu" role="menu" ref={clampMenu(menu.x, menu.y)} style={{ left: menu.x, top: menu.y }}>
-					<button className="ctx-item" role="menuitem" onClick={() => menuAct(menu.row, 'open')}>打开</button>
-					<button className="ctx-item" role="menuitem" onClick={() => menuAct(menu.row, 'reveal')}>{REVEAL_LABEL}</button>
-					<button className="ctx-item" role="menuitem" onClick={() => menuAct(menu.row, 'copy')}>复制路径</button>
-					{/* The insertion is the one gesture only this app can offer: the tree knows the path, the
-					    composer knows how to hold a reference, and the @ language is the app's own. */}
-					<button className="ctx-item" role="menuitem" title="把这个文件作为引用插入输入框"
-						onClick={() => menuAct(menu.row, 'ref')}>插入 @ 引用</button>
-				</div>
-			) : null}
+			{menu ? (() => {
+				const git = !menu.row.isDir ? gitStatus[menu.row.path] : undefined
+				const deleted = git?.code === 'D'
+				return (
+					<div className="ctx-menu" role="menu" ref={clampMenu(menu.x, menu.y)} style={{ left: menu.x, top: menu.y }}>
+						{!menu.row.isDir && !changesOnly && git ? (
+							<button className="ctx-item" role="menuitem" onClick={() => menuAct(menu.row, 'diff')}>查看改动</button>
+						) : null}
+						{!menu.row.isDir && changesOnly && !deleted ? (
+							<button className="ctx-item" role="menuitem" onClick={() => menuAct(menu.row, 'preview')}>预览文件</button>
+						) : null}
+						{!deleted ? (
+							<button className="ctx-item" role="menuitem" onClick={() => menuAct(menu.row, 'open')}>打开</button>
+						) : null}
+						{!deleted ? (
+							<button className="ctx-item" role="menuitem" onClick={() => menuAct(menu.row, 'reveal')}>{REVEAL_LABEL}</button>
+						) : null}
+						<button className="ctx-item" role="menuitem" onClick={() => menuAct(menu.row, 'copy')}>复制路径</button>
+						{/* The insertion is the one gesture only this app can offer: the tree knows the path, the
+						    composer knows how to hold a reference, and the @ language is the app's own. */}
+						{!deleted ? (
+							<button className="ctx-item" role="menuitem" title="把这个文件作为引用插入输入框"
+								onClick={() => menuAct(menu.row, 'ref')}>插入 @ 引用</button>
+						) : null}
+					</div>
+				)
+			})() : null}
 		</aside>
 	)
 }

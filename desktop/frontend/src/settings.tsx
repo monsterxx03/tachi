@@ -7,7 +7,7 @@ import { DiffLines } from './diff'
 import { Icon, ICON_SM } from './icons'
 import { MCPServersEditor } from './mcpeditor'
 import { MobilePairingCard } from './mobilepairing'
-import { IS_MAC } from './platform'
+import { IS_MAC, isMod, MOD_KEY } from './platform'
 
 // The settings page: every editable leaf of the config, grouped, one input each.
 //
@@ -500,6 +500,19 @@ export function SettingsPage({ onBack, onSaved }: { onBack: () => void; onSaved?
     () => Object.keys(drafts).filter((k) => drafts[k] !== original.get(k)),
     [drafts, original],
   )
+  const hasChanges = dirty.length > 0 || adds.length > 0 || removes.length > 0
+  const [search, setSearch] = useState('')
+  const [confirmLeave, setConfirmLeave] = useState(false)
+
+  const discardAll = useCallback(() => {
+    setDrafts({})
+    setAdds([])
+    setRemoves([])
+    setFieldErrors({})
+    setPreview(null)
+    setNotice(null)
+    setConfirmLeave(false)
+  }, [])
 
   // The nav IS the backend's list, in its order. A group with no field is skipped rather than
   // drawn empty: the guard test says that cannot happen for the table, but a category whose
@@ -520,45 +533,44 @@ export function SettingsPage({ onBack, onSaved }: { onBack: () => void; onSaved?
   // The group on screen. The first one until the reader picks, and never a group this schema
   // does not have (a config can change under the page: the save reloads it).
   const shown = groups.some((g) => g.name === active) ? active : (groups[0]?.name ?? '')
-  const shownFields = groups.find((g) => g.name === shown)?.fields ?? []
+  const searchTerm = search.trim().toLowerCase()
+  const shownFields = useMemo(() => {
+    if (!searchTerm) return groups.find((g) => g.name === shown)?.fields ?? []
+    return fields.filter((f) =>
+      f.key.toLowerCase().includes(searchTerm) ||
+      (f.note || '').toLowerCase().includes(searchTerm) ||
+      (f.category || '').toLowerCase().includes(searchTerm),
+    )
+  }, [groups, shown, fields, searchTerm])
   // The lists this group may grow. Declared by the backend rather than inferred from the cards,
   // because an empty list has no cards — and an empty list is exactly where ＋ matters most.
-  const listsHere = (schema?.lists ?? []).filter((l) => l.category === shown)
+  const listsHere = searchTerm ? [] : (schema?.lists ?? []).filter((l) => l.category === shown)
   // The lists whose items open FOLDED whatever their size (see ELEMENT_FOLD_OVER): a schema
   // declaration, not a size the page measures.
   const foldedHere = foldedLists(schema)
 
-  // Going back only. The page has no state worth keeping across a return: the schema is
-  // re-read on the way in, which is what makes the values on screen the values in the file.
-  const back = useCallback(() => onBack(), [onBack])
+  // Guard exit when there are unsaved changes so Esc or 「返回对话」 never silently drops edits.
+  const back = useCallback(() => {
+    if (hasChanges) {
+      setConfirmLeave(true)
+      return
+    }
+    onBack()
+  }, [hasChanges, onBack])
 
-  // Esc returns to the conversation, the keyboard's way out of a page whose only other exit is
-  // the rail's 「返回对话」 — the same gesture every other surface here has (a viewer, the side
-  // panel, a palette).
-  //
-  // It CLAIMS the key (capture + stopPropagation) rather than merely acting on it: the chat view
-  // stays mounted behind this page, so its own Esc listeners are alive, and an unclaimed Escape
-  // would also close whatever panel was left open under here — a change the reader cannot see
-  // and did not ask for, on a page whose contract is "nothing outside it moves". The unlock
-  // confirm, a select's own popup and an IME candidate window take the key before we do, which is
-  // correct: those are the reader's current context.
-  //
-  // A dirty form is NOT a reason to stay or to ask: this returns exactly what 「返回对话」 does
-  // today, and a page whose two exits disagree is a page the reader has to remember. The drafts
-  // are dropped either way, and the foot's 「N 项未保存」 is what said so before they pressed it.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return
-      // An Escape the IME is using to dismiss its candidate window is the reader's current
-      // context (and it fires before the composition is torn down), not a way out of the page.
       if (e.isComposing) return
       e.preventDefault()
       e.stopPropagation()
+      if (confirmLeave) { setConfirmLeave(false); return }
+      if (search) { setSearch(''); return }
       back()
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [back])
+  }, [back, confirmLeave, search])
 
   // addItem grows a list, entirely on this page: the item becomes a card with inputs (its leaves
   // come from the list's TEMPLATE — see pendingFields), the reader fills it in, and the next save
@@ -720,6 +732,17 @@ export function SettingsPage({ onBack, onSaved }: { onBack: () => void; onSaved?
     setNotice({ bad: res.ok !== true, text: res.summary || '' })
   }, [collectBatch, load, dirty, adds, removes, onSaved])
 
+  // Cmd/Ctrl+S saves unsaved settings directly from anywhere on the page.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!isMod(e) || e.key.toLowerCase() !== 's' || e.shiftKey || e.altKey) return
+      e.preventDefault()
+      if (!saving && !checking && hasChanges) void save()
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [save, saving, checking, hasChanges])
+
   // rowProps is every row's wiring, in one place: a standalone row and a row inside a card must
   // behave identically (same dirty rule, same draft, same reset), and the only thing that
   // differs is the label a card gives its leaves (the tail of the path, since the card already
@@ -753,26 +776,42 @@ export function SettingsPage({ onBack, onSaved }: { onBack: () => void; onSaved?
             this page otherwise has none of off macOS (the page covers the window, toolbar
             included). */}
         <div className={`window-strip${IS_MAC ? '' : ' drag-region'}`} aria-hidden="true" />
-        <button className="settings-back" onClick={back} title="返回对话（设置已保存的部分不受影响）">
+        <button className="settings-back" onClick={back} title="返回对话（Esc）">
           <Icon as={ArrowLeft} size={ICON_SM} /> 返回对话
         </button>
+        <input
+          className="set-input"
+          type="search"
+          value={search}
+          placeholder="搜索配置项…"
+          aria-label="搜索配置项"
+          style={{ margin: '6px 10px 8px', width: 'calc(100% - 20px)' }}
+          onChange={(e) => setSearch(e.target.value)}
+        />
         <div className="settings-group-label">设置</div>
-        {groups.map((g) => (
-          <button key={g.name} className={`settings-cat${g.name === shown ? ' is-active' : ''}`}
-            onClick={() => setActive(g.name)} aria-current={g.name === shown ? 'true' : undefined}>
-            <span>{g.name}</span>
-            <span className="settings-cat-count">{g.fields.length}</span>
-          </button>
-        ))}
+        {groups.map((g) => {
+          const catDirty = g.fields.some(isDirty)
+          const catErr = g.fields.some((f) => !!fieldErrors[f.key])
+          return (
+            <button key={g.name} className={`settings-cat${!searchTerm && g.name === shown ? ' is-active' : ''}`}
+              onClick={() => { setSearch(''); setActive(g.name) }}
+              aria-current={!searchTerm && g.name === shown ? 'true' : undefined}>
+              <span>{g.name}</span>
+              <span className="settings-cat-count" title={catErr ? '有校验错误' : catDirty ? '有未保存改动' : undefined}>
+                {catErr ? '⚠ ' : catDirty ? '● ' : ''}{g.fields.length}
+              </span>
+            </button>
+          )
+        })}
       </div>
 
       <div className="settings-pane">
         <div className="settings-head">
-          <h2 className="settings-title">{shown || '设置'}</h2>
+          <h2 className="settings-title">{searchTerm ? `搜索「${search.trim()}」` : (shown || '设置')}</h2>
           <div className="settings-sub">
             {loadError
               ? '读不到配置'
-              : `${shownFields.length} 个可配置项`}
+              : searchTerm ? `跨分类匹配 ${shownFields.length} 项` : `${shownFields.length} 个可配置项`}
           </div>
         </div>
 
@@ -947,19 +986,38 @@ export function SettingsPage({ onBack, onSaved }: { onBack: () => void; onSaved?
           {pendingText(dirty.length, adds.length, removes.length) ? (
             <div className="settings-dirty-count">{pendingText(dirty.length, adds.length, removes.length)}</div>
           ) : null}
+          {hasChanges ? (
+            <button className="btn ghost" onClick={discardAll} disabled={saving || checking}
+              title="还原所有未保存的修改">放弃修改</button>
+          ) : null}
           <button className="btn ghost" onClick={() => void openPreview()}
-            disabled={saving || checking || previewing || (dirty.length === 0 && adds.length === 0 && removes.length === 0)}
+            disabled={saving || checking || previewing || !hasChanges}
             title="先看一眼这次保存会写进哪些文件（不会写文件）">
             {previewing ? '预览中…' : '预览'}
           </button>
           {/* The save button carries its own class: 预览 sits beside it, and "the first .btn in the
               foot" stopped being a way to name this one (the smoke driver clicks it by name). */}
           <button className="btn settings-save" onClick={() => void save()}
-            disabled={saving || checking || (dirty.length === 0 && adds.length === 0 && removes.length === 0)}>
+            title={`保存改动（${MOD_KEY}S）`}
+            disabled={saving || checking || !hasChanges}>
             {saving ? '保存中…' : '保存'}
           </button>
         </div>
       </div>
+      {confirmLeave ? (
+        <div className="confirm-overlay" onClick={() => setConfirmLeave(false)}>
+          <div className="confirm-box" onClick={(e) => e.stopPropagation()}>
+            <div className="confirm-msg">还有未保存的设置改动</div>
+            <div className="confirm-sub">
+              {pendingText(dirty.length, adds.length, removes.length)}。直接离开会丢弃这些改动。
+            </div>
+            <div className="confirm-actions">
+              <button className="btn ghost" onClick={() => setConfirmLeave(false)}>继续编辑</button>
+              <button className="btn danger" onClick={() => { setConfirmLeave(false); onBack() }}>放弃并返回</button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   )
 }

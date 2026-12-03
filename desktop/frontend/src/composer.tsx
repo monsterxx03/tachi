@@ -12,7 +12,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNo
 import { Events } from '@wailsio/runtime'
 import { AgentService } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import type { Question } from '../bindings/github.com/monsterxx03/tachi/agent/tools'
-import { ArrowRight, Mic, Pause, Square, X } from 'lucide-react'
+import { ArrowRight, Mic, Pause, Pencil, Square, X } from 'lucide-react'
 import { Icon, ICON_MD, ICON_XS } from './icons'
 import {
   AT_MAX_RESULTS,
@@ -84,7 +84,7 @@ export type DraftAttachment = { ref: string; path: string; name: string }
 // differ only when the message carried attachments: exactly the split the phone's uploads make
 // (mobileMessageWithFiles), so both screens keep showing the words the reader typed rather than a
 // path, and the record keeps both halves.
-type Outgoing = { text: string; display: string; images: string[] }
+type Outgoing = { text: string; display: string; images: string[]; draftText?: string; attachments?: DraftAttachment[] }
 
 // composeMessage folds a draft and its attachments into what gets sent. An attachment-only
 // message still needs a NON-EMPTY display: a record keeps DisplayContent only when it says
@@ -92,12 +92,14 @@ type Outgoing = { text: string; display: string; images: string[] }
 // the references themselves, which is the path this whole change is about.
 function composeMessage(text: string, attachments: DraftAttachment[]): Outgoing {
   const typed = text.trim()
-  if (attachments.length === 0) return { text: typed, display: typed, images: [] }
+  if (attachments.length === 0) return { text: typed, display: typed, images: [], draftText: typed }
   const refs = attachments.map((a) => a.ref).join(' ')
   return {
     text: typed ? typed + '\n\n' + refs : refs,
     display: typed || `📎 图片${attachments.length > 1 ? ` ×${attachments.length}` : ''}`,
     images: attachments.map((a) => a.path),
+    draftText: typed,
+    attachments: [...attachments],
   }
 }
 
@@ -250,10 +252,33 @@ export function useComposer(deps: ComposerDeps) {
   const atQueryRef = useRef<string | null>(null)
   const atSeqRef = useRef(0) // stale-response guard
   const atTimerRef = useRef<number | null>(null)
-  // inputRef mirrors the composer text for event listeners (Wails file drops) that must not
-  // re-subscribe on every keystroke.
+  // Per-session draft store: switching conversations saves the current text + attachments
+  // under the outgoing session id and restores the target session's draft, so a half-written
+  // prompt never leaks into another conversation.
+  const draftsRef = useRef<Record<string, { text: string; attachments: DraftAttachment[] }>>({})
+  const prevSidRef = useRef<string>(currentId)
+  // inputRef / attachmentsRef mirror the live draft for event listeners and session-switch saves.
   const inputRef = useRef(input)
   useEffect(() => { inputRef.current = input }, [input])
+  const attachmentsRef = useRef(attachments)
+  useEffect(() => { attachmentsRef.current = attachments }, [attachments])
+  useLayoutEffect(() => {
+    const prev = prevSidRef.current
+    if (prev && prev !== currentId) {
+      if (inputRef.current || attachmentsRef.current.length > 0) {
+        draftsRef.current[prev] = { text: inputRef.current, attachments: attachmentsRef.current }
+      } else {
+        delete draftsRef.current[prev]
+      }
+      const next = draftsRef.current[currentId] || { text: '', attachments: [] }
+      setInput(next.text)
+      setAttachments(next.attachments)
+      setAt(null)
+      setCmdDismissed(null)
+      setPasteError('')
+    }
+    prevSidRef.current = currentId
+  }, [currentId])
   // atStateRef mirrors the picker state for the same reason (see the file-drop listener: a
   // drop with the picker open must replace the reference being typed, not append after it).
   const atStateRef = useRef<AtPickerState | null>(null)
@@ -556,6 +581,26 @@ export function useComposer(deps: ComposerDeps) {
     pendingRef.current = next
     setPending(next)
   }, [])
+  const editPending = useCallback((sid: string, idx: number) => {
+    const list = pendingRef.current[sid] || []
+    const item = list[idx]
+    if (!item) return
+    const next = { ...pendingRef.current, [sid]: list.filter((_, i) => i !== idx) }
+    pendingRef.current = next
+    setPending(next)
+    const piece = item.draftText ?? item.display
+    setInput((cur) => (cur.trim() ? (piece ? `${piece}\n${cur}` : cur) : piece))
+    if (item.attachments?.length) {
+      setAttachments((cur) => [...item.attachments!, ...cur])
+    }
+    window.setTimeout(() => {
+      const el = composerRef.current
+      if (!el) return
+      el.focus()
+      const end = el.value.length
+      el.setSelectionRange(end, end)
+    }, 0)
+  }, [])
   const clearPending = useCallback((sid: string) => {
     if (!(pendingRef.current[sid] || []).length) return
     const next = { ...pendingRef.current, [sid]: [] }
@@ -590,6 +635,12 @@ export function useComposer(deps: ComposerDeps) {
     pendingRef.current = moveKey(pendingRef.current)
     setAsks(moveKey)
     setPerms(moveKey)
+    if (prevSidRef.current === from) {
+      prevSidRef.current = to
+    } else if (from in draftsRef.current) {
+      draftsRef.current[to] = draftsRef.current[from]
+      delete draftsRef.current[from]
+    }
   }, [])
 
   // ── Sending ───────────────────────────────────────────────────────────────
@@ -1163,6 +1214,7 @@ export function useComposer(deps: ComposerDeps) {
     at, setAt, acceptAt, cmdOpen, cmdMatches, cmdIdx, setCmdIdx, cmdQuery, setCmdDismissed, acceptCommand,
     // queue
     pending: pending[currentId] || [], dropPending: (i: number) => dropPending(currentId, i),
+    editPending: (i: number) => editPending(currentId, i),
     clearPending: () => clearPending(currentId), sendPendingNow, sendingNow, rekeySessions,
     // questions
     ask: asks[currentId] || null, answer, answerCurrent, clearAsk,
@@ -1254,7 +1306,7 @@ export function pendingBarTitle(running: boolean, cronRunning: boolean): string 
   return cronRunning ? '待发送 · 等定时任务结束后发送' : '待发送 · 会在本轮工具调用结束后自动插入'
 }
 
-export function PendingBar({ running, cronRunning, items, sendingNow, onSendNow, onClear, onDrop }: {
+export function PendingBar({ running, cronRunning, items, sendingNow, onSendNow, onClear, onDrop, onEdit }: {
   running: boolean
   cronRunning?: boolean
   items: string[]
@@ -1262,6 +1314,7 @@ export function PendingBar({ running, cronRunning, items, sendingNow, onSendNow,
   onSendNow: () => void
   onClear: () => void
   onDrop: (index: number) => void
+  onEdit?: (index: number) => void
 }) {
   if (items.length === 0) return null
   return (
@@ -1281,7 +1334,14 @@ export function PendingBar({ running, cronRunning, items, sendingNow, onSendNow,
       {items.map((t, i) => (
         <div className="pending-item" key={`${i}-${t.slice(0, 8)}`}>
           <span className="pending-bullet">·</span>
-          <span className="pending-text" title={t}>{t}</span>
+          <span className="pending-text" title={onEdit ? `${t}（点击放回输入框编辑）` : t}
+            style={onEdit ? { cursor: 'pointer' } : undefined}
+            onClick={onEdit ? () => onEdit(i) : undefined}>{t}</span>
+          {onEdit ? (
+            <button className="pending-del" title="放回输入框编辑" aria-label="放回输入框编辑" onClick={() => onEdit(i)}>
+              <Icon as={Pencil} size={ICON_XS} />
+            </button>
+          ) : null}
           <button className="pending-del" title="撤回该条" aria-label="撤回该条" onClick={() => onDrop(i)}>
             <Icon as={X} size={ICON_XS} />
           </button>
@@ -1332,7 +1392,7 @@ export function ComposerControls({ running, canSend, sendingNow, onSend, onStop,
 // value — so what is rendered and what is sent can never disagree. The <footer> around it
 // (and the status row that shares that footer) belongs to the caller.
 export function Composer({ api, running, cronRunning, onStop, onPageTurn }: { api: ComposerApi; running: boolean; cronRunning?: boolean; onStop: () => void; onPageTurn: (delta: number) => void }) {
-  const { input, setInput, composerRef, composingRef, syncAtRef, closeAt, at, setAt, acceptAt, cmdOpen, cmdMatches, cmdIdx, setCmdIdx, setCmdDismissed, cmdQuery, acceptCommand, pending, dropPending, clearPending, sendPendingNow, sendingNow, send, focusTranscript, inputStyle, startHeightDrag, onHeightKey, heightDragging, nudgeHeight, onPaste, pasteError, attachments, removeAttachment, voiceState, voiceAvailable, voiceNotice, toggleVoice } = api
+  const { input, setInput, composerRef, composingRef, syncAtRef, closeAt, at, setAt, acceptAt, cmdOpen, cmdMatches, cmdIdx, setCmdIdx, setCmdDismissed, cmdQuery, acceptCommand, pending, dropPending, editPending, clearPending, sendPendingNow, sendingNow, send, focusTranscript, inputStyle, startHeightDrag, onHeightKey, heightDragging, nudgeHeight, onPaste, pasteError, attachments, removeAttachment, voiceState, voiceAvailable, voiceNotice, toggleVoice } = api
 
   // ONE line above the box, because a paste failure and a recording's complaint can never both be
   // news at the same moment — and two stacked notices would push the conversation up twice.
@@ -1342,7 +1402,7 @@ export function Composer({ api, running, cronRunning, onStop, onPageTurn }: { ap
   return (
     <>
       <PendingBar running={running} cronRunning={cronRunning} items={pending.map((q) => q.display)} sendingNow={sendingNow}
-        onSendNow={sendPendingNow} onClear={clearPending} onDrop={dropPending} />
+        onSendNow={sendPendingNow} onClear={clearPending} onDrop={dropPending} onEdit={editPending} />
       <div className="composer-box" data-file-drop-target="true">
         {/* The grab strip along the box's top edge: a real focusable separator, and the only way
             the reader says "I need more room to write this than the text itself asks for". It sits

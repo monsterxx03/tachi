@@ -152,7 +152,7 @@ export function FileBody({ meta, path, name, variant = 'card', onExpand }: {
         return (
           <>
             {note}
-            <CodeView text={meta.text || ''} language={meta.language} />
+            <CodeView text={meta.text || ''} language={meta.language} path={path} />
           </>
         )
       }

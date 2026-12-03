@@ -63,7 +63,19 @@ export default function QuickChat({
   const [queued, setQueued] = useState('')
   const [perm, setPerm] = useState<PermissionEvent | null>(null)
   const [ask, setAsk] = useState<AskEvent | null>(null)
-  const inputRef = useRef<HTMLInputElement>(null)
+  const [copied, setCopied] = useState(false)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
+  useEffect(() => {
+    if (!copied) return
+    const t = window.setTimeout(() => setCopied(false), 1200)
+    return () => window.clearTimeout(t)
+  }, [copied])
+  useEffect(() => {
+    const el = inputRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, 120)}px`
+  }, [draft])
   const bodyRef = useRef<HTMLDivElement>(null)
   // The height is measured HERE, on the content, not on the scrolling box that holds it: the box
   // is the window minus its two fixed rows, so feeding that number back into the window height
@@ -481,9 +493,11 @@ export default function QuickChat({
         <span className="launcher-glyph launcher-glyph-chat" aria-hidden>
           <Icon as={Sparkles} size={16} />
         </span>
-        <input
+        <textarea
           ref={inputRef}
+          rows={1}
           className="launcher-input launcher-chat-input"
+          style={{ resize: 'none', overflowY: 'auto', maxHeight: 120, lineHeight: 1.45 }}
           placeholder={placeholder}
           autoComplete="off"
           autoCorrect="off"
@@ -498,9 +512,9 @@ export default function QuickChat({
               answerPerm(e.metaKey || e.ctrlKey ? 'allow_session' : 'allow_once')
               return
             }
-            if (e.key === 'Enter') {
+            if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault()
-              if (e.metaKey && running) {
+              if ((e.metaKey || e.ctrlKey) && running) {
                 const text = draft.trim()
                 if (!text) return
                 setDraft('')
@@ -555,7 +569,9 @@ export default function QuickChat({
 
         {!running && !error && turns.length > 0 ? (
           <div className="launcher-chat-actions">
-            <button type="button" onClick={() => copyAnswer(turns)}>复制回答</button>
+            <button type="button" onClick={() => { if (copyAnswer(turns)) setCopied(true) }}>
+              {copied ? '已复制' : '复制回答'}
+            </button>
             <button type="button" onClick={promote}>
               <span>在主窗口继续</span>
               <Icon as={ArrowUpRight} size={12} />
@@ -828,7 +844,7 @@ function QuestionCard({ ask, onSubmit, onSkip }: {
       setCursor((c) => (c + step + flat.length) % flat.length)
       return
     }
-    if (e.key === 'Enter' && !complete) {
+    if (e.key === 'Enter') {
       e.preventDefault()
       const at = flat[cursor]
       if (at) toggle(at.q, at.o, at.multi)
@@ -900,18 +916,23 @@ function patchLastAssistant(list: Message[], fn: (m: Message) => Message): Messa
   return [...list, fn({ id: `a-${Date.now()}`, role: 'assistant', parts: [], running: true })]
 }
 
-// copyAnswer takes the model's own prose, never tool arguments or outputs — the same rule the
-// window's 复制回答 follows, for the same reason.
-function copyAnswer(turns: Message[]) {
-  const texts: string[] = []
-  for (const m of turns) {
+// copyAnswer copies the LATEST assistant turn's prose (never tool arguments or outputs),
+// matching the main window's per-turn 复制回答 behaviour.
+function copyAnswer(turns: Message[]): boolean {
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const m = turns[i]
     if (m.role !== 'assistant') continue
+    const texts: string[] = []
     for (const p of m.parts || []) {
       if (p.type === 'text' && p.text) texts.push(p.text)
     }
+    const text = texts.join('\n\n').trim()
+    if (text) {
+      navigator.clipboard?.writeText(text).catch(() => {})
+      return true
+    }
   }
-  const text = texts.join('\n\n').trim()
-  if (text) navigator.clipboard?.writeText(text).catch(() => {})
+  return false
 }
 
 function messageOf(err: unknown): string {

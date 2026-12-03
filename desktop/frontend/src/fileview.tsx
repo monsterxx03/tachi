@@ -22,6 +22,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowLeft } from 'lucide-react'
 import { AgentService, type FilePreviewVO, type TurnDiffVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
+import { CodeView } from './codeview'
 import { DiffCounts, DiffLines, setDiffSplit, useDiffSplit } from './diff'
 import { FileBody } from './filepreview'
 import { FindBar, FindButton, useFind } from './find'
@@ -57,7 +58,7 @@ function stampTime(ms: number): string {
 // The diff is read ONCE per open, like the file itself: it is a statement about a moment (the
 // backend diffs the working tree as it is now), and the poll's 「文件已更新」 line is what tells the
 // reader the disk has moved since they opened it.
-function FileDiffBody({ sessionId, path }: { sessionId: string; path: string }) {
+function FileDiffBody({ sessionId, path, nonce }: { sessionId: string; path: string; nonce: number }) {
 	const [diff, setDiff] = useState<TurnDiffVO | null>(null)
 	const [error, setError] = useState('')
 	const split = useDiffSplit()
@@ -70,7 +71,7 @@ function FileDiffBody({ sessionId, path }: { sessionId: string; path: string }) 
 			.then((vo) => { if (alive) setDiff(vo || null) })
 			.catch((e) => { if (alive) setError(String(e)) })
 		return () => { alive = false }
-	}, [sessionId, path])
+	}, [sessionId, path, nonce])
 
 	if (error) {
 		return <div className="fileview-empty"><div>读不到这个文件的改动</div><div className="fileview-hint">{error}</div></div>
@@ -125,10 +126,11 @@ function FileDiffBody({ sessionId, path }: { sessionId: string; path: string }) 
 	)
 }
 
-export function FileView({ api, sessionId, onBack }: {
+export function FileView({ api, sessionId, onBack, onInsertRef }: {
 	api: FileTreeApi
 	sessionId: string
 	onBack: () => void
+	onInsertRef?: (path: string) => void
 }) {
 	const selected = api.selected
 	const path = selected?.path || ''
@@ -136,6 +138,7 @@ export function FileView({ api, sessionId, onBack }: {
 	// (see useFileTree's OpenFile.mode); the buttons in the header switch it from either side.
 	const [mode, setMode] = useState<FileViewMode>(selected?.mode || 'preview')
 	const [meta, setMeta] = useState<FilePreviewVO | null>(null)
+	const [showSource, setShowSource] = useState(false)
 	const [zoom, setZoom] = useState(false)
 	// What the file looked like when this view READ it. The poll's answer for the same path is
 	// compared against it, which is how 「文件已更新」 knows there is something new to offer.
@@ -192,6 +195,8 @@ export function FileView({ api, sessionId, onBack }: {
 		return () => window.removeEventListener('keydown', onKey)
 	}, [onBack])
 
+	useEffect(() => { setShowSource(false) }, [path])
+
 	const current = path ? api.polledState(path) : undefined
 	// Two things the poll can tell a reader who is looking at a file: what they are reading has moved
 	// on, or it is not there any more. Both are OFFERS (the button re-reads; nothing happens on its
@@ -221,15 +226,32 @@ export function FileView({ api, sessionId, onBack }: {
 				{meta && meta.size > 0 && mode === 'preview' ? <span className="fileview-size">{fmtBytes(meta.size)}</span> : null}
 				<span className="fileview-actions">
 					{mode === 'diff' ? (
-						<button type="button" className="file-btn" title="看这个文件本身"
-							onClick={() => setMode('preview')}>预览</button>
-					) : changed ? (
-						<button type="button" className="file-btn" title="看这个文件未提交的改动（与 git HEAD 对照）"
-							onClick={() => setMode('diff')}>改动</button>
-					) : null}
+						<>
+							<button type="button" className="file-btn" title="重新读取 git 改动"
+								onClick={() => setNonce((n) => n + 1)}>刷新</button>
+							<button type="button" className="file-btn" title="看这个文件本身"
+								onClick={() => setMode('preview')}>预览</button>
+						</>
+					) : (
+						<>
+							{meta?.kind === 'markdown' ? (
+								<button type="button" className="file-btn" aria-pressed={showSource}
+									title={showSource ? '切换回 Markdown 渲染视图' : '查看 Markdown 源码与行号'}
+									onClick={() => setShowSource((v) => !v)}>{showSource ? '渲染' : '源码'}</button>
+							) : null}
+							{changed ? (
+								<button type="button" className="file-btn" title="看这个文件未提交的改动（与 git HEAD 对照）"
+									onClick={() => setMode('diff')}>改动</button>
+							) : null}
+						</>
+					)}
 					<FindButton find={find} />
 					{target ? (
 						<>
+							{onInsertRef ? (
+								<button type="button" className="file-btn" title="把这个文件作为 @ 引用插入输入框并返回会话"
+									onClick={() => { onInsertRef(target); onBack() }}>插入 @</button>
+							) : null}
 							<button type="button" className="file-btn" title="用系统默认应用打开"
 								onClick={() => { AgentService.OpenPath(target).catch(() => {}) }}>打开</button>
 							<button type="button" className="file-btn" title="在文件夹中显示"
@@ -259,13 +281,15 @@ export function FileView({ api, sessionId, onBack }: {
 			<div className="fileview-body" ref={bodyRef}>
 				{find.open ? <FindBar find={find} className="is-view" /> : null}
 				{!path ? <div className="fileview-empty">在右侧文件树里点一个文件，它就在这里打开</div>
-					: mode === 'diff' ? <FileDiffBody sessionId={sessionId} path={path} />
+					: mode === 'diff' ? <FileDiffBody sessionId={sessionId} path={path} nonce={nonce} />
 						: !meta ? <div className="fileview-empty">读取中…</div>
 							: note ? (
 								<div className="fileview-empty">
 									<div>{note}</div>
 									{meta.error ? <div className="fileview-hint">{meta.error}</div> : null}
 								</div>
+							) : showSource && meta.kind === 'markdown' ? (
+								<CodeView text={meta.text || ''} language="markdown" path={path} />
 							) : (
 								<FileBody meta={meta} path={path} name={selected?.name || ''} variant="view"
 									onExpand={() => setZoom(true)} />

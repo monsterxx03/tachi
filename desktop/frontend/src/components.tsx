@@ -1552,12 +1552,35 @@ const permCopy: Record<PermissionKind, { title: string; sub: string; sessionHint
   },
 }
 
-function PermissionForm({ perm, onAnswer }: {
+function PermissionForm({ perm, onAnswer, hotkey = true }: {
   perm: { req: PermissionRequest; busy?: boolean; err?: string }
   onAnswer: (decision: PermissionDecision) => void
+  hotkey?: boolean
 }) {
   const busy = !!perm.busy
   const copy = permCopy[perm.req.kind] ?? permCopy.bash
+
+  // Keyboard shortcuts (Y / A / N) when no input or modal owns focus. Only the primary
+  // permission card enables this so parallel prompts never get answered simultaneously.
+  useEffect(() => {
+    if (!hotkey || busy) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || imeActive(e) || e.metaKey || e.ctrlKey || e.altKey) return
+      const t = e.target as HTMLElement | null
+      if (t) {
+        const tag = t.tagName
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t.isContentEditable) return
+        if (t.closest('[role="dialog"], .cmdk-overlay, .confirm-overlay, .find-bar')) return
+      }
+      const k = e.key.toLowerCase()
+      if (k === 'y') { e.preventDefault(); onAnswer('allow_once') }
+      else if (k === 'a') { e.preventDefault(); onAnswer('allow_session') }
+      else if (k === 'n') { e.preventDefault(); onAnswer('deny') }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [hotkey, busy, onAnswer])
+
   return (
     <div className="perm-form" aria-label="等待授权">
       <div className="perm-head">
@@ -1571,9 +1594,12 @@ function PermissionForm({ perm, onAnswer }: {
       <pre className="perm-preview">{perm.req.preview}</pre>
       {perm.err ? <div className="perm-err">{perm.err}</div> : null}
       <div className="perm-actions">
-        <button className="btn ghost" disabled={busy} onClick={() => onAnswer('deny')}>拒绝</button>
-        <button className="btn ghost" disabled={busy} title={copy.sessionHint} onClick={() => onAnswer('allow_session')}>本会话都允许</button>
-        <button className="btn" disabled={busy} onClick={() => onAnswer('allow_once')}>{busy ? '已发送…' : '允许一次'}</button>
+        <button className="btn ghost" disabled={busy} title={hotkey ? '拒绝本次调用（快捷键 N）' : undefined}
+          onClick={() => onAnswer('deny')}>{hotkey ? '拒绝 (N)' : '拒绝'}</button>
+        <button className="btn ghost" disabled={busy} title={hotkey ? `${copy.sessionHint}（快捷键 A）` : copy.sessionHint}
+          onClick={() => onAnswer('allow_session')}>{hotkey ? '本会话都允许 (A)' : '本会话都允许'}</button>
+        <button className="btn" disabled={busy} title={hotkey ? '允许这一次调用（快捷键 Y）' : undefined}
+          onClick={() => onAnswer('allow_once')}>{busy ? '已发送…' : (hotkey ? '允许一次 (Y)' : '允许一次')}</button>
       </div>
     </div>
   )
