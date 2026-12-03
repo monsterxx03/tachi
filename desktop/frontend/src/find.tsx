@@ -28,7 +28,9 @@
 // with `active` instead, which is read when the key arrives (see useFind).
 
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { ChevronDown, ChevronUp, Search, X } from 'lucide-react'
 
+import { Icon, ICON_XS } from './icons'
 import { isMod, MOD_KEY } from './platform'
 
 // The two highlight names. They are registered on `CSS.highlights` (a process-wide registry keyed
@@ -293,11 +295,13 @@ export function FindBar({ find, className }: { find: Find; className?: string })
       <span className={`find-count${empty ? ' is-empty' : ''}`} aria-live="polite">
         {find.query ? (find.count ? `${find.index + 1}/${find.count}` : '无匹配') : ''}
       </span>
-      <button type="button" className="find-btn" title="上一个（Shift+Enter）"
-        onClick={find.prev} disabled={!find.count}>↑</button>
-      <button type="button" className="find-btn" title="下一个（Enter）"
-        onClick={find.next} disabled={!find.count}>↓</button>
-      <button type="button" className="find-btn" title="关闭（Esc）" onClick={find.close}>✕</button>
+      <button type="button" className="find-btn" title="上一个（Shift+Enter）" aria-label="上一个"
+        onClick={find.prev} disabled={!find.count}><Icon as={ChevronUp} size={ICON_XS} /></button>
+      <button type="button" className="find-btn" title="下一个（Enter）" aria-label="下一个"
+        onClick={find.next} disabled={!find.count}><Icon as={ChevronDown} size={ICON_XS} /></button>
+      <button type="button" className="find-btn" title="关闭（Esc）" aria-label="关闭" onClick={find.close}>
+        <Icon as={X} size={ICON_XS} />
+      </button>
     </div>
   )
 }
@@ -307,6 +311,8 @@ export function FindBar({ find, className }: { find: Find; className?: string })
 // and the shortcut cannot drift apart.
 export function FindButton({ find }: { find: Find }) {
   return (
-    <button type="button" className="find-open" title={`查找（${MOD_KEY}F）`} onClick={find.openBar}>⌕</button>
+    <button type="button" className="find-open" title={`查找（${MOD_KEY}F）`} aria-label="查找" onClick={find.openBar}>
+      <Icon as={Search} size={ICON_XS} />
+    </button>
   )
 }

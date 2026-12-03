@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ArrowUpRight, ChevronRight, Pencil, ShieldAlert, Sparkles } from 'lucide-react'
 import { Events } from '@wailsio/runtime'
 import {
   AgentService,
@@ -7,6 +8,7 @@ import {
   type SessionMessage,
 } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import type { AskEvent } from '../bindings/github.com/monsterxx03/tachi/desktop/models'
+import { Icon, ICON_XS } from './icons'
 import { buildTurns, imeActive, listNav } from './lib'
 import { appendPartDelta, finishToolPart, pushPart, reconcileParts, updateToolPart } from './transcript'
 import { MarkdownBlock } from './markdown'
@@ -476,7 +478,9 @@ export default function QuickChat({
   return (
     <div className="launcher-panel launcher-chat" onKeyDown={onKeyDown}>
       <div className="launcher-input-row">
-        <span className="launcher-glyph launcher-glyph-chat" aria-hidden>✦</span>
+        <span className="launcher-glyph launcher-glyph-chat" aria-hidden>
+          <Icon as={Sparkles} size={16} />
+        </span>
         <input
           ref={inputRef}
           className="launcher-input launcher-chat-input"
@@ -552,7 +556,10 @@ export default function QuickChat({
         {!running && !error && turns.length > 0 ? (
           <div className="launcher-chat-actions">
             <button type="button" onClick={() => copyAnswer(turns)}>复制回答</button>
-            <button type="button" onClick={promote}>在主窗口继续 ↗</button>
+            <button type="button" onClick={promote}>
+              <span>在主窗口继续</span>
+              <Icon as={ArrowUpRight} size={12} />
+            </button>
             <button type="button" onClick={newChat}>新对话</button>
           </div>
         ) : null}
@@ -634,12 +641,15 @@ function ChangesBar({ sum, onOpenMain }: {
   const more = sum.paths.length > 3 ? ` 等 ${sum.paths.length} 个` : ''
   return (
     <div className="launcher-diffbar">
-      <span className="launcher-diff-pencil" aria-hidden>✎</span>
+      <span className="launcher-diff-pencil" aria-hidden><Icon as={Pencil} size={12} /></span>
       <span>{sum.paths.length} 个文件</span>
       <span className="launcher-diff-add">+{sum.added}</span>
       <span className="launcher-diff-del">−{sum.removed}</span>
       <span className="launcher-diff-files" title={sum.paths.join('\n')}>{names}{more}</span>
-      <button type="button" className="launcher-diff-open" onClick={onOpenMain}>在主窗口看改动 ›</button>
+      <button type="button" className="launcher-diff-open" onClick={onOpenMain}>
+        <span>在主窗口看改动</span>
+        <Icon as={ChevronRight} size={12} />
+      </button>
     </div>
   )
 }
@@ -750,7 +760,8 @@ function PermissionCard({ perm, onAnswer }: {
   return (
     <div className="launcher-card launcher-card-perm">
       <div className="launcher-card-head">
-        <span>◆</span>等你授权 · {perm.toolName}
+        <Icon as={ShieldAlert} size={ICON_XS} />
+        <span>等你授权 · {perm.toolName}</span>
       </div>
       {lines ? <div className="launcher-cmd">{lines}</div> : null}
       {rule ? <div className="launcher-card-note">{rule}</div> : null}
@@ -826,7 +837,10 @@ function QuestionCard({ ask, onSubmit, onSkip }: {
 
   return (
     <div className="launcher-card launcher-card-ask" onKeyDown={onKeyDown} ref={boxRef} tabIndex={-1}>
-      <div className="launcher-card-head"><span>◆</span>它想确认{questions.length > 1 ? `${questions.length} 件事` : '一件事'}</div>
+      <div className="launcher-card-head">
+        <Icon as={Sparkles} size={ICON_XS} />
+        <span>它想确认{questions.length > 1 ? `${questions.length} 件事` : '一件事'}</span>
+      </div>
       {questions.map((q) => (
         <div className="launcher-q" key={q.question}>
           <div className="launcher-q-text">{q.question}</div>

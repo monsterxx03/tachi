@@ -10,8 +10,8 @@ import type { Theme } from './theme'
 import { processStepLabel, processSummaryLine, type ProcessSummary } from './transcript'
 import type { AtMatch, Part, PermissionDecision, PermissionKind, PermissionRequest } from './types'
 import type { CommandVO, ContextInfoVO, FileChangeVO, MCPToolSchemaVO, PeerBoardVO, SessionRootsVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
-import { Copy, Eye, EyeOff, Moon, Network, Pin, Plug, SlidersHorizontal, Sun } from 'lucide-react'
-import { Icon, ICON_XS } from './icons'
+import { Check, Copy, Ellipsis, Eye, EyeOff, GitBranch, Moon, MoreHorizontal, Network, Pin, Plug, SlidersHorizontal, Sun, Wrench, X } from 'lucide-react'
+import { Icon, ICON_SM, ICON_XS } from './icons'
 
 // MoreRows is the tail of a group's row WINDOW in the sidebar (App.tsx owns the window itself): the
 // line that says how many of that group's conversations are not rendered yet, and the thing that
@@ -602,7 +602,7 @@ export interface TurnMenuItem {
 // Dismissal follows the sidebar's context menus: a press outside the menu (never on it), or Escape.
 function TurnMenu({ items, label, title }: {
   items: TurnMenuItem[]
-  label: string
+  label?: string
   title: string
 }) {
   const [open, setOpen] = useState(false)
@@ -624,9 +624,10 @@ function TurnMenu({ items, label, title }: {
   }, [open, pos.isInside])
   return (
     <span className="popover-anchor" ref={pos.anchorRef}>
-      <button type="button" className="footer-btn turn-menu-btn" aria-haspopup="menu" aria-expanded={open}
+      <button type="button" className="footer-btn turn-menu-btn"
+        aria-haspopup="menu" aria-expanded={open} aria-label={label || '更多'}
         title={title} onClick={() => setOpen((v) => !v)}>
-        {label}
+        {label || <Icon as={MoreHorizontal} size={ICON_XS} />}
       </button>
       {open ? (
         <div className="turn-menu" role="menu" ref={pos.panelRef} style={pos.style}>
@@ -770,7 +771,7 @@ function ToolCard({ name, title, args, summary, ok, done, change, diffOpen, dura
     <div className="tool-card">
       <div className="tool-head" role="button" tabIndex={0} aria-expanded={open}
         onClick={toggle} onKeyDown={actOnKey(() => toggle?.())}>
-        <span className="tool-ico">⚙</span><span className="tool-name">{name}</span>
+        <span className="tool-ico"><Icon as={Wrench} size={12} /></span><span className="tool-name">{name}</span>
         {title ? <span className="tool-title">{title}</span> : null}
         {/* The per-card entry into the diff: the same numbers the footer chip sums,
             so the light touch and the full view agree. */}
@@ -785,8 +786,8 @@ function ToolCard({ name, title, args, summary, ok, done, change, diffOpen, dura
             a green ✓ while the args were still arriving. That is the mark for "this succeeded", and
             a reader who sees it stops waiting for the call. `done` is what the mark is about. */}
         {!done
-          ? <span className="tool-status run" title="执行中">⋯</span>
-          : <span className={`tool-status ${ok ? 'ok' : 'err'}`}>{ok ? '✓' : '✗'}</span>}
+          ? <span className="tool-status run" title="执行中"><Icon as={Ellipsis} size={ICON_XS} /></span>
+          : <span className={`tool-status ${ok ? 'ok' : 'err'}`}><Icon as={ok ? Check : X} size={12} /></span>}
         {durationMs ? <span className="tool-dur" title="耗时">{fmtDur(durationMs)}</span> : null}
         {/* Copying the result only makes sense when the result is on screen: a diff card
             replaced it with the diff. */}
@@ -898,7 +899,7 @@ function MCPPanel({ servers, loading, profile, auth, onClose, onToggleServer, on
               {(profile.available || []).map((p) => <option key={p} value={p}>{p}</option>)}
             </select>
           </div>
-          <button className="mcp-close" onClick={onClose} title="关闭" aria-label="关闭">✕</button>
+          <button className="mcp-close" onClick={onClose} title="关闭" aria-label="关闭"><Icon as={X} size={ICON_SM} /></button>
         </div>
         <div className="mcp-body">
           {servers.length === 0 && <div className="mcp-empty">未配置 MCP 服务器（~/.tachi/mcp.json）</div>}
@@ -1054,16 +1055,7 @@ function MCPPanel({ servers, loading, profile, auth, onClose, onToggleServer, on
 // It draws its own icon rather than using a character: ⎇ and friends depend on the font, which is
 // how the disclosure carets ended up as dots (see Caret).
 function BranchIcon() {
-  return (
-    <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor"
-      strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
-      <circle cx="4.6" cy="3.4" r="1.7" />
-      <circle cx="4.6" cy="12.6" r="1.7" />
-      <circle cx="11.4" cy="6.4" r="1.7" />
-      <path d="M4.6 5.1v5.8" />
-      <path d="M11.4 8.1c0 2.1-1.7 2.9-3.2 3.1" />
-    </svg>
-  )
+  return <Icon as={GitBranch} size={11} />
 }
 
 function BranchChip({ branch, detached }: { branch?: string; detached?: boolean }) {
@@ -1650,7 +1642,7 @@ function AgentsPanel({ board, busy, onClose, onRefresh, floating }: {
         <button className="agents-refresh" onClick={onRefresh} disabled={busy}>
           {busy ? '检查中…' : '刷新'}
         </button>
-        <button className="mcp-close" onClick={onClose} title="关闭" aria-label="关闭">✕</button>
+        <button className="mcp-close" onClick={onClose} title="关闭" aria-label="关闭"><Icon as={X} size={ICON_SM} /></button>
       </div>
       <div className="mcp-body">
         {peers.length === 0 && <div className="mcp-empty">还没有可委派的节点</div>}

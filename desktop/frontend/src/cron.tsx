@@ -9,7 +9,9 @@
 // mode because that is not what the backend does.
 
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { ArrowLeft, ArrowRight, Plus, X } from 'lucide-react'
 import { Dialogs } from '@wailsio/runtime'
+import { Icon, ICON_SM, ICON_XS } from './icons'
 import type { PopoverPosition } from './popover'
 import {
   AgentService,
@@ -153,8 +155,15 @@ export function CronPanel({
           </div>
         </div>
         <div className="cron-head-actions">
-          {!readonly && onNew ? <button className="btn sm" onClick={onNew} disabled={!scheduled}>＋ 新建</button> : null}
-          <button className="cron-x" onClick={onClose} title="关闭" aria-label="关闭">×</button>
+          {!readonly && onNew ? (
+            <button className="btn sm" onClick={onNew} disabled={!scheduled}>
+              <Icon as={Plus} size={ICON_XS} />
+              <span>新建</span>
+            </button>
+          ) : null}
+          <button className="cron-x" onClick={onClose} title="关闭" aria-label="关闭">
+            <Icon as={X} size={ICON_SM} />
+          </button>
         </div>
       </div>
 
@@ -233,7 +242,10 @@ export function CronPanel({
 
       {!readonly && onOpenPage ? (
         <div className="cron-foot">
-          <button className="cron-foot-link" onClick={onOpenPage}>打开完整页面 →</button>
+          <button className="cron-foot-link" onClick={onOpenPage}>
+            <span>打开完整页面</span>
+            <Icon as={ArrowRight} size={ICON_XS} />
+          </button>
         </div>
       ) : null}
     </div>
@@ -574,7 +586,8 @@ export function CronPage({
       <aside className="cron-rail">
         <div className={`window-strip${IS_MAC ? '' : ' drag-region'}`} aria-hidden="true" />
         <button className="cron-back" onClick={onBack} title="返回对话（Esc）">
-          <span aria-hidden="true">←</span> 返回对话
+          <Icon as={ArrowLeft} size={ICON_XS} />
+          <span>返回对话</span>
         </button>
         <div className="cron-rail-head">
           <div>
@@ -582,7 +595,10 @@ export function CronPage({
             <div className="cron-rail-sub">{jobs.length} 个任务 · {jobs.filter(isActive).length} 个启用</div>
           </div>
         </div>
-        <button className="cron-new" onClick={onNew} disabled={!scheduled}>＋ 新建任务</button>
+        <button className="cron-new" onClick={onNew} disabled={!scheduled}>
+          <Icon as={Plus} size={ICON_XS} />
+          <span>新建任务</span>
+        </button>
         <div className="cron-nav">
           {loading && jobs.length === 0 ? <div className="cron-nav-empty">正在读取…</div> : null}
           {!loading && jobs.length === 0 ? <div className="cron-nav-empty">还没有定时任务</div> : null}

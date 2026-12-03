@@ -28,7 +28,7 @@ import { usePopoverPosition } from './popover'
 import { TurnPart } from './parts'
 import { appendPartDelta, finishNotice, finishToolPart, processLiveText, pushPart, turnView, updateToolPart, type IndexedPart } from './transcript'
 import { Icon, ICON_MD, ICON_SM, ICON_XS } from './icons'
-import { ArrowLeft, Clock, Paperclip, PenLine, Plus, Trash2 } from 'lucide-react'
+import { ArrowLeft, Clock, Paperclip, PenLine, Plus, Trash2, X } from 'lucide-react'
 
 // The machine this window was last looking at. It is a UI preference, not state: it only has
 // to survive a restart, and localStorage is the place for "only the page reads it".
@@ -171,7 +171,7 @@ function RemoteMCPPanel({ rows, loading, onClose, floating }: {
           <span className="mcp-title">MCP 服务器</span>
           <span className="mcp-total">{rows.filter((r) => r.connected).length}/{rows.length} 已连接 · 只读</span>
         </span>
-        <button className="mcp-close" onClick={onClose} title="关闭" aria-label="关闭">✕</button>
+        <button className="mcp-close" onClick={onClose} title="关闭" aria-label="关闭"><Icon as={X} size={ICON_SM} /></button>
       </div>
       <div className="mcp-body">
         {loading && rows.length === 0 ? <div className="mcp-empty">正在读取…</div> : null}
@@ -209,7 +209,7 @@ function RemoteAgentsPanel({ panel, loading, onClose, floating }: {
             {panel?.anyChecked ? `${panel.checkedAt} · 只读` : '还没检查过'}
           </span>
         </span>
-        <button className="mcp-close" onClick={onClose} title="关闭" aria-label="关闭">✕</button>
+        <button className="mcp-close" onClick={onClose} title="关闭" aria-label="关闭"><Icon as={X} size={ICON_SM} /></button>
       </div>
       <div className="mcp-body">
         {loading && peers.length === 0 ? <div className="mcp-empty">正在读取…</div> : null}
@@ -373,7 +373,7 @@ function RemoteTurn({ m, workDir, running, perm, questions, attachments, onDownl
     return <TurnPart key={key} part={p} workDir={workDir} />
   }
   const statText = stat
-    ? [stat.durationMs > 0 ? `⏱ ${fmtDur(stat.durationMs)}` : '', stat.iterations > 0 ? `${stat.iterations} iters` : '']
+    ? [stat.durationMs > 0 ? fmtDur(stat.durationMs) : '', stat.iterations > 0 ? `${stat.iterations} iters` : '']
       .filter(Boolean).join(' · ')
     : ''
   const footer = (view.conclusion || statText)
@@ -1581,7 +1581,9 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
                   <span className="remote-file-chip" key={f.name}>
                     <Icon as={Paperclip} size={ICON_XS} />
                     <span className="remote-file-name" title={f.name}>{f.name}</span>
-                    <button className="remote-file-del" title="不发了" onClick={() => setFiles((prev) => prev.filter((x) => x.name !== f.name))}>✕</button>
+                    <button className="remote-file-del" title="不发了" aria-label="移除附件" onClick={() => setFiles((prev) => prev.filter((x) => x.name !== f.name))}>
+                      <Icon as={X} size={11} />
+                    </button>
                   </span>
                 ))}
               </div>

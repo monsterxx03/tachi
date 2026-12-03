@@ -377,11 +377,14 @@
 }
 .remote-file-name { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .remote-file-del {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border: none;
   background: transparent;
   color: var(--text-faint);
   cursor: pointer;
-  padding: 0 2px;
+  padding: 2px;
   font-family: inherit;
   font-size: inherit;
 }

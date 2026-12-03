@@ -33,6 +33,8 @@ import {
 	type RefObject,
 } from 'react'
 import { createPortal } from 'react-dom'
+import { X } from 'lucide-react'
+import { Icon } from './icons'
 import { copyText, imeActive } from './lib'
 
 // DEFAULT_ASK 是提问框里那句 placeholder，也是空着直接回车时用的问题 —— 点「提问」再回车，
@@ -503,7 +505,9 @@ export function AskQueuePanel() {
 										<span className="ask-q-text" title={it.text}>{it.text}</span>
 										<button type="button" className="ask-q-del" title="删掉这一段"
 											aria-label="删掉这一段"
-											onClick={() => updateQueue((q) => q.filter((x) => x.id !== it.id))}>✕</button>
+											onClick={() => updateQueue((q) => q.filter((x) => x.id !== it.id))}>
+											<Icon as={X} size={11} />
+										</button>
 									</div>
 								))}
 								{/* 一个问题一个输入框：改它，这一组（共用这句话的那几段）一起改 —— 它们本来就

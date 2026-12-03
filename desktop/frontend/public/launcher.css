@@ -45,9 +45,12 @@ html.is-launcher #root {
 }
 
 .launcher-glyph {
-  font-size: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   color: var(--text-faint);
-  opacity: 0.7;
+  opacity: 0.72;
+  flex-shrink: 0;
 }
 
 .launcher-input {
@@ -441,6 +444,9 @@ html.is-launcher #root {
 }
 
 .launcher-chat-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   border: 0;
   background: transparent;
   padding: 0;
@@ -664,7 +670,13 @@ html.is-launcher #root {
   color: var(--text-faint);
 }
 
-.launcher-diff-pencil { color: var(--accent-2); }
+.launcher-diff-pencil {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent-2);
+  flex-shrink: 0;
+}
 .launcher-diff-add { color: var(--green); font-variant-numeric: tabular-nums; }
 .launcher-diff-del { color: var(--red); font-variant-numeric: tabular-nums; }
 
@@ -679,6 +691,9 @@ html.is-launcher #root {
 }
 
 .launcher-diff-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
   flex: 0 0 auto;
   border: 0;
   background: transparent;

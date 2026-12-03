@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Search } from 'lucide-react'
 import { Events } from '@wailsio/runtime'
 import {
   LauncherService,
   type LauncherHotkeyVO,
   type LauncherItem,
 } from '../bindings/github.com/monsterxx03/tachi/desktop'
+import { Icon } from './icons'
 import { imeActive, listNav, toLocalAsset, useFilterInput } from './lib'
 import QuickChat from './launcherchat'
 
@@ -260,7 +262,7 @@ function LauncherBox({ active, onTab, onSize }: {
     <div className="launcher-panel" onKeyDown={onKeyDown}>
       <div className="launcher-input-row">
         <span className="launcher-glyph" aria-hidden>
-          ⌘
+          <Icon as={Search} size={16} />
         </span>
         <input
           ref={inputRef}

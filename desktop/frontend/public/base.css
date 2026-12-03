@@ -542,6 +542,9 @@ html[data-platform='darwin'] .app {
 .find-count.is-empty { color: var(--red); }
 .find-btn,
 .find-open {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border: none;
   background: transparent;
   color: var(--text-dim);
@@ -549,12 +552,17 @@ html[data-platform='darwin'] .app {
   font: inherit;
   font-size: var(--fs-meta);
   line-height: 1;
-  padding: 3px 5px;
+  padding: 4px 5px;
   border-radius: var(--radius-sm);
 }
 .find-btn:hover:not(:disabled),
 .find-open:hover { background: var(--accent-soft); color: var(--accent-2); }
 .find-btn:disabled { opacity: 0.4; cursor: default; }
+
+/* Unified file-kind icon tints (rendered by FileKindIcon in icons.tsx). */
+.file-kind-ico { color: var(--text-dim); }
+.file-kind-ico.is-dir { color: var(--accent-2); }
+.file-kind-ico.is-missing { color: var(--amber); }
 
 /* Reduced motion: entrances, reveals and ambient drift stand down — that is decoration.
    STATUS motion is exempt, and the list below is explicit because the blanket rule it

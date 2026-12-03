@@ -12,8 +12,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNo
 import { Events } from '@wailsio/runtime'
 import { AgentService } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import type { Question } from '../bindings/github.com/monsterxx03/tachi/agent/tools'
-import { ArrowRight, Mic, Square } from 'lucide-react'
-import { Icon, ICON_MD } from './icons'
+import { ArrowRight, Mic, Pause, Square, X } from 'lucide-react'
+import { Icon, ICON_MD, ICON_XS } from './icons'
 import {
   AT_MAX_RESULTS,
   AT_SEARCH_DEBOUNCE_MS,
@@ -1172,7 +1172,7 @@ function DraftAttachments({ items, onRemove }: { items: DraftAttachment[]; onRem
         <div className="composer-attachment" key={`${a.ref}-${i}`}>
           <img src={toLocalAsset(a.path, '')} alt={a.name} title={a.name} />
           <button className="composer-attachment-del" title="移除这张图" aria-label={`移除 ${a.name}`}
-            onClick={() => onRemove(i)}>✕</button>
+            onClick={() => onRemove(i)}><Icon as={X} size={11} /></button>
         </div>
       ))}
     </div>
@@ -1231,7 +1231,7 @@ export type ComposerApi = ReturnType<typeof useComposer>
 // a scheduled task's, which refuses steering — a different promise from "will be inserted".
 export function pendingBarTitle(running: boolean, cronRunning: boolean): string {
   if (!running) return '待发送消息'
-  return cronRunning ? '⏸ 待发送 · 等定时任务结束后发送' : '⏸ 待发送 · 会在本轮工具调用结束后自动插入'
+  return cronRunning ? '待发送 · 等定时任务结束后发送' : '待发送 · 会在本轮工具调用结束后自动插入'
 }
 
 export function PendingBar({ running, cronRunning, items, sendingNow, onSendNow, onClear, onDrop }: {
@@ -1247,7 +1247,10 @@ export function PendingBar({ running, cronRunning, items, sendingNow, onSendNow,
   return (
     <div className="pending-bar">
       <div className="pending-head">
-        <span className="pending-title">{pendingBarTitle(running, !!cronRunning)}</span>
+        <span className="pending-title">
+          {running ? <Icon as={Pause} size={11} /> : null}
+          <span>{pendingBarTitle(running, !!cronRunning)}</span>
+        </span>
         <span className="pending-actions">
           <button className="pending-send" disabled={sendingNow} onClick={onSendNow}>
             {sendingNow ? '正在停止…' : running ? '立即发送 · 打断' : '发送'}
@@ -1259,7 +1262,9 @@ export function PendingBar({ running, cronRunning, items, sendingNow, onSendNow,
         <div className="pending-item" key={`${i}-${t.slice(0, 8)}`}>
           <span className="pending-bullet">·</span>
           <span className="pending-text" title={t}>{t}</span>
-          <button className="pending-del" title="撤回该条" onClick={() => onDrop(i)}>✕</button>
+          <button className="pending-del" title="撤回该条" aria-label="撤回该条" onClick={() => onDrop(i)}>
+            <Icon as={X} size={ICON_XS} />
+          </button>
         </div>
       ))}
     </div>

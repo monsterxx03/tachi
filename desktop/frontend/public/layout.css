@@ -184,7 +184,14 @@ body.is-resizing { cursor: col-resize; user-select: none; }
 .filetree-row.is-note { color: var(--text-faint); cursor: default; font-size: var(--fs-meta); }
 .filetree-caret { width: var(--caret-size); display: grid; place-items: center; color: var(--text-faint); flex-shrink: 0; }
 .filetree-caret.is-none { visibility: hidden; }
-.filetree-ico { width: 15px; text-align: center; font-size: var(--fs-label); flex-shrink: 0; }
+.filetree-ico {
+  width: 15px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-dim);
+  flex-shrink: 0;
+}
 .filetree-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .filetree-label,
 .filetree-ignored,
@@ -209,15 +216,24 @@ body.is-resizing { cursor: col-resize; user-select: none; }
 .filetree-git.is-conflict { color: var(--red); font-weight: 600; }
 .filetree-ignored { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0 4px; }
 .filetree-size { font-variant-numeric: tabular-nums; }
-.filetree-link { font-size: var(--fs-micro); color: var(--text-faint); flex-shrink: 0; }
+.filetree-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-faint);
+  flex-shrink: 0;
+}
 /* 变化标记：短促的一点（见 useFileTree 的 DIRTY_MARK_MS），点它重新读这一层。 */
 .filetree-dirty {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border: none;
   background: transparent;
   color: var(--accent-2);
   cursor: pointer;
-  padding: 0 2px;
-  font-size: var(--fs-micro);
+  padding: 2px;
+  border-radius: var(--radius-sm);
   flex-shrink: 0;
 }
 .filetree-empty { padding: 18px 14px; color: var(--text-faint); font-size: var(--fs-label); line-height: 1.6; }
@@ -262,6 +278,9 @@ body.is-resizing { cursor: col-resize; user-select: none; }
   padding: 10px 16px 8px;
 }
 .fileview-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   flex-shrink: 0;
   padding: 3px 9px;
   border: 1px solid var(--border-2);

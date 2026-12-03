@@ -283,9 +283,11 @@
 }
 .tool-head:hover { background: var(--accent-softer); }
 .tool-ico {
-  font-size: var(--fs-micro);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   color: var(--accent-2);
-  opacity: 0.65;
+  opacity: 0.72;
   flex-shrink: 0;
 }
 .tool-name {
@@ -296,7 +298,13 @@
   transition: color 0.12s var(--ease);
 }
 .tool-head:hover .tool-name { color: var(--accent-2); }
-.tool-status { margin-left: auto; font-size: var(--fs-meta); font-weight: 700; }
+.tool-status {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
 .tool-status.ok { color: var(--green); }
 .tool-status.err { color: var(--red); }
 /* In flight. It is neither of the two above: the start event carries ok=true (nothing has gone
@@ -332,7 +340,12 @@
   font-size: var(--fs-meta);
   color: var(--text-faint);
 }
-.stopped-note .stop-square { font-size: var(--fs-micro); }
+.stopped-note .stop-square {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.stopped-note .stop-square svg { fill: currentColor; }
 
 /* ── Composer (floating warm dock) ───────────────────────────────────────── */
 /* Stays in the content column's flex flow (so growing the input yields height cleanly from the
@@ -398,6 +411,9 @@
   gap: 8px;
 }
 .pending-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   flex: 1;
   min-width: 0;
   font-size: var(--fs-meta);
@@ -458,15 +474,17 @@
   user-select: text;
 }
 .pending-del {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border: none;
   background: transparent;
   color: var(--text-faint);
   font-size: var(--fs-micro);
   cursor: pointer;
-  padding: 1px 4px;
+  padding: 3px 4px;
   border-radius: var(--radius-sm);
   flex-shrink: 0;
-  line-height: 1.4;
   transition: color 0.12s var(--ease), background 0.12s var(--ease);
 }
 .pending-del:hover { color: var(--red); background: var(--red-wash); }
@@ -799,7 +817,13 @@ button.work-dir {
   transition: background 0.15s var(--ease), color 0.15s var(--ease);
 }
 .plan-chip:hover { background: var(--accent-soft); color: var(--accent-2); }
-.plan-ico { color: var(--text-faint); }
+.plan-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-faint);
+  flex-shrink: 0;
+}
 .plan-chip-count {
   flex-shrink: 0;
   font-size: var(--fs-micro);
@@ -916,7 +940,13 @@ button.work-dir {
   gap: 8px;
   padding: 8px 10px;
 }
-.file-ico { font-size: var(--fs-ui); line-height: 1; flex-shrink: 0; }
+.file-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-dim);
+  flex-shrink: 0;
+}
 .file-name {
   font-family: "SF Mono", ui-monospace, Menlo, monospace;
   font-size: var(--fs-label);
@@ -1516,21 +1546,30 @@ button.work-dir {
 }
 .diff-findings-title { color: var(--text); font-weight: 560; }
 .finding-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   flex-shrink: 0;
-  padding: 0 6px;
+  padding: 1px 6px;
   border-radius: var(--radius-pill);
   background: var(--panel-solid);
   font-size: var(--fs-micro);
   font-variant-numeric: tabular-nums;
 }
+.finding-count.is-bug { color: var(--red); }
+.finding-count.is-warn { color: var(--amber); }
+.finding-count.is-info { color: var(--accent-2); }
 .diff-findings-hint { margin-left: auto; color: var(--text-faint); font-size: var(--fs-micro); }
 /* The walk between findings: two arrows and how far along it is. It lives in the sticky send
    bar (see .diff-sendbar) rather than next to the count: the count is a fact about the run,
    the walk is where the reader IS, and only the bar stays on screen while a long diff is read. */
 .diff-jump { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
 .diff-jump-btn {
-  width: 17px;
-  height: 17px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 19px;
+  height: 19px;
   padding: 0;
   border: 1px solid var(--border);
   background: var(--panel-solid);
@@ -1560,7 +1599,16 @@ button.work-dir {
 .finding.is-bug { border-left-color: var(--red); }
 .finding.is-warn { border-left-color: var(--amber); }
 .finding.is-info { border-left-color: var(--accent); }
-.finding-sev { flex-shrink: 0; }
+.finding-sev {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 1.5em;
+  flex-shrink: 0;
+}
+.finding.is-bug .finding-sev { color: var(--red); }
+.finding.is-warn .finding-sev { color: var(--amber); }
+.finding.is-info .finding-sev { color: var(--accent-2); }
 /* The review's dimension (Correctness / Quality / …): a quiet tag. The severity icon
    already says how bad it is; this only says of what kind, so it must not compete. */
 .finding-cat {

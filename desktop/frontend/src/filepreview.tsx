@@ -12,6 +12,7 @@
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { AgentService, type FilePreviewVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import { CodeView, TEXT_HIGHLIGHT_MAX } from './codeview'
+import { FileKindIcon } from './icons'
 import { fmtBytes, toLocalAsset, toLocalPath } from './lib'
 import { revealFileInTree } from './filereveal'
 import { REVEAL_LABEL } from './platform'
@@ -19,21 +20,6 @@ import { MarkdownBlock } from './markdown'
 import { SelectionAsk } from './selask'
 import { CloseButton, ImageViewer, ViewerOverlay } from './viewer'
 import type { AttachmentInfo } from './types'
-
-// KIND_ICON is the glyph a kind leads with. The card shows one before the backend has answered, so
-// the plain-document icon is also the fallback — and the file tree draws the SAME map, which is what
-// keeps two columns from spelling one file type two ways.
-export const KIND_ICON: Record<string, string> = {
-  image: '🖼',
-  markdown: '📝',
-  html: '🌐',
-  pdf: '📕',
-  csv: '📊',
-  text: '📄',
-  binary: '📦',
-  dir: '📁',
-  missing: '⚠️',
-}
 
 // The cap on tokenising a text preview and the reader that draws one live in
 // codeview.tsx: the reading surfaces render through it, and the card's compact
@@ -230,7 +216,7 @@ export const FileCard = memo(function FileCard({ file, workDir }: { file: Attach
   return (
     <div className="file-card">
       <div className="file-head">
-        <span className="file-ico" aria-hidden="true">{KIND_ICON[meta?.kind || ''] || '📄'}</span>
+        <span className="file-ico" aria-hidden="true"><FileKindIcon kind={meta?.kind} /></span>
         <span className="file-name" title={path}>{file.name}</span>
         {meta && meta.size > 0 ? <span className="file-size">{fmtBytes(meta.size)}</span> : null}
         <span className="file-actions">

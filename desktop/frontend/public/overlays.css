@@ -112,14 +112,17 @@
    a word a screen reader should read out. The negative margins hand the extra box back, so the
    glyph sits exactly where it did and the header's height does not move. */
 .mcp-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border: none;
   background: transparent;
   cursor: pointer;
   color: var(--text-dim);
-  font-size: var(--fs-ui);
-  line-height: 1;
-  padding: 5px 7px;
-  margin: -5px -7px;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  margin: -4px -5px;
   border-radius: var(--radius-sm);
 }
 .mcp-close:hover { color: var(--text); background: var(--hover); }
@@ -1038,13 +1041,16 @@
   font-variant-numeric: tabular-nums;
 }
 .plan-item-del {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex-shrink: 0;
   border: none;
   background: transparent;
   color: var(--text-faint);
   font-family: inherit;
   font-size: var(--fs-micro);
-  padding: 3px 6px;
+  padding: 4px 5px;
   border-radius: var(--radius-sm);
   cursor: pointer;
 }
@@ -1058,17 +1064,19 @@
 }
 .plan-step {
   display: flex;
-  align-items: baseline;
+  align-items: flex-start;
   gap: 7px;
   padding: 3px 0;
   font-size: var(--fs-meta);
   line-height: 1.5;
 }
 .plan-step-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex-shrink: 0;
-  width: 13px;
-  text-align: center;
-  font-size: var(--fs-micro);
+  width: 14px;
+  height: 1.5em;
   color: var(--text-faint);
 }
 .plan-step-text { color: var(--text-dim); min-width: 0; }
@@ -1163,13 +1171,18 @@
 .rewind-chain-title b { font-size: var(--fs-body); }
 .rewind-chain-sess { color: var(--text-faint); font-size: var(--fs-meta); }
 .rewind-chain-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   margin-left: auto;
   background: none;
   border: 0;
   color: var(--text-faint);
   font-size: var(--fs-body);
   cursor: pointer;
-  padding: 2px 6px;
+  width: 26px;
+  height: 26px;
+  padding: 0;
   border-radius: var(--radius-sm);
 }
 .rewind-chain-close:hover { background: var(--hover); color: var(--text); }
@@ -1277,7 +1290,7 @@
   color: var(--text-dim);
   white-space: nowrap;
 }
-.rewind-row-num { font-variant-numeric: tabular-nums; display: flex; gap: 5px; }
+.rewind-row-num { font-variant-numeric: tabular-nums; display: inline-flex; align-items: center; gap: 5px; }
 .rewind-row-num.is-none { color: var(--text-faint); }
 /* The action appears on hover / keyboard selection: every row has one, and a wall
    of buttons is what makes a list read as a form instead of a timeline. */
@@ -1458,12 +1471,15 @@
 .ask-q-ask:focus { border-color: var(--accent-line); }
 .ask-q-ask::placeholder { color: var(--text-faint); }
 .ask-q-del {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border: none;
   background: transparent;
   color: var(--text-faint);
   font-size: var(--fs-micro);
   font-family: inherit;
-  padding: 3px 6px;
+  padding: 4px 5px;
   border-radius: var(--radius-sm);
   cursor: pointer;
   transition: background 0.12s var(--ease), color 0.12s var(--ease);

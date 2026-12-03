@@ -12,9 +12,11 @@
 // views from drifting: the difference is a flag, not a second implementation.
 
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, useSyncExternalStore } from 'react'
+import { ChevronDown, ChevronUp } from 'lucide-react'
 import { AgentService, type FileChangeVO, type FileDiffVO, type FindingVO, type TurnDiffVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import type { Hunk } from '../bindings/github.com/monsterxx03/tachi/pkg/linediff'
 import { FilePreviewOverlay } from './filepreview'
+import { Icon, ICON_XS, SeverityIcon } from './icons'
 import { CloseButton, ViewerOverlay } from './viewer'
 import { Caret } from './components'
 import { InlineMd } from './markdown'
@@ -283,12 +285,12 @@ export function DiffLines({ hunks, lineNumbers, findings, renderFinding, split =
   )
 }
 
-// SEVERITY_META is the review's three levels: 🐛 bug / ⚠️ warn / 💡 info, matching the
+// SEVERITY_LABEL is the review's three levels: bug / warn / info, matching the
 // severities ReportFinding accepts.
-const SEVERITY_META: Record<string, { icon: string; label: string }> = {
-  bug: { icon: '🐛', label: 'bug' },
-  warn: { icon: '⚠️', label: 'warn' },
-  info: { icon: '💡', label: 'info' },
+const SEVERITY_LABEL: Record<string, string> = {
+  bug: 'bug',
+  warn: 'warn',
+  info: 'info',
 }
 
 // CATEGORY_META names the review's five perspectives (ReportFinding's schema fixes them).
@@ -357,7 +359,7 @@ function FindingRow({ item, pick, onPick, orphan }: {
   orphan?: boolean
 }) {
   const finding = item.finding
-  const meta = SEVERITY_META[finding.severity] || SEVERITY_META.info
+  const sevLabel = SEVERITY_LABEL[finding.severity] || SEVERITY_LABEL.info
   return (
     // data-finding-idx is the jump target: the arrows find a row by the finding's index in
     // the payload, which is stable across renders and unique across the whole pane.
@@ -368,7 +370,7 @@ function FindingRow({ item, pick, onPick, orphan }: {
         <input type="checkbox" checked={pick.checked}
           onChange={(e) => onPick(item.idx, { ...pick, checked: e.target.checked })} />
       </label>
-      <span className="finding-sev" title={meta.label}>{meta.icon}</span>
+      <span className="finding-sev" title={sevLabel}><SeverityIcon severity={finding.severity} /></span>
       {finding.category ? (
         <span className="finding-cat" title={`评审维度：${finding.category}`}>
           {CATEGORY_META[finding.category] || finding.category}
@@ -1044,7 +1046,10 @@ export function DiffFindingsPane({ diff, loading, findings, note, report, hasPat
         <div className="diff-findings">
           <span className="diff-findings-title">评审意见 {findings.length} 条</span>
           {(['bug', 'warn', 'info'] as const).filter((s) => counts[s] > 0).map((s) => (
-            <span key={s} className={`finding-count is-${s}`}>{SEVERITY_META[s].icon} {counts[s]}</span>
+            <span key={s} className={`finding-count is-${s}`}>
+              <SeverityIcon severity={s} size={12} />
+              <span>{counts[s]}</span>
+            </span>
           ))}
           <span className="diff-findings-hint">{note || '来自这次运行自己的 ReportFinding'}</span>
           {reportButton}
@@ -1186,9 +1191,9 @@ export function DiffFindingsPane({ diff, loading, findings, note, report, hasPat
               jump lands, which is exactly when the header is not on screen. */}
           <span className="diff-jump">
             <button type="button" className="diff-jump-btn" title="上一条意见（Alt+↑）"
-              aria-label="上一条意见" onClick={() => jumpTo(-1)}>↑</button>
+              aria-label="上一条意见" onClick={() => jumpTo(-1)}><Icon as={ChevronUp} size={ICON_XS} /></button>
             <button type="button" className="diff-jump-btn" title="下一条意见（Alt+↓）"
-              aria-label="下一条意见" onClick={() => jumpTo(1)}>↓</button>
+              aria-label="下一条意见" onClick={() => jumpTo(1)}><Icon as={ChevronDown} size={ICON_XS} /></button>
             {jumpPos !== null ? <span className="diff-jump-pos">{jumpPos + 1}/{jumpOrder.length}</span> : null}
           </span>
           {onSend ? <span className="diff-sendbar-hint">作为一条普通消息发出</span> : null}

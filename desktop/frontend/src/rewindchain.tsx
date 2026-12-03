@@ -14,7 +14,9 @@
 // over every root per row, which is the cost this list is designed not to pay.
 
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { FileDiff, X } from 'lucide-react'
 import type { RewindTurnVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
+import { Icon, ICON_SM, ICON_XS } from './icons'
 
 // REWIND_CHAIN_TAIL is how many of the newest turns are listed before the rest are folded
 // behind one line. The reader almost always goes back a few turns; the full list is one click
@@ -120,7 +122,9 @@ export function RewindChainOverlay({ turns, title, position, blocked, onPick, on
             <span className="rewind-chain-sess">
               {title} · {turns.length} 个可回退点
             </span>
-            <button type="button" className="rewind-chain-close" title="关闭（Esc）" onClick={onClose}>✕</button>
+            <button type="button" className="rewind-chain-close" title="关闭（Esc）" aria-label="关闭" onClick={onClose}>
+              <Icon as={X} size={ICON_SM} />
+            </button>
           </div>
           <div className="rewind-chain-why">
             回到某一轮开始前：<b>文件</b>与<b>对话</b>一起退回那一刻；这一轮<b>之后</b>的轮次会被放弃
@@ -193,7 +197,8 @@ export function RewindChainOverlay({ turns, title, position, blocked, onPick, on
                 <div className="rewind-row-stat">
                   {t.diff && !t.diff.note && t.diff.files > 0 ? (
                     <span className="rewind-row-num">
-                      🧾 {t.diff.files}
+                      <Icon as={FileDiff} size={ICON_XS} />
+                      <span>{t.diff.files}</span>
                       {t.diff.added > 0 ? <span className="diff-count is-add">+{t.diff.added}</span> : null}
                       {t.diff.removed > 0 ? <span className="diff-count is-del">−{t.diff.removed}</span> : null}
                     </span>

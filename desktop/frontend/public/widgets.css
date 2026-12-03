@@ -940,6 +940,9 @@
   box-shadow: var(--shadow-2);
 }
 .viewer-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border: none;
   background: transparent;
   color: var(--text-dim);

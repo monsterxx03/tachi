@@ -19,7 +19,7 @@ import {
 } from './components'
 import { usePopoverPosition } from './popover'
 import { Icon, ICON_MD, ICON_SM, ICON_XS } from './icons'
-import { ArrowDown, Clock, FileDiff, FileText, Folder, PanelLeft, PanelRight, PenLine, Plus, Search, Server, Sparkles } from 'lucide-react'
+import { ArrowDown, Clock, FileDiff, FileText, Folder, PanelLeft, PanelRight, PenLine, Plus, Search, Server, Sparkles, Square } from 'lucide-react'
 import { TurnPart } from './parts'
 import { UserImageStrip } from './markdown'
 import { TurnDiffOverlay } from './diff'
@@ -259,7 +259,7 @@ const AssistantBubble = memo(function AssistantBubble({ m, workDir, elapsedMs, o
   // why they are in the menu at all instead of buying a second line under every answer.
   if (m.summary) {
     const bits: string[] = []
-    if (m.summary.durationMs > 0) bits.push(`⏱ ${fmtDur(m.summary.durationMs)}`)
+    if (m.summary.durationMs > 0) bits.push(fmtDur(m.summary.durationMs))
     if (m.summary.iterations > 0) bits.push(`${m.summary.iterations} iters`)
     if (m.summary.cost > 0) bits.push(`¥${m.summary.cost.toFixed(3)}`)
     if (m.summary.credit > 0) bits.push(`${fmtCredit(m.summary.credit)} 积分`)
@@ -267,9 +267,9 @@ const AssistantBubble = memo(function AssistantBubble({ m, workDir, elapsedMs, o
   }
   // What the trigger says: the state of a review, while there is one to report — a run started from
   // this footer must stay visible on the footer that started it, and its entry is behind the menu
-  // now. Otherwise the dots, which are the "there is more here" mark.
+  // now. Otherwise empty, which makes TurnMenu render its unified MoreHorizontal icon.
   const menuLabel = (reviewPending || allReviewPending) ? '评审中…'
-    : (reviewDone || allReviewDone) ? '已评审' : '⋯'
+    : (reviewDone || allReviewDone) ? '已评审' : ''
 
   let askShown = false
   let permShown = false
@@ -365,7 +365,12 @@ const AssistantBubble = memo(function AssistantBubble({ m, workDir, elapsedMs, o
             status row here. It used to sit exactly here, under the prose being written, saying
             正在思考…/正在执行… while the strip above named the call in flight: two rows, one fact,
             and the reader's eye is on THIS one while the answer streams. */}
-        {!m.running && m.stopped ? <span className="stopped-note"><span className="stop-square">⏹</span> 已停止</span> : null}
+        {!m.running && m.stopped ? (
+          <span className="stopped-note">
+            <span className="stop-square"><Icon as={Square} size={9} /></span>
+            <span>已停止</span>
+          </span>
+        ) : null}
         {chip.files > 0 || showAllReview || !!m.ts ? (
           <div className="msg-footer">
             {/* The answer is the thing a reader takes away from a turn, and copying it used to mean

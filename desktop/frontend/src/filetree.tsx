@@ -10,10 +10,11 @@
 // Design: docs/2026-10-13-desktop-file-tree-design.md §4.
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { FileDiff, Link2, RefreshCw, X } from 'lucide-react'
 import { AgentService, type FileNodeVO, type GitStatusVO, type SessionRootsVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import { Caret } from './components'
 import { onRevealFile } from './filereveal'
-import { KIND_ICON } from './filepreview'
+import { FileKindIcon, Icon, ICON_SM, ICON_XS } from './icons'
 import { clampPanelWidth, copyText, fmtBytes, panelRoom } from './lib'
 import { REVEAL_LABEL } from './platform'
 import type { FileTreeApi, OpenFile } from './useFileTree'
@@ -144,11 +145,10 @@ function dirChangeTitle(c: { total: number; byLabel: Map<string, number> }): str
 	return `${c.total} 处未提交的改动：${parts.join('、')}`
 }
 
-// fileIconFor picks a row's glyph from the SAME kind table the attachment card and the file view use,
-// so the three surfaces cannot disagree about what a file is. An unknown extension gets the neutral
-// document (which is a hint, never a refusal: what a file really is, is settled when it is opened).
-function fileIconFor(row: TreeRow): string {
-	return KIND_ICON[row.kind] || '📄'
+// fileIconFor renders a row's icon from the shared FileKindIcon component (icons.tsx), so the
+// file tree and attachment cards always agree on every file type.
+function fileIconFor(row: TreeRow) {
+	return <FileKindIcon kind={row.kind} size={ICON_SM} />
 }
 
 export function FileTreePanel({ api, roots, width, onResizeCommit, onOpenFile, onInsertRef, onClose }: {
@@ -518,9 +518,15 @@ export function FileTreePanel({ api, roots, width, onResizeCommit, onOpenFile, o
 				<button type="button" className={`filetree-icon filetree-changes-toggle${changesOnly ? ' is-on' : ''}`}
 					aria-pressed={changesOnly}
 					title={changesOnly ? '只看改动：开（点一下看全部文件）' : '只看 git 有改动的文件'}
-					onClick={() => setChangesOnly((prev) => { storeChangesOnly(!prev); return !prev })}>±</button>
-				<button type="button" className="filetree-icon" title="重新读取已展开的目录" onClick={refresh}>↻</button>
-				<button type="button" className="filetree-icon" title="收起文件树" onClick={onClose}>✕</button>
+					onClick={() => setChangesOnly((prev) => { storeChangesOnly(!prev); return !prev })}>
+					<Icon as={FileDiff} size={ICON_SM} />
+				</button>
+				<button type="button" className="filetree-icon" title="重新读取已展开的目录" onClick={refresh}>
+					<Icon as={RefreshCw} size={ICON_SM} />
+				</button>
+				<button type="button" className="filetree-icon" title="收起文件树" onClick={onClose}>
+					<Icon as={X} size={ICON_SM} />
+				</button>
 			</div>
 			<div className="filetree-body" ref={treeRef} tabIndex={0} role="tree" aria-label="工作区文件"
 				aria-activedescendant={cursorAt >= 0 ? `filetree-row-${cursorAt}` : undefined}
@@ -534,7 +540,7 @@ export function FileTreePanel({ api, roots, width, onResizeCommit, onOpenFile, o
 						{/* The way out is the workspace chip in the composer's status row (the panel that
 						    owns setting a directory), so the empty state points at it rather than offering a
 						    second, native directory picker that would answer differently. */}
-						<div className="filetree-hint">在下方状态栏的 ⌂ 里选择工作目录</div>
+						<div className="filetree-hint">在下方状态栏的工作目录按钮里选择目录</div>
 					</div>
 				) : null}
 				{changesOnly && roots?.primary ? (
@@ -641,7 +647,7 @@ const TreeLine = memo(function TreeLine({ row, id, open, selected, cursor, dirty
 			) : null}
 			{/* A folded directory: one dot, and its tooltip says how many and of what kind. */}
 			{dirGit ? <span className="filetree-git is-dir" title={dirGit} aria-hidden="true" /> : null}
-			{row.link ? <span className="filetree-link" title="符号链接">🔗</span> : null}
+			{row.link ? <span className="filetree-link" title="符号链接"><Icon as={Link2} size={ICON_XS} /></span> : null}
 			{/* The root row's own facts: its label only when it says something the name does not (a base
 			    name repeated beside itself is noise; the full path is news), and its git branch (two
 			    checkouts of one repository are the same row without it). */}

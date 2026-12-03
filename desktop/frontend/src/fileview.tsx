@@ -20,10 +20,12 @@
 //     under the pointer is the same text.
 
 import { useEffect, useRef, useState } from 'react'
+import { ArrowLeft } from 'lucide-react'
 import { AgentService, type FilePreviewVO, type TurnDiffVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import { DiffCounts, DiffLines, setDiffSplit, useDiffSplit } from './diff'
 import { FileBody } from './filepreview'
 import { FindBar, FindButton, useFind } from './find'
+import { Icon, ICON_XS } from './icons'
 import { copyText, fmtBytes, toLocalAsset } from './lib'
 import { REVEAL_LABEL } from './platform'
 import { SelectionAsk } from './selask'
@@ -211,7 +213,10 @@ export function FileView({ api, sessionId, onBack }: {
 	return (
 		<section className="file-view" aria-label="文件">
 			<header className="fileview-head">
-				<button type="button" className="fileview-back" onClick={onBack} title="返回会话（Esc）">← 返回会话</button>
+				<button type="button" className="fileview-back" onClick={onBack} title="返回会话（Esc）">
+					<Icon as={ArrowLeft} size={ICON_XS} />
+					<span>返回会话</span>
+				</button>
 				<span className="fileview-name" title={target}>{selected?.name || '没有打开的文件'}</span>
 				{meta && meta.size > 0 && mode === 'preview' ? <span className="fileview-size">{fmtBytes(meta.size)}</span> : null}
 				<span className="fileview-actions">

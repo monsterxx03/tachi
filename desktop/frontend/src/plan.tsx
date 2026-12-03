@@ -11,17 +11,19 @@
 // plans at all.
 
 import { memo, useEffect, useState } from 'react'
+import { Check, Circle, ListChecks, Play, X, type LucideIcon } from 'lucide-react'
 import type { PopoverPosition } from './popover'
 import { AgentService, type PlanEntryVO, type PlanVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import { FilePreviewOverlay } from './filepreview'
+import { Icon, ICON_XS } from './icons'
 import { MarkdownBlock } from './markdown'
 
 // STEP_META is the three statuses SavePlan accepts, in the order they take over a step's
-// life. The glyph carries the meaning; the colour only reinforces it.
-const STEP_META: Record<string, { icon: string; label: string }> = {
-  completed: { icon: '✓', label: '已完成' },
-  in_progress: { icon: '▶', label: '进行中' },
-  pending: { icon: '○', label: '待办' },
+// life. The icon carries the meaning; the colour only reinforces it.
+const STEP_META: Record<string, { icon: LucideIcon; label: string }> = {
+  completed: { icon: Check, label: '已完成' },
+  in_progress: { icon: Play, label: '进行中' },
+  pending: { icon: Circle, label: '待办' },
 }
 
 // planProgress counts a plan's steps, for the chip's "3/7" and the panel's header.
@@ -53,7 +55,7 @@ export const PlanChip = memo(function PlanChip({ plan, open, onToggle }: {
   return (
     <button type="button" className="plan-chip" aria-expanded={open}
       title={`本会话的计划：${plan?.title || ''}（点击查看）`} onClick={onToggle}>
-      <span className="plan-ico">☑</span>
+      <span className="plan-ico"><Icon as={ListChecks} size={ICON_XS} /></span>
       <span className="plan-chip-label">计划</span>
       {total > 0 ? <span className="plan-chip-count">{done}/{total}</span> : null}
     </button>
@@ -107,7 +109,7 @@ export const PlanPanel = memo(function PlanPanel({ plan, workDir, onSelect, onDe
   return (
     <div className="popover-panel plan-panel" ref={floating.panelRef} style={floating.style}>
       <div className="plan-head">
-        <span className="plan-ico">☑</span>
+        <span className="plan-ico"><Icon as={ListChecks} size={ICON_XS} /></span>
         <span className="plan-title" title={plan?.title}>{plan?.title || '计划'}</span>
         {total > 0 ? <span className="plan-count">{done}/{total}</span> : null}
       </div>
@@ -124,8 +126,8 @@ export const PlanPanel = memo(function PlanPanel({ plan, workDir, onSelect, onDe
                 <span className="plan-item-meta">{p.done}/{p.total}{planWhen(p.updatedAt) ? ' · ' + planWhen(p.updatedAt) : ''}</span>
               </button>
               {onDelete ? (
-                <button type="button" className="plan-item-del" title="删除这份计划"
-                  onClick={() => setConfirm(p)}>✕</button>
+                <button type="button" className="plan-item-del" title="删除这份计划" aria-label="删除这份计划"
+                  onClick={() => setConfirm(p)}><Icon as={X} size={11} /></button>
               ) : null}
             </div>
           ))}
@@ -138,7 +140,7 @@ export const PlanPanel = memo(function PlanPanel({ plan, workDir, onSelect, onDe
             const meta = STEP_META[s.status] || STEP_META.pending
             return (
               <li key={i} className={`plan-step is-${s.status}`} title={meta.label}>
-                <span className="plan-step-ico">{meta.icon}</span>
+                <span className="plan-step-ico"><Icon as={meta.icon} size={11} /></span>
                 <span className="plan-step-text">{s.content}</span>
               </li>
             )

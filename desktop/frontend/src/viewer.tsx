@@ -10,7 +10,9 @@
 
 import { useCallback, useEffect, useRef, useState, type ComponentPropsWithoutRef, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
+import { Minus, Plus, X } from 'lucide-react'
 import { FindBar, FindButton, useFind } from './find'
+import { Icon, ICON_SM, ICON_XS } from './icons'
 import { SelectionAsk } from './selask'
 
 // Zoom bounds (0.2x … 6x covers "放大看细节" and "整体扫一眼" without letting the
@@ -331,9 +333,13 @@ export function ZoomControls({ zoom, zoomBy, reset, fit }: {
 }) {
   return (
     <>
-      <button className="viewer-btn" title="缩小（-）" onClick={() => zoomBy(1 / VIEWER_ZOOM_STEP)}>−</button>
+      <button className="viewer-btn" title="缩小（-）" aria-label="缩小" onClick={() => zoomBy(1 / VIEWER_ZOOM_STEP)}>
+        <Icon as={Minus} size={ICON_XS} />
+      </button>
       <span className="viewer-zoom-label">{Math.round(zoom * 100)}%</span>
-      <button className="viewer-btn" title="放大（+）" onClick={() => zoomBy(VIEWER_ZOOM_STEP)}>+</button>
+      <button className="viewer-btn" title="放大（+）" aria-label="放大" onClick={() => zoomBy(VIEWER_ZOOM_STEP)}>
+        <Icon as={Plus} size={ICON_XS} />
+      </button>
       <span className="viewer-sep" />
       <button className="viewer-btn" title="实际大小（0）" onClick={reset}>100%</button>
       <button className="viewer-btn" title="适应窗口（1）" onClick={fit}>适应窗口</button>
@@ -343,7 +349,11 @@ export function ZoomControls({ zoom, zoomBy, reset, fit }: {
 
 // CloseButton is the pill's last button in every viewer.
 export function CloseButton({ onClose }: { onClose: () => void }) {
-  return <button className="viewer-btn" title="关闭（Esc）" onClick={onClose}>✕</button>
+  return (
+    <button className="viewer-btn" title="关闭（Esc）" aria-label="关闭" onClick={onClose}>
+      <Icon as={X} size={ICON_SM} />
+    </button>
+  )
 }
 
 // ImageViewer shows an attachment image full-screen. Same zoom/pan surface as a
