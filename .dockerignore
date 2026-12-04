@@ -1,0 +1,34 @@
+# 构建上下文只需要「编译 channel 二进制」和「构建 web 控制台」这两部分。
+# 镜像里的 channel 二进制不碰 desktop / mobile / itest / docs 这些目录。
+
+# 版本控制与 CI
+.git
+.github
+
+# 开发时用、镜像里用不到的模块与目录（根模块都不 import 它们）
+desktop
+mobile
+itest
+harbor_adapter
+docs
+scripts
+
+# 主机本地的 workspace 接线：路径属于这台机器，镜像里重新生成
+go.work
+go.work.sum
+third_party_channels.go
+
+# 前端依赖与产物（dist 由 frontend 阶段生成，不能拿宿主机的）
+web/frontend/node_modules
+web/frontend/dist
+web/frontend/*.tsbuildinfo
+
+# 运行时数据与构建产物
+.tachi
+/tachi
+/tachi-*
+/mockapi
+
+# 杂项
+.DS_Store
+*.log
