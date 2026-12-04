@@ -27,7 +27,7 @@ func newUserScopeEnvForKey(t *testing.T, storageKey string) (*userScopedTokenSto
 	config.SetBaseDir(baseDir)
 	t.Cleanup(func() { config.SetBaseDir("") })
 
-	store, err := newUserScopedTokenStore(storageKey)
+	store, err := newUserScopedTokenStore(storageKey, nil)
 	require.NoError(t, err)
 	return store, filepath.Join(baseDir, "mcp_tokens")
 }
@@ -121,6 +121,58 @@ func TestUserScopedTokenStore_LocalhostSkipsUserScope(t *testing.T) {
 
 	ctx := WithMCPTokenUser(t.Context(), "san.zhang")
 	got, err := store.GetToken(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, "server-token", got.AccessToken)
+}
+
+// newUserScopeEnvWithServerUsers is newUserScopeEnvForKey with an explicit
+// server_token_users list.
+func newUserScopeEnvWithServerUsers(t *testing.T, users []string) (*userScopedTokenStore, string) {
+	t.Helper()
+	baseDir := t.TempDir()
+	config.SetBaseDir(baseDir)
+	t.Cleanup(func() { config.SetBaseDir("") })
+
+	store, err := newUserScopedTokenStore("server-key", users)
+	require.NoError(t, err)
+	return store, filepath.Join(baseDir, "mcp_tokens")
+}
+
+// A participant listed in server_token_users acts through the server-level
+// token even though their own per-user token exists.
+func TestUserScopedTokenStore_ServerTokenUsers(t *testing.T) {
+	store, tokensDir := newUserScopeEnvWithServerUsers(t, []string{"product.one"})
+	require.NoError(t, store.SaveToken(t.Context(), &transport.Token{AccessToken: "server-token", TokenType: "Bearer"}))
+	writeUserTokenFile(t, tokensDir, "product.one", "product-token")
+	writeUserTokenFile(t, tokensDir, "dev.one", "dev-token")
+
+	got, err := store.GetToken(WithMCPTokenUser(t.Context(), "product.one"))
+	require.NoError(t, err)
+	assert.Equal(t, "server-token", got.AccessToken)
+
+	// Everyone else keeps their own token.
+	got, err = store.GetToken(WithMCPTokenUser(t.Context(), "dev.one"))
+	require.NoError(t, err)
+	assert.Equal(t, "dev-token", got.AccessToken)
+}
+
+func TestUserScopedTokenStore_ServerTokenUsersCaseInsensitive(t *testing.T) {
+	store, tokensDir := newUserScopeEnvWithServerUsers(t, []string{" Product.One "})
+	require.NoError(t, store.SaveToken(t.Context(), &transport.Token{AccessToken: "server-token", TokenType: "Bearer"}))
+	writeUserTokenFile(t, tokensDir, "product.one", "product-token")
+
+	got, err := store.GetToken(WithMCPTokenUser(t.Context(), "product.one"))
+	require.NoError(t, err)
+	assert.Equal(t, "server-token", got.AccessToken)
+}
+
+// Without a participant context there is nothing to override: the server token
+// is the only choice, list or no list.
+func TestUserScopedTokenStore_ServerTokenUsersWithoutUserCtx(t *testing.T) {
+	store, _ := newUserScopeEnvWithServerUsers(t, []string{"product.one"})
+	require.NoError(t, store.SaveToken(t.Context(), &transport.Token{AccessToken: "server-token", TokenType: "Bearer"}))
+
+	got, err := store.GetToken(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, "server-token", got.AccessToken)
 }

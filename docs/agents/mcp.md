@@ -7,11 +7,20 @@
 | 章节 | 什么时候读 |
 | --- | --- |
 | **一次工具调用多久算太久** | 你动 `Manager.CallTool` 的超时、`tool_timeout`，或用户在等一个卡住的 server |
+| **谁用哪个 token** | 你动 `MCPTokenUser`、`user_scope.go`，或 mcp 配置里的 `server_token_users` |
 | **池，以及替它做广告的提醒** | 你增删工具、开关某个 server，或改提醒的形状 |
 | **搜索** | 你动 `MCPSearchTools`、任何一个 searcher，或 `server` 的收窄 |
 | **模型读到的结果** | 你改一次搜索返回的东西 |
 | **provider 看到的 schema** | 你动 MCP 工具怎么变成一个 `llm.Tool` |
 | **加载的代价，以及那张预算卡片** | 你动成本门禁（`agent/mcp_budget.go`）、`mcp_tool_search.cache_budget`，或确认卡片的文案 |
+
+## 谁用哪个 token
+
+- **默认是「谁发的消息就用谁的身份」**：channel 在每条消息进来时用 `msg_id` 换发送者的 per-user token（`~/.tachi/mcp_tokens/<域账号>.json`），并把域账号放进该 turn 的 ctx（`WithMCPTokenUser`）。`userScopedTokenStore.GetToken` 先读它，缺失/损坏才回退 server-level 文件。
+- **`server_token_users` 是「指定的人借用 server token」**：mcp 配置里某个 HTTP server 的 `server_token_users: ["alice", "bob"]` 表示这些域账号即使有自己的 per-user token，也强制用该 server 的 server-level token。匹配大小写不敏感。用途是「产品同学没有这个 server 的权限，但需要借 owner 的身份查」；列表外的人仍然走自己的 token。
+- **它只改「用谁的身份」，不是权限系统**：拿到 server token 的人在服务端看到的是 token 主人的权限与审计记录；不要把这份列表当成授权开关。仅对有 OAuth 的 HTTP server 生效——stdio 和没有 per-user 概念的 server 本来就只有 server-level token。
+- **`localhost` 例外仍然优先**：storage key 含 `localhost` 的 server 永远跳过 per-user，配置列表对它没有额外作用。
+- **配置写回**：这个字段属于 `MCPServerConfig`，与 `whitelist` / `blacklist` 同级，由 `mcp.json` 的 server 条目承载；设置页保存时按 `SourceFile` 写回定义它的那个文件。
 
 ## 一次工具调用多久算太久
 

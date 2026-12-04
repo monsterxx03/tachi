@@ -60,15 +60,36 @@ func MCPTokenUserFromCtx(ctx context.Context) string {
 type userScopedTokenStore struct {
 	*FileTokenStore
 	storageKey string
+	// serverTokenUsers are domain accounts forced onto the server-level
+	// token even when their per-user file exists (see MCPServerConfig.
+	// ServerTokenUsers). Compared case-insensitively.
+	serverTokenUsers []string
 }
 
 // newUserScopedTokenStore creates the store for the given server storage key.
-func newUserScopedTokenStore(storageKey string) (*userScopedTokenStore, error) {
+// serverTokenUsers may be nil, in which case every participant with a
+// per-user token keeps using it.
+func newUserScopedTokenStore(storageKey string, serverTokenUsers []string) (*userScopedTokenStore, error) {
 	base, err := NewFileTokenStore(storageKey)
 	if err != nil {
 		return nil, err
 	}
-	return &userScopedTokenStore{FileTokenStore: base, storageKey: storageKey}, nil
+	return &userScopedTokenStore{
+		FileTokenStore:   base,
+		storageKey:       storageKey,
+		serverTokenUsers: serverTokenUsers,
+	}, nil
+}
+
+// usesServerToken reports whether the participant is explicitly configured to
+// act through the server-level token on this server.
+func (s *userScopedTokenStore) usesServerToken(userKey string) bool {
+	for _, u := range s.serverTokenUsers {
+		if strings.EqualFold(strings.TrimSpace(u), userKey) {
+			return true
+		}
+	}
+	return false
 }
 
 // localhostStorageKeyMarker marks local development MCP servers. Locally run
@@ -79,14 +100,15 @@ const localhostStorageKeyMarker = "localhost"
 
 // GetToken implements transport.TokenStore with per-user → server fallback.
 // Servers whose storage key contains "localhost" skip the per-user lookup and
-// always use the server-level token file.
+// always use the server-level token file. Participants listed in
+// serverTokenUsers skip it too, even when their per-user file exists.
 func (s *userScopedTokenStore) GetToken(ctx context.Context) (*transport.Token, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
 	if !strings.Contains(s.storageKey, localhostStorageKeyMarker) {
-		if userKey := MCPTokenUserFromCtx(ctx); userKey != "" {
+		if userKey := MCPTokenUserFromCtx(ctx); userKey != "" && !s.usesServerToken(userKey) {
 			path := filepath.Join(config.MCPTokensDir(), userKey+".json")
 			if tok, err := loadJSONFile[transport.Token](ctx, path, "user token file"); err == nil {
 				return tok, nil
