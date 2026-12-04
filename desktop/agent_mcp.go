@@ -230,6 +230,11 @@ func (s *AgentService) SetMCPServerEnabled(name string, enabled bool) string {
 // the settings editor does the same to the same file: two of them landing together would let the
 // second one's read predate the first one's write (see the field's comment).
 func (d *desktopApp) persistMCPServerEnabled(srv *config.MCPServerConfig, enabled bool) string {
+	// Keep the in-memory copy in step with the toggle even for runtime-only servers
+	// (no SourceFile) or when disk persistence fails, so the panel, ACP client MCP
+	// passthrough, and the next profile switch all observe the live state.
+	flag := enabled
+	srv.Enabled = &flag
 	if srv.SourceFile == "" {
 		return ""
 	}
@@ -239,10 +244,6 @@ func (d *desktopApp) persistMCPServerEnabled(srv *config.MCPServerConfig, enable
 	if err != nil {
 		return fmt.Sprintf("没能写回 %s：%v", srv.SourceFile, err)
 	}
-	// Keep the in-memory copy in step with the file, so the panel and the next profile
-	// switch see the same thing the next launch will read.
-	flag := enabled
-	srv.Enabled = &flag
 	return ""
 }
 

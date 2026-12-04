@@ -6,6 +6,7 @@ package acpclient
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -60,6 +61,7 @@ type TurnCallbacks struct {
 type openSession struct {
 	cwd            string
 	additionalDirs []string
+	mcpFingerprint string
 	configOptions  []acp.SessionConfigOption
 	appliedModel   string
 	appliedThought string
@@ -273,24 +275,28 @@ func (c *Client) DropSession(ctx context.Context, sessionID string) {
 	}
 }
 
-// EnsureSession opens or resumes an ACP session for (cwd, additionalDirs).
+// EnsureSession opens or resumes an ACP session for (cwd, additionalDirs, mcpServers).
 //
 // When existingID is non-empty, EnsureSession reuses it in-memory (updating
-// additionalDirectories via session/resume if they changed) or asks the
-// external agent to resume/load it from disk. If the external agent no longer
-// recognizes existingID, EnsureSession falls back to session/new and returns
-// resumed=false with the newly assigned ID so the caller can persist the new
-// binding and seed conversation history if needed.
+// additionalDirectories or mcpServers via session/resume if they changed) or asks
+// the external agent to resume/load it from disk. If the external agent no longer
+// recognizes existingID (or does not support session/resume when settings changed),
+// EnsureSession falls back to session/new and returns resumed=false with the newly
+// assigned ID so the caller can persist the new binding and seed conversation history
+// if needed.
 func (c *Client) EnsureSession(
 	ctx context.Context,
 	existingID string,
 	cwd string,
 	additionalDirs []string,
+	mcpServers []acp.McpServer,
 ) (sessionID string, resumed bool, err error) {
 	var dirs []string
 	if c.supportsAdditionalDirs() && len(additionalDirs) > 0 {
 		dirs = append([]string(nil), additionalDirs...)
 	}
+	filteredMCP := c.filterMCPServers(ctx, mcpServers)
+	mcpFP := mcpServersFingerprint(filteredMCP)
 
 	if existingID != "" {
 		c.mu.Lock()
@@ -298,7 +304,7 @@ func (c *Client) EnsureSession(
 		c.mu.Unlock()
 
 		if isOpen {
-			if open.cwd == cwd && equalStringSlices(open.additionalDirs, dirs) {
+			if open.cwd == cwd && equalStringSlices(open.additionalDirs, dirs) && open.mcpFingerprint == mcpFP {
 				return existingID, true, nil
 			}
 			if c.supportsResume() {
@@ -306,15 +312,15 @@ func (c *Client) EnsureSession(
 					SessionId:             acp.SessionId(existingID),
 					Cwd:                   cwd,
 					AdditionalDirectories: dirs,
-					McpServers:            []acp.McpServer{},
+					McpServers:            filteredMCP,
 				}); resumeErr == nil {
-					c.recordSession(existingID, cwd, dirs, resumeResp.ConfigOptions)
+					c.recordSession(existingID, cwd, dirs, mcpFP, resumeResp.ConfigOptions)
 					return existingID, true, nil
 				}
 			}
 		} else {
-			if opts, ok := c.tryRestoreSession(ctx, existingID, cwd, dirs); ok {
-				c.recordSession(existingID, cwd, dirs, opts)
+			if opts, ok := c.tryRestoreSession(ctx, existingID, cwd, dirs, filteredMCP); ok {
+				c.recordSession(existingID, cwd, dirs, mcpFP, opts)
 				return existingID, true, nil
 			}
 		}
@@ -323,23 +329,66 @@ func (c *Client) EnsureSession(
 	resp, err := c.conn.NewSession(ctx, acp.NewSessionRequest{
 		Cwd:                   cwd,
 		AdditionalDirectories: dirs,
-		McpServers:            []acp.McpServer{},
+		McpServers:            filteredMCP,
 	})
 	if err != nil {
 		return "", false, c.wrapError("session/new", err)
 	}
 	id := string(resp.SessionId)
-	c.recordSession(id, cwd, dirs, resp.ConfigOptions)
+	c.recordSession(id, cwd, dirs, mcpFP, resp.ConfigOptions)
 	return id, false, nil
 }
 
-func (c *Client) tryRestoreSession(ctx context.Context, sessionID, cwd string, dirs []string) ([]acp.SessionConfigOption, bool) {
+func (c *Client) filterMCPServers(ctx context.Context, servers []acp.McpServer) []acp.McpServer {
+	out := make([]acp.McpServer, 0, len(servers))
+	for _, s := range servers {
+		switch {
+		case s.Stdio != nil:
+			out = append(out, s)
+		case s.Http != nil:
+			if c.caps.McpCapabilities.Http {
+				out = append(out, s)
+			} else {
+				c.log.Warn(ctx, "acpclient: skipping HTTP MCP server (agent does not support mcp_capabilities.http)",
+					"server", s.Http.Name)
+			}
+		case s.Sse != nil:
+			if c.caps.McpCapabilities.Sse {
+				out = append(out, s)
+			} else {
+				c.log.Warn(ctx, "acpclient: skipping SSE MCP server (agent does not support mcp_capabilities.sse)",
+					"server", s.Sse.Name)
+			}
+		case s.Acp != nil:
+			if c.caps.McpCapabilities.Acp {
+				out = append(out, s)
+			} else {
+				c.log.Warn(ctx, "acpclient: skipping ACP MCP server (agent does not support mcp_capabilities.acp)",
+					"server", s.Acp.Name)
+			}
+		}
+	}
+	return out
+}
+
+func mcpServersFingerprint(servers []acp.McpServer) string {
+	if len(servers) == 0 {
+		return ""
+	}
+	b, err := json.Marshal(servers)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+func (c *Client) tryRestoreSession(ctx context.Context, sessionID, cwd string, dirs []string, mcpServers []acp.McpServer) ([]acp.SessionConfigOption, bool) {
 	if c.supportsResume() {
 		resp, err := c.conn.ResumeSession(ctx, acp.ResumeSessionRequest{
 			SessionId:             acp.SessionId(sessionID),
 			Cwd:                   cwd,
 			AdditionalDirectories: dirs,
-			McpServers:            []acp.McpServer{},
+			McpServers:            mcpServers,
 		})
 		if err == nil {
 			return resp.ConfigOptions, true
@@ -353,7 +402,7 @@ func (c *Client) tryRestoreSession(ctx context.Context, sessionID, cwd string, d
 			SessionId:             acp.SessionId(sessionID),
 			Cwd:                   cwd,
 			AdditionalDirectories: dirs,
-			McpServers:            []acp.McpServer{},
+			McpServers:            mcpServers,
 		})
 		if err == nil {
 			return resp.ConfigOptions, true
@@ -364,7 +413,7 @@ func (c *Client) tryRestoreSession(ctx context.Context, sessionID, cwd string, d
 	return nil, false
 }
 
-func (c *Client) recordSession(id, cwd string, dirs []string, opts []acp.SessionConfigOption) {
+func (c *Client) recordSession(id, cwd string, dirs []string, mcpFP string, opts []acp.SessionConfigOption) {
 	c.mu.Lock()
 	prev := c.sessions[id]
 	if opts != nil {
@@ -372,6 +421,7 @@ func (c *Client) recordSession(id, cwd string, dirs []string, opts []acp.Session
 	}
 	prev.cwd = cwd
 	prev.additionalDirs = append([]string(nil), dirs...)
+	prev.mcpFingerprint = mcpFP
 	c.sessions[id] = prev
 	c.mu.Unlock()
 }

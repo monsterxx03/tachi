@@ -6,12 +6,15 @@ import (
 	"io"
 	"sync"
 	"testing"
+	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+	"github.com/mark3labs/mcp-go/client/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/monsterxx03/tachi/agent/acpclient"
+	"github.com/monsterxx03/tachi/agent/mcp"
 	"github.com/monsterxx03/tachi/agent/permission"
 	"github.com/monsterxx03/tachi/agent/tools"
 	"github.com/monsterxx03/tachi/config"
@@ -26,6 +29,7 @@ type mockExternalACPAgent struct {
 	mu            sync.Mutex
 	conn          *acp.AgentSideConnection
 	sessions      map[string]bool
+	sessionMCPs   map[string][]acp.McpServer
 	resumed       []string
 	closed        []string
 	prompts       []string
@@ -37,7 +41,8 @@ type mockExternalACPAgent struct {
 
 func newMockExternalACPAgent() *mockExternalACPAgent {
 	return &mockExternalACPAgent{
-		sessions: make(map[string]bool),
+		sessions:    make(map[string]bool),
+		sessionMCPs: make(map[string][]acp.McpServer),
 	}
 }
 
@@ -47,6 +52,7 @@ func (m *mockExternalACPAgent) Initialize(_ context.Context, _ acp.InitializeReq
 		AgentCapabilities: acp.AgentCapabilities{
 			LoadSession:        true,
 			PromptCapabilities: acp.PromptCapabilities{Image: true},
+			McpCapabilities:    acp.McpCapabilities{Http: true},
 			SessionCapabilities: acp.SessionCapabilities{
 				Resume:                &acp.SessionResumeCapabilities{},
 				Close:                 &acp.SessionCloseCapabilities{},
@@ -56,12 +62,13 @@ func (m *mockExternalACPAgent) Initialize(_ context.Context, _ acp.InitializeReq
 	}, nil
 }
 
-func (m *mockExternalACPAgent) NewSession(_ context.Context, _ acp.NewSessionRequest) (acp.NewSessionResponse, error) {
+func (m *mockExternalACPAgent) NewSession(_ context.Context, req acp.NewSessionRequest) (acp.NewSessionResponse, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.nextSeq++
 	id := fmt.Sprintf("remote-%d", m.nextSeq)
 	m.sessions[id] = true
+	m.sessionMCPs[id] = append([]acp.McpServer(nil), req.McpServers...)
 	return acp.NewSessionResponse{
 		SessionId:     acp.SessionId(id),
 		ConfigOptions: append([]acp.SessionConfigOption(nil), m.configOptions...),
@@ -92,6 +99,7 @@ func (m *mockExternalACPAgent) ResumeSession(_ context.Context, req acp.ResumeSe
 		return acp.ResumeSessionResponse{}, fmt.Errorf("missing session %s", id)
 	}
 	m.resumed = append(m.resumed, id)
+	m.sessionMCPs[id] = append([]acp.McpServer(nil), req.McpServers...)
 	return acp.ResumeSessionResponse{}, nil
 }
 
@@ -707,4 +715,143 @@ func TestRunACPLoop_ZeroOutputErrorAndPlanAndOneOffRouting(t *testing.T) {
 		}
 		assert.Equal(t, "one-off acp ok", final)
 	})
+
+	t.Run("toggling MCP server in FullConfig syncs to external ACP session on next turn", func(t *testing.T) {
+		srv := newMockExternalACPAgent()
+		store, err := session.NewFileStore(t.TempDir())
+		require.NoError(t, err)
+		sm := session.NewManagerWithStore(store, nil)
+		_, err = sm.New("alpha", t.TempDir())
+		require.NoError(t, err)
+
+		client := newPipeACPClient(t, srv)
+		a := newTestACPAgent(t, client, sm, PermissionModeSkip, nil)
+
+		enabled := true
+		disabled := false
+		a.Config.FullConfig = &config.Config{
+			MCPServers: []config.MCPServerConfig{
+				{
+					Name:    "fs",
+					Type:    config.MCPTransportStdio,
+					Command: "/usr/bin/mcp-fs",
+					Enabled: &enabled,
+				},
+				{
+					Name:    "docs",
+					Type:    config.MCPTransportHTTP,
+					URL:     "https://docs.example.com/mcp",
+					Enabled: &disabled,
+				},
+			},
+		}
+
+		// Turn 1: only "fs" is enabled.
+		for range a.RunConversationStream(t.Context(), nil, "turn 1", "", llm.ChatOptions{}) {
+		}
+		sid := sm.Current().ExternalSessionID
+		require.NotEmpty(t, sid)
+		srv.mu.Lock()
+		require.Len(t, srv.sessionMCPs[sid], 1)
+		assert.Equal(t, "fs", srv.sessionMCPs[sid][0].Stdio.Name)
+		assert.Empty(t, srv.resumed)
+		srv.mu.Unlock()
+
+		// Toggle "docs" on and "fs" off, then run Turn 2.
+		a.Config.FullConfig.MCPServers[0].Enabled = &disabled
+		a.Config.FullConfig.MCPServers[1].Enabled = &enabled
+		for range a.RunConversationStream(t.Context(), nil, "turn 2", "", llm.ChatOptions{}) {
+		}
+		srv.mu.Lock()
+		require.Equal(t, []string{sid}, srv.resumed)
+		require.Len(t, srv.sessionMCPs[sid], 1)
+		require.NotNil(t, srv.sessionMCPs[sid][0].Http)
+		assert.Equal(t, "docs", srv.sessionMCPs[sid][0].Http.Name)
+		assert.Equal(t, "http", srv.sessionMCPs[sid][0].Http.Type)
+		srv.mu.Unlock()
+	})
+}
+
+func TestConvertConfigMCPServersToACP(t *testing.T) {
+	prevBase := config.BaseDir()
+	config.SetBaseDir(t.TempDir())
+	t.Cleanup(func() { config.SetBaseDir(prevBase) })
+
+	oauthSrv := config.MCPServerConfig{
+		Name:  "oauth-api",
+		Type:  config.MCPTransportHTTP,
+		URL:   "https://api.example.com/mcp",
+		OAuth: &config.MCPOAuthConfig{},
+	}
+	store, err := mcp.NewFileTokenStore(oauthSrv.TokenStorageName())
+	require.NoError(t, err)
+	require.NoError(t, store.SaveToken(t.Context(), &transport.Token{
+		AccessToken: "secret-access-token",
+		TokenType:   "bearer",
+		ExpiresAt:   time.Now().Add(time.Hour),
+	}))
+
+	expiredSrv := config.MCPServerConfig{
+		Name:  "expired-api",
+		Type:  config.MCPTransportHTTP,
+		URL:   "https://expired.example.com/mcp",
+		OAuth: &config.MCPOAuthConfig{},
+	}
+	expStore, err := mcp.NewFileTokenStore(expiredSrv.TokenStorageName())
+	require.NoError(t, err)
+	require.NoError(t, expStore.SaveToken(t.Context(), &transport.Token{
+		AccessToken: "old-token",
+		TokenType:   "Bearer",
+		ExpiresAt:   time.Now().Add(-time.Minute),
+	}))
+
+	disabled := false
+	got := convertConfigMCPServersToACP(t.Context(), []config.MCPServerConfig{
+		{
+			Name:    "disabled-srv",
+			Type:    config.MCPTransportStdio,
+			Command: "/bin/nope",
+			Enabled: &disabled,
+		},
+		{
+			Name:    "stdio-srv",
+			Command: "/usr/bin/mcp",
+			Args:    []string{"serve"},
+			Env:     map[string]string{"B": "2", "A": "1"},
+		},
+		oauthSrv,
+		{
+			Name:    "explicit-auth",
+			Type:    config.MCPTransportHTTP,
+			URL:     "https://api.example.com/mcp",
+			Headers: map[string]string{"Authorization": "Bearer custom-token", "X-Env": "prod"},
+			OAuth:   &config.MCPOAuthConfig{},
+		},
+		expiredSrv,
+	})
+
+	require.Len(t, got, 4)
+
+	// 1. stdio with sorted env
+	require.NotNil(t, got[0].Stdio)
+	assert.Equal(t, "stdio-srv", got[0].Stdio.Name)
+	assert.Equal(t, []string{"serve"}, got[0].Stdio.Args)
+	assert.Equal(t, []acp.EnvVariable{{Name: "A", Value: "1"}, {Name: "B", Value: "2"}}, got[0].Stdio.Env)
+
+	// 2. HTTP with injected OAuth Bearer token
+	require.NotNil(t, got[1].Http)
+	assert.Equal(t, "http", got[1].Http.Type)
+	assert.Equal(t, "oauth-api", got[1].Http.Name)
+	assert.Equal(t, []acp.HttpHeader{{Name: "Authorization", Value: "Bearer secret-access-token"}}, got[1].Http.Headers)
+
+	// 3. Explicit Authorization header is preserved (not overwritten by OAuth store)
+	require.NotNil(t, got[2].Http)
+	assert.Equal(t, []acp.HttpHeader{
+		{Name: "Authorization", Value: "Bearer custom-token"},
+		{Name: "X-Env", Value: "prod"},
+	}, got[2].Http.Headers)
+
+	// 4. Expired OAuth token is not injected
+	require.NotNil(t, got[3].Http)
+	assert.Empty(t, got[3].Http.Headers)
 }

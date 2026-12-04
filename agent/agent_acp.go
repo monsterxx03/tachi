@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/monsterxx03/tachi/agent/acpclient"
 	"github.com/monsterxx03/tachi/agent/hooks"
+	"github.com/monsterxx03/tachi/agent/mcp"
 	"github.com/monsterxx03/tachi/agent/permission"
 	"github.com/monsterxx03/tachi/agent/tools"
 	"github.com/monsterxx03/tachi/agent/wdctx"
@@ -726,7 +728,7 @@ func (a *AIAgent) runACPLoop(ctx context.Context, rs *RunState, in *runInput, ch
 			existing = cur.ExternalSessionID
 		}
 	}
-	sid, resumed, err := client.EnsureSession(ctx, existing, cwd, dirs)
+	sid, resumed, err := client.EnsureSession(ctx, existing, cwd, dirs, a.acpMCPServers(ctx))
 	if err != nil {
 		reason := ExitReasonError
 		if ctx.Err() != nil {
@@ -861,6 +863,92 @@ func sameACPBackendProvider(cfg *config.Config, prevName, nextName string) bool 
 		return false
 	}
 	return prev.Command == next.Command && slices.Equal(prev.Args, next.Args) && slices.Equal(prev.Env, next.Env)
+}
+
+// acpMCPServers converts Tachi's currently enabled MCP server configs into ACP
+// protocol entries for session/new, session/resume, and session/load.
+// Env vars and HTTP headers are sorted by key so the output is deterministic across
+// turns, letting acpclient detect mid-session MCP toggles or profile switches reliably.
+func (a *AIAgent) acpMCPServers(ctx context.Context) []acp.McpServer {
+	if a.Config.FullConfig == nil {
+		return nil
+	}
+	return convertConfigMCPServersToACP(ctx, a.Config.FullConfig.MCPServers)
+}
+
+func convertConfigMCPServersToACP(ctx context.Context, servers []config.MCPServerConfig) []acp.McpServer {
+	if len(servers) == 0 {
+		return nil
+	}
+	out := make([]acp.McpServer, 0, len(servers))
+	for i := range servers {
+		srv := &servers[i]
+		if !srv.IsEnabled() {
+			continue
+		}
+		switch srv.Type {
+		case "", config.MCPTransportStdio:
+			if strings.TrimSpace(srv.Command) == "" {
+				continue
+			}
+			args := slices.Clone(srv.Args)
+			if args == nil {
+				args = []string{}
+			}
+			envKeys := make([]string, 0, len(srv.Env))
+			for k := range srv.Env {
+				envKeys = append(envKeys, k)
+			}
+			sort.Strings(envKeys)
+			env := make([]acp.EnvVariable, 0, len(envKeys))
+			for _, k := range envKeys {
+				env = append(env, acp.EnvVariable{Name: k, Value: srv.Env[k]})
+			}
+			out = append(out, acp.McpServer{
+				Stdio: &acp.McpServerStdio{
+					Name:    srv.Name,
+					Command: srv.Command,
+					Args:    args,
+					Env:     env,
+				},
+			})
+		case config.MCPTransportHTTP:
+			if strings.TrimSpace(srv.URL) == "" {
+				continue
+			}
+			headerMap := make(map[string]string, len(srv.Headers)+1)
+			hasAuth := false
+			for k, v := range srv.Headers {
+				headerMap[k] = v
+				if strings.EqualFold(k, "authorization") {
+					hasAuth = true
+				}
+			}
+			if !hasAuth && srv.HasOAuth() {
+				if auth := mcp.ResolveAuthHeader(ctx, srv); auth != "" {
+					headerMap["Authorization"] = auth
+				}
+			}
+			headerKeys := make([]string, 0, len(headerMap))
+			for k := range headerMap {
+				headerKeys = append(headerKeys, k)
+			}
+			sort.Strings(headerKeys)
+			headers := make([]acp.HttpHeader, 0, len(headerKeys))
+			for _, k := range headerKeys {
+				headers = append(headers, acp.HttpHeader{Name: k, Value: headerMap[k]})
+			}
+			out = append(out, acp.McpServer{
+				Http: &acp.McpServerHttpInline{
+					Type:    "http",
+					Name:    srv.Name,
+					Url:     srv.URL,
+					Headers: headers,
+				},
+			})
+		}
+	}
+	return out
 }
 
 // extraSystemPrompt is the user's configured addition to the system prompt, the one piece of

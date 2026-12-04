@@ -19,6 +19,10 @@ type fakeACPAgent struct {
 	mu            sync.Mutex
 	conn          *acp.AgentSideConnection
 	sessions      map[string][]string // sessionID -> additionalDirs
+	sessionMCPs   map[string][]acp.McpServer
+	mcpCaps       acp.McpCapabilities
+	disableResume bool
+	resumeCalls   int
 	nextSeq       int
 	cancelled     chan string
 	configOptions []acp.SessionConfigOption
@@ -28,12 +32,20 @@ type fakeACPAgent struct {
 
 func newFakeACPAgent() *fakeACPAgent {
 	return &fakeACPAgent{
-		sessions:  make(map[string][]string),
-		cancelled: make(chan string, 4),
+		sessions:    make(map[string][]string),
+		sessionMCPs: make(map[string][]acp.McpServer),
+		cancelled:   make(chan string, 4),
 	}
 }
 
 func (f *fakeACPAgent) Initialize(_ context.Context, _ acp.InitializeRequest) (acp.InitializeResponse, error) {
+	sessCaps := acp.SessionCapabilities{
+		Close:                 &acp.SessionCloseCapabilities{},
+		AdditionalDirectories: &acp.SessionAdditionalDirectoriesCapabilities{},
+	}
+	if !f.disableResume {
+		sessCaps.Resume = &acp.SessionResumeCapabilities{}
+	}
 	return acp.InitializeResponse{
 		ProtocolVersion: acp.ProtocolVersionNumber,
 		AgentCapabilities: acp.AgentCapabilities{
@@ -41,11 +53,8 @@ func (f *fakeACPAgent) Initialize(_ context.Context, _ acp.InitializeRequest) (a
 			PromptCapabilities: acp.PromptCapabilities{
 				Image: true,
 			},
-			SessionCapabilities: acp.SessionCapabilities{
-				Resume:                &acp.SessionResumeCapabilities{},
-				Close:                 &acp.SessionCloseCapabilities{},
-				AdditionalDirectories: &acp.SessionAdditionalDirectoriesCapabilities{},
-			},
+			McpCapabilities:     f.mcpCaps,
+			SessionCapabilities: sessCaps,
 		},
 		AgentInfo: &acp.Implementation{Name: "alpha-acp", Version: "1.0.0"},
 	}, nil
@@ -57,6 +66,7 @@ func (f *fakeACPAgent) NewSession(_ context.Context, req acp.NewSessionRequest) 
 	f.nextSeq++
 	id := fmt.Sprintf("ext-sess-%d", f.nextSeq)
 	f.sessions[id] = append([]string(nil), req.AdditionalDirectories...)
+	f.sessionMCPs[id] = append([]acp.McpServer(nil), req.McpServers...)
 	return acp.NewSessionResponse{
 		SessionId:     acp.SessionId(id),
 		ConfigOptions: append([]acp.SessionConfigOption(nil), f.configOptions...),
@@ -82,11 +92,13 @@ func (f *fakeACPAgent) SetSessionConfigOption(_ context.Context, req acp.SetSess
 func (f *fakeACPAgent) ResumeSession(_ context.Context, req acp.ResumeSessionRequest) (acp.ResumeSessionResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.resumeCalls++
 	id := string(req.SessionId)
 	if _, ok := f.sessions[id]; !ok {
 		return acp.ResumeSessionResponse{}, fmt.Errorf("unknown session %s", id)
 	}
 	f.sessions[id] = append([]string(nil), req.AdditionalDirectories...)
+	f.sessionMCPs[id] = append([]acp.McpServer(nil), req.McpServers...)
 	return acp.ResumeSessionResponse{}, nil
 }
 
@@ -140,19 +152,19 @@ func TestClient_SessionLifecycleAndFallback(t *testing.T) {
 	assert.True(t, client.SupportsImages())
 
 	// 1. Fresh session
-	sid, resumed, err := client.EnsureSession(t.Context(), "", "/work", []string{"/extra"})
+	sid, resumed, err := client.EnsureSession(t.Context(), "", "/work", []string{"/extra"}, nil)
 	require.NoError(t, err)
 	assert.False(t, resumed)
 	assert.Equal(t, "ext-sess-1", sid)
 
 	// 2. Reuse in-memory when roots match
-	sid2, resumed2, err := client.EnsureSession(t.Context(), sid, "/work", []string{"/extra"})
+	sid2, resumed2, err := client.EnsureSession(t.Context(), sid, "/work", []string{"/extra"}, nil)
 	require.NoError(t, err)
 	assert.True(t, resumed2)
 	assert.Equal(t, sid, sid2)
 
 	// 3. Update roots via session/resume
-	sid3, resumed3, err := client.EnsureSession(t.Context(), sid, "/work", []string{"/extra2"})
+	sid3, resumed3, err := client.EnsureSession(t.Context(), sid, "/work", []string{"/extra2"}, nil)
 	require.NoError(t, err)
 	assert.True(t, resumed3)
 	assert.Equal(t, sid, sid3)
@@ -161,7 +173,7 @@ func TestClient_SessionLifecycleAndFallback(t *testing.T) {
 	srv.mu.Unlock()
 
 	// 4. Unknown external session falls back to session/new with resumed=false
-	sid4, resumed4, err := client.EnsureSession(t.Context(), "stale-id", "/work", nil)
+	sid4, resumed4, err := client.EnsureSession(t.Context(), "stale-id", "/work", nil, nil)
 	require.NoError(t, err)
 	assert.False(t, resumed4)
 	assert.Equal(t, "ext-sess-2", sid4)
@@ -194,7 +206,7 @@ func TestClient_PromptPermissionAndCancel(t *testing.T) {
 	}
 
 	client := setupPipeClient(t, srv)
-	sid, _, err := client.EnsureSession(t.Context(), "", "/work", nil)
+	sid, _, err := client.EnsureSession(t.Context(), "", "/work", nil, nil)
 	require.NoError(t, err)
 
 	var gotText string
@@ -258,7 +270,7 @@ func TestClient_SyncSessionConfig(t *testing.T) {
 	}
 
 	client := setupPipeClient(t, srv)
-	sid, _, err := client.EnsureSession(t.Context(), "", "/work", nil)
+	sid, _, err := client.EnsureSession(t.Context(), "", "/work", nil, nil)
 	require.NoError(t, err)
 
 	// Matching current values should not emit any SetSessionConfigOption RPC.
@@ -304,7 +316,7 @@ func TestClient_PermissionFailsClosedWithoutHandler(t *testing.T) {
 	}
 
 	client := setupPipeClient(t, srv)
-	sid, _, err := client.EnsureSession(t.Context(), "", "/work", nil)
+	sid, _, err := client.EnsureSession(t.Context(), "", "/work", nil, nil)
 	require.NoError(t, err)
 
 	// Nil OnPermission must fail closed (Cancelled), never auto-approve.
@@ -337,7 +349,7 @@ func TestClient_CancelGraceExpiryMarksClientNotAlive(t *testing.T) {
 
 	client := setupPipeClient(t, srv)
 	client.cancelGrace = 30 * time.Millisecond
-	sid, _, err := client.EnsureSession(t.Context(), "", "/work", nil)
+	sid, _, err := client.EnsureSession(t.Context(), "", "/work", nil, nil)
 	require.NoError(t, err)
 	assert.True(t, client.Alive())
 
@@ -350,4 +362,92 @@ func TestClient_CancelGraceExpiryMarksClientNotAlive(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, acp.StopReasonCancelled, resp.StopReason)
 	assert.False(t, client.Alive(), "client must not be reused after cancel grace expired")
+}
+
+func TestClient_MCPServersPassthroughAndSync(t *testing.T) {
+	stdioSrv := acp.McpServer{
+		Stdio: &acp.McpServerStdio{
+			Name:    "fs",
+			Command: "/usr/bin/mcp-fs",
+			Args:    []string{"--ro"},
+			Env:     []acp.EnvVariable{{Name: "A", Value: "1"}},
+		},
+	}
+	httpSrv := acp.McpServer{
+		Http: &acp.McpServerHttpInline{
+			Type:    "http",
+			Name:    "docs",
+			Url:     "https://mcp.example.com/sse",
+			Headers: []acp.HttpHeader{{Name: "Authorization", Value: "Bearer tok-1"}},
+		},
+	}
+
+	t.Run("filters http by capability and resyncs via resume on change", func(t *testing.T) {
+		srv := newFakeACPAgent()
+		srv.mcpCaps = acp.McpCapabilities{Http: true}
+		client := setupPipeClient(t, srv)
+
+		// Initial session passes both stdio and http.
+		sid, resumed, err := client.EnsureSession(t.Context(), "", "/work", nil, []acp.McpServer{stdioSrv, httpSrv})
+		require.NoError(t, err)
+		assert.False(t, resumed)
+		srv.mu.Lock()
+		require.Len(t, srv.sessionMCPs[sid], 2)
+		assert.Equal(t, "fs", srv.sessionMCPs[sid][0].Stdio.Name)
+		assert.Equal(t, "docs", srv.sessionMCPs[sid][1].Http.Name)
+		assert.Equal(t, 0, srv.resumeCalls)
+		srv.mu.Unlock()
+
+		// Identical MCP list reuses in-memory session without session/resume.
+		sid2, resumed2, err := client.EnsureSession(t.Context(), sid, "/work", nil, []acp.McpServer{stdioSrv, httpSrv})
+		require.NoError(t, err)
+		assert.True(t, resumed2)
+		assert.Equal(t, sid, sid2)
+		srv.mu.Lock()
+		assert.Equal(t, 0, srv.resumeCalls)
+		srv.mu.Unlock()
+
+		// Disabling http server triggers session/resume with only stdio.
+		sid3, resumed3, err := client.EnsureSession(t.Context(), sid, "/work", nil, []acp.McpServer{stdioSrv})
+		require.NoError(t, err)
+		assert.True(t, resumed3)
+		assert.Equal(t, sid, sid3)
+		srv.mu.Lock()
+		assert.Equal(t, 1, srv.resumeCalls)
+		require.Len(t, srv.sessionMCPs[sid], 1)
+		assert.Equal(t, "fs", srv.sessionMCPs[sid][0].Stdio.Name)
+		srv.mu.Unlock()
+	})
+
+	t.Run("skips http when agent does not advertise http capability", func(t *testing.T) {
+		srv := newFakeACPAgent()
+		srv.mcpCaps = acp.McpCapabilities{Http: false}
+		client := setupPipeClient(t, srv)
+
+		sid, _, err := client.EnsureSession(t.Context(), "", "/work", nil, []acp.McpServer{stdioSrv, httpSrv})
+		require.NoError(t, err)
+		srv.mu.Lock()
+		require.Len(t, srv.sessionMCPs[sid], 1)
+		require.NotNil(t, srv.sessionMCPs[sid][0].Stdio)
+		assert.Equal(t, "fs", srv.sessionMCPs[sid][0].Stdio.Name)
+		srv.mu.Unlock()
+	})
+
+	t.Run("falls back to new session when mcp changes and resume unsupported", func(t *testing.T) {
+		srv := newFakeACPAgent()
+		srv.disableResume = true
+		client := setupPipeClient(t, srv)
+
+		sid, resumed, err := client.EnsureSession(t.Context(), "", "/work", nil, []acp.McpServer{stdioSrv})
+		require.NoError(t, err)
+		assert.False(t, resumed)
+
+		sid2, resumed2, err := client.EnsureSession(t.Context(), sid, "/work", nil, nil)
+		require.NoError(t, err)
+		assert.False(t, resumed2)
+		assert.NotEqual(t, sid, sid2)
+		srv.mu.Lock()
+		assert.Empty(t, srv.sessionMCPs[sid2])
+		srv.mu.Unlock()
+	})
 }

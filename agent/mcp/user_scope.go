@@ -98,3 +98,26 @@ func (s *userScopedTokenStore) GetToken(ctx context.Context) (*transport.Token, 
 
 	return s.FileTokenStore.GetToken(ctx)
 }
+
+// ResolveAuthHeader returns the HTTP Authorization header value (e.g. "Bearer <token>")
+// for an OAuth-configured MCP server using the user-scoped → server-level token store.
+// Returns "" when the server has no OAuth config, no stored token exists, or the token
+// is empty or expired.
+func ResolveAuthHeader(ctx context.Context, srv *config.MCPServerConfig) string {
+	if srv == nil || !srv.HasOAuth() {
+		return ""
+	}
+	store, err := newUserScopedTokenStore(srv.TokenStorageName())
+	if err != nil {
+		return ""
+	}
+	tok, err := store.GetToken(ctx)
+	if err != nil || tok == nil || strings.TrimSpace(tok.AccessToken) == "" || tok.IsExpired() {
+		return ""
+	}
+	tokType := strings.TrimSpace(tok.TokenType)
+	if tokType == "" || strings.EqualFold(tokType, "bearer") {
+		tokType = "Bearer"
+	}
+	return tokType + " " + tok.AccessToken
+}
