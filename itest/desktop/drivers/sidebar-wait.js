@@ -49,7 +49,7 @@
     others.map((h) => smoke.text(h).slice(0, 20)).join(' | '))
 
   // ── 答复：标记跟着消失（此刻它只可能出现在表头上，组还折着）──────────────
-  const allow = smoke.qa('.perm-form .btn').find((b) => b.textContent.trim() === '允许一次')
+  const allow = smoke.qa('.perm-form .btn').find((b) => b.textContent.trim().indexOf('允许一次') === 0)
   if (!smoke.click(allow)) return smoke.fail('点「允许一次」', '按钮找不到')
   if (!(await smoke.waitGone('.perm-form', '答复后确认卡消失', 30000))) return smoke.finish()
   // 这段回复在流（1.5s），所以「标记没了」是这一整段窗口里的稳态，不是一瞬间。

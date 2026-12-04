@@ -23,7 +23,7 @@
   if (!(await smoke.waitFor('.perm-form', '默认模式下命中文件 ask 规则时弹出确认卡', 30000))) return smoke.finish()
   const preview = smoke.text('.perm-preview')
   smoke.check('卡片说的是这次读取（工具 + 路径）', preview.indexOf('perm-fixture-read.txt') >= 0, preview)
-  const allow = smoke.qa('.perm-form .btn').find((b) => b.textContent.trim() === '允许一次')
+  const allow = smoke.qa('.perm-form .btn').find((b) => b.textContent.trim().indexOf('允许一次') === 0)
   smoke.click(allow)
   if (!(await smoke.waitFor(() => !smoke.q('.perm-form'), '答复后确认卡消失'))) return smoke.finish()
   const first = await smoke.waitText('.msg-assistant', '读过文件了', 30000)

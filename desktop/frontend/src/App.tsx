@@ -3,6 +3,7 @@ import { Dialogs, Events } from '@wailsio/runtime'
 import { AgentService } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import {
   THINKING_LEVELS,
+  THINKING_LEVEL_LABEL,
   PAGE_SIZE,
   type Message,
   type PermissionDecision,
@@ -3560,21 +3561,26 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
                     // useSessionUsage).
                     refreshUsage(currentId)
                   }} />
-                <select className="provider-select" value={thinkingLevel} onChange={async (e) => {
-                  const lv = e.target.value
-                  // A level the backend refuses (an endpoint that rejects it) is
-                  // NOT shown as if it were set: re-read, which puts the select
-                  // back on the level the session actually has.
-                  const res = await (AgentService as any).SetThinkingLevel?.(lv)
-                  if (res && res !== 'ok') { refreshProvider(); return }
-                  setThinkingLevel(lv)
-                }}>
-                  {/* The current level is always drawn, even when the provider's
-                      set excludes it (a level chosen before the session moved
-                      to this endpoint): a select whose value has no option
-                      renders blank, which would hide what is actually set. */}
-                  {(thinkingLevels.includes(thinkingLevel) ? thinkingLevels : [thinkingLevel, ...thinkingLevels]).map((l) => <option key={l} value={l}>{l}</option>)}
-                </select>
+                {/* 思考级别：它的选项是「默认 / 高」这类光秃秃的词，挨着模型名读不出是什么，所以前面
+                    有一枚标签；选项画成中文，值仍是后端和 API 认的那几个。 */}
+                <label className="status-field">
+                  <span className="status-label">思考</span>
+                  <select className="provider-select" value={thinkingLevel} title="思考级别（推理强度）" aria-label="思考级别" onChange={async (e) => {
+                    const lv = e.target.value
+                    // A level the backend refuses (an endpoint that rejects it) is
+                    // NOT shown as if it were set: re-read, which puts the select
+                    // back on the level the session actually has.
+                    const res = await (AgentService as any).SetThinkingLevel?.(lv)
+                    if (res && res !== 'ok') { refreshProvider(); return }
+                    setThinkingLevel(lv)
+                  }}>
+                    {/* The current level is always drawn, even when the provider's
+                        set excludes it (a level chosen before the session moved
+                        to this endpoint): a select whose value has no option
+                        renders blank, which would hide what is actually set. */}
+                    {(thinkingLevels.includes(thinkingLevel) ? thinkingLevels : [thinkingLevel, ...thinkingLevels]).map((l) => <option key={l} value={l}>{THINKING_LEVEL_LABEL[l] || l}</option>)}
+                  </select>
+                </label>
                 {/* 权限审批：bash 与文件工具命中 ask 规则时要不要先弹卡。默认「需要审批」（现状），
                     另外一个选项直接放行这类询问 —— 它翻的就是会话级放行那个开关（agent 侧
                     SetAllowAllAsksForSession 的两个读者），deny 规则照旧先生效。这个选择

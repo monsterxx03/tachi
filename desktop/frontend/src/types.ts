@@ -155,6 +155,12 @@ export type PermissionDecision = 'allow_once' | 'allow_session' | 'deny'
 // endpoints reject a level the official API supports, and a rejected effort
 // fails the whole request — so the picker must not offer one.
 export const THINKING_LEVELS = ['default', 'none', 'low', 'medium', 'high', 'xhigh', 'max']
+// How the picker DRAWS each level. The values above are what the backend and the API take; the
+// reader sees Chinese words, because a bare `default` / `xhigh` next to a model name says nothing
+// about what it is (the label in front of the select is the other half of that).
+export const THINKING_LEVEL_LABEL: Record<string, string> = {
+  default: '默认', none: '关', low: '低', medium: '中', high: '高', xhigh: '很高', max: '最高',
+}
 // PAGE_SIZE is the number of raw session messages loaded per "page" when
 // switching to a session or scrolling up for older history.
 export const PAGE_SIZE = 100

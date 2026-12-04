@@ -53,12 +53,24 @@
   }
   const esc = () => document.body.dispatchEvent(
     new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+  // openQueue expands the queue panel: it opens as a pill (it must never cover the composer's send
+  // button), so a driver that reads its rows makes the same click a reader does. Idempotent — the
+  // panel stays open until the queue empties.
+  const openQueue = async () => {
+    const head = smoke.q('.ask-queue .ask-q-head')
+    if (!head || head.getAttribute('aria-expanded') === 'true') return
+    smoke.click(head)
+    await smoke.waitFor(() => (smoke.q('.ask-queue.is-open') ? true : null), '待提问面板展开', 2000)
+  }
   // askPainted 是「选中被画住了」那块底色（CSS Custom Highlight API，与 ⌘F 同一套）。
   const askPainted = () => (window.CSS && CSS.highlights ? (CSS.highlights.get('tachi-ask') || { size: 0 }).size : -1)
   // countOf 数一句话在正文里出现了几次 —— 「来源只写一次」就是它数出来的。
   const countOf = (s, sub) => s.split(sub).length - 1
-  const waitLines = (n) => smoke.waitFor(
-    () => (smoke.qa('.ask-q-line').length === n ? true : null), '队列里 ' + n + ' 段', 3000)
+  const waitLines = async (n) => {
+    await openQueue()
+    return smoke.waitFor(
+      () => (smoke.qa('.ask-q-line').length === n ? true : null), '队列里 ' + n + ' 段', 3000)
+  }
   const cardButton = (label) => smoke.qa('.file-card .file-btn').find((b) => b.textContent === label) || null
   const users = () => smoke.qa('.msg-user .msg-content').length
   // enter 是「交出去」的那一下：回车收进队列，Shift+回车当场发。
@@ -221,6 +233,7 @@
   const buttonAsk = await askAbout('.file-preview-doc p', LINE_A, '')
   if (!buttonAsk) return smoke.finish()
   smoke.click('.sel-ask-add')
+  await openQueue()
   const added = await smoke.waitFor(() => (smoke.qa('.ask-q-line').length === 1 ? true : null),
     '点「加入待提问」之后队列里有一段', 3000)
   smoke.check('点「加入待提问」把这一段收进队列', !!added, smoke.qa('.ask-q-line').length + ' 段')
@@ -245,6 +258,7 @@
   const collapse = cardButton('收起')
   if (!collapse) return smoke.fail('卡片上有「收起」', smoke.allText('.file-card .file-btn').join(' | '))
   collapse.click()
+  await openQueue()
   const onlyChat = await smoke.waitFor(() => (smoke.qa('.ask-q-line').length === 1 ? true : null),
     '关掉预览之后只剩会话那一组', 3000)
   smoke.check('关掉预览带走它那份来源的项', !!onlyChat, smoke.qa('.ask-q-line').length + ' 段')

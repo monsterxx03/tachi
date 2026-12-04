@@ -30,11 +30,11 @@
 
 import {
 	useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
-	type RefObject,
+	type CSSProperties, type RefObject,
 } from 'react'
 import { createPortal } from 'react-dom'
-import { X } from 'lucide-react'
-import { Icon } from './icons'
+import { ChevronDown, X } from 'lucide-react'
+import { Icon, ICON_XS } from './icons'
 import { copyText, imeActive } from './lib'
 
 // DEFAULT_ASK 是提问框里那句 placeholder，也是空着直接回车时用的问题 —— 点「提问」再回车，
@@ -482,13 +482,42 @@ export function AskQueuePanel() {
 		return out
 	}, [queue])
 
+	// 收起 / 展开：默认收成一枚标签（原因见 overlays.css 的 .ask-queue）。队列清空时回到收起，
+	// 所以下一份新攒的队列又从标签开始，而不是替上一次的选择做主。
+	const [open, setOpen] = useState(false)
+	useEffect(() => { if (!queue.length) setOpen(false) }, [queue.length])
+
+	// 它坐在输入框**上方**，而输入框的顶边会动（草稿长高、拖高、窗口变矮），所以这个距离是量出来
+	// 的；再留出「回到最新」那颗药丸的位置（它浮在同一个角上）。
+	const [bottom, setBottom] = useState(96)
+	useLayoutEffect(() => {
+		const el = document.querySelector('.composer')
+		if (!el) return
+		const measure = () => {
+			const top = el.getBoundingClientRect().top
+			if (top > 0) setBottom(Math.round(window.innerHeight - top + 52))
+		}
+		measure()
+		const ro = new ResizeObserver(measure)
+		ro.observe(el)
+		window.addEventListener('resize', measure)
+		return () => { ro.disconnect(); window.removeEventListener('resize', measure) }
+	}, [queue.length])
+
 	if (!queue.length) return null
 	return createPortal(
-		<div className="ask-queue" role="dialog" aria-label="待提问">
-			<div className="ask-q-head">
+		<div className={`ask-queue${open ? ' is-open' : ''}`} role={open ? 'dialog' : undefined}
+			aria-label={open ? '待提问' : undefined}
+			style={{ '--ask-queue-bottom': `${bottom}px` } as CSSProperties}>
+			{/* The header is the toggle: collapsed, this button IS the pill; expanded, it is the
+			    panel's title row and collapses it again. */}
+			<button type="button" className="ask-q-head" aria-expanded={open}
+				title={open ? '收起' : '展开待提问队列'}
+				onClick={() => setOpen((v) => !v)}>
 				<span>待提问</span>
 				<span className="ask-q-count">{queue.length} 项</span>
-			</div>
+				<span className="ask-q-caret" aria-hidden="true"><Icon as={ChevronDown} size={ICON_XS} /></span>
+			</button>
 			<div className="ask-q-list">
 				{groups.map((g) => (
 					<div className="ask-q-group" key={g.source || '(chat)'}>

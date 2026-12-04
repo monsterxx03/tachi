@@ -531,10 +531,9 @@
   border-radius: var(--radius-pill);
 }
 .settings-save:hover:not(:disabled) {
-  background: var(--accent-strong);
+  background: var(--accent-strong-hover);
   border-color: transparent;
   color: var(--on-accent);
-  filter: brightness(1.06);
   box-shadow: var(--shadow-1);
 }
 .settings-save:disabled {

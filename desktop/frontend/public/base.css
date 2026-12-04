@@ -86,6 +86,11 @@
   --accent: #c45d3b;
   --accent-2: #ae4c2c;
   --accent-strong: #ad4c2d;
+  /* What a filled "go" button becomes under the pointer: one step DARKER than --accent-strong,
+     never lighter. A brighter hover is the obvious choice and the wrong one — these buttons carry
+     white text, and white on a lightened terracotta drops under 4.5:1 (it measured 2.4:1 in dark
+     when the hover was --accent-2). Every filled button's hover reads this one token. */
+  --accent-strong-hover: #96401f;
   --accent-soft: rgba(196, 93, 59, 0.12);
   --accent-softer: rgba(196, 93, 59, 0.075);
   --accent-ring: rgba(196, 93, 59, 0.24);
@@ -193,6 +198,12 @@
      those are text, so their size follows the font, and at 9px they draw a dot ("the arrow is too
      small to make out"). .caret uses this number for its box. */
   --caret-size: 11px;
+
+  /* How far a group's rows sit from the sidebar's content edge: enough that a row's TITLE lines up
+     with its group's NAME (the header's 8px padding + its 16px caret box + the 6px gap = 30px, and
+     a row's own padding-left is 9px). Rows used to stop 12px in, which put every title 9px to the
+     LEFT of the name above it — aligned with neither the caret nor the name. */
+  --group-indent: 21px;
 
   /* Disclosure caret for borderless <select>s — stroke mirrors --text-faint. */
   --icon-caret: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.6 4.6 6 8l3.4-3.4' fill='none' stroke='%23656058' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
@@ -318,6 +329,9 @@
   --accent: #dc7b5b;
   --accent-2: #e79476;
   --accent-strong: #c25b39;
+  /* Darker, like the light theme's — see the note there. --accent-2 is the LIGHTER ink for text
+     on dark surfaces, so it must never become a fill under white text. */
+  --accent-strong-hover: #a84a2b;
   --accent-soft: rgba(220, 123, 91, 0.16);
   --accent-softer: rgba(220, 123, 91, 0.10);
   --accent-ring: rgba(220, 123, 91, 0.28);

@@ -30,7 +30,7 @@
   smoke.check('与命令无关的那条 ask 规则没有被念出来（它真的没参与）',
     preview.indexOf('perm-fixture') < 0, JSON.stringify(preview))
 
-  const deny = smoke.qa('.perm-form .btn').find((b) => b.textContent.trim() === '拒绝')
+  const deny = smoke.qa('.perm-form .btn').find((b) => b.textContent.trim().indexOf('拒绝') === 0)
   if (!deny) return smoke.fail('卡上有「拒绝」', smoke.qa('.perm-form .btn').map((b) => smoke.text(b)).join(' | '))
   smoke.click(deny)
   if (!(await smoke.waitFor(() => (!smoke.q('.perm-form') ? true : null), '答复后确认卡消失'))) return smoke.finish()

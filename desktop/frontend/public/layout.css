@@ -214,7 +214,21 @@ body.is-resizing { cursor: col-resize; user-select: none; }
 .filetree-git.is-del { color: var(--red); }
 .filetree-git.is-move { color: var(--accent-2); }
 .filetree-git.is-conflict { color: var(--red); font-weight: 600; }
-.filetree-ignored { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0 4px; }
+/* An ignored row is dimmed ink, and the word 「忽略」 is a HOVER note rather than a label: a tree
+   that ignores build output used to carry twenty amber chips down one screen, which out-shouted the
+   handful of real changes the column exists to show. Why it is ignored is in the row's own tooltip
+   (「被 git 忽略：<pattern>」) and on the chip when the pointer — or the keyboard cursor — is on the
+   row. It keeps its layout box, so a row never reflows when the note appears. */
+.filetree-ignored {
+  border: none;
+  padding: 0;
+  opacity: 0;
+  transition: opacity 0.12s var(--ease);
+}
+.filetree-row:hover .filetree-ignored,
+.filetree-row:focus-visible .filetree-ignored,
+.filetree-row.is-cursor .filetree-ignored,
+.filetree-row.is-selected .filetree-ignored { opacity: 1; }
 .filetree-size { font-variant-numeric: tabular-nums; }
 .filetree-link {
   display: inline-flex;
@@ -825,19 +839,20 @@ body.is-resizing { cursor: col-resize; user-select: none; }
   font-size: var(--fs-meta);
   color: var(--red);
 }
-/* A group's rows are indented one step, inside their own container: a header-relative sibling
-   selector would also indent whatever follows the group. EVERY group has one of these — a project's
-   and the 无项目 bucket's alike (that one carries is-loose, for the two places that need to tell the
-   groups apart: a driver's selector, and the docs).
+/* A group's rows are indented so their titles line up with the group's NAME, inside their own
+   container: a header-relative sibling selector would also indent whatever follows the group. EVERY
+   group has one of these — a project's and the 无项目 bucket's alike (that one carries is-loose, for
+   the two places that need to tell the groups apart: a driver's selector, and the docs).
 
    The indent is the whole of it now. It used to also hang off a 2px RAIL, on the argument that
    indentation alone does not say 「these rows are in that group」 — true in the abstract, but in a
    list this dense the rail drew a second column of verticals down the whole sidebar, one per group,
    competing with the rows it was supposed to group. The nesting is read from the header above it
    (a name, a count, a ＋) and from every row being at the same step, which is what indentation is
-   for. */
+   for. The step itself is --group-indent: 12px left every title 9px to the left of the name above
+   it, so the rows lined up with nothing. */
 .proj-rows {
-  margin-left: 12px;
+  margin-left: var(--group-indent);
 }
 /* A project with no sessions yet: the header above is where the first one is created, so the
    group says so instead of looking broken (and instead of being hidden, which is worse). */

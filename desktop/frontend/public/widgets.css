@@ -570,6 +570,12 @@
      inline flow — i.e. the whole status row wraps like a paragraph. */
   min-width: 0;
 }
+/* A status-row control that needs a word in front of it. The thinking level's options are bare
+   adjectives (默认 / 高 / 很高), which next to a model name read as something else entirely — the
+   label is what makes the row say what it is. It does not shrink: the word is two characters, and
+   the control it labels already gives way first (see .provider-select). */
+.status-field { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.status-label { font-size: var(--fs-meta); color: var(--text-faint); }
 .provider-select {
   -webkit-appearance: none;
   appearance: none;
@@ -637,10 +643,25 @@
 }
 .provider-menu-row.is-selected { background: var(--accent-soft); color: var(--accent-2); }
 .provider-menu-name {
+  flex: 1 1 auto;
+  min-width: 0;
   font-family: "SF Mono", ui-monospace, Menlo, monospace;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* What actually goes to the API, when the name does not already say it. It sits right after the
+   name and gives way first (shrink 3 against the name's 1): the name is what the reader is scanning
+   for, the model is the detail. 「当前」 keeps the row's far end to itself. */
+.provider-menu-model {
+  flex: 0 3 auto;
+  min-width: 0;
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-micro);
+  color: var(--text-faint);
 }
 /* The row the session is ALREADY on. Separate from .is-selected on purpose: the highlight is where
    the keyboard is, and opening the menu puts it here — but moving the highlight away must not make

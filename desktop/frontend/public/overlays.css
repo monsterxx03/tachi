@@ -469,7 +469,9 @@
 .btn.ghost { border-color: transparent; background: transparent; }
 .btn.sm { padding: 3px 9px; font-size: var(--fs-meta); }
 .btn.primary { background: var(--accent-strong); border-color: transparent; color: var(--on-accent); font-weight: 550; }
-.btn.primary:hover { background: var(--accent-2); color: var(--on-accent); border-color: transparent; }
+/* One step DARKER, never lighter: this fill carries white text, and --accent-2 is the lighter ink
+   for text on dark surfaces (2.4:1 under white in dark). See --accent-strong-hover. */
+.btn.primary:hover { background: var(--accent-strong-hover); color: var(--on-accent); border-color: transparent; }
 /* A disabled .btn must LOOK disabled: buttons that silently do nothing (because
    :disabled had no style) are indistinguishable from broken ones. */
 .btn:disabled { opacity: 0.45; cursor: default; box-shadow: none; }
@@ -1395,14 +1397,22 @@
 .sel-ask-input::placeholder { color: var(--text-faint); }
 
 /* ── 待提问队列（选中几段文字，一起问） ───────────────────────────────────── */
-/* 浮在右下角：正文是居中的一栏（--reading-width），右下角那块通常是空的，而队列本身不该压在
-   正在读的行上。它和 .sel-ask 同源（都 portal 到 body、fixed 定位），层级也一样 —— 队列可以从
-   一个**预览浮层**里攒起来（在那儿选中一段、点「加入待提问」），所以它必须也在浮层之上，
-   否则「加进去了，但看不见」就是这个功能自己的失败方式。 */
+/* 它和 .sel-ask 同源（都 portal 到 body、fixed 定位），层级也一样 —— 队列可以从一个**预览浮层**里
+   攒起来（在那儿选中一段、点「加入待提问」），所以它必须也在浮层之上，否则「加进去了，但看不见」
+   就是这个功能自己的失败方式。
+
+   站位是**输入框的上方**，不是窗口的右下角：窄窗口里右下角正是发送按钮和状态栏那排按钮的位置，
+   攒了三段话却盖住把它们发出去的那颗键，是这个面板最坏的站位。离输入框多远由输入框自己说了算
+   （它随草稿长高、也能拖高），所以 bottom 是量出来的（selask.tsx 的 AskQueuePanel 写进
+   --ask-queue-bottom），这里只留一个兜底值；那个值里已经留出了「回到最新」那颗药丸的位置，
+   两个浮层不会叠在同一个角上。
+
+   默认**收成一枚标签**：正文是居中的一栏，一个 340px 的面板压在正在读的行上太久。它只说「待提问
+   N 项」，点开才展开；收起时整份队列仍在 DOM 里（只是不画），所以清空 / 发送 / 改问题都还在原地。 */
 .ask-queue {
   position: fixed;
   right: 18px;
-  bottom: 18px;
+  bottom: var(--ask-queue-bottom, 96px);
   z-index: var(--z-selection);
   width: 340px;
   max-height: 46vh;
@@ -1414,15 +1424,29 @@
   box-shadow: var(--shadow-2);
   animation: panel-in 0.18s var(--ease) both;
 }
+.ask-queue:not(.is-open) { width: auto; border-radius: var(--radius-pill); }
+.ask-queue:not(.is-open) .ask-q-list,
+.ask-queue:not(.is-open) .ask-q-foot { display: none; }
+/* The header IS the toggle: collapsed it is the whole pill, expanded it is the panel's title row. */
 .ask-q-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 6px;
+  width: 100%;
   padding: 9px 12px;
+  border: none;
   border-bottom: 1px solid var(--border);
+  background: transparent;
+  font-family: inherit;
   font-size: var(--fs-meta);
   color: var(--text-dim);
+  text-align: left;
+  cursor: pointer;
 }
+.ask-queue:not(.is-open) .ask-q-head { border-bottom: none; padding: 6px 12px; border-radius: var(--radius-pill); }
+.ask-q-head:hover { color: var(--text); }
+.ask-q-caret { display: inline-flex; transition: transform 0.15s var(--ease); }
+.ask-queue.is-open .ask-q-caret { transform: rotate(180deg); }
 .ask-q-count { color: var(--text-faint); font-size: var(--fs-micro); }
 /* 一屏塞得下的是一个列表，不是一个滚动的盒子：项数通常只有两三。 */
 .ask-q-list { overflow: auto; padding: 4px; display: flex; flex-direction: column; }
@@ -1517,9 +1541,9 @@
   padding: 6px 14px;
   border-radius: var(--radius-sm);
   cursor: pointer;
-  transition: filter 0.15s var(--ease);
+  transition: background 0.15s var(--ease);
 }
-.ask-q-send:hover { filter: brightness(1.08); }
+.ask-q-send:hover { background: var(--accent-strong-hover); }
 
 /* 选区菜单里的「加入待提问」：跟回车同一条路，留个看得见的入口。轻样式而不是实心按钮 ——
    真正发出去的是 Shift+回车和面板上的「发送」，这一枚只是把这一段攒起来。 */

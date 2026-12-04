@@ -330,6 +330,14 @@
   overflow-y: auto;
   scrollbar-gutter: stable;
 }
+/* A failed call's output IS the error, so it does not read as just another result block: red wash,
+   a red edge on the left. (The card also always offers 查看错误 now — a short `exit status 1` used
+   to have no toggle at all, because the toggle only appeared for long output.) */
+.tool-card.is-failed .tool-summary {
+  background: var(--red-wash);
+  box-shadow: inset 2px 0 0 var(--red-line);
+  color: var(--text);
+}
 
 /* Turn stopped by the user — neutral note, never an error banner. */
 .stopped-note {
@@ -439,10 +447,10 @@
   padding: 4px 10px;
   border-radius: var(--radius-sm);
   cursor: pointer;
-  transition: filter 0.15s var(--ease);
+  transition: background 0.15s var(--ease);
 }
-.pending-send:hover { filter: brightness(1.06); }
-.pending-send:disabled { opacity: 0.55; cursor: default; filter: none; }
+.pending-send:hover { background: var(--accent-strong-hover); }
+.pending-send:disabled { opacity: 0.55; cursor: default; }
 .pending-clear {
   border: 1px solid var(--border-2);
   background: var(--veil);
@@ -678,15 +686,20 @@ body.is-resizing-y { cursor: row-resize; user-select: none; }
   font-size: var(--fs-label);
   font-weight: 560;
   cursor: pointer;
-  transition: filter 0.15s var(--ease), transform 0.08s var(--ease);
+  transition: background 0.15s var(--ease), transform 0.08s var(--ease);
 }
-.send-btn:hover { filter: brightness(1.06); }
+.send-btn:hover { background: var(--accent-strong-hover); }
 .send-btn:active { transform: translateY(1px) scale(0.96); }
+/* Disabled is a QUIET button, not a faded one: fading the whole element took the white label down
+   with it (white at 42% on a washed terracotta — about 1.9:1), so 「排队」/「发送」 was unreadable
+   exactly when the reader needs to know which of the two they are looking at. A neutral fill with
+   the dim ink keeps the word legible and stops the shape from promising a press it will not take. */
 .send-btn:disabled {
-  opacity: 0.42;
+  background: var(--wash-2);
+  color: var(--text-faint);
   cursor: not-allowed;
-  filter: saturate(0.6);
 }
+.send-btn:disabled:hover { background: var(--wash-2); }
 
 .mic-btn {
   display: flex;
@@ -1198,7 +1211,9 @@ button.work-dir {
 .diff-more:hover { background: var(--accent-soft); color: var(--accent-2); border-color: var(--accent-line); }
 /* The card header's own entry: the numbers, not the diff. */
 .tool-diffstat { display: inline-flex; gap: 5px; flex-shrink: 0; }
-/* Turn footer: the light touch that opens every diff of the turn at once. */
+/* Turn footer: the light touch that opens every diff of the turn at once. Its numbers are the
+   thing a reader scans a transcript for, so it sits at --fs-meta like 「复制回答」 beside it — it
+   used to be --fs-micro (10px), which made the most informative item on the row the smallest. */
 .diff-chip {
   display: inline-flex;
   align-items: center;
@@ -1206,7 +1221,7 @@ button.work-dir {
   border: none;
   background: transparent;
   color: var(--text-dim);
-  font-size: var(--fs-micro);
+  font-size: var(--fs-meta);
   font-family: inherit;
   padding: 2px 6px;
   border-radius: var(--radius-sm);
@@ -1741,10 +1756,10 @@ button.work-dir {
   padding: 5px 12px;
   border-radius: var(--radius-sm);
   cursor: pointer;
-  transition: filter 0.15s var(--ease);
+  transition: background 0.15s var(--ease);
 }
-.diff-sendbar-go:hover { filter: brightness(1.06); }
-.diff-sendbar-go:disabled { opacity: 0.5; cursor: default; filter: none; }
+.diff-sendbar-go:hover { background: var(--accent-strong-hover); }
+.diff-sendbar-go:disabled { opacity: 0.5; cursor: default; }
 
 /* The review entries are menu items now (App.tsx's TurnMenu), and a menu row that cannot be
    pressed explains itself through its own title — see .ctx-item:disabled in overlays.css. */

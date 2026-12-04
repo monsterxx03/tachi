@@ -44,6 +44,14 @@
     const v = el ? getComputedStyle(el).zIndex : ''
     return v === '' ? 0 : parseInt(v, 10) || 0
   }
+  // openQueue expands the queue panel: it opens as a pill (it must never cover the composer's send
+  // button), so a driver that reads its rows makes the same click a reader does.
+  const openQueue = async () => {
+    const head = smoke.q('.ask-queue .ask-q-head')
+    if (!head || head.getAttribute('aria-expanded') === 'true') return
+    smoke.click(head)
+    await smoke.waitFor(() => (smoke.q('.ask-queue.is-open') ? true : null), '待提问面板展开', 2000)
+  }
 
   // ── 打开那份文档的全屏预览 ───────────────────────────────────────────────
   // 发一条消息让模型把 PREVIEW.md 交出来，然后点卡片上的「预览」展开、再点 ⤢ 进全屏。
@@ -94,6 +102,7 @@
   smoke.key('.sel-ask-input', 'Enter')
   const panel = await smoke.waitFor('.ask-queue', '待提问面板出现', 4000)
   if (!panel) return smoke.finish()
+  await openQueue()
   smoke.check('面板画在全屏浮层之上（否则「加进去了但看不见」）', zIndexOf(panel) > zIndexOf(smoke.q('.viewer-overlay')),
     `面板 z=${zIndexOf(panel)} · 浮层 z=${zIndexOf(smoke.q('.viewer-overlay'))}`)
   smoke.check('队列里记着这一段字', smoke.text(panel).indexOf(LINE.slice(0, 12)) >= 0,

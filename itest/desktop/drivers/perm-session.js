@@ -12,9 +12,9 @@
   if (!(await smoke.waitFor('.perm-form', '第一条命令的确认卡出现', 30000))) return smoke.finish()
   const labels = smoke.qa('.perm-form .btn').map((b) => b.textContent.trim())
   smoke.check('确认卡有三个选项，中间那个是整个会话的',
-    labels.length === 3 && labels[1] === '本会话都允许', labels.join(' | '))
+    labels.length === 3 && labels[1].indexOf('本会话都允许') === 0, labels.join(' | '))
 
-  const allowAll = smoke.qa('.perm-form .btn').find((b) => b.textContent.trim() === '本会话都允许')
+  const allowAll = smoke.qa('.perm-form .btn').find((b) => b.textContent.trim().indexOf('本会话都允许') === 0)
   smoke.click(allowAll)
   if (!(await smoke.waitFor(() => !smoke.q('.perm-form'), '答复后确认卡消失'))) return smoke.finish()
 

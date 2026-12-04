@@ -21,7 +21,22 @@
     labels.length === 3 && labels[0].indexOf('拒绝') >= 0 && labels[1].indexOf('本会话都允许') >= 0 && labels[2].indexOf('允许一次') >= 0,
     labels.join(' | '))
 
-  const allow = smoke.qa('.perm-form .btn').find((b) => b.textContent.trim() === '允许一次')
+  // 快捷键提示只在那些键**真能**答复时出现：卡片几乎总是刚发完消息就出来，光标还在输入框里，
+  // 那时按 Y/A/N 只是往草稿里打字。所以光标在输入框时按钮上不印 (Y)/(A)/(N)，离开输入框才印。
+  // focus()/blur() 是真的移动焦点（合成事件做不到），所以这两半都测得到。
+  const hintOn = () => smoke.qa('.perm-form .btn').some((b) => /\((Y|A|N)\)$/.test(b.textContent.trim()))
+  const composer = smoke.q('.composer-input')
+  composer.focus()
+  await smoke.sleep(120)
+  smoke.check('光标在输入框里时，按钮上不印快捷键提示（那几个键此刻只是打字）', !hintOn(),
+    smoke.qa('.perm-form .btn').map((b) => b.textContent.trim()).join(' | '))
+  composer.blur()
+  await smoke.sleep(120)
+  smoke.check('光标离开输入框后，提示回来了（这时按 Y/A/N 真的答复）', hintOn(),
+    smoke.qa('.perm-form .btn').map((b) => b.textContent.trim()).join(' | '))
+
+  // 按名字找，不按整串文本：按钮上可能带着那枚快捷键提示。
+  const allow = smoke.qa('.perm-form .btn').find((b) => b.textContent.trim().indexOf('允许一次') === 0)
   smoke.click(allow)
   // 表单消失 = 后端收下了这个答复（前端只在 AnswerPermission 返回 ok 之后才清）。
   if (!(await smoke.waitFor(() => !smoke.q('.perm-form'), '答复后确认卡消失'))) return smoke.finish()

@@ -11,7 +11,8 @@
 
   if (!(await smoke.waitFor('.perm-form', '权限确认卡出现', 30000))) return smoke.finish()
 
-  const deny = smoke.qa('.perm-form .btn').find((b) => b.textContent.trim() === '拒绝')
+  // 按名字找，不按整串文本：按钮上可能带着 (N) 这枚快捷键提示（光标不在输入框里时它会出现）。
+  const deny = smoke.qa('.perm-form .btn').find((b) => b.textContent.trim().indexOf('拒绝') === 0)
   smoke.check('确认卡上有「拒绝」', !!deny, smoke.qa('.perm-form .btn').map((b) => b.textContent.trim()).join(' | '))
   smoke.click(deny)
   if (!(await smoke.waitFor(() => !smoke.q('.perm-form'), '答复后确认卡消失'))) return smoke.finish()

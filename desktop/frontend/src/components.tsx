@@ -369,6 +369,11 @@ function ProviderMenu({ list, value, onPick, onClose, floating }: {
               // blur it mid-gesture (the @-file picker's own reason, minus the caret).
               onMouseDown={(e) => { e.preventDefault(); onPick(p.name || '') }}>
               <span className="provider-menu-name">{p.name || ''}</span>
+              {/* The model is what actually goes to the API, and the filter box above offers to
+                  search by it — so a row that shows only the name leaves the reader picking
+                  something they cannot see (the two differ for every aggregator provider). It is
+                  drawn only when it says something the name does not. */}
+              {p.model && p.model !== p.name ? <span className="provider-menu-model">{p.model}</span> : null}
               {p.name === value ? <span className="provider-menu-tag">当前</span> : null}
             </div>
           ))}
@@ -757,6 +762,18 @@ function ToolCard({ name, title, args, summary, ok, done, change, diffOpen, dura
   onToggleDiff?: () => void
 }) {
   const [expanded, setExpanded] = useState(!!defaultExpanded)
+  // A failed call's error IS the news, and the toggle used to appear only for LONG output — so a
+  // short `exit status 1` had no way to read its own reason at all: the card showed a red ✗ and
+  // nothing else, not even a hover. So a failure always offers 查看错误, and a short one opens
+  // itself (one line, on a card the reader is already looking at). A long failure stays folded: it
+  // would push the rest of the turn off the screen. Once only — a reader who folds it keeps it folded.
+  const failed = !!done && !ok
+  const autoOpened = useRef(false)
+  useEffect(() => {
+    if (!failed || autoOpened.current) return
+    autoOpened.current = true
+    if (summary.length <= 200) setExpanded(true)
+  }, [failed, summary])
   // The diff is what the card is FOR once a call has changed a file: it becomes the body,
   // and the tool's own output is NOT repeated below it — for EditFile/WriteFile that
   // output is the same change described as text, so the diff is the better rendering of
@@ -768,7 +785,7 @@ function ToolCard({ name, title, args, summary, ok, done, change, diffOpen, dura
   const long = ((args?.length || 0) + summary.length) > 120
   const prettyArgs = (() => { if (!args) return ''; try { return JSON.stringify(JSON.parse(args), null, 2) } catch { return args } })()
   return (
-    <div className="tool-card">
+    <div className={`tool-card${failed ? ' is-failed' : ''}`}>
       <div className="tool-head" role="button" tabIndex={0} aria-expanded={open}
         onClick={toggle} onKeyDown={actOnKey(() => toggle?.())}>
         <span className="tool-ico"><Icon as={Wrench} size={12} /></span><span className="tool-name">{name}</span>
@@ -793,6 +810,7 @@ function ToolCard({ name, title, args, summary, ok, done, change, diffOpen, dura
             replaced it with the diff. */}
         {summary && !hasDiff ? <button className="tool-copy" title="复制结果" onClick={(e) => { e.stopPropagation(); copyText(summary) }}><CopyIcon /></button> : null}
         {hasDiff ? <span className="tool-toggle">{open ? '收起' : '查看'}</span>
+          : failed ? <span className="tool-toggle">{expanded ? '收起' : '查看错误'}</span>
           : long ? <span className="tool-toggle">{expanded ? '收起' : '展开'}</span> : null}
       </div>
       {hasDiff && open ? <DiffBlock change={change!} /> : null}
@@ -861,17 +879,24 @@ function MCPPanel({ servers, loading, profile, auth, onClose, onToggleServer, on
   // both, which is what its own row says (0 工具).
   const totalTools = (servers || []).reduce((n, s) => n + ((s.tools || []).length), 0)
   const totalLoaded = (servers || []).reduce((n, s) => n + ((s.tools || []).filter((t: any) => t.loaded).length), 0)
-  // Click outside closes the popover (its natural behaviour). The toggle button
-  // is excluded: it owns open/close, and closing here would fight the reopen
-  // from its own click handler.
+  // Click outside closes the popover (its natural behaviour), and so does Escape — that is the
+  // contract the whole status row shares (the cron panel and the ring's breakdown both had it; this
+  // panel and the Agents one were the two that only answered a press outside, so Esc did nothing
+  // at all on them). The toggle button is excluded from the press: it owns open/close, and closing
+  // here would fight the reopen from its own click handler.
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
       const t = e.target as HTMLElement | null
       if (!t || floating.isInside(t) || t.closest('.mcp-btn')) return
       onClose()
     }
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
     document.addEventListener('mousedown', onDown)
-    return () => document.removeEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
   }, [onClose, floating.isInside])
 
   return (
@@ -1581,6 +1606,32 @@ function PermissionForm({ perm, onAnswer, hotkey = true }: {
     return () => window.removeEventListener('keydown', onKey)
   }, [hotkey, busy, onAnswer])
 
+  // The (Y) / (A) / (N) on the buttons is only printed while those keys can actually answer — the
+  // card almost always arrives right after a send, with the caret still in the composer, where Y
+  // is just a letter typed into the draft (and a stray `y` plus Enter sends it). Printing a
+  // shortcut that does nothing reads as a broken card; the reader finds the real way (the pointer)
+  // by themselves once the buttons stop lying.
+  const [keysLive, setKeysLive] = useState(false)
+  useEffect(() => {
+    if (!hotkey) return
+    const ownsFocus = (t: EventTarget | null) => {
+      const el = t as HTMLElement | null
+      if (!el || !el.tagName) return false
+      const tag = el.tagName
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || !!el.isContentEditable
+        || !!el.closest('[role="dialog"], .cmdk-overlay, .confirm-overlay, .find-bar')
+    }
+    const sync = () => setKeysLive(!ownsFocus(document.activeElement))
+    sync()
+    document.addEventListener('focusin', sync)
+    document.addEventListener('focusout', sync)
+    return () => {
+      document.removeEventListener('focusin', sync)
+      document.removeEventListener('focusout', sync)
+    }
+  }, [hotkey])
+  const hint = hotkey && keysLive
+
   return (
     <div className="perm-form" aria-label="等待授权">
       <div className="perm-head">
@@ -1594,12 +1645,12 @@ function PermissionForm({ perm, onAnswer, hotkey = true }: {
       <pre className="perm-preview">{perm.req.preview}</pre>
       {perm.err ? <div className="perm-err">{perm.err}</div> : null}
       <div className="perm-actions">
-        <button className="btn ghost" disabled={busy} title={hotkey ? '拒绝本次调用（快捷键 N）' : undefined}
-          onClick={() => onAnswer('deny')}>{hotkey ? '拒绝 (N)' : '拒绝'}</button>
-        <button className="btn ghost" disabled={busy} title={hotkey ? `${copy.sessionHint}（快捷键 A）` : copy.sessionHint}
-          onClick={() => onAnswer('allow_session')}>{hotkey ? '本会话都允许 (A)' : '本会话都允许'}</button>
-        <button className="btn" disabled={busy} title={hotkey ? '允许这一次调用（快捷键 Y）' : undefined}
-          onClick={() => onAnswer('allow_once')}>{busy ? '已发送…' : (hotkey ? '允许一次 (Y)' : '允许一次')}</button>
+        <button className="btn ghost" disabled={busy} title={hint ? '拒绝本次调用（快捷键 N）' : '拒绝本次调用'}
+          onClick={() => onAnswer('deny')}>{hint ? '拒绝 (N)' : '拒绝'}</button>
+        <button className="btn ghost" disabled={busy} title={hint ? `${copy.sessionHint}（快捷键 A）` : copy.sessionHint}
+          onClick={() => onAnswer('allow_session')}>{hint ? '本会话都允许 (A)' : '本会话都允许'}</button>
+        <button className="btn" disabled={busy} title={hint ? '允许这一次调用（快捷键 Y）' : '允许这一次调用'}
+          onClick={() => onAnswer('allow_once')}>{busy ? '已发送…' : (hint ? '允许一次 (Y)' : '允许一次')}</button>
       </div>
     </div>
   )
@@ -1642,15 +1693,21 @@ function AgentsPanel({ board, busy, onClose, onRefresh, floating }: {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
 
   // Click outside closes the popover, with its own trigger excluded: that button owns open/close,
-  // and closing here would fight the reopen from its own click handler.
+  // and closing here would fight the reopen from its own click handler. Escape closes it too — the
+  // same contract the MCP panel beside it and the cron panel have (see MCPPanel's note).
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
       const t = e.target as HTMLElement | null
       if (!t || floating.isInside(t) || t.closest('.agents-btn')) return
       onClose()
     }
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
     document.addEventListener('mousedown', onDown)
-    return () => document.removeEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
   }, [onClose, floating.isInside])
 
   const peers = board?.peers || []

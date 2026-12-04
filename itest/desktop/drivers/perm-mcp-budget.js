@@ -74,7 +74,7 @@
     labels.length === 3 && labels[0].indexOf('拒绝') >= 0 && labels[1].indexOf('本会话都允许') >= 0 && labels[2].indexOf('允许一次') >= 0,
     labels.join(' | '))
 
-  const deny = smoke.qa('.perm-form .btn').find((b) => b.textContent.trim() === '拒绝')
+  const deny = smoke.qa('.perm-form .btn').find((b) => b.textContent.trim().indexOf('拒绝') === 0)
   smoke.click(deny)
   if (!(await smoke.waitFor(() => !smoke.q('.perm-form'), '答复后确认卡消失'))) return smoke.finish()
 
