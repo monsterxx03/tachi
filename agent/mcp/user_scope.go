@@ -129,7 +129,7 @@ func ResolveAuthHeader(ctx context.Context, srv *config.MCPServerConfig) string 
 	if srv == nil || !srv.HasOAuth() {
 		return ""
 	}
-	store, err := newUserScopedTokenStore(srv.TokenStorageName())
+	store, err := newUserScopedTokenStore(srv.TokenStorageName(), srv.ServerTokenUsers)
 	if err != nil {
 		return ""
 	}
