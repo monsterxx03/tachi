@@ -667,7 +667,8 @@ func (c *Client) Close() error {
 			c.closeErr = err
 		case <-time.After(defaultShutdownTimeout):
 			c.killProcess()
-			<-done
+			// 已经 kill 过，这里只等 goroutine 退出；退出状态不影响结论。
+			<-done //nolint:errcheck
 			c.closeErr = errors.New("acpclient: subprocess did not exit after stdin EOF")
 		}
 	})
