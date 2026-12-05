@@ -311,6 +311,14 @@
   margin: 6px 0 2px 6px;
   padding: 2px 0 4px 10px;
   border-left: 2px solid var(--border-2);
+  /* A turn's process is as long as the turn was — forty steps is a wall, not a timeline. The
+     expanded timeline is therefore bounded and scrolls on its own, so the strip stays reachable
+     at its top and the turn's answer stays where it was below it. The share is of the WINDOW
+     rather than a pixel count: a taller window may show more of a long turn, and on a laptop one
+     expanded turn never owns the whole screen. */
+  max-height: var(--process-timeline-max, 40vh);
+  overflow-y: auto;
+  scrollbar-gutter: stable;
 }
 
 /* Tool card expand/collapse */
