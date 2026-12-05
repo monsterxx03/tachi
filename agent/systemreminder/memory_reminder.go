@@ -103,10 +103,16 @@ func (r *MemoryRecallReminder) Generate(ctx context.Context, rctx Context) []str
 	// Recall is best-effort — use a short timeout so it never blocks the
 	// conversation flow. If the backend is slow or unreachable, the LLM
 	// simply won't get memory context on this turn.
+	//
+	// The timeout derives from THIS turn's ctx, never context.Background():
+	// the backend resolves the project memory domain from the working
+	// directory the ctx carries (memory.TopicBackend.projectRootFor), so a
+	// detached ctx makes the project domain silently invisible on every turn
+	// — and on a Finder-launched desktop the process cwd fallback is "/".
 	if recallTimeout <= 0 {
 		recallTimeout = 10 * time.Second
 	}
-	recallCtx, cancel := context.WithTimeout(context.Background(), recallTimeout)
+	recallCtx, cancel := context.WithTimeout(ctx, recallTimeout)
 	defer cancel()
 
 	entries, err := backend.Recall(recallCtx, rctx.CurrentPrompt, limit)

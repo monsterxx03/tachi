@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/monsterxx03/tachi/agent/memory"
+	"github.com/monsterxx03/tachi/agent/wdctx"
 )
 
 // stubMemoryBackend is a memory.Backend that returns one entry, so Generate exercises the
@@ -78,5 +79,59 @@ func TestMemoryRecallReminder_BackendAccessorAndPolicy(t *testing.T) {
 	r.SetPolicy(3, 2*time.Second)
 	if _, limit, timeout := r.snapshot(); limit != 3 || timeout != 2*time.Second {
 		t.Errorf("snapshot() = (%d, %v), want (3, 2s)", limit, timeout)
+	}
+}
+
+// recordingMemoryBackend is a memory.Backend that records the working directory the ctx
+// it was called with carries, so a test can assert what Generate handed it.
+type recordingMemoryBackend struct {
+	mu      sync.Mutex
+	recallW string
+	hadDir  bool
+	reinfW  string
+}
+
+func (b *recordingMemoryBackend) Store(context.Context, string, []string, memory.StoreScope) error {
+	return nil
+}
+
+func (b *recordingMemoryBackend) Recall(ctx context.Context, _ string, _ int) ([]memory.Entry, error) {
+	b.mu.Lock()
+	b.recallW, b.hadDir = wdctx.MaybeDir(ctx)
+	b.mu.Unlock()
+	return []memory.Entry{{ID: "fact-1", Content: "a remembered thing", Timestamp: time.Now().Unix()}}, nil
+}
+
+func (b *recordingMemoryBackend) ReinforceFacts(ctx context.Context, _ []string) error {
+	b.mu.Lock()
+	b.reinfW, _ = wdctx.MaybeDir(ctx)
+	b.mu.Unlock()
+	return nil
+}
+
+// TestMemoryRecallReminder_KeepsTurnWorkingDir pins the ctx recall runs under.
+//
+// The project memory domain is resolved from the working directory the ctx carries
+// (memory.TopicBackend.projectRootFor), so a detached context — context.Background() —
+// silently hides every project fact: the process cwd fallback is "/" for a
+// Finder-launched desktop, and project memory stops being recalled (and reinforced)
+// on every turn. This test fails if Generate ever drops the turn's ctx again.
+func TestMemoryRecallReminder_KeepsTurnWorkingDir(t *testing.T) {
+	work := t.TempDir()
+	b := &recordingMemoryBackend{}
+	r := &MemoryRecallReminder{}
+	r.SetPolicy(5, 2*time.Second)
+	r.SetBackend(b)
+
+	lines := r.Generate(wdctx.WithDir(t.Context(), work), Context{CurrentPrompt: "what did we decide about the build?"})
+	if len(lines) == 0 {
+		t.Fatal("no output — recall did not run")
+	}
+
+	if !b.hadDir || b.recallW != work {
+		t.Errorf("Recall ctx working dir = (%q, %v), want %q — the turn's ctx was dropped", b.recallW, b.hadDir, work)
+	}
+	if b.reinfW != work {
+		t.Errorf("ReinforceFacts ctx working dir = %q, want %q — reinforcement would land in the wrong domain", b.reinfW, work)
 	}
 }

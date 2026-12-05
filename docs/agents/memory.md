@@ -21,6 +21,7 @@
 ## 召回（每轮用户消息之前）
 
 - **召回是同步的**：它在用户消息被发出去之前完成。这里多花的每一秒都是回复延迟，所以任何新工作都要问"能不能不在这个路径上"。
+- **召回必须跑在这一轮的 ctx 下，不能 `context.Background()` 另起一个**：项目域是从 ctx 里的工作目录解析的（`projectRootFor`），丢了 ctx 就只剩后端构造时的进程 cwd——Finder 启动的桌面是 `/`，于是项目记忆每一轮都被静默跳过（写入/强化也落错域）。超时用 `context.WithTimeout(ctx, …)`。`agent/systemreminder/memory_reminder_test.go` 的 `KeepsTurnWorkingDir` 钉住它。
 - **关键词提取（LLM）的预算由 `memory.keyword_timeout` 决定（默认 8 秒），构造时经 `keywordExtractionBudget` 与 `memory.timeout` 取小**——提取跑在召回上下文里，超出父 deadline 的预算只是被提前掐断，日志会把账记到关键词调用头上。上限 15 秒（`maxKeywordExtractionTimeout`）。**预算必须够模型自己答完**：短于模型延迟的上限等于每轮白等到超时、还一个词都拿不到（3 秒时代就是这样，日志里 192 次失败、7 次成功）。
 - **提取失败时用查询自身的词**，不要拿整句做字面搜索。整句永远匹配不到；这正是召回大面积空转的原因。
 - **每个关键词展开成三种字面量**：短语本身（权重最高）、它的词、CJK 的二字切片。停用词丢掉（`recallStopWords`），总量封顶 `maxSearchTerms`。
