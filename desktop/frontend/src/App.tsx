@@ -10,7 +10,7 @@ import {
   type PermissionRequest,
   type SessionItem,
 } from './types'
-import { buildTurns, copyText, cronMarkLabel, fmtCredit, fmtDur, fmtTime, imeActive, tpsTier, actOnKey, sessionGroups, sessionGroupKey, rewindTargetForMessage, latestSessionOf, newestOf, looseMembers, nextSessionAfter, LOOSE_LABEL, LOOSE_GROUP_KEY, managedLabel, managedChip, managedReadOnlyNote, type SessionRow, type SessionGroup } from './lib'
+import { buildTurns, copyText, cronMarkLabel, fmtCredit, fmtDur, fmtRowWhen, fmtTime, imeActive, tpsTier, actOnKey, sessionGroups, sessionGroupKey, rewindTargetForMessage, latestSessionOf, newestOf, looseMembers, nextSessionAfter, LOOSE_LABEL, LOOSE_GROUP_KEY, managedLabel, managedChip, managedReadOnlyNote, type SessionRow, type SessionGroup } from './lib'
 import { lastRunningAssistantIndex, lastAssistantIndex, turnView, answerTextOf, processLiveText, type IndexedPart } from './transcript'
 import {
   ContextMeter, CacheRing, ProcessStrip, UserBubble, TurnMenu, MCPPanel, AgentsPanel, AskForm, PermissionForm,
@@ -2948,14 +2948,7 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
       ) : (
         <div className="session-title" onDoubleClick={() => { setEditingId(s.id); setEditTitle(s.title || ''); setMenu(null) }}>{s.title || '未命名会话'}</div>
       )}
-      <div className="session-meta">
-        {/* The time leads the meta line, and the state marks follow it. Two reasons for that order:
-            the timestamp is the one thing on EVERY row (so it is the column that lines up down the
-            list, which is what a reader scans), while the marks appear and disappear — putting them
-            first would shift the time on every row whose state changed. fmtTime is the app's short
-            form (23:52 today, 10/15 23:01 otherwise): a full date with seconds in a 280px column is
-            a wall of digits where a time was wanted. */}
-        <span className="session-when">{fmtTime(s.updatedAt)}</span>
+      <div className="session-marks">
         {/* A conversation parked on the reader says so on its row — FIRST of the marks, because it
             is the one mark here that asks for something. It is not the spinner's twin: a parked turn
             IS running (the spinner spins beside it), but "running" and "waiting for YOU" are
@@ -2998,6 +2991,11 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
             title="工作区已改动，不再跟随项目" />
         ) : null}
       </div>
+      {/* The time closes the row, hard against its right edge, so the times form one column down the
+          list whatever marks stand in front of them: the title gives way instead. fmtRowWhen is the
+          short form (15:12 today, 12/04 otherwise) and the full time is the tooltip — a list row is
+          a 「when did I last touch this」 hint, and the hour is a detail the row cannot afford. */}
+      <span className="session-when" title={fmtTime(s.updatedAt)}>{fmtRowWhen(s.updatedAt)}</span>
     </div>
   )
 

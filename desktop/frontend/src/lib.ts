@@ -40,16 +40,39 @@ export function fileFromSendFileArgs(args: string): AttachmentInfo | null {
   }
 }
 
-export function fmtTime(ts?: string): string {
-  if (!ts) return ''
+function tsDate(ts?: string): Date | null {
+  if (!ts) return null
   const d = new Date(ts)
-  if (isNaN(d.getTime())) return ''
+  return isNaN(d.getTime()) ? null : d
+}
+
+function clockOf(d: Date): string {
+  return d.toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' })
+}
+
+function dayOf(d: Date): string {
+  return d.toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })
+}
+
+export function fmtTime(ts?: string): string {
+  const d = tsDate(ts)
+  if (!d) return ''
   const now = new Date()
   const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()
-  const hhmm = d.toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' })
-  if (sameDay) return hhmm
-  const md = d.toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })
-  return `${md} ${hhmm}`
+  if (sameDay) return clockOf(d)
+  return `${dayOf(d)} ${clockOf(d)}`
+}
+
+// fmtRowWhen is the sidebar row's own short form of "when": the clock for today, the date alone for
+// anything older. Two characters wide instead of eleven, which is what makes a one-line row fit —
+// and an hour nobody scans the list for is not worth a quarter of the row. The full time is the
+// row's tooltip (see sessionRow).
+export function fmtRowWhen(ts?: string): string {
+  const d = tsDate(ts)
+  if (!d) return ''
+  const now = new Date()
+  const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()
+  return sameDay ? clockOf(d) : dayOf(d)
 }
 
 // fmtNextRun says when a conversation next wakes up on its own (a scheduled task). It is NOT

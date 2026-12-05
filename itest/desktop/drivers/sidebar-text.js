@@ -19,7 +19,7 @@
     '组头 .proj-name': '.sidebar .proj-name',
     '组计数 .proj-count': '.sidebar .proj-count',
     '行标题 .session-title': '.sidebar .session-title',
-    '行时间 .session-meta': '.sidebar .session-meta',
+    '行时间 .session-when': '.sidebar .session-when',
     '桶组头 .proj-head.is-loose .proj-name': '.sidebar .proj-head.is-loose .proj-name',
     '新建项目 .new-project': '.sidebar .new-project',
     '组头 ＋ .proj-add': '.sidebar .proj-add',

@@ -386,7 +386,10 @@
 .ctx-item:disabled:hover { background: transparent; color: var(--text-dim); }
 .ctx-item.danger:hover { background: var(--red-strong); color: var(--on-accent); }
 .session-rename {
-  width: 100%;
+  /* The row is a flex line (title | marks | time), so the box takes the TITLE's place rather than
+     asking for the whole width — `width: 100%` would push the marks and the time off the row. */
+  flex: 1 1 auto;
+  min-width: 0;
   border: 1px solid var(--accent);
   border-radius: var(--radius-sm);
   background: var(--panel-solid);

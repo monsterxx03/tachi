@@ -75,11 +75,14 @@
   const menu = await smoke.waitFor('.ctx-menu', '会话行的右键菜单出现', 3000)
   const items = smoke.allText('.ctx-item')
   smoke.check('右键菜单列出「打开会话目录」', !!menu && items.indexOf('打开会话目录') >= 0, items.join(' / '))
-  // Dismiss it the way a reader does — the menu's own rule, and the DOM artifact then shows
-  // the page rather than a menu frozen over it.
-  if (menu) menu.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body }))
-  const closed = await smoke.waitFor(() => !smoke.q('.ctx-menu'), '右键菜单失焦关闭', 2000)
-  smoke.check('右键菜单移开后关闭', !!closed, closed ? '' : smoke.text('.ctx-menu'))
+  // Dismiss it the way a reader does — a press ANYWHERE outside the menu. That press is the menu's
+  // only close rule (a document `mousedown` whose target is not inside `.ctx-menu`); leaving the box
+  // with the pointer is NOT — an entry is easy to slip past, and closing on that would yank the menu
+  // out from under the hand. The driver used to dispatch exactly that `mouseout`, which nothing
+  // listens for, so the assertion could never pass (it is why this scenario was red on main).
+  if (menu) document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))
+  const closed = await smoke.waitFor(() => !smoke.q('.ctx-menu'), '点菜单外面关闭右键菜单', 2000)
+  smoke.check('右键菜单在点外面之后关闭', !!closed, closed ? '' : smoke.text('.ctx-menu'))
 
   // ── 置顶：排到本组最前 ──────────────────────────────────────────────────
   // 「右键 → 置顶 → 这一行升到最前」是一个完整的因果断言，只有在排序真的按 pinned 走时才成立：

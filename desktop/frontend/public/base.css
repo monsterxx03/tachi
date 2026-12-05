@@ -251,7 +251,7 @@
        micro    chrome nobody reads word by word — counts, badges, timestamps, keycaps, tiny labels
        meta     metadata AND the app's own labels — session times, hints, tool rows, buttons,
                 form labels, palette rows. One step for both, because the sidebar's floor is
-                12px (below it the list's second line stops being readable, see .session-meta)
+                12px (below it a row's marks stop being understandable, see .session-when)
                 and that is exactly where metadata sat: a separate label step would have been
                 13, and the rest of the ladder would then have had nowhere left to go.
        ui       what the reader picks from — session titles, panel headers, close buttons

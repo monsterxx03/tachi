@@ -533,19 +533,24 @@ body.is-resizing { cursor: col-resize; user-select: none; }
 .session-list {
   flex: 1;
   overflow-y: auto;
-  margin: 0 -4px;
 }
 
-/* One conversation. The row is two lines — the title, then a meta line — and the point of the
-   layout is that the meta line carries TWO kinds of thing at its two ends: what is happening
-   (a marker, a tag) on the left, when it happened on the right. It used to be one run of text
-   where the state and the timestamp were indistinguishable neighbours. */
+/* One conversation. ONE line — the title, the marks that say what is happening, and the time at the
+   far right. It used to be two (title above, time and state marks below), which cost ~53px per
+   conversation: a hundred conversations became a scroll hunt, and every row read as a small card
+   rather than as a line in a list. The time fits on the line now that it is short (fmtRowWhen: the
+   clock today, the date otherwise) and it sits at the END, so the times form one column down the
+   right edge however the marks in front of them differ. */
 .session {
   position: relative;
-  padding: 6px 9px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
   border-radius: var(--radius-sm);
   cursor: pointer;
-  margin-bottom: 2px;
+  margin-bottom: 1px;
+  line-height: 1.35;
   transition: background 0.15s var(--ease), box-shadow 0.15s var(--ease);
 }
 .session:hover { background: var(--hover); }
@@ -557,7 +562,7 @@ body.is-resizing { cursor: col-resize; user-select: none; }
   box-shadow: var(--active-row-shadow);
 }
 .session.active .session-title { color: var(--text); font-weight: 580; }
-.session.active .session-meta { color: var(--text-dim); }
+.session.active .session-marks { color: var(--text-dim); }
 .session.active .session-pin,
 .session.active .session-cron { color: var(--accent-2); }
 .session.active .session-tag { color: var(--text-dim); border-color: var(--border-2); }
@@ -586,30 +591,38 @@ body.is-resizing { cursor: col-resize; user-select: none; }
   background: var(--accent-line);
 }
 .session-title {
+  flex: 1 1 auto;
+  min-width: 0;
   font-size: var(--fs-ui);
   color: var(--text-dim);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* The row's second line: the WHEN first, the state marks after it. Two ends because they answer two
-   different questions — the time is the per-row constant a reader scans down the list, the marks say
-   what is happening right now — and one run of text answered neither at a glance. The time keeps
-   --text-faint, which is the lightest grey that still clears 4.5:1 as small text (see base.css), and
-   the size takes the label step (12px), which is the floor the sidebar's second line has to clear. */
-.session-meta {
+/* The row's state marks, between the title and the time: a parked turn, a spinner, the cron pill,
+   the pin, the chips. `flex: 0 1 auto` with a floor of 0 means a long chip (「只读 · 某台机器」) gives
+   way to the TITLE's ellipsis rather than wrapping the row — the row is one line and stays one. */
+.session-marks {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: var(--fs-label);
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: var(--fs-meta);
   color: var(--text-faint);
-  margin-top: 4px;
+}
+/* The two dots carry their own margins for the places that are NOT flex rows (the palette, the
+   remote list); inside this one the gap above is the spacing. */
+.session-marks > .spin-dot,
+.session-marks > .wait-dot { margin: 0; }
+/* The timestamp closes the row and never shrinks: a truncated time is a number the reader cannot
+   use, so the title is what gives way. Tabular figures keep the column steady as the digits change. */
+.session-when {
+  flex: none;
+  font-size: var(--fs-meta);
+  color: var(--text-faint);
   font-variant-numeric: tabular-nums;
 }
-/* The timestamp leads: tabular figures and a reserved width so the times line up down the list even
-   when the marks beside them differ from row to row. Never shrunk — a truncated time is a number
-   the reader cannot use, and it is the one field every row has. */
-.session-when { flex: none; }
 
 /* ── Project groups (design §7.1) ────────────────────────────────────────── */
 /* The sidebar's own top row, below the window strip: the app's name and the one entry point the
@@ -644,29 +657,31 @@ body.is-resizing { cursor: col-resize; user-select: none; }
 .sidebar-actions { display: flex; align-items: center; gap: 2px; }
 .sidebar-search.is-on { background: var(--accent-soft); color: var(--accent-2); }
 
-/* 新会话: elevated warm card CTA — crisp and inviting without shouting. */
+/* 新会话: a quiet line, not a card. It used to be a white rounded box with a shadow — the shape of
+   an input field, and the brightest thing in the panel, competing with the ACTIVE row (the one
+   element in the list that is supposed to stand out) for the eye. Filling in the whole width was
+   what made it read as a box to type into. What is left is the accent pencil, the label, and a wash
+   on hover: the most repeated action in the app, without a second card around it. */
 .new-chat {
   display: flex;
   align-items: center;
   gap: 8px;
   width: calc(100% - 4px);
-  margin: 0 2px 12px;
-  padding: 7px 10px;
-  border: 1px solid var(--border);
+  margin: 0 2px 8px;
+  padding: 5px 8px;
+  border: none;
   border-radius: var(--radius-sm);
-  background: var(--active-row-bg);
-  box-shadow: var(--active-row-shadow);
-  color: var(--text);
+  background: transparent;
+  color: var(--text-dim);
   font-family: inherit;
   font-size: var(--fs-ui);
   font-weight: 540;
   text-align: left;
   cursor: pointer;
-  transition: background 0.15s var(--ease), border-color 0.15s var(--ease), transform 0.1s var(--ease);
+  transition: background 0.15s var(--ease), color 0.15s var(--ease);
 }
-.new-chat:hover { border-color: var(--border-2); background: var(--panel-solid); }
-.new-chat:active { transform: scale(0.985); }
-.new-chat svg { flex: none; color: var(--accent); }
+.new-chat:hover { background: var(--hover); color: var(--text); }
+.new-chat svg { flex: none; color: var(--accent-2); }
 
 /* The sidebar's organising action, at the foot of the list: a quiet line, not a dashed box. It was
    a box above the conversations — the most prominent thing on the first screen, for the action a
@@ -675,15 +690,15 @@ body.is-resizing { cursor: col-resize; user-select: none; }
 .new-project {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   width: auto;
-  padding: 5px 10px;
-  margin: 2px 0 0 9px;
+  padding: 5px 9px;
+  margin: 6px 0 0 var(--group-indent);
   background: transparent;
   border: none;
   color: var(--text-faint);
   border-radius: var(--radius-sm);
-  font-size: var(--fs-label);
+  font-size: var(--fs-ui);
   font-family: inherit;
   text-align: left;
   cursor: pointer;
@@ -736,7 +751,18 @@ body.is-resizing { cursor: col-resize; user-select: none; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.proj-count { flex-shrink: 0; font-size: var(--fs-label); color: var(--text-faint); }
+/* The header's count is a footnote: it says how many conversations are in there without asking for
+   the eye that the ＋ beside it needs. So it is the smallest step and it fades back until the header
+   is under the pointer — the number is still one gesture away, and a list of groups stops looking
+   like a spreadsheet. */
+.proj-count {
+  flex-shrink: 0;
+  font-size: var(--fs-meta);
+  color: var(--text-faint);
+  opacity: 0.6;
+  transition: opacity 0.15s var(--ease);
+}
+.proj-head:hover .proj-count { opacity: 1; }
 /* "Your conversation is in this (collapsed) group": a compact tick, because the group's rows are
    not on screen to carry the highlight. It takes the active row's own accent pair, so the marker
    and the row it stands for read as one thing. */
@@ -927,7 +953,6 @@ body.is-resizing { cursor: col-resize; user-select: none; }
 .session-tag {
   flex: 0 1 auto;
   min-width: 0;
-  margin-right: 6px;
   padding: 0 5px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -1019,7 +1044,6 @@ body.is-resizing { cursor: col-resize; user-select: none; }
    weight as the 压缩前 tag beside it — a state marker, not a button. */
 .session-pin {
   display: inline-block;
-  margin-right: 6px;
   color: var(--accent-2);
   vertical-align: -1px;
 }
@@ -1031,7 +1055,6 @@ body.is-resizing { cursor: col-resize; user-select: none; }
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  margin-right: 6px;
   padding: 0 4px;
   height: 14px;
   border-radius: var(--radius-pill);
@@ -1042,10 +1065,13 @@ body.is-resizing { cursor: col-resize; user-select: none; }
   vertical-align: middle;
 }
 
+/* The foot of the sidebar: what the list and the pane below it do not own — the two destinations.
+   One line above them, and the same box the tail of the list items use, so the three tail actions
+   (新建项目, 快捷对话, 设置) read as one column instead of three sizes of grey. */
 .sidebar-footer {
   border-top: 1px solid var(--border);
-  padding-top: 10px;
-  margin-top: 10px;
+  margin-top: 8px;
+  padding: 8px 0 2px;
 }
 /* Real <button>s (keyboard reachable), styled flat into the footer. Entries
    whose feature does not exist yet are disabled rather than left as silent
@@ -1053,13 +1079,13 @@ body.is-resizing { cursor: col-resize; user-select: none; }
 .footer-item {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 7px;
   width: 100%;
-  padding: 8px;
+  padding: 5px 9px;
   border: none;
   background: transparent;
   font-family: inherit;
-  font-size: var(--fs-label);
+  font-size: var(--fs-ui);
   text-align: left;
   color: var(--text-dim);
   border-radius: var(--radius-sm);
@@ -1216,18 +1242,19 @@ body.is-resizing { cursor: col-resize; user-select: none; }
 
 /* A conversation working in its own checkout. The branch is the one fact that makes 「the edits are
    not in the main directory」 visible from the list; it is recorded on the session (never probed
-   per row) and it is a quiet fill rather than accent ink, because it is a place, not a state. */
+   per row). A quiet fill in text ink, not accent ink: it is a PLACE, not a state — and beside a
+   compact one-line row an accent chip reads as loudly as the marks (a waiting dot, a spinner) that
+   actually ask for something. */
 .session-wt {
   flex: 0 1 auto;
   min-width: 0;
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  margin-right: 6px;
   padding: 0 5px 0 4px;
   border-radius: var(--radius-sm);
-  background: var(--accent-softer);
-  color: var(--accent-2);
+  background: var(--wash);
+  color: var(--text-dim);
   font-family: "SF Mono", ui-monospace, Menlo, monospace;
   font-size: var(--fs-micro);
   white-space: nowrap;
@@ -1242,7 +1269,6 @@ body.is-resizing { cursor: col-resize; user-select: none; }
   flex-shrink: 0;
   width: 6px;
   height: 6px;
-  margin-right: 6px;
   border-radius: 50%;
   box-shadow: inset 0 0 0 1px var(--text-faint);
 }
