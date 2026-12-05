@@ -7,7 +7,7 @@ import {
   type LauncherItem,
 } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import { Icon } from './icons'
-import { imeActive, listNav, toLocalAsset, useFilterInput } from './lib'
+import { copyText, imeActive, listNav, toLocalAsset, useFilterInput } from './lib'
 import QuickChat from './launcherchat'
 
 // The launcher panel — the page the second window loads (main.tsx picks it by its query string).
@@ -26,7 +26,15 @@ import QuickChat from './launcherchat'
 // Panel geometry, in the same numbers the CSS uses. The Go side clamps what it is given (see
 // launcher.resize); these are what the page asks for.
 const ROW_HEIGHT = 44
-const PANEL_CHROME = 58 + 34 // the input row plus the hint row
+// PANEL_CHROME is everything in the window that is not a row: the input row (58) + the hint row (34)
+// + the panel's own 1px border top and bottom. Every pixel here is `box-sizing: border-box`, so the
+// border is NOT inside the two rows' heights — leave it out and the bottom row is clipped by 2px
+// per border, which is exactly enough to slice its last letter.
+const PANEL_CHROME = 58 + 34 + 2
+// LIST_PADDING is `.launcher-list`'s own padding (6px top and bottom) — also part of the height the
+// panel needs. Leaving it out made the list 12px taller than its window, so the LAST row was always
+// clipped: a list of one showed a sliced row, and the ask-Tachi row was only half there.
+const LIST_PADDING = 12
 const MAX_VISIBLE_ROWS = 8
 // MOUSE_ARM_DELAY is how long the rows ignore the mouse after the panel comes up.
 //
@@ -184,8 +192,12 @@ function LauncherBox({ active, onTab, onSize }: {
   // panel behind, and a full list must not be a window nobody can scroll. The shell applies it —
   // it is the one that knows which mode is on screen.
   useEffect(() => {
-    const rows = Math.min(items.length, MAX_VISIBLE_ROWS)
-    onSize(PANEL_CHROME + rows * ROW_HEIGHT)
+    // What is on screen is the rows, or — when the list is empty — the single fallback row the panel
+    // draws instead (ask Tachi, or the no-apps line). That row is not in `items`, and leaving it out
+    // sized the window for zero rows: the height came out under the shell's minimum, and the one row
+    // that was there got sliced by the hint bar.
+    const rows = items.length > 0 ? Math.min(items.length, MAX_VISIBLE_ROWS) : 1
+    onSize(PANEL_CHROME + LIST_PADDING + rows * ROW_HEIGHT)
   }, [items.length, onSize])
 
   // Coming back from the conversation: the box must own the keyboard, or the first thing typed
@@ -201,6 +213,16 @@ function LauncherBox({ active, onTab, onSize }: {
 
   const launch = useCallback((item: LauncherItem | undefined) => {
     if (!item) return
+    // A calculator row is not an application: Enter copies the number and closes the panel, the
+    // way a launcher answers "what is 12*8" — the value is wanted somewhere else, and the copy is
+    // the whole point. An error row has nothing to copy (its name is a sentence), so Enter there
+    // does nothing at all rather than putting an explanation on the clipboard.
+    if (item.kind === 'calc') {
+      copyText(item.name)
+      LauncherService.Hide().catch(() => {})
+      return
+    }
+    if (item.kind) return
     LauncherService.Launch(item.path).catch((err: unknown) => {
       // The backend starts the app and only then closes the panel, so a rejection means the panel
       // is still up and this is the moment to say why nothing happened.
@@ -209,6 +231,10 @@ function LauncherBox({ active, onTab, onSize }: {
       setCatalogVersion((n) => n + 1)
     })
   }, [])
+
+  // What Enter acts on, resolved once: the highlight's row, or the first one when the highlight has
+  // not moved (an empty list leaves it at 0).
+  const chosen = items[selected] ?? items[0]
 
   const onKeyDown = (e: React.KeyboardEvent) => {
     // A composing IME owns these keys until its candidate list lands: Enter that picks 微 must not
@@ -238,7 +264,7 @@ function LauncherBox({ active, onTab, onSize }: {
         onTab(filter.value)
         return
       }
-      launch(items[selected] ?? items[0])
+      launch(chosen)
       return
     }
     const step = listNav(e)
@@ -309,9 +335,9 @@ function LauncherBox({ active, onTab, onSize }: {
               launch(item)
             }}
           >
-            <AppTile item={item} />
-            <span className="launcher-name">{item.name}</span>
-            {duplicatedNames.has(item.name) && item.detail && (
+            {item.kind ? <CalcTile kind={item.kind} /> : <AppTile item={item} />}
+            <span className={`launcher-name${item.kind === 'calc' ? ' is-calc' : ''}`}>{item.name}</span>
+            {(item.kind || duplicatedNames.has(item.name)) && item.detail && (
               <span className="launcher-detail">{item.detail}</span>
             )}
           </div>
@@ -346,7 +372,7 @@ function LauncherBox({ active, onTab, onSize }: {
         ) : (
           <span>
             <kbd>↑</kbd>
-            <kbd>↓</kbd> 选择 <kbd>⏎</kbd> 打开 <kbd>⇥</kbd> 问 Tachi <kbd>esc</kbd> 关闭
+            <kbd>↓</kbd> 选择 <kbd>⏎</kbd> {enterVerb(chosen)}{' '}<kbd>⇥</kbd> 问 Tachi <kbd>esc</kbd> 关闭
           </span>
         )}
         <span className="launcher-hotkey">
@@ -363,6 +389,28 @@ function LauncherBox({ active, onTab, onSize }: {
 function describeLaunchError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err ?? '')
   return raw.replace(/^Error:\s*/, '') || '这个应用没能启动'
+}
+
+// enterVerb is what the hint row says Enter does to the highlighted row — the word changes with the
+// row's kind, so an answer that copies does not read as an app that launches, and an error row does
+// not promise an action at all.
+function enterVerb(item: LauncherItem | undefined): string {
+  if (item?.kind === 'calc') return '复制'
+  if (item?.kind === 'calc-error') return '不可计算'
+  return '打开'
+}
+
+// CalcTile is the calculator row's mark — `=` for an answer, `!` for an expression that cannot be
+// computed. Not an app, so no letter and no hue: the row has to read as a different KIND of answer
+// at a glance, above the apps. It is its own component rather than a branch inside AppTile because
+// AppTile holds state (a failed icon), and a kind that returns before a hook would break the hook
+// order the moment a row changed kind.
+function CalcTile({ kind }: { kind: string }) {
+  return (
+    <span className={`launcher-calc-tile${kind === 'calc-error' ? ' is-error' : ''}`} aria-hidden>
+      {kind === 'calc' ? '=' : '!'}
+    </span>
+  )
 }
 
 // AppTile is an app's picture — the bundle's real icon when the backend has drawn one, else a

@@ -107,6 +107,16 @@ export interface MCPServerConfig {
      * Tools to exclude. When both whitelist and blacklist are configured, blacklist filters from the whitelisted set (whitelist ∩ ¬blacklist)
      */
     "blacklist"?: string[] | null;
+
+    /**
+     * ServerTokenUsers lists domain accounts that must present this server's
+     * server-level token even when a per-user token exists. It is for servers
+     * where a few people are meant to act through the shared identity (e.g.
+     * product folks who have no access rights of their own on that server),
+     * while everyone else keeps their own per-user token. Matching is
+     * case-insensitive. Only HTTP servers with OAuth are affected.
+     */
+    "server_token_users"?: string[] | null;
 }
 
 /**

@@ -669,6 +669,14 @@ export interface LauncherItem {
      * page loads it through the same /local route every other local picture uses.
      */
     "icon"?: string;
+
+    /**
+     * Kind marks a row that is NOT an application: launcherKindCalc is an expression's answer (the
+     * page copies Name instead of launching Path), launcherKindCalcError is an expression that
+     * parsed but cannot be computed (Name is the sentence, there is nothing to copy). Empty — the
+     * zero value — is every app row; see launcher_calc.go.
+     */
+    "kind"?: string;
 }
 
 /**

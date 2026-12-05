@@ -111,6 +111,11 @@ type LauncherItem struct {
 	// been drawn yet — the panel then shows its letter tile. A path rather than image data: the
 	// page loads it through the same /local route every other local picture uses.
 	Icon string `json:"icon,omitempty"`
+	// Kind marks a row that is NOT an application: launcherKindCalc is an expression's answer (the
+	// page copies Name instead of launching Path), launcherKindCalcError is an expression that
+	// parsed but cannot be computed (Name is the sentence, there is nothing to copy). Empty — the
+	// zero value — is every app row; see launcher_calc.go.
+	Kind string `json:"kind,omitempty"`
 }
 
 // launcherApp is one installed application as the catalog keeps it. The fields without json tags
@@ -572,14 +577,19 @@ func (l *launcher) list(query string) []LauncherItem {
 		hits = hits[:limit]
 	}
 
-	items := make([]LauncherItem, len(hits))
-	for i, h := range hits {
-		items[i] = LauncherItem{
+	items := make([]LauncherItem, 0, len(hits)+1)
+	// The calculator's row goes FIRST, ahead of the apps (see launcher_calc.go): a query that is
+	// arithmetic has no app to match, and the row Enter acts on by default is the answer.
+	if row, ok := launcherCalcRow(query); ok {
+		items = append(items, row)
+	}
+	for _, h := range hits {
+		items = append(items, LauncherItem{
 			Path:   h.app.Path,
 			Name:   h.app.Name,
 			Detail: h.app.detail(),
 			Icon:   icons[h.app.Path],
-		}
+		})
 	}
 	return items
 }

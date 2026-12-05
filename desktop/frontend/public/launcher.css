@@ -112,7 +112,10 @@ html.is-launcher #root {
   -webkit-user-drag: none;
 }
 
-.launcher-tile {
+/* The row's leading square: an app's letter tile and the calculator's `=` share ONE box, and only
+   the app's carries the hue — so the dark-mode hue rule below cannot paint the answer. */
+.launcher-tile,
+.launcher-calc-tile {
   flex: 0 0 auto;
   width: 26px;
   height: 26px;
@@ -121,6 +124,9 @@ html.is-launcher #root {
   border-radius: 7px;
   font-size: 13px;
   font-weight: 600;
+}
+
+.launcher-tile {
   /* --tile-hue is set per row by the component (a hash of the name), so an app's
      tile is the same tint every time it is shown. */
   background: hsl(var(--tile-hue, 210) 52% 91%);
@@ -141,6 +147,29 @@ html.is-launcher #root {
   font-size: 14px;
 }
 
+/* The calculator's row (see launcher_calc.go): the answer is a NUMBER, so it is set in the mono face
+   and one step up — its digits line up and it reads as a value rather than as a name. Tabular
+   figures for the same reason. */
+.launcher-name.is-calc {
+  font-family: "SF Mono", ui-monospace, Menlo, monospace;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The answer's own tile: not an app, so no letter and no hue — a quiet square carrying the `=` that
+   says where this row came from. The error variant takes the red ink, because 「不能除以 0」 is the
+   only row in this list that is about something going wrong. */
+.launcher-calc-tile {
+  background: var(--wash);
+  color: var(--text-dim);
+  font-family: "SF Mono", ui-monospace, Menlo, monospace;
+  font-size: 15px;
+}
+.launcher-calc-tile.is-error {
+  background: var(--red-wash);
+  color: var(--red);
+}
+
 .launcher-detail {
   flex: 0 0 auto;
   font-size: 11.5px;
@@ -148,8 +177,14 @@ html.is-launcher #root {
   opacity: 0.75;
 }
 
+/* The two fallback states are ONE row tall — the same 44px as `.launcher-row`. The panel sizes its
+   window as rows × 44, so anything taller than a row would be cut by the hint bar; the empty state
+   is a row that happens to hold a sentence instead of an app. */
 .launcher-empty {
-  padding: 22px 16px;
+  display: flex;
+  align-items: center;
+  height: 44px;
+  padding: 0 16px;
   font-size: 13px;
   color: var(--text-faint);
 }
