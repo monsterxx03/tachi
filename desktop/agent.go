@@ -400,21 +400,6 @@ func (d *desktopApp) setConfig(cfg *config.Config) {
 	d.cfg = cfg
 }
 
-// watchedSession answers whether a screen is showing this conversation: the main window's
-// current session, or the launcher's quick one. It gates the per-tool patches that belong to a
-// transcript (the agent:tool emit), never the state updates — those are about the session and go
-// to the menu bar whatever is on screen.
-func (d *desktopApp) watchedSession(id string) bool {
-	if id == "" {
-		return false
-	}
-	if d.currentID() == id {
-		return true
-	}
-	l := d.launcher
-	return l != nil && l.isQuick(id)
-}
-
 func (d *desktopApp) currentID() string {
 	d.mu.Lock()
 	defer d.mu.Unlock()

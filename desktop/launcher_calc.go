@@ -1,3 +1,5 @@
+//go:build !headless
+
 package main
 
 // The launcher's calculator: a query that is arithmetic gets an answer row above the app matches.
