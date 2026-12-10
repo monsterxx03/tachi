@@ -426,6 +426,25 @@ type ThreadReminderChannel interface {
 	ThreadReminder(ctx context.Context, threadID string) (text string, ok bool)
 }
 
+// TitleGeneratorChannel is an optional interface for channels that name their
+// own conversations with an LLM-written title — a Wave topic, for example,
+// which appears in the group's topic list and has to say what the conversation
+// is about.
+//
+// The Manager hands over tachi's title provider (title_provider, falling back
+// to the main model) so a topic is named by the same model that names a
+// session. Dividing the work: the channel owns what the prompt reads (a Wave
+// topic also feeds in the quoted message, because "@tachi 看下这个" names
+// nothing on its own) and the fallback for when there is no title; the Manager
+// owns provider resolution and the title_generation switch. "" means "no
+// title" — never an error the channel has to report.
+type TitleGeneratorChannel interface {
+	// SetTitleGenerator receives the title entry point. Called by Manager
+	// before Run(); a nil generator means titles are unavailable and the
+	// channel should use its own rule.
+	SetTitleGenerator(gen func(ctx context.Context, source string) string)
+}
+
 // InteractiveChannel is an optional interface for channels that support
 // interactive tool patterns (e.g., AskUserQuestion). Channels that do NOT
 // implement this interface default to non-interactive mode: AskUserQuestion

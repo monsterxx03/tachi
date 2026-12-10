@@ -436,6 +436,13 @@ func (m *Manager) Start(ctx context.Context) error {
 				m.logger.Info(ctx, "channel: received ThreadDefaultsHandler", "name", ch.Name())
 			}
 
+			// Inject the title generator for channels that name their own
+			// conversations (wave topics) — see TitleGeneratorChannel.
+			if tg, ok := ch.(channel.TitleGeneratorChannel); ok {
+				tg.SetTitleGenerator(m.titleGenerator())
+				m.logger.Info(ctx, "channel: received TitleGenerator", "name", ch.Name())
+			}
+
 			// Inject provider names for slash command autocomplete.
 			if ac, ok := ch.(channel.Autocompleter); ok {
 				var names []string

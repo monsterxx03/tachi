@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"errors"
-	"strings"
 
 	cmds "github.com/monsterxx03/tachi/agent/commands"
 	"github.com/monsterxx03/tachi/config"
@@ -177,41 +176,22 @@ func (a *AIAgent) generateTitle(ctx context.Context, firstMessage string) string
 		p = a.Provider()
 	}
 
-	// Usage billing: title generation is a direct CreateChat call — tag the
-	// kind so ledger rows are grouped under title. Session anchoring already
-	// happens via chatOpts.SessionID below.
-	ctx = llm.WithUsageKind(ctx, llm.UsageKindTitle)
-
-	messages := []llm.Message{
-		{
-			Role:    "system",
-			Content: "Generate a short, concise title (max 10 characters) for a conversation that starts with this user message. Output ONLY the title, no quotes, no explanation, no preamble.",
-		},
-		{
-			Role:    "user",
-			Content: firstMessage,
-		},
-	}
-
-	thinkingDisabled := false
-	chatOpts := llm.ChatOptions{MaxTokens: 4096, Thinking: &thinkingDisabled}
+	// Session anchoring only — the usage kind is tagged inside GenerateTitle.
+	var sessionID string
 	if a.Config.SessionManager != nil && a.Config.SessionManager.Current() != nil {
-		chatOpts.SessionID = a.Config.SessionManager.Current().ID
+		sessionID = a.Config.SessionManager.Current().ID
 	}
-	resp, err := p.CreateChat(ctx, messages, nil, chatOpts)
+
+	title, err := GenerateTitle(ctx, p, firstMessage, sessionID)
 	if err != nil {
 		a.Config.Logger.Error(ctx, "Agent: failed to generate title, falling back to truncation", err)
 		return session.ExtractTitle(firstMessage)
 	}
-
-	title := strings.TrimSpace(resp.Content)
 	if title == "" {
 		a.Config.Logger.Info(ctx, "Agent: LLM returned empty title, falling back to truncation")
 		return session.ExtractTitle(firstMessage)
 	}
 
 	a.Config.Logger.Info(ctx, "Agent: LLM generated title", "title", title)
-
-	// Enforce max length via existing ExtractTitle
-	return session.ExtractTitle(title)
+	return title
 }
