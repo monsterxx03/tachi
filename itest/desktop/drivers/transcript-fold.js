@@ -74,6 +74,29 @@
   smoke.check('展开态两张卡（成功 + 失败）',
     smoke.qa('.tool-status').length === 2 && smoke.qa('.tool-status.ok').length === 1,
     smoke.qa('.tool-status').map((s) => s.className).join(','))
+
+  // 失败卡的参数默认折起：错误是这张卡被打开的原因，先给读者一句话，而不是先把上一次调用的
+  // JSON 铺在上面、让报错落到看不见的地方。参数自己的入口还在，点开就回来（不是删掉）。
+  const failedCard = smoke.q('.tool-card.is-failed')
+  if (!failedCard) return smoke.fail('找不到失败卡', smoke.qa('.tool-card').length + ' 张卡')
+  if (!failedCard.querySelector('.tool-summary')) {
+    smoke.click(failedCard.querySelector('.tool-head'))
+    if (!(await smoke.waitFor('.tool-card.is-failed .tool-summary', '失败卡展开出错误', 3000))) return smoke.finish()
+  }
+  smoke.check('失败卡：错误直接可见、参数默认折起',
+    !failedCard.querySelector('.tool-args'),
+    failedCard ? smoke.text(failedCard).slice(0, 80) : '(没有失败卡)')
+  const argsMore = failedCard.querySelector('.tool-args-more')
+  smoke.check('失败卡：参数留了一枚入口', !!argsMore, argsMore ? smoke.text(argsMore) : '(找不到 .tool-args-more)')
+  if (argsMore) {
+    smoke.click(argsMore)
+    if (!(await smoke.waitFor('.tool-card.is-failed .tool-args', '点开参数后出现', 3000))) return smoke.finish()
+    smoke.check('点开参数之后错误还在（是加一行，不是换成参数）',
+      !!smoke.q('.tool-card.is-failed .tool-summary'), smoke.text(failedCard).slice(0, 80))
+    // 收回去，后面那条对照轮的量不受这里的展开态影响。
+    smoke.click(smoke.q('.tool-card.is-failed .tool-args-more'))
+    if (!(await smoke.waitFor(() => !smoke.q('.tool-card.is-failed .tool-args'), '参数又折起来', 3000))) return smoke.finish()
+  }
   smoke.check('展开后中间正文回来了（是折起来，不是丢掉）',
     !midFolded('.msg-assistant'), smoke.text('.msg-assistant').slice(0, 120))
 

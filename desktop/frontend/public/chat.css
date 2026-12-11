@@ -799,6 +799,25 @@ button.work-dir {
   font-family: inherit;
   max-width: 340px;
 }
+/* The branch, on the chip itself. The popover names it too, but "which branch am I about to
+   send into" is checked right before pressing Enter, and one click deeper is a click nobody
+   makes. Quieter than the directory name: that is the session's identity, this is a fact
+   about it. Never shrinks the folder name away — it ellipsizes first. */
+.work-dir-branch {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 1;
+  min-width: 0;
+  color: var(--text-faint);
+}
+.work-dir-branch svg { flex-shrink: 0; }
+.work-dir-branch-name {
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 /* "+N": the chip shows the primary path, and this is what says the session reaches
    further than it. */
 .work-dir-count {

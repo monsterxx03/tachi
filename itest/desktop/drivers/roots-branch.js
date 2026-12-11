@@ -10,6 +10,14 @@
   if (!(await smoke.waitFor('.work-dir', '工作区 chip 出现', 15000))) return smoke.finish()
   if (!(await smoke.waitForSession())) return smoke.finish()
 
+  // The chip itself carries the branch (one click shallower than this panel): the panel is where a
+  // reader goes to MANAGE roots, but "which branch will this turn edit" is checked before sending,
+  // and a click nobody makes is the same as no information at all.
+  const chipBranchEl = await smoke.waitFor('.work-dir .work-dir-branch', '工作区 chip 上的分支', 8000)
+  if (!chipBranchEl) return smoke.finish()
+  const chipBranch = smoke.text(chipBranchEl)
+  smoke.check('工作区 chip 上带着真分支名', chipBranch.trim().length > 0 && !/未知|unknown/i.test(chipBranch), chipBranch)
+
   smoke.click('.work-dir')
   if (!(await smoke.waitFor('.roots-panel', '工作区面板打开', 8000))) return smoke.finish()
   await smoke.sleep(500) // the branches are probed per root when the panel opens

@@ -3531,6 +3531,17 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
                   {workDir
                     ? <span className="work-dir-name" title={workDir}>{workDir.split('/').filter(Boolean).pop()}</span>
                     : '未设置工作目录'}
+                  {/* The branch is on the chip, not only behind the popover: this application edits
+                      files, so "which branch am I about to send into" is something a reader checks
+                      before pressing Enter — one click deeper is a click nobody makes. It is read
+                      from the same GetSessionRoots answer, guarded by rootsFor so a session switch
+                      never leaves the previous conversation's branch on screen. */}
+                  {rootsFor === currentId && roots?.primaryBranch ? (
+                    <span className="work-dir-branch"
+                      title={roots.primaryDetached ? `游离 HEAD，不在任何分支上（${roots.primaryBranch}）` : `git 分支：${roots.primaryBranch}`}>
+                      <BranchIcon /><span className="work-dir-branch-name">{roots.primaryBranch}</span>
+                    </span>
+                  ) : null}
                   {extraRootCount > 0 ? <span className="work-dir-count" title={`${extraRootCount} 个附加目录`}>+{extraRootCount}</span> : null}
                 </button>
               </div>
@@ -3821,6 +3832,10 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
               one here that is about WHERE the row sits rather than what happens to it. */}
           <button className="ctx-item" role="menuitem"
             onClick={() => { void togglePin(menu.sid, !menuSession?.pinned); setMenu(null) }}>{menuSession?.pinned ? '取消置顶' : '置顶'}</button>
+          {/* Rename sits right after 置顶: it is the second thing a reader reaches for while
+              scanning this list, and it used to be buried under the two developer-facing entries
+              (打开会话目录 / 复制 session id), which are exactly what a reader does least often. */}
+          <button className="ctx-item" role="menuitem" onClick={() => { setEditingId(menu.sid); setEditTitle(menuSession?.title || ''); setMenu(null) }}>重命名</button>
           {/* Memory consolidation is a property of the conversation, not of this window:
               the flag sits in meta.json and every entry point reads it. A session a
               subsystem owns (a remote execution) is fixed at skipped — the item says why
@@ -3838,7 +3853,6 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
               reads as a no-op there (the clipboard stayed empty — see lib.ts). */}
           <button className="ctx-item" role="menuitem"
             onClick={() => { copyText(menu.sid); setMenu(null) }}>复制 session id</button>
-          <button className="ctx-item" role="menuitem" onClick={() => { setEditingId(menu.sid); setEditTitle(menuSession?.title || ''); setMenu(null) }}>重命名</button>
           <button className="ctx-item danger" role="menuitem" disabled={runningSet.has(menu.sid)}
             title={runningSet.has(menu.sid) ? '会话正在运行，请先停止这一轮' : undefined}
             onClick={() => { setConfirmDel({ sid: menu.sid, title: menuSession?.title || '', cron: menuSession?.cronCount || 0, worktreePath: menuSession?.worktreePath || '', alsoWorktree: false }); setMenu(null) }}>删除</button>

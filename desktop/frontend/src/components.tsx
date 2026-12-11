@@ -739,6 +739,22 @@ function ThemeToggle({ theme, onToggle }: { theme: Theme; onToggle: () => void }
   )
 }
 
+// ToolArgs is the parameters block: a labelled, monospace, scrollable copy of what the call was
+// given. It has two hosts (an ordinary card's body, and the disclosure a FAILED card keeps its
+// args behind) and one definition, because the label, the copy gesture and the box are the same
+// thing in both — a second copy is how one of them drifts.
+function ToolArgs({ args, pretty }: { args: string; pretty: string }) {
+  return (
+    <div className="tool-args-wrap">
+      <div className="tool-args-bar">
+        <span className="tool-args-label">参数</span>
+        <button className="tool-copy" title="复制参数" onClick={(e) => { e.stopPropagation(); copyText(args) }}><CopyIcon /></button>
+      </div>
+      <pre className="tool-args">{pretty}</pre>
+    </div>
+  )
+}
+
 // defaultExpanded opens the card with its output already showing: set for tool
 // calls the user requested directly (/sh), where the output IS the answer. Only
 // the initial state — the header still folds it away like any other card.
@@ -762,6 +778,12 @@ function ToolCard({ name, title, args, summary, ok, done, change, diffOpen, dura
   onToggleDiff?: () => void
 }) {
   const [expanded, setExpanded] = useState(!!defaultExpanded)
+  // A failed call's arguments are CONTEXT, not the news: the reader opened the card for the
+  // reason it failed, so that comes first and the args stay behind their own one-line
+  // disclosure. `expanded` still folds the whole card — this is only about what the card
+  // shows once it is open, and only for a failure (a successful call's args are the only
+  // trace of what it was asked, so they stay where they were).
+  const [argsOpen, setArgsOpen] = useState(false)
   // A failed call's error IS the news, and the toggle used to appear only for LONG output — so a
   // short `exit status 1` had no way to read its own reason at all: the card showed a red ✗ and
   // nothing else, not even a hover. So a failure always offers 查看错误, and a short one opens
@@ -814,8 +836,26 @@ function ToolCard({ name, title, args, summary, ok, done, change, diffOpen, dura
           : long ? <span className="tool-toggle">{expanded ? '收起' : '展开'}</span> : null}
       </div>
       {hasDiff && open ? <DiffBlock change={change!} /> : null}
-      {!hasDiff && expanded && args ? <div className="tool-args-wrap"><div className="tool-args-bar"><span className="tool-args-label">参数</span><button className="tool-copy" title="复制参数" onClick={(e) => { e.stopPropagation(); copyText(args || '') }}><CopyIcon /></button></div><pre className="tool-args">{prettyArgs}</pre></div> : null}
-      {!hasDiff && expanded && summary ? <div className="tool-summary">{summary}</div> : null}
+      {!hasDiff && expanded ? (failed ? (
+        <>
+          {/* The error first (see setArgsOpen): it is what the card was opened for. */}
+          {summary ? <div className="tool-summary">{summary}</div> : null}
+          {args ? (
+            <>
+              <button type="button" className="tool-args-more" title="这次调用收到的参数"
+                onClick={(e) => { e.stopPropagation(); setArgsOpen((v) => !v) }}>
+                {argsOpen ? '收起参数' : '参数'}
+              </button>
+              {argsOpen ? <ToolArgs args={args} pretty={prettyArgs} /> : null}
+            </>
+          ) : null}
+        </>
+      ) : (
+        <>
+          {args ? <ToolArgs args={args} pretty={prettyArgs} /> : null}
+          {summary ? <div className="tool-summary">{summary}</div> : null}
+        </>
+      )) : null}
     </div>
   )
 }

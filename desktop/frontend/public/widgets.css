@@ -408,6 +408,20 @@
   margin: 8px 0 0;
 }
 .tool-args-label { font-size: var(--fs-meta); color: var(--text-faint); }
+/* A failed card keeps its args behind this one line instead of printing them above the error
+   (see ToolCard): quiet enough not to compete with the reason, present enough to be found. */
+.tool-args-more {
+  display: inline-block;
+  margin-top: 8px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font-family: inherit;
+  font-size: var(--fs-meta);
+  color: var(--text-faint);
+  cursor: pointer;
+}
+.tool-args-more:hover { color: var(--text); text-decoration: underline; }
 .tool-copy {
   width: 22px;
   height: 22px;
