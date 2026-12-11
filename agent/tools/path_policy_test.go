@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -72,5 +73,29 @@ func TestPathPolicy_TrailingSlash(t *testing.T) {
 	absPath := filepath.Clean("/tmp/memory/topics/test.md")
 	if err := policy.CheckPath(absPath); err != nil {
 		t.Errorf("should allow path within dir (trailing slash): %v", err)
+	}
+}
+
+func TestPathPolicy_BlocksSymlinkEscape(t *testing.T) {
+	base := t.TempDir()
+	allowed := filepath.Join(base, "allowed")
+	outside := filepath.Join(base, "outside")
+	if err := os.MkdirAll(allowed, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(allowed, "escape")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+
+	policy := &PathPolicy{AllowedWriteDirs: []string{allowed}}
+	if err := policy.CheckPath(filepath.Join(link, "secret.txt")); err == nil {
+		t.Fatal("expected symlink escaping allowed dir to be denied")
+	}
+	if err := policy.CheckPath(filepath.Join(allowed, "ok.txt")); err != nil {
+		t.Fatalf("expected normal file inside allowed dir to pass, got: %v", err)
 	}
 }

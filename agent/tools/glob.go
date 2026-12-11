@@ -30,8 +30,9 @@ func (t GlobTool) Description() string {
 }
 func (t GlobTool) Properties() map[string]PropertySchema {
 	return map[string]PropertySchema{
-		"pattern": {Type: "string", Description: "The glob pattern to match (e.g., **/*.ts)"},
-		"path":    {Type: "string", Description: "The directory to search in (defaults to current directory)"},
+		"pattern":         {Type: "string", Description: "The glob pattern to match (e.g., **/*.ts)"},
+		"path":            {Type: "string", Description: "The directory to search in (defaults to current directory)"},
+		"include_ignored": {Type: "boolean", Description: "Include files ignored by .gitignore/.ignore (default false)"},
 	}
 }
 func (t GlobTool) Required() []string { return []string{"pattern"} }
@@ -43,8 +44,9 @@ func (t GlobTool) ExecuteContext(ctx context.Context, args string) (string, erro
 	}
 
 	var argsMap struct {
-		Pattern string `json:"pattern"`
-		Path    string `json:"path"`
+		Pattern        string `json:"pattern"`
+		Path           string `json:"path"`
+		IncludeIgnored bool   `json:"include_ignored"`
 	}
 	if err := parseArgs(args, &argsMap); err != nil {
 		return "", err
@@ -76,13 +78,19 @@ func (t GlobTool) ExecuteContext(ctx context.Context, args string) (string, erro
 		searchPattern = argsMap.Pattern
 	}
 
-	// Build ripgrep arguments
+	// Build ripgrep arguments: respect .gitignore by default (unless
+	// include_ignored is set) and always exclude VCS metadata directories.
 	rgArgs := []string{
 		"--files",
 		"--glob", searchPattern,
+		"--glob", "!.git",
+		"--glob", "!.svn",
+		"--glob", "!.hg",
 		"--sort=modified",
-		"--no-ignore",
 		"--hidden",
+	}
+	if argsMap.IncludeIgnored {
+		rgArgs = append(rgArgs, "--no-ignore")
 	}
 
 	// Create timeout context, merging with parent context if provided
@@ -101,6 +109,9 @@ func (t GlobTool) ExecuteContext(ctx context.Context, args string) (string, erro
 	if err != nil {
 		if isRgNoMatch(err) {
 			return marshalResult(GlobResult{Filenames: []string{}})
+		}
+		if msg, ok := rgErrorMessage(err); ok {
+			return "", fmt.Errorf("ripgrep failed: %s", msg)
 		}
 		return "", fmt.Errorf("ripgrep failed: %w", err)
 	}

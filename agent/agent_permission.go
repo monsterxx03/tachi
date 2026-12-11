@@ -237,7 +237,7 @@ func (a *AIAgent) checkBashPermission(ctx context.Context, tc llm.ToolCall, ch c
 	// matches every unattended frontend (PermissionModeSkip approves a policy ask of either kind
 	// on its own, having nobody to consult), and the population is benign in practice: an unclosed
 	// quote or a trailing `&&` — both of which bash refuses too.
-	if a.PermState.AllowAllAsks {
+	if a.PermState.allowAllAsksEnabled() {
 		return tools.ToolResult{}, false, nil, nil
 	}
 

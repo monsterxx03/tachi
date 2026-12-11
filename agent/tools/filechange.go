@@ -1,6 +1,9 @@
 package tools
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"strings"
+)
 
 // FileChange is the edit a single tool call performed, in the shape both consumers
 // need — the ACP stream (a structured diff block for Zed) and the desktop UI (a
@@ -40,15 +43,37 @@ func FileChangeForTool(name, argsJSON string) (FileChange, bool) {
 	switch name {
 	case ToolNameEdit:
 		var args struct {
-			Path       string `json:"path"`
-			OldString  string `json:"old_string"`
-			NewString  string `json:"new_string"`
-			ReplaceAll bool   `json:"replace_all"`
+			Path       string   `json:"path"`
+			OldString  string   `json:"old_string"`
+			NewString  string   `json:"new_string"`
+			ReplaceAll bool     `json:"replace_all"`
+			Edits      []editOp `json:"edits"`
 		}
 		if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
 			return FileChange{}, false
 		}
-		if args.Path == "" || (args.OldString == "" && args.NewString == "") {
+		if args.Path == "" {
+			return FileChange{}, false
+		}
+		if len(args.Edits) > 0 && args.OldString == "" && args.NewString == "" {
+			oldParts := make([]string, 0, len(args.Edits))
+			newParts := make([]string, 0, len(args.Edits))
+			anyAll := false
+			for _, e := range args.Edits {
+				oldParts = append(oldParts, e.OldString)
+				newParts = append(newParts, e.NewString)
+				if e.ReplaceAll {
+					anyAll = true
+				}
+			}
+			return FileChange{
+				Path:       args.Path,
+				OldText:    strings.Join(oldParts, "\n...\n"),
+				NewText:    strings.Join(newParts, "\n...\n"),
+				ReplaceAll: anyAll,
+			}, true
+		}
+		if args.OldString == "" && args.NewString == "" {
 			return FileChange{}, false
 		}
 		return FileChange{

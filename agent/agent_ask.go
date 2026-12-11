@@ -69,12 +69,12 @@ func (a *AIAgent) askFrontend(ctx context.Context, tc llm.ToolCall, preview stri
 
 // fileToolNames maps a tool call's name onto the two things the file gate needs:
 // the policy's tool identifier (which rule set applies) and the judgment's Tool
-// (which tool the question is asked about). It is the ONE place the two
-// spellings are related, and the bool is the gate's own guard — a name that is
-// not one of the three never reaches a file rule check.
+// (which tool the question is asked about). Read-like tools (Grep, Glob,
+// SendFile) share the FileToolRead policy so files.read.deny/ask cannot be
+// bypassed by reading or exfiltrating denied paths through them.
 func fileToolNames(name string) (permission.FileTool, jevfiles.Tool, bool) {
 	switch name {
-	case tools.ToolNameRead:
+	case tools.ToolNameRead, tools.ToolNameGrep, tools.ToolNameGlob, tools.ToolNameSendFile:
 		return permission.FileToolRead, jevfiles.ToolRead, true
 	case tools.ToolNameWrite:
 		return permission.FileToolWrite, jevfiles.ToolWrite, true

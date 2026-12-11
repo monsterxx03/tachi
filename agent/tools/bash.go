@@ -146,7 +146,7 @@ func (t BashTool) waitStepOrDefault() time.Duration {
 
 func (t *BashTool) Description() string {
 	desc := "Executes a shell command and returns its output. " +
-		"The working directory persists between commands. " +
+		"Each command starts in the workspace directory (cd does not persist across separate calls). " +
 		"Use for running build commands, tests, git operations, and other shell tasks. " +
 		// Only the rule that is Bash's own; WHY ReadFile is better (paging,
 		// images) is stated once, in ReadFile's own description.
@@ -258,12 +258,12 @@ func (t BashTool) executeLocal(ctx context.Context, a *bashArgs) (string, error)
 		ctx = context.Background()
 	}
 
-	// list_bg: list all background processes
+	// list_bg: list background processes belonging to this conversation
 	if a.ListBg {
 		if pm == nil {
 			return "", fmt.Errorf("background process management is not available (no ProcessManager configured)")
 		}
-		list := pm.List()
+		list := pm.ListFor(LogicalConversation(ctx))
 		return marshalResult(list)
 	}
 
@@ -359,7 +359,17 @@ func (t BashTool) executeLocal(ctx context.Context, a *bashArgs) (string, error)
 		window = defaultForegroundWindow
 	}
 	if a.Timeout != nil {
-		if d := time.Duration(*a.Timeout) * time.Millisecond; d > 0 && d < window {
+		d := time.Duration(*a.Timeout) * time.Millisecond
+		maxWin := time.Duration(maxWindowMs) * time.Millisecond
+		if t.processManager == nil {
+			// Legacy hard-kill mode (no backgrounding): allow timeout up to maxWindowMs.
+			if d > 0 {
+				if d > maxWin {
+					d = maxWin
+				}
+				window = d
+			}
+		} else if d > 0 && d < window {
 			window = d
 		}
 	}

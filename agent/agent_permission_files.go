@@ -99,7 +99,9 @@ func (a *AIAgent) judgeFileAsk(ctx context.Context, call jevfiles.Call) askJudge
 		return askJudged{}
 	}
 
-	key := fileAskMemoPrefix + string(call.Tool) + "\x00" + call.Path + "\x00" + call.Rule
+	key := fmt.Sprintf("%s%s\x00%s\x00%s\x00%t\x00%t\x00%d\x00%s",
+		fileAskMemoPrefix, call.Tool, call.Path, call.Rule,
+		call.Exists, call.Dir, call.Size, strings.Join(call.Trees, "\x1f"))
 	if p, ok := a.lookupAskVerdict(key); ok {
 		a.logFileAskJudgment(ctx, call, p, threshold, "memo", nil)
 		return askJudged{judged: true, need: p >= threshold, p: p, threshold: threshold}
@@ -207,7 +209,7 @@ func (a *AIAgent) checkFilePermission(ctx context.Context, tc llm.ToolCall, ch c
 	if !a.fileGateArmed(permTool) {
 		return tools.ToolResult{}, false, nil, nil
 	}
-	path := fileCallPath(tc.Function.Arguments)
+	path := fileCallPathFor(tc.Function.Name, tc.Function.Arguments)
 	if path == "" {
 		// Nothing to check: the tool itself answers an empty path, with a message
 		// written for the model.
@@ -220,6 +222,17 @@ func (a *AIAgent) checkFilePermission(ctx context.Context, tc llm.ToolCall, ch c
 	// at all" is exactly the installation the judgment gate exists for, so the
 	// gate must not be skipped along with the policy.
 	decision, rule := a.fileRuleDecision(permTool, canonical)
+	// Directory-scoped search tools (Grep/Glob) read files INSIDE the target
+	// directory, so a rule like "~/.ssh/*" must also catch Grep(path="~/.ssh")
+	// and Glob(pattern="~/.ssh/*").
+	if decision != permission.DecisionDeny && call.facts.Dir &&
+		(tc.Function.Name == tools.ToolNameGrep || tc.Function.Name == tools.ToolNameGlob) {
+		childPath := strings.TrimSuffix(canonical, "/") + "/*"
+		if d2, r2 := a.fileRuleDecision(permTool, childPath); d2 == permission.DecisionDeny ||
+			(d2 == permission.DecisionAsk && decision == permission.DecisionAllow) {
+			decision, rule = d2, r2
+		}
+	}
 	call.facts.Rule = rule
 
 	if decision == permission.DecisionDeny {
@@ -250,7 +263,7 @@ func (a *AIAgent) checkFilePermission(ctx context.Context, tc llm.ToolCall, ch c
 	// is skipped rather than filtered. A path always parses, so this half has no `AskNoRule` case:
 	// what it covers is a matched ask rule (silenced by the policy's own copy of the flag) and the
 	// judgment's ask.
-	if a.PermState.AllowAllAsks {
+	if a.PermState.allowAllAsksEnabled() {
 		return tools.ToolResult{}, false, nil, nil
 	}
 
@@ -320,7 +333,11 @@ func (a *AIAgent) resolveFileAsk(ctx context.Context, tc llm.ToolCall, call file
 	case PermissionModeExternal:
 		a.Config.Logger.Info(ctx, "Agent: file ask requesting external permission",
 			"tool", toolName, "path", path, "rule", cause.rule)
+		// Serialize external permission asks across parallel file calls so
+		// frontends (desktop/ACP) receive one card at a time.
+		a.PermState.askMu.Lock()
 		approved, err := a.PermState.PermissionHandler(ctx, tc.Function.Name, tc.ID, preview, tc.Function.Arguments)
+		a.PermState.askMu.Unlock()
 		if err != nil || !approved {
 			a.dispatchPermissionResult(ctx, tc, false)
 			if err != nil {
@@ -386,18 +403,33 @@ func (a *AIAgent) fileRuleDecision(tool permission.FileTool, path string) (permi
 	return p.CheckPath(tool, path)
 }
 
-// fileCallPath reads the target path out of a file tool call's arguments — the
-// only field of them this gate looks at. A malformed blob is not the gate's to
-// report: the tool answers that with a message written for the model, and an
-// unreadable path simply means "nothing to check" here.
-func fileCallPath(raw string) string {
+// fileCallPathFor reads the target path out of a file tool call's arguments.
+// For Glob calls without an explicit `path`, an absolute or `~`-prefixed
+// `pattern` still names a directory prefix outside cwd, so its static prefix
+// is extracted and checked against permissions.files.read.
+func fileCallPathFor(toolName, raw string) string {
 	var a struct {
-		Path string `json:"path"`
+		Path    string `json:"path"`
+		Pattern string `json:"pattern"`
 	}
 	if err := json.Unmarshal([]byte(raw), &a); err != nil {
 		return ""
 	}
-	return a.Path
+	if a.Path != "" {
+		return a.Path
+	}
+	if toolName == tools.ToolNameGlob && (strings.HasPrefix(a.Pattern, "/") || strings.HasPrefix(a.Pattern, "~")) {
+		if idx := strings.IndexAny(a.Pattern, "*?[{"); idx > 0 {
+			return strings.TrimRight(a.Pattern[:idx], "/")
+		}
+		return a.Pattern
+	}
+	return ""
+}
+
+// fileCallPath reads the target path out of a file tool call's arguments.
+func fileCallPath(raw string) string {
+	return fileCallPathFor("", raw)
 }
 
 // fileCallFacts assembles what the judgment is asked about: the canonical path

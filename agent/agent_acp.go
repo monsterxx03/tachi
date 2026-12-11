@@ -559,7 +559,7 @@ func (a *AIAgent) permissionFor(ctx context.Context, turn *acpTurn, ch chan<- Ag
 			return acpclient.PermissionDeny, nil
 		}
 	}
-	if a.PermState.AllowAllAsks {
+	if a.PermState.allowAllAsksEnabled() {
 		return acpclient.PermissionAllowAlways, nil
 	}
 	preview := name
@@ -580,7 +580,7 @@ func (a *AIAgent) permissionFor(ctx context.Context, turn *acpTurn, ch chan<- Ag
 		if err != nil || !approved {
 			return acpclient.PermissionDeny, err
 		}
-		if a.PermState.AllowAllAsks {
+		if a.PermState.allowAllAsksEnabled() {
 			return acpclient.PermissionAllowAlways, nil
 		}
 		return acpclient.PermissionAllowOnce, nil

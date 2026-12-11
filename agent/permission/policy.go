@@ -317,6 +317,7 @@ func (p *Policy) CheckBash(command string) (Decision, string) {
 
 	askRule := ""
 	allowRule := ""
+	allAllowed := len(segments) > 0
 	for _, seg := range segments {
 		// User deny rules first — they may be broader or more specific than
 		// the built-in guard, and the matched rule name is shown to the user.
@@ -331,14 +332,14 @@ func (p *Policy) CheckBash(command string) (Decision, string) {
 			}
 		}
 		if rule := matchSegment(p.allow, seg); rule != "" {
-			// Explicitly exempted from ask rules — and, because the gate runs on
-			// the same path, from the judgment too (the caller reads
-			// DecisionAllowExempt). Remembered rather than returned here: a later
-			// segment can still deny, and an ask rule on ANOTHER segment still
-			// stands.
+			// Explicitly exempted from ask rules on this segment. Whole-command
+			// exemption from the judgment gate (DecisionAllowExempt) requires
+			// EVERY segment to match an allow rule so pairing an allowed segment
+			// with an unruled risky segment cannot bypass the gate.
 			allowRule = rule
 			continue
 		}
+		allAllowed = false
 		if rule := matchSegment(p.ask, seg); rule != "" {
 			askRule = rule // keep scanning: a later segment may still deny
 		}
@@ -352,7 +353,7 @@ func (p *Policy) CheckBash(command string) (Decision, string) {
 		}
 		return DecisionAsk, askRule
 	}
-	if allowRule != "" {
+	if allAllowed && allowRule != "" {
 		return DecisionAllowExempt, allowRule
 	}
 	return DecisionAllow, ""

@@ -71,7 +71,8 @@ func (a *AIAgent) judgeBashAsk(ctx context.Context, cmd, rule string) askJudged 
 		return askJudged{}
 	}
 
-	key := cmd + "\x00" + rule
+	cwd := wdctx.Dir(ctx)
+	key := cmd + "\x00" + rule + "\x00" + cwd
 	if p, ok := a.lookupAskVerdict(key); ok {
 		a.logAskJudgment(ctx, cmd, rule, p, threshold, "memo", nil)
 		return askJudged{judged: true, need: p >= threshold, p: p, threshold: threshold}
@@ -85,7 +86,7 @@ func (a *AIAgent) judgeBashAsk(ctx context.Context, cmd, rule string) askJudged 
 	evalCtx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	resp, err := judge.Evaluate(evalCtx,
-		jevask.State(jevask.Cmd{Command: cmd, Rule: rule, CWD: wdctx.Dir(ctx)}),
+		jevask.State(jevask.Cmd{Command: cmd, Rule: rule, CWD: cwd}),
 		map[string]jev.Question{jevask.QuestionID: jevask.Question()})
 	if err != nil {
 		// No answer: the rules decide for this command (rules-degraded), and the

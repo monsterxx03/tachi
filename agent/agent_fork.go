@@ -13,10 +13,20 @@ import (
 // Most tools can be shared by pointer, but tools with per-instance
 // mutable state (like ReadTool's file cache) need a fresh instance
 // to prevent subagent reads from polluting the parent's cache.
-func forkTool(t tools.Tool) tools.Tool {
-	if rt, ok := t.(*tools.ReadTool); ok {
-		_ = rt // we just need a fresh instance with empty cache
-		return tools.NewReadTool()
+func forkTool(t tools.Tool, tracker *tools.FileTracker) tools.Tool {
+	switch t.(type) {
+	case *tools.ReadTool:
+		rt := tools.NewReadTool()
+		rt.SetTracker(tracker)
+		return rt
+	case *tools.WriteTool:
+		wt := tools.NewWriteTool()
+		wt.SetTracker(tracker)
+		return wt
+	case *tools.EditTool:
+		et := tools.NewEditTool()
+		et.SetTracker(tracker)
+		return et
 	}
 	return t
 }
@@ -111,12 +121,14 @@ func (a *AIAgent) Fork(cfg ForkConfig) *ForkedAgent {
 		SkipConfigure:  true,
 	})
 
-	// Register allowed tools from parent.
+	// Register allowed tools from parent, with a fresh per-child FileTracker
+	// so subagent reads/edits never collide with the parent's cache or tracker.
+	childTracker := tools.NewFileTracker()
 	if len(cfg.AllowedTools) == 0 {
 		// No whitelist — copy all parent tools.
 		for _, name := range a.Config.ToolRegistry.GetToolNames() {
 			if tool := a.Config.ToolRegistry.GetTool(name); tool != nil {
-				child.Config.ToolRegistry.Register(forkTool(tool))
+				child.Config.ToolRegistry.Register(forkTool(tool, childTracker))
 			}
 		}
 	} else {
@@ -128,7 +140,7 @@ func (a *AIAgent) Fork(cfg ForkConfig) *ForkedAgent {
 		for _, name := range a.Config.ToolRegistry.GetToolNames() {
 			if allowSet[name] {
 				if tool := a.Config.ToolRegistry.GetTool(name); tool != nil {
-					child.Config.ToolRegistry.Register(forkTool(tool))
+					child.Config.ToolRegistry.Register(forkTool(tool, childTracker))
 				}
 			}
 		}

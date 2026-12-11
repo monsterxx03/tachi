@@ -121,7 +121,9 @@ func TestCheckBash_AskAndAllowExemption(t *testing.T) {
 	}{
 		{"git status", DecisionAllowExempt, "git status*"},
 		{"git diff HEAD~1", DecisionAllowExempt, "git diff*"},
-		{"git push", DecisionAsk, "git *"}, // ask, no allow exemption
+		{"git status && git diff", DecisionAllowExempt, "git diff*"},
+		{"git status && cat ~/.ssh/id_rsa", DecisionAllow, ""}, // unruled segment must NOT be exempted
+		{"git push", DecisionAsk, "git *"},                     // ask, no allow exemption
 		{"git status && git push", DecisionAsk, "git *"},
 		{"git push && git status", DecisionAsk, "git *"},
 		{"ls -la", DecisionAllow, ""}, // no rule at all

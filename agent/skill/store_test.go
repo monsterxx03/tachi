@@ -23,7 +23,14 @@ func TestValidateName(t *testing.T) {
 	}
 
 	invalid := map[string]string{
-		"": "empty",
+		"":           "empty",
+		".":          "dot",
+		"..":         "dotdot",
+		"../escape":  "parent traversal",
+		"a/b":        "forward slash",
+		`a\b`:        "backslash",
+		"foo..bar":   "double dot",
+		"bad\x00nul": "control character",
 	}
 	for name, reason := range invalid {
 		if err := ValidateName(name); err == nil {

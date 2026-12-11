@@ -365,3 +365,34 @@ func TestGrep_IncludeIgnored(t *testing.T) {
 		t.Errorf("expected ignored.txt with include_ignored=true, got:\n%s", raw)
 	}
 }
+
+func TestConvertPathInLine_ContextLineWithColon(t *testing.T) {
+	base := "/repo"
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"/repo/sub/my-file.go:12:x := map[string]int{\"a\": 1}", "sub/my-file.go:12:x := map[string]int{\"a\": 1}"},
+		{"/repo/sub/my-file.go-11-x := map[string]int{\"a\": 1}", "sub/my-file.go-11-x := map[string]int{\"a\": 1}"},
+		{"/repo/sub/my-file.go:5", "sub/my-file.go:5"},
+		{"/repo/sub/my-file.go", "sub/my-file.go"},
+	}
+	for _, tc := range cases {
+		if got := convertPathInLine(tc.in, base); got != tc.want {
+			t.Errorf("convertPathInLine(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestMarshalResult_DoesNotEscapeHTML(t *testing.T) {
+	out, err := marshalResult(map[string]string{"code": "a < b && c > d"})
+	if err != nil {
+		t.Fatalf("marshalResult: %v", err)
+	}
+	if strings.Contains(out, `\u003c`) || strings.Contains(out, `\u003e`) || strings.Contains(out, `\u0026`) {
+		t.Fatalf("marshalResult should not HTML-escape operators, got: %s", out)
+	}
+	if !strings.Contains(out, "a < b && c > d") {
+		t.Fatalf("unexpected output: %s", out)
+	}
+}

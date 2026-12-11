@@ -70,26 +70,49 @@ func (a *AIAgent) groupToolCalls(ctx context.Context, toolCalls []llm.ToolCall) 
 
 	var groups []toolGroup
 	var currentParallel []llm.ToolCall
+	groupReadPaths := make(map[string]bool)
+	groupWritePaths := make(map[string]bool)
+
+	flushParallel := func() {
+		if len(currentParallel) > 0 {
+			groups = append(groups, toolGroup{calls: currentParallel, parallel: true})
+			currentParallel = nil
+			clear(groupReadPaths)
+			clear(groupWritePaths)
+		}
+	}
 
 	for _, tc := range toolCalls {
 		if res.isParallel(tc.Function.Name) {
+			// Preserve causal order when a write-capable parallel tool (EditFile)
+			// targets the same file as another call in the current parallel batch.
+			switch tc.Function.Name {
+			case tools.ToolNameEdit:
+				if p := fileCallPath(tc.Function.Arguments); p != "" {
+					resolved := tools.ResolvePath(ctx, p)
+					if groupWritePaths[resolved] || groupReadPaths[resolved] {
+						flushParallel()
+					}
+					groupWritePaths[resolved] = true
+				}
+			case tools.ToolNameRead:
+				if p := fileCallPath(tc.Function.Arguments); p != "" {
+					resolved := tools.ResolvePath(ctx, p)
+					if groupWritePaths[resolved] {
+						flushParallel()
+					}
+					groupReadPaths[resolved] = true
+				}
+			}
 			currentParallel = append(currentParallel, tc)
 		} else {
-			// Flush any accumulated parallel calls first
-			if len(currentParallel) > 0 {
-				groups = append(groups, toolGroup{calls: currentParallel, parallel: true})
-				currentParallel = nil
-			}
+			flushParallel()
 			// Non-parallel tool gets its own group
 			groups = append(groups, toolGroup{calls: []llm.ToolCall{tc}, parallel: false})
 		}
 	}
 
-	// Flush remaining parallel calls
-	if len(currentParallel) > 0 {
-		groups = append(groups, toolGroup{calls: currentParallel, parallel: true})
-	}
-
+	flushParallel()
 	return groups
 }
 
@@ -146,6 +169,9 @@ func (a *AIAgent) executeToolCallsParallel(ctx context.Context, rs *RunState, to
 	// notes carries each call's permission note back out of its goroutine (see
 	// askNote): index i is written only by the goroutine that owns call i.
 	notes := make([]*askNote, len(toolCalls))
+	// hookFired tracks whether EventToolCall fired for call i so Phase 3 only
+	// emits EventToolResult when paired (matching executeToolCallsSequential).
+	hookFired := make([]bool, len(toolCalls))
 	var wg sync.WaitGroup
 
 	// Emit SubagentStart events for sub-agent calls before execution (TUI indicator).
@@ -211,6 +237,7 @@ func (a *AIAgent) executeToolCallsParallel(ctx context.Context, rs *RunState, to
 			}
 
 			// Fire tool_call hook before parallel invocation
+			hookFired[i] = true
 			a.dispatchEvent(ctx, hooks.EventToolCall, hooks.Payload{
 				ToolName: tc.Function.Name,
 				ToolID:   tc.ID,
@@ -307,13 +334,15 @@ func (a *AIAgent) executeToolCallsParallel(ctx context.Context, rs *RunState, to
 			Seq:        rs.Seq,      // session-wide request number (same as api_requests record)
 		})
 
-		// Fire tool_result hook
-		a.dispatchEvent(ctx, hooks.EventToolResult, hooks.Payload{
-			ToolName:   tc.Function.Name,
-			ToolID:     tc.ID,
-			IsError:    toolMsg.IsError,
-			DurationMs: tr.Duration.Milliseconds(),
-		})
+		// Fire tool_result hook only when tool_call fired (skip policy-refused calls)
+		if hookFired[i] {
+			a.dispatchEvent(ctx, hooks.EventToolResult, hooks.Payload{
+				ToolName:   tc.Function.Name,
+				ToolID:     tc.ID,
+				IsError:    toolMsg.IsError,
+				DurationMs: tr.Duration.Milliseconds(),
+			})
+		}
 
 		toolMsgs = append(toolMsgs, toolMsg)
 	}

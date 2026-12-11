@@ -2,6 +2,7 @@ package agent
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/monsterxx03/tachi/agent/hooks"
@@ -308,7 +309,13 @@ type PermissionState struct {
 	//
 	// Both flags are set together by AIAgent.AllowAllAsksForSession, and both are dropped when the
 	// conversation ends — one answer, two readers.
+	//
+	// Concurrent parallel tool goroutines read via allowAllAsksEnabled() (atomic)
+	// while setAllowAllAsks() updates both fields under allowAllMu, avoiding data
+	// races with parallel checkFilePermission calls.
 	AllowAllAsks bool
+	allowAllAsks atomic.Bool
+	allowAllMu   sync.Mutex
 
 	// MCPSearchAllowed / MCPSearchBlocked are the MCP search cost card's
 	// session-wide answers (see mcp_budget.go). They are one-shot answers
@@ -341,6 +348,23 @@ type PermissionState struct {
 	// command that was not itself judged: this is not "this class is allowed".
 	askVerdicts   map[string]askVerdict
 	askVerdictsMu sync.Mutex
+}
+
+func (p *PermissionState) allowAllAsksEnabled() bool {
+	if p == nil {
+		return false
+	}
+	return p.allowAllAsks.Load()
+}
+
+func (p *PermissionState) setAllowAllAsks(allow bool) {
+	if p == nil {
+		return
+	}
+	p.allowAllMu.Lock()
+	p.AllowAllAsks = allow
+	p.allowAllAsks.Store(allow)
+	p.allowAllMu.Unlock()
 }
 
 // ---------------------------------------------------------------------------

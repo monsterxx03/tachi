@@ -284,8 +284,8 @@ func TestEditTool_GetDiff_Legacy_BinaryFile(t *testing.T) {
 func TestEditTool_GetDiff_Legacy_FileTooLarge(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "large.txt")
-	// Create a file larger than maxFileSize (256KB)
-	large := make([]byte, maxFileSize+1)
+	// Create a file larger than maxEditFileSize (4MB)
+	large := make([]byte, maxEditFileSize+1)
 	for i := range large {
 		large[i] = 'x'
 	}
@@ -801,4 +801,85 @@ func TestEditTool_TolerantMatchKeepsTheDiffBodies(t *testing.T) {
 	assert.Contains(t, out, "tolerant match, line 11")
 	assert.Contains(t, out, "-11 | context line 11", "a tolerant match keeps the body it actually matched: %q", out)
 	assert.NotContains(t, out, "not repeated here")
+}
+
+func TestEditTool_MultiEditAtomic(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "multi.go")
+	orig := "package main\n\nconst a = 1\nconst b = 2\n"
+	require.NoError(t, os.WriteFile(path, []byte(orig), 0o644))
+
+	tool := NewEditTool()
+
+	// Failing second hunk must leave disk untouched (atomic).
+	badArgs, _ := json.Marshal(map[string]any{
+		"path": path,
+		"edits": []map[string]any{
+			{"old_string": "const a = 1", "new_string": "const a = 10"},
+			{"old_string": "nonexistent", "new_string": "x"},
+		},
+	})
+	_, err := tool.ExecuteContext(t.Context(), string(badArgs))
+	require.Error(t, err)
+	raw, _ := os.ReadFile(path)
+	assert.Equal(t, orig, string(raw), "failed multi-edit must not partially write disk")
+
+	// Valid multi-hunk edit applies all hunks in order.
+	goodArgs, _ := json.Marshal(map[string]any{
+		"path": path,
+		"edits": []map[string]any{
+			{"old_string": "const a = 1", "new_string": "const a = 10"},
+			{"old_string": "const b = 2", "new_string": "const b = 20"},
+		},
+	})
+	_, err = tool.ExecuteContext(t.Context(), string(goodArgs))
+	require.NoError(t, err)
+	raw, _ = os.ReadFile(path)
+	assert.Equal(t, "package main\n\nconst a = 10\nconst b = 20\n", string(raw))
+}
+
+func TestEditTool_PreservesCRLF(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "crlf.txt")
+	require.NoError(t, os.WriteFile(path, []byte("line1\r\nline2\r\nline3\r\n"), 0o644))
+
+	tool := NewEditTool()
+	args, _ := json.Marshal(map[string]any{
+		"path":       path,
+		"old_string": "line1\nline2",
+		"new_string": "LINE1\nLINE2",
+	})
+	_, err := tool.ExecuteContext(t.Context(), string(args))
+	require.NoError(t, err)
+	raw, _ := os.ReadFile(path)
+	assert.Equal(t, "LINE1\r\nLINE2\r\nline3\r\n", string(raw))
+}
+
+func TestFileTracker_DetectsExternalModification(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "tracked.txt")
+	require.NoError(t, os.WriteFile(path, []byte("v1\n"), 0o644))
+
+	tracker := NewFileTracker()
+	readTool := NewReadTool()
+	readTool.SetTracker(tracker)
+	editTool := NewEditTool()
+	editTool.SetTracker(tracker)
+
+	ctx := WithSessionID(t.Context(), "sess-track")
+	readArgs, _ := json.Marshal(map[string]any{"path": path})
+	_, err := readTool.ExecuteContext(ctx, string(readArgs))
+	require.NoError(t, err)
+
+	// External writer modifies file on disk with a different size.
+	require.NoError(t, os.WriteFile(path, []byte("v1 modified externally\n"), 0o644))
+
+	editArgs, _ := json.Marshal(map[string]any{
+		"path":       path,
+		"old_string": "v1",
+		"new_string": "v2",
+	})
+	_, err = editTool.ExecuteContext(ctx, string(editArgs))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "modified on disk")
 }

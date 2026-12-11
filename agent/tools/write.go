@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 
 	"github.com/coder/acp-go-sdk"
@@ -14,7 +15,11 @@ import (
 // WriteTool writes content to a file
 type WriteTool struct {
 	acpMode bool // true = route writes through ACP writeTextFile when a connection is available
+	tracker *FileTracker
 }
+
+// SetTracker attaches a session-scoped FileTracker for external-edit detection.
+func (t *WriteTool) SetTracker(ft *FileTracker) { t.tracker = ft }
 
 // SetACPMode enables ACP mode. In ACP mode ExecuteContext routes writes
 // through conn.WriteTextFile (client-side file system) instead of the local
@@ -69,9 +74,22 @@ func (t *WriteTool) ExecuteContext(ctx context.Context, args string) (string, er
 		}
 	}
 
-	if err := fileutil.WriteFileShared(filePath, []byte(argsMap.Content)); err != nil {
+	// Detect external modifications when overwriting a previously read file.
+	sessionID := SessionIDFromCtx(ctx)
+	if err := t.tracker.CheckFresh(sessionID, filePath); err != nil {
+		return "", err
+	}
+
+	// Preserve existing file mode (e.g. executable scripts) when overwriting.
+	perm := os.FileMode(0o644)
+	if info, err := os.Stat(filePath); err == nil {
+		perm = info.Mode().Perm()
+	}
+
+	if err := fileutil.AtomicWriteFile(filePath, []byte(argsMap.Content), 0o755, perm); err != nil {
 		return "", fmt.Errorf("failed to write file: %w", err)
 	}
+	t.tracker.RecordStat(sessionID, filePath)
 
 	return fmt.Sprintf("Successfully wrote to %s (%d bytes)", argsMap.Path, len(argsMap.Content)), nil
 }

@@ -535,13 +535,23 @@ func (s *Store) findSkillDir(name, source string) (string, string, error) {
 		return skillDir, source, nil
 	}
 
-	// Search all dirs in priority order
+	// Search writable dirs in priority order; refuse modifying read-only sources.
+	readOnlyFound := ""
 	for i, dir := range s.dirs {
 		skillDir := filepath.Join(dir, name)
 		skillFile := filepath.Join(skillDir, "SKILL.md")
 		if fileutil.Exists(skillFile) {
+			if !isWritableSource(s.source[i]) {
+				if readOnlyFound == "" {
+					readOnlyFound = s.source[i]
+				}
+				continue
+			}
 			return skillDir, s.source[i], nil
 		}
+	}
+	if readOnlyFound != "" {
+		return "", "", fmt.Errorf("skill %q belongs to read-only source %q and cannot be modified", name, readOnlyFound)
 	}
 	return "", "", fmt.Errorf("skill %q not found", name)
 }
@@ -550,21 +560,30 @@ func (s *Store) findSkillDir(name, source string) (string, string, error) {
 // The enabled flag is only written when false — skills are enabled by
 // default, so the common case keeps frontmatter minimal.
 func buildSkillMarkdown(name, description, body string, tags []string, enabled bool) string {
-	var b strings.Builder
-
-	b.WriteString("---\n")
-	fmt.Fprintf(&b, "name: %s\n", name)
-	fmt.Fprintf(&b, "description: %s\n", description)
-	if len(tags) > 0 {
-		// Manually format YAML array to avoid dependency on yaml.Marshal for this simple case
-		b.WriteString("tags:\n")
-		for _, t := range tags {
-			fmt.Fprintf(&b, "  - %s\n", t)
-		}
+	type skillFrontmatterOut struct {
+		Name        string   `yaml:"name"`
+		Description string   `yaml:"description"`
+		Tags        []string `yaml:"tags,omitempty"`
+		Enabled     *bool    `yaml:"enabled,omitempty"`
+	}
+	fm := skillFrontmatterOut{
+		Name:        name,
+		Description: description,
+		Tags:        tags,
 	}
 	if !enabled {
-		b.WriteString("enabled: false\n")
+		f := false
+		fm.Enabled = &f
 	}
+	encoded, err := yaml.Marshal(&fm)
+	if err != nil {
+		// Fallback should never happen for plain strings/slices.
+		encoded = fmt.Appendf(nil, "name: %q\ndescription: %q\n", name, description)
+	}
+
+	var b strings.Builder
+	b.WriteString("---\n")
+	b.Write(encoded)
 	b.WriteString("---\n\n")
 	b.WriteString(body)
 

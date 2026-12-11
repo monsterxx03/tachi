@@ -863,3 +863,45 @@ func TestFileGateAsksAgainAfterTheModeIsRetracted(t *testing.T) {
 	assert.Equal(t, noteByApproval, note.By)
 	assert.Equal(t, 1, judge.callCount(), "the judgment gate must be consulted again")
 }
+
+func TestCheckFilePermission_GatesGrepGlobAndSendFileOnReadDeny(t *testing.T) {
+	dir := t.TempDir()
+	secretDir := filepath.Join(dir, "secrets")
+	require.NoError(t, os.MkdirAll(secretDir, 0o755))
+	secretFile := filepath.Join(secretDir, "token.txt")
+	require.NoError(t, os.WriteFile(secretFile, []byte("top-secret\n"), 0o600))
+
+	canonSecretDir := permission.CanonicalizePath(secretDir)
+	pol := permission.NewPolicy(permission.Rules{}, permission.Rules{}, permission.WithFileRules(
+		permission.FileRules{
+			Read: permission.PathRules{
+				Deny: []permission.PathPattern{{Text: secretDir + "/*", Canonical: canonSecretDir + "/*"}},
+			},
+		},
+		permission.FileRules{},
+	))
+	a := fileGateAgent(t, &fakeAskJudge{}, nil)
+	a.SetPermissionPolicy(pol)
+
+	cases := []struct {
+		name string
+		args string
+	}{
+		{tools.ToolNameGrep, fmt.Sprintf(`{"pattern":"secret","path":%q}`, secretFile)},
+		{tools.ToolNameGlob, fmt.Sprintf(`{"pattern":"*","path":%q}`, secretFile)},
+		{tools.ToolNameGlob, fmt.Sprintf(`{"pattern":%q}`, filepath.Join(secretDir, "*.txt"))},
+		{tools.ToolNameSendFile, fmt.Sprintf(`{"path":%q}`, secretFile)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tr, handled, _, err := callForCheck(t, a, llm.ToolCall{
+				ID:       "call-deny",
+				Function: llm.ToolCallFunction{Name: tc.name, Arguments: tc.args},
+			})
+			require.NoError(t, err)
+			require.True(t, handled, "%s should be blocked by files.read.deny", tc.name)
+			assert.Equal(t, tools.ToolResultError, tr.Status)
+			assert.Contains(t, tr.Err.Error(), "blocked by permission rule")
+		})
+	}
+}

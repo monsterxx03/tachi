@@ -1789,3 +1789,29 @@ func TestAgentLoop_AskUserQuestionTimesOutWhenNobodyAnswers(t *testing.T) {
 	}
 	assert.True(t, found, "the tool result must tell the model the ask timed out")
 }
+
+func TestGroupToolCalls_SerializesSameFileWriteConflicts(t *testing.T) {
+	a := newTestAgent(t, nil)
+	a.RegisterTools()
+	ctx := t.Context()
+
+	// Two EditFile calls targeting the SAME path must split into separate groups
+	// so edit #1 always finishes before edit #2 runs.
+	sameFile := []llm.ToolCall{
+		{ID: "1", Function: llm.ToolCallFunction{Name: agenttools.ToolNameEdit, Arguments: `{"path":"/tmp/a.go","old_string":"a","new_string":"b"}`}},
+		{ID: "2", Function: llm.ToolCallFunction{Name: agenttools.ToolNameEdit, Arguments: `{"path":"/tmp/a.go","old_string":"b","new_string":"c"}`}},
+		{ID: "3", Function: llm.ToolCallFunction{Name: agenttools.ToolNameRead, Arguments: `{"path":"/tmp/a.go"}`}},
+	}
+	groups := a.groupToolCalls(ctx, sameFile)
+	require.Len(t, groups, 3, "same-file edit->edit->read must split into 3 sequential groups")
+
+	// Two EditFile calls targeting DIFFERENT paths stay in ONE parallel group.
+	diffFiles := []llm.ToolCall{
+		{ID: "1", Function: llm.ToolCallFunction{Name: agenttools.ToolNameEdit, Arguments: `{"path":"/tmp/a.go","old_string":"a","new_string":"b"}`}},
+		{ID: "2", Function: llm.ToolCallFunction{Name: agenttools.ToolNameEdit, Arguments: `{"path":"/tmp/b.go","old_string":"x","new_string":"y"}`}},
+	}
+	groupsDiff := a.groupToolCalls(ctx, diffFiles)
+	require.Len(t, groupsDiff, 1, "distinct-file edits should remain in one parallel group")
+	assert.True(t, groupsDiff[0].parallel)
+	assert.Len(t, groupsDiff[0].calls, 2)
+}

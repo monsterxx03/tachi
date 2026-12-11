@@ -161,6 +161,7 @@ func buildRgArgs(a *grepArgs) []string {
 	args := []string{
 		"--hidden",
 		"--max-columns", "500",
+		"--max-columns-preview",
 		"--glob", "!.git",
 		"--glob", "!.svn",
 		"--glob", "!.hg",
@@ -298,15 +299,35 @@ func formatCountOutput(raw, basePath string, maxResults int) (string, error) {
 }
 
 // convertPathInLine transforms an absolute path prefix in a ripgrep output line
-// to a relative path, preserving the ":line:" suffix.
+// to a relative path, preserving the ":line:" (match) or "-line-" (context) suffix.
 func convertPathInLine(line, basePath string) string {
 	if !strings.HasPrefix(line, basePath) {
 		return line
 	}
 	rest := line[len(basePath):]
-	idx := strings.Index(rest, ":")
+	idx := findRgLineSep(rest)
 	if idx == -1 {
 		return toRelativePath(line, basePath)
 	}
 	return toRelativePath(line[:len(basePath)+idx], basePath) + rest[idx:]
+}
+
+// findRgLineSep locates the ":line:" / "-line-" / ":count" boundary in a
+// ripgrep output line after basePath, avoiding false hits on "-" inside
+// filenames or ":" inside context-line code.
+func findRgLineSep(s string) int {
+	for i := 0; i < len(s); i++ {
+		sep := s[i]
+		if sep != ':' && sep != '-' {
+			continue
+		}
+		j := i + 1
+		for j < len(s) && s[j] >= '0' && s[j] <= '9' {
+			j++
+		}
+		if j > i+1 && (j == len(s) || s[j] == sep) {
+			return i
+		}
+	}
+	return strings.IndexByte(s, ':')
 }

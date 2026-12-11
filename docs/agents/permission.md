@@ -19,7 +19,7 @@ Related: [`desktop.md`](desktop.md)（桌面端的目录树解析器和它的权
 
 ## 规则：三条决定
 
-- **三条决定，按这个次序判出来，而次序就是那条不变量**：按命令的**分段** —— 一条 `deny` 规则命中 →`Deny`；内置的结构化 `rm` 守卫触发 → `Deny`；一条 `allow` 规则命中 → 那个分段对 ask 规则是**豁免**的（它不是白名单：什么都没命中也照样跑）**且整条命令回来的是 `DecisionAllowExempt`**，命中的模式跟着决定一起回来，就像 deny 的那样；一条 `ask` 规则命中 → 记住它并继续扫（后面的 segment 仍可能拒绝）。整条命令：任一 `Deny` → 拒绝；否则任一 `Ask` → 询问；否则有 allow 规则命中时 `DecisionAllowExempt`，否则就是普通的 **allow**。所以 `allow` 的意思是「这里不需要例外」，绝不是「只有这一条能跑」。
+- **三条决定，按这个次序判出来，而次序就是那条不变量**：按命令的**分段** —— 一条 `deny` 规则命中 →`Deny`；内置的结构化 `rm` 守卫触发 → `Deny`；一条 `allow` 规则命中 → 那个分段对 ask 规则是**豁免**的（它不是白名单：什么都没命中也照样跑）；一条 `ask` 规则命中 → 记住它并继续扫（后面的 segment 仍可能拒绝）。整条命令：任一 `Deny` → 拒绝；否则任一 `Ask` → 询问；否则只有**所有分段都命中 `allow` 规则**时才返回 `DecisionAllowExempt`（命中的模式跟着决定一起回来，防止 `allow 段 && 未覆盖的危险段` 借机跳过判断门禁），其余为普通的 **allow**。所以 `allow` 的意思是「这里不需要例外」，绝不是「只有这一条能跑」。
 - **`DecisionAllow` 和 `DecisionAllowExempt` 是两个值，因为调用方会按这个差别行动**：一个裸的 `Allow` 是「没有任何东西覆盖到它，所以它按默认就跑」——这正是判断门禁存在的那个群体——而 exempt 那个形式是用户自己对恰好这个形状给出的答案，也正是它把那次调用上的门禁关掉。一个 segment 的 allow 规则绝不会盖过另一个 segment 的 deny，而一条没有被任何 allow 规则覆盖的 segment 上的 ask 规则仍然成立。
 - **segments 来自一个真正的解析器**（`mvdan.cc/sh`、`permission.Segments`）：管道、`&&`/`||`/`;`、命令替换和重定向各自成为自己的 segment，引号被尊重（`echo "a;b"` 是一个），heredoc 的**正文**是数据、永远不会成为 segment，而开头的 `sudo ` 会按 segment 剥掉，所以 `sudo rm -rf /` 能命中为 `rm` 写的规则。一条规则只会看到规范打印形式——这就是为什么同一份输出喂给判断门禁的状态（见下），以及为什么在任何地方再放第二个解析器都是一个 bug。
 - **一条无法解析的命令是带哨兵值 `permission.AskNoRule` 的 `ask`**，而不是一次规则命中——无论调用方对这个群体做什么，它都不能声称命中了某条规则。要记在心里的形状是**未闭合的 heredoc**：bash 会跑它（在输入结束处把 body 收尾），而我们的解析器对它实际作用的东西一无所知。末尾的 `&&` 或未闭合的引号——最常见的两个——bash 也会拒绝，所以在那里的 `ask` 只是噪声。
@@ -47,7 +47,7 @@ Related: [`desktop.md`](desktop.md)（桌面端的目录树解析器和它的权
 
 ## 文件工具：路径规则 + 它们的门禁
 
-- **三个文件工具（`ReadFile` / `WriteFile` / `EditFile`）有各自的规则集，共享一道门禁。**`permissions.files.read|write|edit` 是路径 glob（`deny`/`ask`/`allow`，与命令规则同样的优先级）；`permissions.files.jev` 是盖在三个之上的一个 `auto|off` 开关，只有一个 τ——工具名是状态里的一个**事实**，而一个阈值属于那个问题，所以在一个测出来的数上放三个开关，就会在一个数的地方出现三个数。
+- **文件工具与读类工具共享路径规则与门禁。**`permissions.files.read|write|edit` 是路径 glob（`deny`/`ask`/`allow`，与命令规则同样的优先级），其中 `Grep` / `Glob` / `SendFile`（带显式目标路径或 `Glob` 的绝对/`~` 前缀模式）复用 `permissions.files.read` 规则集，防止通过搜索或发送文件绕过 `files.read.deny`；`permissions.files.jev` 是盖在上面的一个 `auto|off` 开关，只有一个 τ——工具名是状态里的一个**事实**，而一个阈值属于那个问题，所以在一个测出来的数上放三个开关，就会在一个数的地方出现三个数。
 - **一条路径规则的 `allow` 和命令侧那个意思一样——读法也一样**：`CheckPath` 返回带命中模式的 `DecisionAllowExempt`，`checkFilePermission` 在判断之前返回，什么都不问、什么都不记。它是一个仅限**全局**的列表（`allow` 从不来自项目文件），所以它能做的是让用户把一个在自己那些树之外的目录——例如 agent 一直往里写导出的一个暂存目录——彻底豁免于判断。
 - **一条规则有两种形式，两者都是承重的**（`permission.PathPattern`）：`Text` 是用户写下时的原文——`~/.ssh/*` 保持 `~/.ssh/*`，一个项目的 `secrets/*` 保持 `secrets/*`——它是 ask 预览、拒绝和判断的状态回引的东西；`Canonical` 是字面前缀已解析后的锚定形式，匹配器比较的就是它。只按 text 匹配，在一台通过符号链接到达某个目录的机器上会静默地永不触发（macOS 的 `/etc` → `/private/etc`）；只按规范形式命名，会引用一条用户在自家配置里找不到的规则——又是 issue #40 的故障，这也是为什么 `Text` 也不是展开后的形式。两侧都走 `permission.CanonicalizePath`，这就是为什么它只有一个函数。
 - **`canonicalPattern` 用字符串拼出结果，绝不用 `filepath.Join`**——而这是一个**陷阱**，不是风格选择：`Join` 会做 clean，所以 `Join("/a", "")+"*"` 出来是 `/a*`，一条不再覆盖那个目录、却覆盖每一个名字开头相同的**兄弟路径**的规则（`/a-backup`、`/a2`）。一个只测匹配器的用例看不出来（`*` 跨 `/`，所以放宽后的模式仍然匹配那条规则本来针对的文件）——方向按列表不同：一条 deny 过度拦截，一条 `allow` 过度豁免。`TestCanonicalPatternKeepsTheSeparator` 同时断言那个字符串和 sibling 的行为。

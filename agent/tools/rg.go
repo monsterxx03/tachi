@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -58,11 +59,13 @@ func toRelativePath(absFilePath, basePath string) string {
 // that is merely tidy to emit is paid for on every later request until it
 // compacts away.
 func marshalResult(result any) (string, error) {
-	data, err := json.Marshal(result)
-	if err != nil {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(result); err != nil {
 		return "", err
 	}
-	return string(data), nil
+	return strings.TrimSuffix(buf.String(), "\n"), nil
 }
 
 func parseArgs(args string, dest any) error {

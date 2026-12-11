@@ -2,7 +2,10 @@
 // modules that inject domain-specific instructions into agent conversations.
 package skill
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // SkillMeta is the lightweight metadata returned by List().
 // Used for LLM routing and /skill list display.
@@ -44,13 +47,21 @@ func isWritableSource(s string) bool {
 }
 
 // ValidateName checks whether a skill name is valid:
-// non-empty, ≤64 characters.
+// non-empty, ≤64 characters, single path component (no separators, "..", or control chars).
 func ValidateName(name string) error {
 	if len(name) == 0 {
 		return fmt.Errorf("skill name must not be empty")
 	}
 	if len(name) > 64 {
 		return fmt.Errorf("skill name %q exceeds 64 characters", name)
+	}
+	if name == "." || name == ".." || strings.Contains(name, "..") || strings.ContainsAny(name, `/\`) {
+		return fmt.Errorf("skill name %q contains illegal path characters", name)
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("skill name %q contains control characters", name)
+		}
 	}
 	return nil
 }

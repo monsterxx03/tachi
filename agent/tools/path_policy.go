@@ -4,10 +4,12 @@ import (
 	"context"
 	"path/filepath"
 	"strings"
+
+	"github.com/monsterxx03/tachi/pkg/fileutil"
 )
 
-// PathPolicy restricts WriteFile to only write within allowed directories.
-// When set in context, WriteFile.ExecuteContext checks the resolved absolute
+// PathPolicy restricts WriteFile/EditFile to only write within allowed directories.
+// When set in context, WriteFile/EditFile check the canonicalized absolute
 // path against AllowedWriteDirs before proceeding.
 type PathPolicy struct {
 	AllowedWriteDirs []string // directories where writes are permitted
@@ -28,17 +30,28 @@ func GetPathPolicy(ctx context.Context) *PathPolicy {
 	return nil
 }
 
-// CheckPath validates that absPath is within one of the allowed directories.
-// Returns nil if allowed, or an error describing the violation.
+// CheckPath validates that absPath (with symlinks resolved via CanonicalPath)
+// is within one of the allowed directories. Returns nil if allowed, or an error
+// describing the violation.
 func (p *PathPolicy) CheckPath(absPath string) error {
 	if p == nil {
 		return nil
 	}
+	cleanPath, err := fileutil.CanonicalPath(absPath)
+	if err != nil {
+		cleanPath = filepath.Clean(absPath)
+	}
+	sep := string(filepath.Separator)
 	for _, dir := range p.AllowedWriteDirs {
-		// Normalize both paths for comparison.
-		cleanDir := filepath.Clean(dir) + string(filepath.Separator)
-		cleanPath := filepath.Clean(absPath)
-		if strings.HasPrefix(cleanPath, cleanDir) || cleanPath == filepath.Clean(dir) {
+		canonDir, err := fileutil.CanonicalPath(dir)
+		if err != nil {
+			canonDir = filepath.Clean(dir)
+		}
+		prefix := canonDir
+		if !strings.HasSuffix(prefix, sep) {
+			prefix += sep
+		}
+		if cleanPath == canonDir || strings.HasPrefix(cleanPath, prefix) {
 			return nil
 		}
 	}

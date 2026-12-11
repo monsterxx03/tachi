@@ -799,9 +799,7 @@ func (a *AIAgent) SetAllowAllAsksForSession(allow bool) {
 	}
 	// A hand-built agent has no session state at all (PermState is nil) — a fixture, not a
 	// session — and there is nothing to switch on it: it has no gates and no handler.
-	if a.PermState != nil {
-		a.PermState.AllowAllAsks = allow
-	}
+	a.PermState.setAllowAllAsks(allow)
 }
 
 // ClearSession ends the current session so a new one will be created on the next message.
@@ -818,7 +816,7 @@ func (a *AIAgent) ClearSession() {
 	if a.Config.PermissionPolicy != nil {
 		a.Config.PermissionPolicy.ResetSessionApprovals()
 	}
-	a.PermState.AllowAllAsks = false
+	a.PermState.setAllowAllAsks(false)
 	// The MCP search cost gate's session answers, for exactly the same reason: a refusal
 	// recorded while answering THIS conversation must not silence the gate in the next one,
 	// and neither must an 「本会话允许」. Without this the gate would be the one piece of
@@ -878,19 +876,24 @@ func (a *AIAgent) RegisterTools() {
 	// corresponding capability; Bash routes through the client's terminal API
 	// when it declares the terminal capability. Other frontends (tui/channel/
 	// -p) never set these flags and keep the fully local implementations.
+	tracker := tools.NewFileTracker()
+
 	readTool := tools.NewReadTool()
+	readTool.SetTracker(tracker)
 	if a.Frontend.ACPReadMode {
 		readTool.SetACPMode(true)
 	}
 	a.Config.ToolRegistry.Register(readTool)
 
 	writeTool := tools.NewWriteTool()
+	writeTool.SetTracker(tracker)
 	if a.Frontend.ACPFileMode {
 		writeTool.SetACPMode(true)
 	}
 	a.Config.ToolRegistry.Register(writeTool)
 
 	editTool := tools.NewEditTool()
+	editTool.SetTracker(tracker)
 	if a.Frontend.ACPFileMode {
 		editTool.SetACPMode(true)
 	}

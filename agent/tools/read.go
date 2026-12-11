@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -39,15 +40,21 @@ type ReadTool struct {
 	mu      sync.RWMutex
 	cache   map[string]cachedEntry
 	acpMode bool // true = route reads through ACP readTextFile when a connection is available
+	tracker *FileTracker
 }
 
-// ClearCache drops all cached file read entries so subsequent ReadFile calls
-// return the full file contents again. Callers invoke this whenever earlier
-// tool outputs leave the model's context (/compact, /trim, /rewind, /new).
+// SetTracker attaches a session-scoped FileTracker shared with EditTool/WriteTool.
+func (t *ReadTool) SetTracker(ft *FileTracker) { t.tracker = ft }
+
+// ClearCache drops all cached file read entries (and any tracked file staleness
+// records) so subsequent ReadFile calls return the full file contents again.
+// Callers invoke this whenever earlier tool outputs leave the model's context
+// (/compact, /trim, /rewind, /new).
 func (t *ReadTool) ClearCache() {
 	t.mu.Lock()
 	clear(t.cache)
 	t.mu.Unlock()
+	t.tracker.Clear()
 }
 
 // SetACPMode enables ACP mode. In ACP mode ExecuteContext routes reads
@@ -202,6 +209,9 @@ func (t *ReadTool) ExecuteContext(ctx context.Context, args string) (string, err
 	if info.IsDir() {
 		return "", fmt.Errorf("cannot read directory: %s. Use glob to find files or bash ls to list contents", argsMap.Path)
 	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("cannot read non-regular file (FIFO/socket/device): %s", argsMap.Path)
+	}
 	if isImagePath(filePath) {
 		if info.Size() > llm.MaxImageSize {
 			return "", ErrFileTooLarge(info.Size(), llm.MaxImageSize)
@@ -218,7 +228,8 @@ func (t *ReadTool) ExecuteContext(ctx context.Context, args string) (string, err
 	// return a short hint. Keying by session ID isolates sessions sharing one
 	// ReadTool (e.g. TUI switching sessions); ClearCache drops entries when
 	// earlier tool outputs leave context (/compact, /trim, /rewind, /new).
-	key := readCacheKey(SessionIDFromCtx(ctx), filePath, argsMap.Offset, argsMap.Limit)
+	sessionID := SessionIDFromCtx(ctx)
+	key := readCacheKey(sessionID, filePath, argsMap.Offset, argsMap.Limit)
 	t.mu.RLock()
 	if cached, ok := t.cache[key]; ok {
 		if cached.mtime.Equal(info.ModTime()) && cached.size == info.Size() {
@@ -227,6 +238,21 @@ func (t *ReadTool) ExecuteContext(ctx context.Context, args string) (string, err
 		}
 	}
 	t.mu.RUnlock()
+
+	// For large text files (> maxFileSize) read with a bounded non-negative
+	// offset/limit, stream lines directly instead of reading the entire file
+	// into memory (prevents OOM on multi-hundred-MB logs).
+	if !isImagePath(filePath) && argsMap.Limit > 0 && argsMap.Offset >= 0 && info.Size() > maxFileSize {
+		result, err := streamBoundedRead(filePath, argsMap.Offset, argsMap.Limit)
+		if err != nil {
+			return "", err
+		}
+		t.mu.Lock()
+		t.cache[key] = cachedEntry{mtime: info.ModTime(), size: info.Size()}
+		t.mu.Unlock()
+		t.tracker.Record(sessionID, filePath, info.ModTime(), info.Size())
+		return result, nil
+	}
 
 	content, err := os.ReadFile(filePath)
 	if err != nil {
@@ -254,13 +280,14 @@ func (t *ReadTool) ExecuteContext(ctx context.Context, args string) (string, err
 
 	result := formatReadOutput(strings.Split(string(content), "\n"), argsMap.Offset, argsMap.Limit)
 
-	// Update cache
+	// Update cache & file tracker
 	t.mu.Lock()
 	t.cache[key] = cachedEntry{
 		mtime: info.ModTime(),
 		size:  info.Size(),
 	}
 	t.mu.Unlock()
+	t.tracker.Record(sessionID, filePath, info.ModTime(), info.Size())
 
 	return result, nil
 }
@@ -301,11 +328,13 @@ func formatReadOutput(lines []string, offset, limit int) string {
 		}
 	}
 
-	// Truncate over-long lines (minified files etc.) so a single line can't
-	// blow up the context window. Byte-length pre-filter avoids the []rune
-	// allocation for the common short-line case (rune count ≤ byte count).
+	// Truncate over-long lines (minified files etc.) and enforce a total output
+	// byte budget (maxFileSize) so a huge limit cannot blow up the context window.
 	truncatedLines := 0
 	out := make([]string, 0, end-start)
+	totalBytes := 0
+	actualEnd := start
+	byteCapped := false
 	for _, line := range lines[start:end] {
 		if len(line) > maxLineChars {
 			if runes := []rune(line); len(runes) > maxLineChars {
@@ -313,13 +342,26 @@ func formatReadOutput(lines []string, offset, limit int) string {
 				truncatedLines++
 			}
 		}
+		added := len(line)
+		if len(out) > 0 {
+			added++ // joining '\n'
+		}
+		if len(out) > 0 && totalBytes+added > maxFileSize {
+			byteCapped = true
+			break
+		}
 		out = append(out, line)
+		totalBytes += added
+		actualEnd++
 	}
 
 	result := strings.Join(out, "\n")
 	var hints []string
-	if end < total {
-		hints = append(hints, fmt.Sprintf("Showing lines %d-%d of %d. Use offset=%d to continue.", start+1, end, total, end+1))
+	if actualEnd < total {
+		hints = append(hints, fmt.Sprintf("Showing lines %d-%d of %d. Use offset=%d to continue.", start+1, actualEnd, total, actualEnd+1))
+	}
+	if byteCapped {
+		hints = append(hints, fmt.Sprintf("output capped at %d bytes", maxFileSize))
 	}
 	if truncatedLines > 0 {
 		hints = append(hints, fmt.Sprintf("%d long line(s) truncated to %d chars", truncatedLines, maxLineChars))
@@ -328,6 +370,136 @@ func formatReadOutput(lines []string, offset, limit int) string {
 		result += "\n\n[" + strings.Join(hints, "; ") + "]"
 	}
 	return result
+}
+
+// streamBoundedRead streams lines [offset, offset+limit) from a large file
+// without reading the whole file into memory. Enforces binary detection on the
+// first 8KB, per-line truncation, and the maxFileSize output cap.
+func streamBoundedRead(filePath string, offset, limit int) (string, error) {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return "", fmt.Errorf("failed to read file: %w", err)
+	}
+	defer f.Close()
+
+	// Probe first 8KB for binary content before streaming.
+	probe := make([]byte, 8192)
+	n, perr := f.Read(probe)
+	if perr != nil && perr != io.EOF {
+		return "", fmt.Errorf("failed to read file: %w", perr)
+	}
+	if isBinaryFile(probe[:n]) {
+		return "", fmt.Errorf("this tool cannot read binary files; the file appears to be a binary file, please use appropriate tools for binary file analysis")
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return "", fmt.Errorf("failed to seek file: %w", err)
+	}
+
+	startLine := 1
+	if offset > 0 {
+		startLine = offset
+	}
+	endLine := startLine + limit - 1
+
+	r := bufio.NewReaderSize(f, 64*1024)
+	var out []string
+	totalBytes := 0
+	truncatedLines := 0
+	lineNum := 0
+	lastIncluded := 0
+	hasMore := false
+	byteCapped := false
+
+	for {
+		rawLine, rerr := r.ReadString('\n')
+		if len(rawLine) == 0 && rerr == io.EOF {
+			break
+		}
+		if rerr != nil && rerr != io.EOF {
+			return "", fmt.Errorf("failed to read file: %w", rerr)
+		}
+		lineNum++
+		if lineNum < startLine {
+			if rerr == io.EOF {
+				break
+			}
+			continue
+		}
+		if lineNum > endLine {
+			hasMore = true
+			break
+		}
+		line := strings.TrimSuffix(rawLine, "\n")
+		if len(line) > maxLineChars {
+			if runes := []rune(line); len(runes) > maxLineChars {
+				line = string(runes[:maxLineChars]) + "..."
+				truncatedLines++
+			}
+		}
+		added := len(line)
+		if len(out) > 0 {
+			added++
+		}
+		if len(out) > 0 && totalBytes+added > maxFileSize {
+			hasMore = true
+			byteCapped = true
+			break
+		}
+		out = append(out, line)
+		totalBytes += added
+		lastIncluded = lineNum
+		if rerr == io.EOF {
+			break
+		}
+	}
+
+	if len(out) == 0 {
+		return fmt.Sprintf("[Offset %d is beyond the end of the file (%d lines total).]", offset, lineNum), nil
+	}
+
+	// When more lines remain, count remaining newlines in O(1) memory (capped at
+	// maxCountedLines) so the hint includes the exact total line count when small
+	// enough to count cheaply, without loading the file into RAM.
+	totalLines := lineNum
+	if hasMore {
+		buf := make([]byte, 64*1024)
+		sawRemaining := false
+		var lastByte byte
+		for totalLines < maxCountedLines {
+			rn, cerr := r.Read(buf)
+			if rn > 0 {
+				sawRemaining = true
+				lastByte = buf[rn-1]
+				totalLines += bytes.Count(buf[:rn], []byte{'\n'})
+			}
+			if cerr != nil {
+				break
+			}
+		}
+		if sawRemaining && lastByte != '\n' && totalLines < maxCountedLines {
+			totalLines++
+		}
+	}
+
+	result := strings.Join(out, "\n")
+	var hints []string
+	if hasMore {
+		if totalLines < maxCountedLines {
+			hints = append(hints, fmt.Sprintf("Showing lines %d-%d of %d. Use offset=%d to continue.", startLine, lastIncluded, totalLines, lastIncluded+1))
+		} else {
+			hints = append(hints, fmt.Sprintf("Showing lines %d-%d of %d+. Use offset=%d to continue.", startLine, lastIncluded, maxCountedLines, lastIncluded+1))
+		}
+	}
+	if byteCapped {
+		hints = append(hints, fmt.Sprintf("output capped at %d bytes", maxFileSize))
+	}
+	if truncatedLines > 0 {
+		hints = append(hints, fmt.Sprintf("%d long line(s) truncated to %d chars", truncatedLines, maxLineChars))
+	}
+	if len(hints) > 0 {
+		result += "\n\n[" + strings.Join(hints, "; ") + "]"
+	}
+	return result, nil
 }
 
 // countLines streams a file counting newlines with a fixed-size buffer, so

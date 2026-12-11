@@ -23,6 +23,11 @@ const (
 	rightSingleCurlyQuote = '\u2019' // '
 	leftDoubleCurlyQuote  = '\u201C' // "
 	rightDoubleCurlyQuote = '\u201D' // "
+
+	// maxEditFileSize caps the size of a file EditFile will load into memory.
+	// Larger than ReadFile's 256KB inlined-context cap because ReadFile can page
+	// large files with offset/limit and models still need to edit them.
+	maxEditFileSize = 4 << 20 // 4MB
 )
 
 // EditTool performs exact string replacements in files.
@@ -35,7 +40,11 @@ const (
 type EditTool struct {
 	acpMode   bool     // true = route writes through ACP writeTextFile
 	fileLocks sync.Map // resolved path -> *sync.Mutex
+	tracker   *FileTracker
 }
+
+// SetTracker attaches a session-scoped FileTracker for external-edit detection.
+func (t *EditTool) SetTracker(ft *FileTracker) { t.tracker = ft }
 
 // NewEditTool creates an EditTool.
 func NewEditTool() *EditTool {
@@ -52,17 +61,31 @@ func (t *EditTool) Description() string {
 	return "Performs exact string replacements in files. Use for incremental edits — " +
 		"do not use bash sed or the write tool for small changes. Read the file first so old_string " +
 		"matches its current content; a failed match usually means the file changed — re-read before retrying. " +
-		"Use replace_all to replace all occurrences. To create a new file, use an empty old_string."
+		"Use replace_all to replace all occurrences, or pass edits for multiple ordered atomic replacements in one file. " +
+		"To create a new file, use an empty old_string."
 }
 func (t *EditTool) Properties() map[string]PropertySchema {
 	return map[string]PropertySchema{
 		"path":        {Type: "string", Description: "The absolute path to the file to modify"},
-		"old_string":  {Type: "string", Description: "The text to replace"},
-		"new_string":  {Type: "string", Description: "The text to replace it with"},
+		"old_string":  {Type: "string", Description: "The text to replace (omit when using edits)"},
+		"new_string":  {Type: "string", Description: "The text to replace it with (omit when using edits)"},
 		"replace_all": {Type: "boolean", Description: "Replace all occurrences of old_string (default false)"},
+		"edits": {
+			Type:        "array",
+			Description: "Optional list of ordered replacements applied atomically to the same file (alternative to old_string/new_string)",
+			Items: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"old_string":  map[string]any{"type": "string", "description": "The text to replace"},
+					"new_string":  map[string]any{"type": "string", "description": "The text to replace it with"},
+					"replace_all": map[string]any{"type": "boolean", "description": "Replace all occurrences (default false)"},
+				},
+				"required": []string{"old_string", "new_string"},
+			},
+		},
 	}
 }
-func (t *EditTool) Required() []string      { return []string{"path", "old_string", "new_string"} }
+func (t *EditTool) Required() []string      { return []string{"path"} }
 func (t *EditTool) Parallel() bool          { return true }
 func (t *EditTool) NeedsConfirmation() bool { return false }
 
@@ -103,8 +126,8 @@ func readFileChecked(filePath string) (string, os.FileMode, error) {
 	if err != nil {
 		return "", 0, fmt.Errorf("failed to stat file: %w", err)
 	}
-	if info.Size() > maxFileSize {
-		return "", 0, ErrFileTooLarge(info.Size(), maxFileSize)
+	if info.Size() > maxEditFileSize {
+		return "", 0, ErrFileTooLarge(info.Size(), maxEditFileSize)
 	}
 
 	raw, err := os.ReadFile(filePath)
@@ -166,23 +189,39 @@ func (t *EditTool) ExecuteContext(ctx context.Context, args string) (string, err
 	return t.executeLegacy(ctx, args)
 }
 
+type editOp struct {
+	OldString  string `json:"old_string"`
+	NewString  string `json:"new_string"`
+	ReplaceAll bool   `json:"replace_all"`
+}
+
 func (t *EditTool) executeLegacy(ctx context.Context, args string) (string, error) {
 	logger.FromContext(ctx).Info(ctx, fmt.Sprintf("ACP edit: executeLegacy called, acpMode=%v conn=%v", t.acpMode, acpctx.Conn(ctx) != nil))
 	var a struct {
-		FilePath   string `json:"path"`
-		OldString  string `json:"old_string"`
-		NewString  string `json:"new_string"`
-		ReplaceAll bool   `json:"replace_all"`
+		FilePath   string   `json:"path"`
+		OldString  string   `json:"old_string"`
+		NewString  string   `json:"new_string"`
+		ReplaceAll bool     `json:"replace_all"`
+		Edits      []editOp `json:"edits"`
 	}
 	if err := json.Unmarshal([]byte(args), &a); err != nil {
 		return "", fmt.Errorf("invalid arguments: %w", err)
 	}
 
-	if a.OldString == a.NewString {
+	if len(a.Edits) == 0 && a.OldString == a.NewString {
 		return "", fmt.Errorf("old_string and new_string are identical, no edit needed")
 	}
 
 	filePath := ResolvePath(ctx, a.FilePath)
+
+	// Enforce path policy before branching to ACP or local execution so neither
+	// path can write outside AllowedWriteDirs.
+	if policy := GetPathPolicy(ctx); policy != nil {
+		absPath, _ := filepath.Abs(filePath)
+		if err := policy.CheckPath(absPath); err != nil {
+			return "", err
+		}
+	}
 
 	// Serialize edits to the same file (parallel tool calls may target it);
 	// different files run concurrently.
@@ -193,7 +232,7 @@ func (t *EditTool) executeLegacy(ctx context.Context, args string) (string, erro
 	if t.acpMode {
 		if conn := acpctx.Conn(ctx); conn != nil {
 			sessionID := acpctx.SessionID(ctx)
-			if a.OldString == "" {
+			if len(a.Edits) == 0 && a.OldString == "" {
 				_, err := conn.WriteTextFile(ctx, acp.WriteTextFileRequest{
 					SessionId: sessionID,
 					Path:      filePath,
@@ -211,18 +250,13 @@ func (t *EditTool) executeLegacy(ctx context.Context, args string) (string, erro
 			if err != nil {
 				return "", fmt.Errorf("ACP readTextFile failed: %w", err)
 			}
-			actualOld := findActualString(resp.Content, a.OldString)
-			if actualOld == "" {
-				return "", notFoundError(filePath, resp.Content, a.OldString)
+			ops := a.Edits
+			if len(ops) == 0 {
+				ops = []editOp{{OldString: a.OldString, NewString: a.NewString, ReplaceAll: a.ReplaceAll}}
 			}
-			if !a.ReplaceAll && strings.Count(resp.Content, actualOld) > 1 {
-				return "", fmt.Errorf("old_string matches multiple locations in %s (%s)", filePath, matchLines(resp.Content, actualOld))
-			}
-			var newContent string
-			if a.ReplaceAll {
-				newContent = strings.ReplaceAll(resp.Content, actualOld, a.NewString)
-			} else {
-				newContent = strings.Replace(resp.Content, actualOld, a.NewString, 1)
+			newContent, snippets, notes, err := applyEditOps(filePath, resp.Content, ops)
+			if err != nil {
+				return "", err
 			}
 			_, err = conn.WriteTextFile(ctx, acp.WriteTextFileRequest{
 				SessionId: sessionID,
@@ -232,16 +266,32 @@ func (t *EditTool) executeLegacy(ctx context.Context, args string) (string, erro
 			if err != nil {
 				return "", fmt.Errorf("ACP writeTextFile failed: %w", err)
 			}
-			snippet := generateDiffSnippet(resp.Content, actualOld, a.NewString, actualOld == a.OldString)
-			return fmt.Sprintf("Successfully edited via ACP %s\n%s", filePath, snippet), nil
+			return notes + fmt.Sprintf("Successfully edited via ACP %s\n%s", filePath, snippets), nil
 		}
 	}
 
-	if a.OldString == "" {
-		return createNewFile(ctx, filePath, a.NewString)
+	sessionID := SessionIDFromCtx(ctx)
+	if len(a.Edits) == 0 && a.OldString == "" {
+		res, err := createNewFile(ctx, filePath, a.NewString)
+		if err == nil {
+			t.tracker.RecordStat(sessionID, filePath)
+		}
+		return res, err
 	}
 
-	return editExistingFile(ctx, filePath, a.OldString, a.NewString, a.ReplaceAll)
+	if err := t.tracker.CheckFresh(sessionID, filePath); err != nil {
+		return "", err
+	}
+
+	ops := a.Edits
+	if len(ops) == 0 {
+		ops = []editOp{{OldString: a.OldString, NewString: a.NewString, ReplaceAll: a.ReplaceAll}}
+	}
+	res, err := editExistingFileOps(ctx, filePath, ops)
+	if err == nil {
+		t.tracker.RecordStat(sessionID, filePath)
+	}
+	return res, err
 }
 
 func createNewFile(ctx context.Context, filePath, content string) (string, error) {
@@ -263,7 +313,7 @@ func createNewFile(ctx context.Context, filePath, content string) (string, error
 	return fmt.Sprintf("Created new file %s (%d bytes)", filePath, len(content)), nil
 }
 
-func editExistingFile(ctx context.Context, filePath, oldString, newString string, replaceAll bool) (string, error) {
+func editExistingFileOps(ctx context.Context, filePath string, ops []editOp) (string, error) {
 	// Enforce path policy (used by worktree sandbox).
 	if policy := GetPathPolicy(ctx); policy != nil {
 		absPath, _ := filepath.Abs(filePath)
@@ -277,24 +327,9 @@ func editExistingFile(ctx context.Context, filePath, oldString, newString string
 		return "", err
 	}
 
-	actualOld := findActualString(content, oldString)
-	if actualOld == "" {
-		return "", notFoundError(filePath, content, oldString)
-	}
-
-	if !replaceAll {
-		count := strings.Count(content, actualOld)
-		if count > 1 {
-			return "", fmt.Errorf("old_string matches %d locations in %s (%s). Provide a larger unique substring or set replace_all to true",
-				count, filePath, matchLines(content, actualOld))
-		}
-	}
-
-	var newContent string
-	if replaceAll {
-		newContent = strings.ReplaceAll(content, actualOld, newString)
-	} else {
-		newContent = strings.Replace(content, actualOld, newString, 1)
+	newContent, snippets, notes, err := applyEditOps(filePath, content, ops)
+	if err != nil {
+		return "", err
 	}
 
 	// Atomic write: parallel ReadFile calls in the same turn must never
@@ -303,19 +338,88 @@ func editExistingFile(ctx context.Context, filePath, oldString, newString string
 		return "", fmt.Errorf("failed to write file: %w", err)
 	}
 
-	// Fold the diff bodies unless the match was tolerant: then the `-` side is
-	// the only copy of the text that actually matched.
-	snippet := generateDiffSnippet(content, actualOld, newString, actualOld == oldString)
-	msg := ""
-	if actualOld != oldString {
-		// Tolerant match (quote normalization or trailing-whitespace fallback) hit a slightly
-		// different range than the model wrote. The note goes FIRST, with the line it landed
-		// on: a caveat at the tail of a diff is easy to skim past, and "did this hit the range
-		// I meant" is the one thing to check here.
-		msg += fmt.Sprintf("Note: old_string matched as %q (tolerant match, line %d) — verify the diff hit the intended range.\n",
-			strutil.Truncate(actualOld, 200), findLineIndex(content, actualOld)+1)
+	return notes + fmt.Sprintf("Successfully edited %s\n%s", filePath, snippets), nil
+}
+
+// applyEditOps applies one or more ordered replacements in memory, validating
+// every hunk before returning so multi-hunk edits are all-or-nothing.
+func applyEditOps(filePath, content string, ops []editOp) (newContent, snippets, notes string, err error) {
+	cur := content
+	var snippetParts []string
+	var noteBuf strings.Builder
+
+	for idx, op := range ops {
+		if op.OldString == "" {
+			return "", "", "", fmt.Errorf("edit #%d: old_string must not be empty", idx+1)
+		}
+		if op.OldString == op.NewString {
+			return "", "", "", fmt.Errorf("edit #%d: old_string and new_string are identical, no edit needed", idx+1)
+		}
+
+		oldStr, newStr := adaptLineEndings(cur, op.OldString, op.NewString)
+		actualOld := findActualString(cur, oldStr)
+		if actualOld == "" {
+			if len(ops) > 1 {
+				return "", "", "", fmt.Errorf("edit #%d: %w", idx+1, notFoundError(filePath, cur, oldStr))
+			}
+			return "", "", "", notFoundError(filePath, cur, oldStr)
+		}
+
+		// When trailing-whitespace fallback stripped a trailing newline from
+		// oldStr (e.g. file had trailing spaces before \n), avoid doubling the
+		// newline if newStr also ended with that newline.
+		effectiveNew := newStr
+		if strings.HasSuffix(oldStr, "\r\n") && !strings.HasSuffix(actualOld, "\r\n") && strings.HasSuffix(effectiveNew, "\r\n") {
+			effectiveNew = strings.TrimSuffix(effectiveNew, "\r\n")
+		} else if strings.HasSuffix(oldStr, "\n") && !strings.HasSuffix(actualOld, "\n") && strings.HasSuffix(effectiveNew, "\n") {
+			effectiveNew = strings.TrimSuffix(effectiveNew, "\n")
+		}
+
+		if !op.ReplaceAll {
+			count := strings.Count(cur, actualOld)
+			if count > 1 {
+				return "", "", "", fmt.Errorf("old_string matches %d locations in %s (%s). Provide a larger unique substring or set replace_all to true",
+					count, filePath, matchLines(cur, actualOld))
+			}
+		}
+
+		var next string
+		if op.ReplaceAll {
+			next = strings.ReplaceAll(cur, actualOld, effectiveNew)
+		} else {
+			next = strings.Replace(cur, actualOld, effectiveNew, 1)
+		}
+
+		// Fold the diff bodies unless the match was tolerant: then the `-` side is
+		// the only copy of the text that actually matched.
+		snippetParts = append(snippetParts, generateDiffSnippet(cur, actualOld, effectiveNew, actualOld == oldStr))
+		if actualOld != oldStr {
+			// Tolerant match (quote normalization or trailing-whitespace fallback) hit a slightly
+			// different range than the model wrote. The note goes FIRST, with the line it landed
+			// on: a caveat at the tail of a diff is easy to skim past, and "did this hit the range
+			// I meant" is the one thing to check here.
+			fmt.Fprintf(&noteBuf, "Note: old_string matched as %q (tolerant match, line %d) — verify the diff hit the intended range.\n",
+				strutil.Truncate(actualOld, 200), findLineIndex(cur, actualOld)+1)
+		}
+		cur = next
 	}
-	return msg + fmt.Sprintf("Successfully edited %s\n%s", filePath, snippet), nil
+
+	return cur, strings.Join(snippetParts, "\n"), noteBuf.String(), nil
+}
+
+// adaptLineEndings converts LF-only search/replacement strings to CRLF when the
+// target file uses CRLF line endings, preserving file line endings cleanly.
+func adaptLineEndings(fileContent, oldStr, newStr string) (string, string) {
+	if !strings.Contains(fileContent, "\r\n") {
+		return oldStr, newStr
+	}
+	if strings.Contains(oldStr, "\n") && !strings.Contains(oldStr, "\r\n") {
+		oldStr = strings.ReplaceAll(oldStr, "\n", "\r\n")
+		if strings.Contains(newStr, "\n") && !strings.Contains(newStr, "\r\n") {
+			newStr = strings.ReplaceAll(newStr, "\n", "\r\n")
+		}
+	}
+	return oldStr, newStr
 }
 
 // notFoundError reports a failed anchor with a diagnosis of the closest region in the file.

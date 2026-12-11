@@ -45,21 +45,41 @@ func WriteFileShared(path string, data []byte) error {
 	return WriteFile(path, data, 0o755, 0o644)
 }
 
-// AtomicWriteFile writes data to path atomically: it writes to a temporary
-// file in the same directory, then renames it over path. On any failure the
-// temporary file is removed. Parent directories are created as needed.
+// AtomicWriteFile writes data to path atomically: it writes to a unique
+// temporary file in the same directory, applies filePerm, and renames it over
+// path. On any failure the temporary file is removed. Parent directories are
+// created as needed.
 func AtomicWriteFile(path string, data []byte, dirPerm, filePerm os.FileMode) (err error) {
-	if err := os.MkdirAll(filepath.Dir(path), dirPerm); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, dirPerm); err != nil {
 		return err
 	}
-	tmpPath := path + ".tmp"
-	if err := os.WriteFile(tmpPath, data, filePerm); err != nil {
+	f, err := os.CreateTemp(dir, ".tachi-tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := f.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpPath, filePerm); err != nil {
 		return err
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
-		os.Remove(tmpPath)
 		return err
 	}
+	cleanup = false
 	return nil
 }
 
