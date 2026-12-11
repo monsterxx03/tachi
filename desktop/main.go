@@ -540,6 +540,10 @@ func main() {
 			})
 	}
 
+	// The system-wide key that brings a hidden window back (windowhotkey.go).
+	app.Event.OnApplicationEvent(events.Common.ApplicationStarted,
+		func(*application.ApplicationEvent) { desk.installWindowHotkey() })
+
 	// Run the application.
 	if err := app.Run(); err != nil {
 		log.Fatal(err)

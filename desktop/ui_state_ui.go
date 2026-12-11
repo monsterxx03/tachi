@@ -30,6 +30,10 @@ type windowHost struct {
 	// (SetLabel) nor a tooltip. What a bar OUTSIDE this process can draw comes from refreshTray's
 	// other copy, desktop_status.json (barstatus.go).
 	trayStatus *application.MenuItem
+	// trayReveal is the tray's 「打开主窗口」. The system-wide key that does the same thing
+	// (windowhotkey.go) writes what it bound into this item's label — and a key it could not bind
+	// — because a hidden window leaves no other place to say either.
+	trayReveal *application.MenuItem
 	// trayAwake / trayAwakeNote / trayAwakePresets are the tray's half of the machine-wide
 	// 「保持唤醒」 switch (awake.go): the checkbox, the "当前：3 小时" line inside its submenu, and
 	// one radio per quick pick. The controller itself lives in desktopApp, so a headless host has

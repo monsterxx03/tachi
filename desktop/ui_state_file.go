@@ -81,6 +81,10 @@ type uiState struct {
 	// chosen (Cmd+Space); a key another app already owns cannot be bound, and the panel itself says
 	// so rather than the launcher looking broken.
 	LauncherHotkey string `json:"launcherHotkey,omitempty"`
+	// WindowHotkey is the system-wide key that brings the main window back (windowhotkey.go). It
+	// is a POINTER for the reason AwakeMinutes is: absent = never chosen (⌘⌃T) and "" = off are
+	// different answers, and omitempty would collapse them into the same file.
+	WindowHotkey *string `json:"windowHotkey,omitempty"`
 }
 
 // SetWindowFrame records where the window was, so the next launch opens there. The caller (the

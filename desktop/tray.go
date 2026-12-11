@@ -44,7 +44,7 @@ func setupTray(d *desktopApp) *application.SystemTray {
 	tray.SetTooltip("Tachi")
 
 	menu := d.app.NewMenu()
-	menu.Add("打开主窗口").OnClick(func(ctx *application.Context) {
+	d.trayReveal = menu.Add("打开主窗口").OnClick(func(ctx *application.Context) {
 		d.revealWindow()
 	})
 	menu.Add("新会话").OnClick(func(ctx *application.Context) {

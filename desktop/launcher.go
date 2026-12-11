@@ -615,9 +615,17 @@ func (l *launcher) launch(path string) error {
 	// A settings pane has a bundle on disk but is started by URL, not by its bundle: `open -a` on
 	// a .appex starts nothing, because an extension has no life of its own to start.
 	var err error
-	if app != nil && app.Pane {
+	switch {
+	case app != nil && app.Pane:
 		err = openPane(app.paneURL())
-	} else {
+	case l.desk != nil && isOwnBundle(path):
+		// This row is the app that is already running, so the window simply comes forward — the
+		// same two calls the launcher's ⌘J makes. `open -a` is the wrong tool for it even though
+		// it works for every other row: the reopen it asks for arrives later, while the panel may
+		// still be up, and that is the one case the Dock hook leaves to the framework — whose
+		// answer is to show EVERY hidden window, this panel included.
+		l.desk.revealWindow()
+	default:
 		err = openApp(path)
 	}
 	if err != nil {

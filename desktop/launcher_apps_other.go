@@ -36,7 +36,11 @@ func scanAppBundles() []string { return nil }
 
 func readApps(paths []string) []*launcherApp { return make([]*launcherApp, len(paths)) }
 
-func openApp(path string) error { return errLauncherUnsupported }
+var openApp = func(string) error { return errLauncherUnsupported }
+
+// isOwnBundle answers false: there are no bundles here (see scanAppBundles), so no row is ever the
+// running application.
+func isOwnBundle(string) bool { return false }
 
 // readAppName has no bundle to read off macOS; the file-name shape is kept so the catalog's
 // accounting code stays the same on both sides.

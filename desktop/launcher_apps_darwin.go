@@ -44,12 +44,23 @@ var systemBundles = []string{
 	"/System/Library/CoreServices/Finder.app",
 }
 
-// scanAppBundles lists the .app bundles in those directories. Two directories can name the same
-// bundle through a symlink (brew links a cask into /Applications), so the result is de-duplicated
-// by resolved path — the same app must never take two rows.
+// scanAppBundles lists the .app bundles in those directories, plus the one THIS process is running
+// from. Two directories can name the same bundle through a symlink (brew links a cask into
+// /Applications), so the result is de-duplicated by resolved path — the same app must never take
+// two rows.
+//
+// The running bundle is listed because the launcher's own app is the one row that must never depend
+// on where it was installed: a build that lives in a development tree (desktop/bin) is in none of
+// the directories above, and without this Tachi cannot be found in its own launcher — which is
+// exactly when a reader wants it, ⌘W having hidden the window. Enter on that row does not start
+// anything (see launcher.launch), so a second copy is never launched by it either.
 func scanAppBundles() []string {
 	seen := make(map[string]bool)
 	var paths []string
+	if own := runningBundle(); own != "" && isDirOrLink(own) {
+		seen[resolvedPath(own)] = true
+		paths = append(paths, own)
+	}
 	for _, path := range systemBundles {
 		if isDirOrLink(path) {
 			seen[path] = true
@@ -69,10 +80,7 @@ func scanAppBundles() []string {
 			if !isDirOrLink(path) {
 				continue
 			}
-			resolved, err := filepath.EvalSymlinks(path)
-			if err != nil {
-				resolved = path
-			}
+			resolved := resolvedPath(path)
 			if seen[resolved] {
 				continue
 			}
@@ -88,6 +96,51 @@ func scanAppBundles() []string {
 func isDirOrLink(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.IsDir()
+}
+
+// resolvedPath is path with its symlinks followed, or path itself when that cannot be done (a
+// bundle that has just been removed still has to compare equal to itself).
+func resolvedPath(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	return path
+}
+
+// bundleOf walks up from an executable to the .app that contains it — the innermost one, since
+// that is the bundle the executable belongs to — and answers "" when there is none: a bare binary
+// in a development tree and a test binary are not inside a bundle. It reads nothing off disk.
+func bundleOf(exe string) string {
+	for dir := filepath.Dir(exe); ; {
+		if strings.HasSuffix(dir, ".app") {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
+}
+
+// ownBundlePath is the bundle this process is running from, or "" when it is not inside one.
+func ownBundlePath() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	return bundleOf(resolvedPath(exe))
+}
+
+// runningBundle answers ownBundlePath. It is a variable so a test can stand in for the running
+// application without being one.
+var runningBundle = ownBundlePath
+
+// isOwnBundle reports whether a row is that very bundle: the app itself, already running. Enter on
+// it must bring the window forward and start nothing (see launcher.launch).
+func isOwnBundle(path string) bool {
+	own := runningBundle()
+	return own != "" && resolvedPath(path) == resolvedPath(own)
 }
 
 // localizations are the Chinese resources to read a bundle's localized name from, in order. macOS
@@ -258,8 +311,9 @@ func readApps(paths []string) []*launcherApp {
 }
 
 // openApp launches a bundle through LaunchServices — the same call the Finder makes, so an app
-// that is already running is brought forward instead of opened twice.
-func openApp(path string) error {
+// that is already running is brought forward instead of opened twice. It is a variable so a test
+// can see what would be started without starting it.
+var openApp = func(path string) error {
 	return exec.Command("open", "-a", path).Run()
 }
 

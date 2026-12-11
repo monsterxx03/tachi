@@ -290,6 +290,72 @@ func TestUnreadablePaneNamesAreDropped(t *testing.T) {
 	}
 }
 
+// The running application is found by walking up from its executable to the bundle that holds it —
+// the innermost one, because that is the bundle the executable belongs to. A bare binary (a
+// development tree, a test binary) is inside none and answers "".
+func TestBundleOf(t *testing.T) {
+	cases := map[string]string{
+		"/Applications/Tachi.app/Contents/MacOS/tachi-desktop":                           "/Applications/Tachi.app",
+		"/Applications/Tachi.app/Contents/Library/LoginItems/Agent.app/Contents/MacOS/a": "/Applications/Tachi.app/Contents/Library/LoginItems/Agent.app",
+		"/Users/me/repos/tachi/desktop/bin/tachi-desktop":                                "",
+		"/tachi-desktop": "",
+	}
+	for exe, want := range cases {
+		if got := bundleOf(exe); got != want {
+			t.Errorf("bundleOf(%q) = %q, want %q", exe, got, want)
+		}
+	}
+}
+
+// Tachi is the one row that must be there wherever it was built: a bundle in a development tree is
+// in none of the scanned directories, and a launcher that cannot find the app that hides its own
+// window with ⌘W is missing the row a reader wants first.
+func TestScanIncludesTheRunningBundle(t *testing.T) {
+	probe := writeBundle(t, probeInfoPlist, nil)
+	runningBundle = func() string { return probe }
+	t.Cleanup(func() { runningBundle = ownBundlePath })
+
+	rows := 0
+	for _, path := range scanAppBundles() {
+		if path == probe {
+			rows++
+		}
+	}
+	if rows != 1 {
+		t.Fatalf("the running bundle took %d rows, want exactly 1", rows)
+	}
+}
+
+// Enter on that row brings the window forward and starts NOTHING. `open -a` on the app's own bundle
+// would go through LaunchServices and arrive late, while the panel may still be up — which is the
+// case where the framework's reopen handler shows every hidden window, the panel included.
+func TestOwnRowDoesNotStartASecondCopy(t *testing.T) {
+	config.SetBaseDir(t.TempDir())
+	t.Cleanup(func() { config.SetBaseDir("") })
+
+	probe := writeBundle(t, probeInfoPlist, nil)
+	runningBundle = func() string { return probe }
+	t.Cleanup(func() { runningBundle = ownBundlePath })
+
+	started := ""
+	original := openApp
+	openApp = func(path string) error { started = path; return nil }
+	t.Cleanup(func() { openApp = original })
+
+	l := newLauncher()
+	l.apps = []*launcherApp{newLauncherApp(probe)}
+	// No window: revealWindow answers with a log line, which is all this needs — what is being
+	// pinned is that nothing was started, not what the window manager did next.
+	l.desk = &desktopApp{}
+
+	if err := l.launch(probe); err != nil {
+		t.Fatalf("launch: %v", err)
+	}
+	if started != "" {
+		t.Fatalf("the app's own row started %q", started)
+	}
+}
+
 // An app installed from the iOS App Store has no Contents/: the bundle is a wrapper around
 // WrappedBundle/. Its Info.plist is what makes the cache work — a stamp that cannot be read means
 // the entry looks updated on every rescan, so those apps were re-read on every press.
