@@ -75,22 +75,25 @@ function MetaStrip({
   const tps = live.tps || live.lastTps;
 
   return (
-    <View style={[styles.strip, { borderBottomColor: t.border, backgroundColor: t.stripBg }]}>
-      <Text style={[styles.money, { color: t.dim }]}>¥{usage.cost.toFixed(3)}</Text>
-      <Text style={[styles.sep, { color: t.faint }]}>·</Text>
-      <View style={[styles.tps, { opacity: streaming ? 1 : 0.62 }]}>
-        <View style={[styles.tpsDot, { backgroundColor: streaming ? t.green : t.faint }]} />
-        <Text style={{ color: streaming ? t.dim : t.faint, fontSize: 11.5 }}>
-          {tps ? `${Math.round(tps)} tok/s` : '—'}
-        </Text>
-      </View>
-      <Text style={[styles.sep, { color: t.faint }]}>·</Text>
-      <Pressable onPress={onOpenInfo} style={styles.ctx}>
-        <View style={[styles.ctxBar, { backgroundColor: t.borderStrong }]}>
-          <View style={[styles.ctxFill, { width: `${Math.round(ratio * 100)}%`, backgroundColor: ctxColor }]} />
+    <View style={[styles.strip, { borderBottomColor: t.border }]}>
+      {/* 指标收进一个轻量药丸里（桌面把它们收进顶栏的 `.titlebar-metrics`），而不是一条通栏的底色 */}
+      <View style={[styles.metrics, { backgroundColor: t.wash }]}>
+        <Text style={[styles.money, { color: t.dim }]}>¥{usage.cost.toFixed(3)}</Text>
+        <Text style={[styles.sep, { color: t.faint }]}>·</Text>
+        <View style={[styles.tps, { opacity: streaming ? 1 : 0.62 }]}>
+          <View style={[styles.tpsDot, { backgroundColor: streaming ? t.green : t.faint }]} />
+          <Text style={{ color: streaming ? t.dim : t.faint, fontSize: 11.5 }}>
+            {tps ? `${Math.round(tps)} tok/s` : '—'}
+          </Text>
         </View>
-        <Text style={{ color: ctxColor, fontSize: 11.5 }}>{Math.round(ratio * 100)}%</Text>
-      </Pressable>
+        <Text style={[styles.sep, { color: t.faint }]}>·</Text>
+        <Pressable onPress={onOpenInfo} style={styles.ctx}>
+          <View style={[styles.ctxBar, { backgroundColor: t.borderStrong }]}>
+            <View style={[styles.ctxFill, { width: `${Math.round(ratio * 100)}%`, backgroundColor: ctxColor }]} />
+          </View>
+          <Text style={{ color: ctxColor, fontSize: 11.5 }}>{Math.round(ratio * 100)}%</Text>
+        </Pressable>
+      </View>
 
       {snapshot.skipApproval ? (
         <View style={[styles.skipChip, { borderColor: t.amberLine, backgroundColor: t.amberWash }]}>
@@ -101,7 +104,9 @@ function MetaStrip({
       <View style={styles.spacer} />
 
       {session.readOnly ? (
-        <Text style={[styles.chip, { color: t.faint, borderColor: t.border }]}>{model}</Text>
+        <Text style={[styles.chip, { color: t.faint, borderColor: t.border }]} numberOfLines={1}>
+          {model}
+        </Text>
       ) : (
         <Pressable
           onPress={onOpenModels}
@@ -110,7 +115,9 @@ function MetaStrip({
             { borderColor: t.borderStrong, backgroundColor: pressed ? t.wash : 'transparent' },
           ]}
         >
-          <Text style={{ color: t.dim, fontSize: 11.5 }}>{model}</Text>
+          <Text style={{ color: t.dim, fontSize: 11.5 }} numberOfLines={1}>
+            {model}
+          </Text>
         </Pressable>
       )}
       <Pressable onPress={onOpenInfo} style={styles.iconBtn}>
@@ -134,7 +141,12 @@ function StopRing({ t }: { t: ThemeTokens }) {
   }, [spin]);
   const ring = useAnimatedStyle(() => ({ transform: [{ rotate: `${spin.value}deg` }] }));
   return (
-    <View style={[styles.stopBtn, { borderColor: t.redLine, backgroundColor: t.panel }]}>
+    <View
+      style={[
+        styles.stopBtn,
+        { borderColor: t.redLine, backgroundColor: t.panel, shadowColor: t.shadow },
+      ]}
+    >
       <Animated.View
         style={[styles.stopRing, { borderTopColor: t.red, borderRightColor: t.redLine }, ring]}
       />
@@ -293,6 +305,8 @@ function Composer({
 }) {
   const { tokens: t } = useTheme();
   const [text, setText] = useState('');
+  // 输入岛聚焦时换成赤陶的边（桌面 `.composer-box:focus-within` 那圈 --shadow-dock-focus）
+  const [focused, setFocused] = useState(false);
   // 光标所在的那个 `#` 查询；null = 没有候选面板。起止点都记下来：插入时要把
   // `#s:abc` 整段换掉，而不只是接在后面。
   const [refPick, setRefPick] = useState<{ start: number; end: number; query: string } | null>(null);
@@ -464,20 +478,34 @@ function Composer({
   submitRef.current = submit;
 
   return (
-    <View style={[styles.composer, { borderTopColor: t.border, backgroundColor: t.composerBg }]}>
+    // 没有通栏底栏、也没有顶上的那条线：输入区是浮在纸上的一块（桌面 `.composer` 是
+    // transparent + `.composer-box` 自己带 --shadow-dock），而不是把屏幕切掉一截的灰条。
+    <View style={styles.composer}>
       {pending.length > 0 ? (
-        <View style={[styles.pendingBar, styles.column, { borderBottomColor: t.border }]}>
+        <View style={[styles.pendingBar, styles.column, { borderColor: t.accentLineSoft, backgroundColor: t.panel, shadowColor: t.shadow }]}>
           <View style={styles.pendingHead}>
-            <Text style={{ color: t.faint, fontSize: 11.5, flex: 1 }} numberOfLines={1}>
+            <Text style={{ color: t.accent2, fontSize: 11.5, flex: 1, fontWeight: '600' }} numberOfLines={1}>
               {running ? '待发送 · 本轮工具调用结束后自动插入' : '待发送消息'}
             </Text>
-            <Pressable onPress={onSendPendingNow}>
-              <Text style={{ color: t.accent2, fontSize: 11.5 }}>
+            <Pressable
+              onPress={onSendPendingNow}
+              style={({ pressed }) => [
+                styles.pendingBtn,
+                { backgroundColor: pressed ? t.accentHover : t.accentStrong },
+              ]}
+            >
+              <Text style={{ color: t.onAccent, fontSize: 11.5, fontWeight: '600' }}>
                 {running ? '立即发送 · 打断' : '发送'}
               </Text>
             </Pressable>
-            <Pressable onPress={onClearPending}>
-              <Text style={{ color: t.faint, fontSize: 11.5 }}>清空</Text>
+            <Pressable
+              onPress={onClearPending}
+              style={({ pressed }) => [
+                styles.pendingBtn,
+                { borderWidth: 1, borderColor: t.borderStrong, backgroundColor: pressed ? t.washStrong : t.wash },
+              ]}
+            >
+              <Text style={{ color: t.dim, fontSize: 11.5 }}>清空</Text>
             </Pressable>
           </View>
           {pending.map((p, i) => (
@@ -532,8 +560,8 @@ function Composer({
           if (source) void openPicker(source);
         }}
       >
-        <Pressable style={[styles.menuBackdrop, styles.column]} onPress={() => setMenu(false)}>
-          <View style={[styles.menuSheet, { backgroundColor: t.panel, borderColor: t.border }]}>
+        <Pressable style={[styles.menuBackdrop, styles.column, { backgroundColor: t.scrim }]} onPress={() => setMenu(false)}>
+          <View style={[styles.menuSheet, { backgroundColor: t.panel, borderColor: t.border, shadowColor: t.shadow }]}>
             <AttachItem icon="image" label="照片" onPress={() => pick('library')} />
             <AttachItem icon="camera" label="拍照" onPress={() => pick('camera')} />
             <AttachItem icon="file-text" label="文件" onPress={() => pick('document')} />
@@ -588,65 +616,86 @@ function Composer({
           ))}
         </View>
       ) : null}
-      <View style={[styles.inputRow, styles.column]}>
-        <Pressable
-          onPress={() => setMenu((m) => !m)}
-          accessibilityRole="button"
-          accessibilityLabel="发送文件"
-          style={({ pressed }) => [styles.attachBtn, pressed && { backgroundColor: t.wash }]}
-        >
-          <Feather name="paperclip" size={17} color={menu ? t.accent2 : t.faint} />
-        </Pressable>
-        <View style={[styles.inputWrap, { backgroundColor: t.inputBg, borderColor: t.border }]}>
-          <TextInput
-            ref={inputRef}
-            value={text}
-            onChangeText={(v) => {
-              const prev = textRef.current;
-              textRef.current = v;
-              setText(v);
-              // 多出来的那几个字落在光标处：按这个差推进光标，末尾追加（最常见）才准；
-              // 删除时往回收，准确位置由紧接着的 onSelectionChange 补上。
-              const caret = Math.min(v.length, caretRef.current + Math.max(0, v.length - prev.length));
-              caretRef.current = caret;
-              syncPick(v, caret);
-            }}
-            // 光标移动（含打字之后）都要重算：补全面板跟着光标走，而不是跟着输入框的末尾。
-            onSelectionChange={(e) => {
-              const caret = e.nativeEvent.selection.start;
-              caretRef.current = caret;
-              syncPick(textRef.current, caret);
-            }}
-            placeholder="补一句…"
-            placeholderTextColor={t.faint}
-            style={[styles.input, { color: t.text }]}
-            multiline
-            // 回车 = 发送，不换行。两套平台各认一个开关：原生认 submitBehavior（多行输入框的
-            // Return 从「插一个换行」变成「提交」，焦点不丢 —— 连发几句不用每次重新点输入框）；
-            // react-native-web 还只认老的 blurOnSubmit，而它在多行输入框上正是同一个意思。
-            // 想换行仍然有 Shift+Enter（web）。
-            submitBehavior="submit"
-            blurOnSubmit={Platform.OS === 'web' ? true : undefined}
-            onSubmitEditing={() => submitRef.current()}
-          />
-        </View>
-        {/* 运行中、又没有话要发：这颗按钮的意思就是「停」。它长成桌面那个转动的红环，
-            而不是一个方块 + 上面一行「打断」—— 那个字在手机上是纯解释，形状本身已经说明白了。 */}
-        {running && !canSend ? (
-          <Pressable onPress={onStop} accessibilityRole="button" accessibilityLabel="停止">
-            <StopRing t={t} />
-          </Pressable>
-        ) : (
+      <View
+        style={[
+          styles.dock,
+          styles.column,
+          {
+            backgroundColor: t.panel,
+            borderColor: focused ? t.accentLine : t.borderStrong,
+            shadowColor: t.shadow,
+          },
+        ]}
+      >
+        <View style={styles.inputRow}>
           <Pressable
-            onPress={submit}
-            // 只有图标：读屏和自动化都要靠这个名字认它
+            onPress={() => setMenu((m) => !m)}
             accessibilityRole="button"
-            accessibilityLabel="发送"
-            style={({ pressed }) => [styles.sendBtn, { backgroundColor: pressed || !canSend ? t.accentStrong : t.accent }]}
+            accessibilityLabel="发送文件"
+            style={({ pressed }) => [styles.attachBtn, pressed && { backgroundColor: t.wash }]}
           >
-            <Feather name="arrow-up" size={17} color={t.onAccent} />
+            <Feather name="paperclip" size={17} color={menu ? t.accent2 : t.faint} />
           </Pressable>
-        )}
+          <View style={styles.inputWrap}>
+            <TextInput
+              ref={inputRef}
+              value={text}
+              onFocus={() => setFocused(true)}
+              onBlur={() => setFocused(false)}
+              onChangeText={(v) => {
+                const prev = textRef.current;
+                textRef.current = v;
+                setText(v);
+                // 多出来的那几个字落在光标处：按这个差推进光标，末尾追加（最常见）才准；
+                // 删除时往回收，准确位置由紧接着的 onSelectionChange 补上。
+                const caret = Math.min(v.length, caretRef.current + Math.max(0, v.length - prev.length));
+                caretRef.current = caret;
+                syncPick(v, caret);
+              }}
+              // 光标移动（含打字之后）都要重算：补全面板跟着光标走，而不是跟着输入框的末尾。
+              onSelectionChange={(e) => {
+                const caret = e.nativeEvent.selection.start;
+                caretRef.current = caret;
+                syncPick(textRef.current, caret);
+              }}
+              placeholder="补一句…"
+              placeholderTextColor={t.faint}
+              style={[styles.input, { color: t.text }]}
+              multiline
+              // 回车 = 发送，不换行。两套平台各认一个开关：原生认 submitBehavior（多行输入框的
+              // Return 从「插一个换行」变成「提交」，焦点不丢 —— 连发几句不用每次重新点输入框）；
+              // react-native-web 还只认老的 blurOnSubmit，而它在多行输入框上正是同一个意思。
+              // 想换行仍然有 Shift+Enter（web）。
+              submitBehavior="submit"
+              blurOnSubmit={Platform.OS === 'web' ? true : undefined}
+              onSubmitEditing={() => submitRef.current()}
+            />
+          </View>
+          {/* 运行中、又没有话要发：这颗按钮的意思就是「停」。它长成桌面那个转动的红环，
+              而不是一个方块 + 上面一行「打断」—— 那个字在手机上是纯解释，形状本身已经说明白了。 */}
+          {running && !canSend ? (
+            <Pressable onPress={onStop} accessibilityRole="button" accessibilityLabel="停止">
+              <StopRing t={t} />
+            </Pressable>
+          ) : (
+            <Pressable
+              onPress={submit}
+              // 只有图标：读屏和自动化都要靠这个名字认它
+              accessibilityRole="button"
+              accessibilityLabel="发送"
+              // 没东西可发时是一颗安静的按钮（wash-2 + 淡墨），不是「淡掉的强调色」：
+              // 桌面 `.send-btn:disabled` 就是这样 —— 淡掉的话白箭头跟着一起看不见。
+              style={({ pressed }) => [
+                styles.sendBtn,
+                {
+                  backgroundColor: !canSend ? t.washStrong : pressed ? t.accentHover : t.accentStrong,
+                },
+              ]}
+            >
+              <Feather name="arrow-up" size={17} color={canSend ? t.onAccent : t.faint} />
+            </Pressable>
+          )}
+        </View>
       </View>
     </View>
   );
@@ -682,8 +731,13 @@ function ProcessFold({ steps, running }: { steps: ProcessStep[]; running?: boole
         : unique.join('、');
 
   return (
-    <View style={[styles.tool, { borderColor: t.border, backgroundColor: t.wash }]}>
-      <Pressable onPress={() => setOpen((v) => !v)} style={styles.toolHead}>
+    // 桌面的工具调用是「一行安静的记录」，不是套在回复里的卡片（`chat.css` 的 `.tool-card`：
+    // transparent、无边框、无阴影）。手机上跟着去掉那圈边框和底色，按下去时给一层最淡的强调色。
+    <View style={styles.tool}>
+      <Pressable
+        onPress={() => setOpen((v) => !v)}
+        style={({ pressed }) => [styles.toolHead, pressed && { backgroundColor: t.accentSofter }]}
+      >
         <Feather name={open ? 'chevron-up' : 'chevron-down'} size={13} color={t.faint} style={{ marginTop: 1 }} />
         <Text style={[styles.toolName, { color: t.dim }]}>{label}</Text>
         {running ? <Text style={{ color: t.accent2, fontSize: 11.5 }}>· 在跑</Text> : null}
@@ -1024,7 +1078,11 @@ export function Chat({
           accessibilityLabel="回到底部"
           style={({ pressed }) => [
             styles.jump,
-            { backgroundColor: pressed ? t.washStrong : t.panel, borderColor: t.border },
+            {
+              backgroundColor: pressed ? t.washStrong : t.panel,
+              borderColor: t.borderStrong,
+              shadowColor: t.shadow,
+            },
           ]}
         >
           <Feather name="arrow-down" size={13} color={t.dim} />
@@ -1108,7 +1166,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  back: { width: 34, height: 34, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
+  back: { width: 34, height: 34, borderRadius: 7, alignItems: 'center', justifyContent: 'center' },
   headInfo: { flex: 1, minWidth: 0, paddingHorizontal: 4 },
   headTitle: { fontSize: 14.5, fontWeight: '600', flexShrink: 1 },
   headTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
@@ -1125,6 +1183,16 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     minHeight: 34,
     borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  // 指标药丸（桌面 `.titlebar-metrics`：wash 底、pill 圆角）
+  metrics: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: 999,
+    flexShrink: 1,
   },
   money: { fontSize: 11.5, fontWeight: '600' },
   sep: { fontSize: 11.5, opacity: 0.45 },
@@ -1154,9 +1222,8 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     paddingHorizontal: 11,
     paddingVertical: 6,
-    shadowColor: '#000',
-    shadowOpacity: 0.16,
-    shadowRadius: 10,
+    shadowOpacity: 0.14,
+    shadowRadius: 12,
     shadowOffset: { width: 0, height: 4 },
     elevation: 4,
   },
@@ -1167,25 +1234,50 @@ const styles = StyleSheet.create({
   live: { paddingVertical: 4 },
   liveText: { fontSize: 15, lineHeight: 25 },
   think: { borderLeftWidth: 2, paddingLeft: 10, marginVertical: 6, opacity: 0.9 },
-  tool: { borderWidth: 1, borderRadius: 10, marginVertical: 7, overflow: 'hidden' },
-  toolHead: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 10, paddingVertical: 9 },
+  // 过程那一行：没有边框、没有底色（桌面的 `.tool-card`），按下时才有最淡的一层强调色
+  tool: { marginVertical: 3 },
+  toolHead: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 6, paddingVertical: 6, borderRadius: 7 },
   toolName: { fontSize: 12.5, fontWeight: '600' },
   toolSum: { flex: 1, fontSize: 12, fontFamily: 'monospace' },
   toolBody: { borderTopWidth: StyleSheet.hairlineWidth, padding: 10 },
 
-  composer: { borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 6, paddingBottom: 8 },
-  pendingBar: { paddingHorizontal: 12, paddingBottom: 6 },
-  pendingHead: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingBottom: 5, paddingTop: 2 },
+  // 输入区：没有通栏底栏、没有顶线 —— 整块浮在纸上（桌面 `.composer` transparent + `.composer-box`）
+  composer: { paddingTop: 6, paddingBottom: 8, paddingHorizontal: 12 },
+  // 待发送队列：桌面的 `.pending-bar` —— 浮起的卡片、一条很淡的强调色边
+  pendingBar: {
+    borderWidth: 1,
+    borderRadius: 7,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    marginBottom: 9,
+    shadowOpacity: 0.06,
+    shadowRadius: 2,
+    shadowOffset: { width: 0, height: 1 },
+    elevation: 1,
+  },
+  pendingHead: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingBottom: 5 },
+  pendingBtn: { borderRadius: 7, paddingHorizontal: 10, paddingVertical: 4 },
   pendingItem: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 3 },
   // 上滑 / 下滑时整行换底色，圆角让它看起来是「一条」而不是一段
   pendingRow: { borderRadius: 8 },
   runHint: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 16, paddingBottom: 6 },
   runDot: { width: 5, height: 5, borderRadius: 2.5 },
-  inputRow: { flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 12 },
-  refBar: { marginHorizontal: 12, marginBottom: 8, paddingVertical: 6, paddingHorizontal: 10, borderWidth: 1, borderRadius: 12, gap: 2 },
+  // 输入岛（桌面 `.composer-box`：--panel-solid、--radius-xl、--shadow-dock，聚焦时换一圈赤陶的边）
+  dock: {
+    borderWidth: 1,
+    borderRadius: 18,
+    paddingHorizontal: 6,
+    paddingVertical: 6,
+    shadowOpacity: 0.1,
+    shadowRadius: 13,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 4,
+  },
+  inputRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  refBar: { marginBottom: 8, paddingVertical: 6, paddingHorizontal: 10, borderWidth: 1, borderRadius: 12, gap: 2 },
   refRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 5, paddingHorizontal: 2, borderRadius: 8 },
-  attachBtn: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
-  attachBar: { paddingHorizontal: 12, paddingBottom: 6, gap: 5 },
+  attachBtn: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
+  attachBar: { paddingBottom: 6, gap: 5 },
   fileChip: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1195,7 +1287,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 9,
     paddingVertical: 5,
   },
-  menuBackdrop: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.28)', paddingHorizontal: 12, paddingBottom: 20 },
+  menuBackdrop: { flex: 1, justifyContent: 'flex-end', paddingBottom: 20 },
   menuSheet: {
     flexDirection: 'row',
     gap: 6,
@@ -1203,19 +1295,29 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     padding: 8,
     // 浮在输入框之下那一块之上的阴影：不与页面的其它层共用，只有它自己会浮起来
-    shadowColor: '#000',
-    shadowOpacity: 0.18,
+    shadowOpacity: 0.16,
     shadowRadius: 14,
     shadowOffset: { width: 0, height: 6 },
     elevation: 6,
   },
   attachItem: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 7, borderRadius: 10 },
-  inputWrap: { flex: 1, borderWidth: 1, borderRadius: 20, paddingHorizontal: 15, paddingVertical: 11 },
+  inputWrap: { flex: 1, paddingHorizontal: 4, paddingVertical: 6 },
   input: { fontSize: 14, padding: 0, maxHeight: 90 },
-  sendBtn: { width: 38, height: 38, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
-  stopBtn: { width: 38, height: 38, borderRadius: 19, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  sendBtn: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
+  stopBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowOpacity: 0.14,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 4,
+  },
   // 环比按钮小一圈：桌面是 inset -4（往外扩），手机上往外扩会压到上面那行提示
-  stopRing: { position: 'absolute', width: 33, height: 33, borderRadius: 17, borderWidth: 2, borderColor: 'transparent' },
+  stopRing: { position: 'absolute', width: 30, height: 30, borderRadius: 15, borderWidth: 2, borderColor: 'transparent' },
   stopSquare: { width: 9, height: 9, borderRadius: 2 },
   readOnlyNote: { borderTopWidth: StyleSheet.hairlineWidth, padding: 14, alignItems: 'center' },
 });

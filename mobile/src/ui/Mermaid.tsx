@@ -1,5 +1,6 @@
 import { Asset } from 'expo-asset';
 import { File } from 'expo-file-system';
+import { Feather } from '@expo/vector-icons';
 import { useEffect, useMemo, useState } from 'react';
 import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { WebView } from 'react-native-webview';
@@ -77,11 +78,11 @@ function buildMermaidHtml(
     theme: 'base',
     themeVariables: {
       background: '${theme.panel}',
-      primaryColor: '${theme.panel2}',
+      primaryColor: '${theme.inputBg}',
       primaryTextColor: '${theme.text}',
       primaryBorderColor: '${theme.accent}',
       lineColor: '${theme.accentLine}',
-      secondaryColor: '${theme.raise}',
+      secondaryColor: '${theme.bg}',
       tertiaryColor: '${theme.sid}',
       fontFamily: '-apple-system, system-ui, sans-serif',
       fontSize: '13px'
@@ -225,7 +226,8 @@ export function Mermaid({ source, height = 220 }: { source: string; height?: num
             accessibilityRole="button"
             accessibilityLabel="关闭"
           >
-            <Text style={{ color: t.text, fontSize: 16 }}>✕</Text>
+            {/* 图标而不是「✕」这个字形：桌面的重构把散落的 Unicode 符号都换成了同一套矢量图标 */}
+            <Feather name="x" size={17} color={t.text} />
           </Pressable>
         </View>
       </Modal>

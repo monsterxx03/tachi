@@ -72,8 +72,18 @@ export function PairingQR({ pairing, onClose }: { pairing: (Pairing & { label?: 
   if (!pairing) return null;
   return (
     <Modal visible transparent animationType="fade" onRequestClose={onClose}>
-      <Pressable style={styles.backdrop} onPress={onClose} accessibilityRole="button" accessibilityLabel="关闭">
-        <View style={[styles.card, { backgroundColor: t.panel, borderColor: t.border }]}>
+      <Pressable
+        style={[styles.backdrop, { backgroundColor: t.scrim }]}
+        onPress={onClose}
+        accessibilityRole="button"
+        accessibilityLabel="关闭"
+      >
+        <View
+          style={[
+            styles.card,
+            { backgroundColor: t.panel, borderColor: t.border, shadowColor: t.shadow },
+          ]}
+        >
           <Text style={{ color: t.text, fontSize: 14.5, fontWeight: '600' }}>扫这一张配对</Text>
           <Text style={{ color: t.faint, fontSize: 11.5, marginTop: 4, textAlign: 'center' }}>
             {pairing.label || pairing.baseUrl}
@@ -99,8 +109,18 @@ export function PairingQR({ pairing, onClose }: { pairing: (Pairing & { label?: 
 }
 
 const styles = StyleSheet.create({
-  backdrop: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.45)' },
+  backdrop: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   // 尺寸都写死：WebView 没有内在高度，交给 flex 去算它会一路撑到整屏，把标题挤到状态栏后面。
-  card: { width: 320, borderWidth: 1, borderRadius: 16, padding: 18, alignItems: 'center' },
+  card: {
+    width: 320,
+    borderWidth: 1,
+    borderRadius: 11,
+    padding: 18,
+    alignItems: 'center',
+    shadowOpacity: 0.14,
+    shadowRadius: 18,
+    shadowOffset: { width: 0, height: 8 },
+    elevation: 8,
+  },
   qr: { marginTop: 12, borderRadius: 10, padding: 6, width: 272, height: 272 },
 });

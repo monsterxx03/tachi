@@ -1,6 +1,15 @@
 import { Feather } from '@expo/vector-icons';
 import { memo, useState } from 'react';
-import { Image, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Image,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import type { FileSource } from '../api/client';
 import type { AgentQuestion, AttachmentRef, PendingAsk, SessionMessage } from '../api/types';
 import { useTheme } from '../theme/ThemeContext';
@@ -63,38 +72,53 @@ export function ToolCard({
   const summary = title || prettyArgs(args).split('\n')[0] || '';
 
   return (
-    <View style={[styles.tool, { borderColor: t.border, backgroundColor: t.wash }]}>
-      <Pressable onPress={() => setOpen((v) => !v)} style={styles.toolHead}>
+    // 桌面的工具调用是回复**里的一行安静记录**，不是套在回复里的卡片（`chat.css` 的
+    // `.tool-card`：transparent、无边框、无阴影），状态在行尾；展开后才是参数 / 结果那两块。
+    <View style={styles.tool}>
+      <Pressable
+        onPress={() => setOpen((v) => !v)}
+        style={({ pressed }) => [styles.toolHead, pressed && { backgroundColor: t.accentSofter }]}
+      >
         <Feather
           name={open ? 'chevron-up' : 'chevron-down'}
           size={13}
           color={t.faint}
           style={{ marginTop: 1 }}
         />
-        {running ? <Feather name="loader" size={12} color={t.faint} style={{ marginTop: 1 }} /> : null}
         <Text style={[styles.toolName, { color: isError ? t.red : t.dim }]} numberOfLines={1}>
           {name}
         </Text>
         <Text style={[styles.toolSum, { color: t.faint }]} numberOfLines={1}>
           {summary}
         </Text>
+        {/* 行尾的状态（桌面 `.tool-status`）：在跑 / 成功 / 失败。它比名字更早回答「它成了吗」 */}
+        {running ? (
+          <ActivityIndicator size="small" color={t.accent2} />
+        ) : isError ? (
+          <Feather name="x" size={13} color={t.red} />
+        ) : result !== undefined ? (
+          <Feather name="check" size={13} color={t.green} />
+        ) : null}
       </Pressable>
       {open ? (
-        <View style={[styles.toolBody, { borderTopColor: t.border }]}>
-          {args ? (
-            <Text style={{ color: t.dim, fontFamily: 'monospace', fontSize: 12 }}>{prettyArgs(args)}</Text>
-          ) : null}
-          {result ? (
+        <View style={styles.toolBody}>
+          {/* 失败的那次调用先报错再参数（与桌面一致）：读者展开失败行，第一眼找的是报错原因 */}
+          {isError && result ? (
             <Text
-              style={{
-                color: isError ? t.red : t.dim,
-                fontFamily: 'monospace',
-                fontSize: 12,
-                marginTop: args ? 8 : 0,
-              }}
+              style={[
+                styles.block,
+                styles.blockErr,
+                { color: t.red, backgroundColor: t.redWash, borderLeftColor: t.redLine },
+              ]}
             >
               {result.trimEnd()}
             </Text>
+          ) : null}
+          {args ? (
+            <Text style={[styles.block, { color: t.dim, backgroundColor: t.wash }]}>{prettyArgs(args)}</Text>
+          ) : null}
+          {!isError && result ? (
+            <Text style={[styles.block, { color: t.dim, backgroundColor: t.wash }]}>{result.trimEnd()}</Text>
           ) : null}
           {!args && !result ? (
             <Text style={{ color: t.faint, fontSize: 12 }}>{running ? '还在跑…' : '没有留下参数'}</Text>
@@ -120,22 +144,20 @@ function PermissionCard({
   const rule = rest.join(' ').trim();
 
   return (
-    <View style={[styles.card, { borderColor: t.borderStrong, backgroundColor: t.panel }]}>
-      <Text style={[styles.cardHead, { color: t.amber }]}>等待你的授权 · {toolName}</Text>
-      <View style={[styles.cmd, { backgroundColor: t.cmdBg }]}>
-        <Text style={{ color: t.cmdInk, fontFamily: 'monospace', fontSize: 12.5 }}>{lines}</Text>
+    // 桌面的 `.perm-form`：浮起的卡片，头是一条 wash，命令摊在正文里（等宽、不换行、横着滚），
+    // 动作条在脚下。标题用琥珀 —— 这一张问的是「要不要跑这条命令」。
+    <View style={[styles.card, { borderColor: t.borderStrong, backgroundColor: t.panel, shadowColor: t.shadow }]}>
+      <View style={[styles.cardHeadBar, { backgroundColor: t.wash, borderBottomColor: t.border }]}>
+        <Text style={[styles.cardHead, { color: t.amber }]}>等待你的授权</Text>
+        <Text style={{ color: t.faint, fontSize: 11.5 }} numberOfLines={1}>
+          {toolName}
+        </Text>
       </View>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.cmdScroll}>
+        <Text style={[styles.cmd, { color: t.cmdInk }]}>{lines}</Text>
+      </ScrollView>
       {rule ? <Text style={[styles.cardNote, { color: t.faint }]}>{rule}</Text> : null}
-      <View style={styles.cardActions}>
-        <Pressable
-          onPress={() => onDecide(true)}
-          style={({ pressed }) => [
-            styles.btnPrimary,
-            { backgroundColor: pressed ? t.accentStrong : t.accent },
-          ]}
-        >
-          <Text style={{ color: t.onAccent, fontSize: 13, fontWeight: '600' }}>允许一次</Text>
-        </Pressable>
+      <View style={[styles.cardActions, { backgroundColor: t.wash, borderTopColor: t.border }]}>
         <Pressable
           onPress={() => onDecide(false)}
           style={({ pressed }) => [
@@ -144,6 +166,15 @@ function PermissionCard({
           ]}
         >
           <Text style={{ color: t.red, fontSize: 13, fontWeight: '600' }}>拒绝</Text>
+        </Pressable>
+        <Pressable
+          onPress={() => onDecide(true)}
+          style={({ pressed }) => [
+            styles.btnPrimary,
+            { backgroundColor: pressed ? t.accentHover : t.accentStrong },
+          ]}
+        >
+          <Text style={{ color: t.onAccent, fontSize: 13, fontWeight: '600' }}>允许一次</Text>
         </Pressable>
       </View>
     </View>
@@ -193,69 +224,77 @@ function QuestionCard({
   };
 
   return (
-    <View style={[styles.card, { borderColor: t.borderStrong, backgroundColor: t.panel }]}>
-      <Text style={[styles.cardHead, { color: t.accent2 }]}>
-        它想确认{questions.length > 1 ? `${questions.length} 件事` : '一件事'}
-      </Text>
-      {questions.map((q) => (
-        <View key={q.question} style={{ marginTop: 10 }}>
-          <Text style={[styles.question, { color: t.text, marginTop: 0 }]}>{q.question}</Text>
-          {q.options?.map((opt) => {
-            const on = (picked[q.question] ?? []).includes(opt);
-            return (
-              <Pressable
-                key={opt}
-                onPress={() => toggle(q, opt)}
-                style={[
-                  styles.option,
-                  {
-                    borderColor: on ? t.accentLine : t.border,
-                    backgroundColor: on ? t.accentSoft : 'transparent',
-                  },
-                ]}
-              >
-                <View
+    // 桌面的 `.ask-form`：和授权卡同一个壳，区别是头用最淡的强调色（这一张是「它想问你」，
+    // 不是「要不要跑一条命令」），选项选中时是 accent-line 的边 + accent-softer 的底。
+    <View style={[styles.card, { borderColor: t.accentLineSoft, backgroundColor: t.panel, shadowColor: t.shadow }]}>
+      <View style={[styles.cardHeadBar, { backgroundColor: t.accentSofter, borderBottomColor: t.border }]}>
+        <Text style={[styles.cardHead, { color: t.text }]}>
+          它想确认{questions.length > 1 ? `${questions.length} 件事` : '一件事'}
+        </Text>
+      </View>
+      <View style={styles.cardBody}>
+        {questions.map((q) => (
+          <View key={q.question}>
+            <Text style={[styles.question, { color: t.text }]}>{q.question}</Text>
+            {q.options?.map((opt) => {
+              const on = (picked[q.question] ?? []).includes(opt);
+              return (
+                <Pressable
+                  key={opt}
+                  onPress={() => toggle(q, opt)}
                   style={[
-                    styles.radio,
-                    // 多选画方框，单选画圆点：让人一眼看出能不能选好几个
-                    q.multiSelect ? { borderRadius: 4 } : null,
-                    { borderColor: on ? t.accent : t.borderStrong },
+                    styles.option,
+                    {
+                      borderColor: on ? t.accentLine : t.border,
+                      backgroundColor: on ? t.accentSofter : 'transparent',
+                    },
                   ]}
                 >
-                  {on ? <View style={[styles.radioDot, { backgroundColor: t.accent }]} /> : null}
-                </View>
-                <Text style={{ color: t.text, fontSize: 13.5, flex: 1 }}>{opt}</Text>
-              </Pressable>
-            );
-          })}
-          <View style={[styles.freeInput, { backgroundColor: t.inputBg, borderColor: t.border }]}>
-            <TextInput
-              value={free[q.question] ?? ''}
-              onChangeText={(text) => setFree((f) => ({ ...f, [q.question]: text }))}
-              placeholder="或者自己写一句…"
-              placeholderTextColor={t.faint}
-              style={{ color: t.text, fontSize: 13, padding: 0 }}
-              multiline
-            />
+                  <View
+                    style={[
+                      styles.radio,
+                      // 多选画方框，单选画圆点：让人一眼看出能不能选好几个
+                      q.multiSelect ? { borderRadius: 4 } : null,
+                      // 选中时整颗涂实（桌面 `.ask-option.is-on .ask-mark`），里面一个白勾
+                      { borderColor: on ? t.accent : t.borderStrong, backgroundColor: on ? t.accent : 'transparent' },
+                    ]}
+                  >
+                    {on ? <Feather name="check" size={10} color={t.onAccent} /> : null}
+                  </View>
+                  <Text style={{ color: t.text, fontSize: 13.5, flex: 1 }}>{opt}</Text>
+                </Pressable>
+              );
+            })}
+            <View style={[styles.freeInput, { backgroundColor: t.inputBg, borderColor: t.borderStrong }]}>
+              <TextInput
+                value={free[q.question] ?? ''}
+                onChangeText={(text) => setFree((f) => ({ ...f, [q.question]: text }))}
+                placeholder="或者自己写一句…"
+                placeholderTextColor={t.faint}
+                style={{ color: t.text, fontSize: 13, padding: 0 }}
+                multiline
+              />
+            </View>
           </View>
-        </View>
-      ))}
-      <View style={styles.cardActions}>
+        ))}
+      </View>
+      <View style={[styles.cardActions, { backgroundColor: t.wash, borderTopColor: t.border }]}>
+        {/* 「跳过」在左、提交在右（桌面 `.ask-actions` 里 hint 用 margin-right: auto 顶到左边） */}
+        <Pressable onPress={onDecline} style={styles.btnFlat}>
+          <Text style={{ color: t.faint, fontSize: 13 }}>跳过</Text>
+        </Pressable>
         <Pressable
           disabled={!complete}
           onPress={submit}
           style={({ pressed }) => [
             styles.btnPrimary,
             {
-              backgroundColor: pressed ? t.accentStrong : t.accent,
+              backgroundColor: pressed ? t.accentHover : t.accentStrong,
               opacity: complete ? 1 : 0.45,
             },
           ]}
         >
           <Text style={{ color: t.onAccent, fontSize: 13, fontWeight: '600' }}>回答</Text>
-        </Pressable>
-        <Pressable onPress={onDecline} style={styles.btnFlat}>
-          <Text style={{ color: t.faint, fontSize: 13 }}>跳过</Text>
         </Pressable>
       </View>
     </View>
@@ -294,7 +333,7 @@ function FileCard({
           </View>
         )}
         <View style={styles.fileMeta}>
-          <Text style={{ color: t.text, fontSize: 13, fontWeight: '600' }} numberOfLines={1}>
+          <Text style={[styles.fileName, { color: t.text }]} numberOfLines={1}>
             {file.name}
           </Text>
           <Text style={{ color: t.faint, fontSize: 11, marginTop: 2 }}>
@@ -309,11 +348,10 @@ function FileCard({
       onPress={() => onOpen(file.id)}
       style={[styles.fileCard, { borderColor: t.borderStrong, backgroundColor: t.panel }]}
     >
-      <View style={[styles.fileIcon, { backgroundColor: t.wash }]}>
-        <Feather name="file-text" size={17} color={t.accent2} />
-      </View>
+      {/* 桌面的 `.file-card`：一个素图标 + 等宽的文件名 + 大小，没有套底的色块 */}
+      <Feather name="file-text" size={17} color={t.dim} />
       <View style={styles.fileMeta}>
-        <Text style={{ color: t.text, fontSize: 13, fontWeight: '600' }} numberOfLines={1}>
+        <Text style={[styles.fileName, { color: t.text }]} numberOfLines={1}>
           {file.name}
         </Text>
         <Text style={{ color: t.faint, fontSize: 11, marginTop: 2 }}>
@@ -417,10 +455,11 @@ export const MessageView = memo(function MessageView({
 
   if (msg.role === 'user')
     return (
-      <View style={[styles.userBubble, { backgroundColor: t.userBg }]}>
+      // 桌面 `.msg-user .msg-content`：一层平的暖色 + 深墨 + 一条很淡的边，没有渐变也没有尾巴。
+      <View style={[styles.userBubble, { backgroundColor: t.userBg, borderColor: t.border }]}>
         <Markdown text={stripReminders(msg.displayContent ?? msg.content)} ink={t.userInk} />
         {msg.timestamp ? (
-          <Text style={[styles.msgTime, { color: t.userInk, opacity: 0.55, textAlign: 'right' }]}>
+          <Text style={[styles.msgTime, { color: t.userInkDim, textAlign: 'right' }]}>
             {formatMessageTime(msg.timestamp)}
           </Text>
         ) : null}
@@ -479,9 +518,10 @@ const styles = StyleSheet.create({
   userBubble: {
     alignSelf: 'flex-end',
     maxWidth: '82%',
-    borderRadius: 16,
-    borderBottomRightRadius: 5,
-    paddingHorizontal: 14,
+    borderRadius: 14,
+    borderBottomRightRadius: 4,
+    borderWidth: 1,
+    paddingHorizontal: 13,
     paddingVertical: 9,
     marginTop: 8,
     marginBottom: 10,
@@ -489,48 +529,82 @@ const styles = StyleSheet.create({
   think: { borderLeftWidth: 2, paddingLeft: 10, marginVertical: 6, opacity: 0.9 },
   thinkHead: { flexDirection: 'row', alignItems: 'center', gap: 5 },
 
-  tool: { borderWidth: 1, borderRadius: 10, marginVertical: 7, overflow: 'hidden' },
-  toolHead: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 10, paddingVertical: 9 },
+  // 工具调用：一行安静的记录，没有边框也没有底色（桌面 `.tool-card`）
+  tool: { marginVertical: 2 },
+  toolHead: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 6, paddingVertical: 6, borderRadius: 7 },
   toolName: { fontSize: 12.5, fontWeight: '600' },
   toolSum: { flex: 1, fontSize: 12, fontFamily: 'monospace' },
-  toolBody: { borderTopWidth: StyleSheet.hairlineWidth, padding: 10 },
+  toolBody: { paddingHorizontal: 6, paddingBottom: 6, gap: 6 },
+  // 参数 / 结果：桌面的 `.tool-summary` —— 一块 wash 的底、7px 的圆角；失败时左边加一条红边
+  block: { fontFamily: 'monospace', fontSize: 12, lineHeight: 18, padding: 9, borderRadius: 7 },
+  blockErr: { borderLeftWidth: 2 },
 
-  card: { borderWidth: 1, borderRadius: 14, padding: 14, marginVertical: 12 },
+  // 授权卡 / 提问卡共用一个壳（桌面 `.perm-form` / `.ask-form`：浮起的卡片，头 / 正文 / 动作条）
+  card: {
+    borderWidth: 1,
+    borderRadius: 11,
+    marginVertical: 10,
+    overflow: 'hidden',
+    shadowOpacity: 0.06,
+    shadowRadius: 2,
+    shadowOffset: { width: 0, height: 1 },
+    elevation: 1,
+  },
+  cardHeadBar: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingTop: 10,
+    paddingBottom: 8,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
   cardHead: { fontSize: 12, fontWeight: '600' },
-  cardNote: { fontSize: 11.5, marginTop: 8 },
-  cmd: { borderRadius: 8, padding: 10, marginTop: 9 },
-  cardActions: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 12 },
-  btnPrimary: { borderRadius: 10, paddingHorizontal: 14, paddingVertical: 9 },
-  btnGhost: { borderRadius: 10, borderWidth: 1, paddingHorizontal: 14, paddingVertical: 9 },
-  btnFlat: { paddingHorizontal: 8, paddingVertical: 9 },
+  cardBody: { paddingHorizontal: 14, paddingVertical: 12, gap: 14 },
+  cardNote: { fontSize: 11.5, paddingHorizontal: 14, paddingBottom: 10 },
+  // 命令摊在正文里：等宽、不换行、一行太长就横着滚（桌面 `.perm-preview` 的 white-space: pre）
+  cmdScroll: { paddingHorizontal: 14, paddingVertical: 12 },
+  cmd: { fontFamily: 'monospace', fontSize: 12, lineHeight: 18 },
+  cardActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  btnPrimary: { borderRadius: 7, paddingHorizontal: 14, paddingVertical: 8 },
+  btnGhost: { borderRadius: 7, borderWidth: 1, paddingHorizontal: 14, paddingVertical: 8 },
+  btnFlat: { marginRight: 'auto', paddingHorizontal: 8, paddingVertical: 8 },
 
-  question: { fontSize: 14, lineHeight: 21, marginTop: 9, marginBottom: 4 },
+  question: { fontSize: 14, lineHeight: 21, marginBottom: 4 },
   option: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 9,
     borderWidth: 1,
-    borderRadius: 10,
-    paddingHorizontal: 11,
-    paddingVertical: 10,
-    marginTop: 7,
+    borderRadius: 7,
+    paddingHorizontal: 9,
+    paddingVertical: 8,
+    marginTop: 6,
   },
   radio: { width: 15, height: 15, borderRadius: 8, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center' },
-  radioDot: { width: 7, height: 7, borderRadius: 4 },
-  freeInput: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 11, paddingVertical: 10, marginTop: 7 },
+  freeInput: { borderWidth: 1, borderRadius: 7, paddingHorizontal: 9, paddingVertical: 9, marginTop: 6 },
 
   fileCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 11,
+    gap: 9,
     borderWidth: 1,
-    borderRadius: 10,
-    padding: 11,
+    borderRadius: 7,
+    paddingHorizontal: 10,
+    paddingVertical: 9,
     marginVertical: 8,
   },
-  fileIcon: { width: 34, height: 34, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
+  fileName: { fontFamily: 'monospace', fontSize: 12.5 },
   fileMeta: { flex: 1, minWidth: 0 },
-  imageCard: { borderWidth: 1, borderRadius: 10, overflow: 'hidden', marginVertical: 8, maxWidth: 320 },
+  imageCard: { borderWidth: 1, borderRadius: 7, overflow: 'hidden', marginVertical: 8, maxWidth: 320 },
   thumb: { width: '100%', height: 170 },
   imagePh: { height: 130, alignItems: 'center', justifyContent: 'center' },
 });

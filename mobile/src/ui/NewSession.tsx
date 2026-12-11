@@ -155,7 +155,8 @@ export function NewSession({
           style={({ pressed }) => [
             styles.btn,
             {
-              backgroundColor: pressed || busy ? t.accentStrong : t.accent,
+              // 填充上压白字：桌面一律用 --accent-strong，按下去再深一档（--accent-strong-hover）
+              backgroundColor: pressed ? t.accentHover : t.accentStrong,
               opacity: busy || deviceIndex == null ? 0.5 : 1,
             },
           ]}
@@ -233,22 +234,22 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  back: { width: 34, height: 34, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
+  back: { width: 34, height: 34, borderRadius: 7, alignItems: 'center', justifyContent: 'center' },
   title: { fontSize: 15, fontWeight: '600' },
   body: { padding: 16, gap: 12 },
-  card: { borderWidth: 1, borderRadius: 10, padding: 13 },
+  card: { borderWidth: 1, borderRadius: 11, padding: 13 },
   cardTitle: { fontSize: 13.5, fontWeight: '600' },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
     borderWidth: 1,
-    borderRadius: 10,
+    borderRadius: 7,
     paddingHorizontal: 12,
     paddingVertical: 11,
     marginTop: 8,
   },
-  input: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 11, fontSize: 14, marginTop: 10 },
+  input: { borderWidth: 1, borderRadius: 7, paddingHorizontal: 12, paddingVertical: 11, fontSize: 14, marginTop: 10 },
   hint: { fontSize: 11.5, lineHeight: 17, marginTop: 8 },
-  btn: { borderRadius: 10, paddingVertical: 14, alignItems: 'center' },
+  btn: { borderRadius: 9, paddingVertical: 14, alignItems: 'center' },
 });
