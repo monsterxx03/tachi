@@ -9,22 +9,18 @@ import (
 
 // doCompact performs a synchronous session compaction:
 //  1. Sends the full conversation history + compact instruction to the LLM
-//     via provider.CreateChat (non-streaming, no agent loop).
-//  2. Stores the old session's memory.
-//  3. Creates a new session with the compacted summary via FinalizeCompact.
-//  4. Notifies the memory backend of the new session.
-//
-// It returns the LLM-generated summary, the new (compacted) conversation
-// history, and any error encountered.
+//     via provider.CreateChat (preserving the active tools prefix for prompt
+//     cache hits; falls back to tool-less only if the model emits tool calls).
+//  2. Finalizes the old session's checkpoint turn before switching sessions.
+//  3. Creates a new session with the compacted summary + preserved last turn
+//     via completeCompact (migrating MCP discovered tools and resetting
+//     reminders).
 //
 // It uses context.Background() with the configured timeout so that a
 // conversation interruption (ctx cancellation) does not produce orphan
 // sessions. The conversation's cancellation signal is forwarded to the
 // compact context so that user-initiated aborts are still respected.
-//
-// doCompact does NOT clear or restore the tool registry — it calls
-// CreateChat directly with tools=nil, so no registry state is affected.
-func (a *AIAgent) doCompact(ctx context.Context, messages []llm.Message) (summary string, newHistory []llm.Message, err error) {
+func (a *AIAgent) doCompact(ctx context.Context, rs *RunState, messages []llm.Message, opts llm.ChatOptions) (summary string, newHistory []llm.Message, err error) {
 	// 1. Independent timeout: use Background() so conversation cancellation
 	//    doesn't leave orphan sessions behind.
 	compactCtx, cancel := context.WithTimeout(context.Background(), a.Config.FullConfig.Compact.Timeout)
@@ -50,21 +46,41 @@ func (a *AIAgent) doCompact(ctx context.Context, messages []llm.Message) (summar
 	// Usage billing: anchor the compact call to the current session so the
 	// summary cost lands in the right session's ledger rows (the strategy
 	// itself tags the kind).
-	if sid := a.sessionID(); sid != "" {
+	sid := a.sessionID()
+	if sid != "" {
 		compactCtx = llm.WithSessionID(compactCtx, sid)
 	}
-	summary, err = a.Config.CompactStrategy.Compact(compactCtx, messages, a.Config.FullConfig.Compact.MaxTokens)
+	if cacheAware, ok := a.Config.CompactStrategy.(cacheAwareCompactStrategy); ok {
+		res := a.resolve(ctx)
+		llmTools := buildLLMTools(a.filterActiveSchemas(sid, res, res.schemas()))
+		compactOpts := opts
+		compactOpts.MaxTokens = a.Config.FullConfig.Compact.MaxTokens
+		if sid != "" {
+			compactOpts.SessionID = sid
+		}
+		summary, err = cacheAware.CompactWithPrefix(compactCtx, messages, llmTools, compactOpts)
+	} else {
+		summary, err = a.Config.CompactStrategy.Compact(compactCtx, messages, a.Config.FullConfig.Compact.MaxTokens)
+	}
 	if err != nil {
 		return "", nil, fmt.Errorf("compact LLM call: %w", err)
 	}
 
-	// 3. Persist the old session to memory, create the new compacted session,
-	// and notify memory that a new session started.
+	// 3. Finalize the old session's active checkpoint turn BEFORE CompleteCompact
+	//    moves the conversation into the new child session, so the old session's
+	//    final turn keeps its EndRef/EndTree/Diff.
+	if rs != nil {
+		a.endCheckpointTurn(ctx, rs)
+	}
+
+	// 4. Create the new compacted session, migrate MCP discovered state +
+	//    reminders, and return a history ending in a user turn ready for the
+	//    next runLoop iteration.
 	systemPrompt := ""
 	if len(messages) > 0 && messages[0].Role == "system" {
 		systemPrompt = messages[0].Content
 	}
-	newHistory, err = a.CompleteCompact(a.Config.SessionManager, systemPrompt, summary)
+	newHistory, err = a.completeCompact(ctx, a.Config.SessionManager, systemPrompt, summary, true)
 	if err != nil {
 		return "", nil, fmt.Errorf("finalize compact: %w", err)
 	}

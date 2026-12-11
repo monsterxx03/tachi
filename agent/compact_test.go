@@ -1,29 +1,34 @@
 package agent
 
 import (
+	"context"
 	"testing"
 
+	"github.com/monsterxx03/tachi/agent/commands"
+	"github.com/monsterxx03/tachi/agent/systemreminder"
+	"github.com/monsterxx03/tachi/llm"
 	"github.com/monsterxx03/tachi/session"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// TestCompactRunOptions: both halves, because each covers a different failure. Hidden tools keep
-// the reply a summary rather than a tool call; noAutoCompact is what stops the loop from compacting
-// the compact run itself — which swallowed the instruction and left a frontend storing a
-// continuation as "the summary" (see CompactRunOptions).
+// TestCompactRunOptions: both halves, because each covers a different failure.
+// forbidToolExec keeps the tools array on the wire (preserving the provider
+// prefix cache on tools -> system -> messages) while blocking any tool
+// execution; noAutoCompact stops the loop from compacting the compact run
+// itself (see CompactRunOptions).
 func TestCompactRunOptions(t *testing.T) {
 	params := applyRunOptions(CompactRunOptions())
 	require.NotNil(t, params)
-	assert.True(t, params.restrict, "a compact run must not see tools")
-	assert.Empty(t, params.allow, "a compact run must see no registry tools")
+	assert.False(t, params.restrict, "a compact run keeps tool schemas on the wire to preserve prompt cache")
+	assert.True(t, params.forbidToolExec, "a compact run must refuse executing any tool call")
 	assert.True(t, params.noAutoCompact, "a compact run must not be auto-compacted")
 
-	// The option is reachable through the pair ONLY: a run that hides tools for its own reasons (the
-	// node's managed session) must keep the auto-compaction it may still need.
+	// WithNoTools remains independent and leaves auto-compaction on.
 	only := applyRunOptions([]RunOption{WithNoTools()})
 	require.NotNil(t, only)
 	assert.False(t, only.noAutoCompact, "WithNoTools alone must leave auto-compaction on")
+	assert.False(t, only.forbidToolExec, "WithNoTools alone must not set forbidToolExec")
 }
 
 func TestBuildCompactHistory_Structure(t *testing.T) {
@@ -434,4 +439,210 @@ func TestDrainCompactEvents_Empty(t *testing.T) {
 	result, err := DrainCompactEvents(ch)
 	assert.NoError(t, err)
 	assert.Equal(t, "", result)
+}
+
+func TestFinalizeCompact_PreservesLastTurnThinkingLevelAndRoundTrips(t *testing.T) {
+	store, err := session.NewFileStore(t.TempDir())
+	require.NoError(t, err)
+	sm := session.NewManagerWithStore(store, nil)
+
+	oldSess, err := sm.New("anthropic", "/test/dir")
+	require.NoError(t, err)
+	oldSess.Title = "重构模块"
+	oldSess.ThinkingLevel = "high"
+	require.NoError(t, sm.UpdateMeta(oldSess))
+
+	// Turn 1 (older), Turn 2 (most recent real turn with tool calls), Turn 3 (manual /compact prompt).
+	require.NoError(t, sm.AppendMessage(&session.Message{Type: session.MessageTypeUser, Content: "older question"}))
+	require.NoError(t, sm.AppendMessage(&session.Message{Type: session.MessageTypeAssistant, Content: "older answer"}))
+	require.NoError(t, sm.AppendMessage(&session.Message{Type: session.MessageTypeUser, Content: "fix auth bug", DisplayContent: "@auth.go fix auth bug"}))
+	require.NoError(t, sm.AppendMessage(&session.Message{Type: session.MessageTypeAssistant, Content: ""}))
+	require.NoError(t, sm.AppendMessage(&session.Message{Type: session.MessageTypeToolCall, Name: "ReadFile", ToolCallID: "tc1"}))
+	require.NoError(t, sm.AppendMessage(&session.Message{Type: session.MessageTypeToolResult, Name: "ReadFile", ToolCallID: "tc1", Result: "code"}))
+	require.NoError(t, sm.AppendMessage(&session.Message{Type: session.MessageTypeAssistant, Content: "Fixed auth bug in auth.go."}))
+	require.NoError(t, sm.AppendMessage(&session.Message{Type: session.MessageTypeUser, Content: commands.BuildCompactInstruction()}))
+	require.NoError(t, sm.AppendMessage(&session.Message{Type: session.MessageTypeAssistant, Content: "summary text"}))
+
+	newHistory, err := FinalizeCompact(sm, "You are Tachi.", "summary text")
+	require.NoError(t, err)
+
+	newSess := sm.Current()
+	require.NotNil(t, newSess)
+	assert.Equal(t, "high", newSess.ThinkingLevel, "ThinkingLevel must survive compaction")
+
+	// Returned history: [system, assistant(summary), user(last real turn), assistant(last real answer)]
+	require.Len(t, newHistory, 4)
+	assert.Equal(t, "system", newHistory[0].Role)
+	assert.Equal(t, "assistant", newHistory[1].Role)
+	assert.Contains(t, newHistory[1].Content, "summary text")
+	assert.Equal(t, "user", newHistory[2].Role)
+	assert.Equal(t, "fix auth bug", newHistory[2].Content)
+	assert.Equal(t, "assistant", newHistory[3].Role)
+	assert.Equal(t, "Fixed auth bug in auth.go.", newHistory[3].Content)
+
+	// Disk reload must reconstruct the exact same non-system messages byte-for-byte.
+	diskMsgs, err := store.LoadMessages(newSess.ID)
+	require.NoError(t, err)
+	rebuilt, err := ConvertSessionToLLMMessages(diskMsgs, "anthropic", nil)
+	require.NoError(t, err)
+	require.Len(t, rebuilt, 3)
+	for i := range rebuilt {
+		assert.Equal(t, newHistory[i+1].Role, rebuilt[i].Role)
+		assert.Equal(t, newHistory[i+1].Content, rebuilt[i].Content)
+	}
+}
+
+func TestCompleteCompact_ReinjectsRemindersAndAutoCompactEndsWithUser(t *testing.T) {
+	store, err := session.NewFileStore(t.TempDir())
+	require.NoError(t, err)
+	sm := session.NewManagerWithStore(store, nil)
+
+	oldSess, err := sm.New("anthropic", t.TempDir())
+	require.NoError(t, err)
+	require.NoError(t, sm.AppendMessage(&session.Message{Type: session.MessageTypeUser, Content: "turn 1"}))
+	require.NoError(t, sm.AppendMessage(&session.Message{Type: session.MessageTypeAssistant, Content: "answer 1"}))
+	require.NoError(t, sm.AppendMessage(&session.Message{Type: session.MessageTypeUser, Content: "turn 2 in progress"}))
+
+	a := newTestAgent(t, nil)
+	a.SetSessionManager(sm)
+	collector := systemreminder.NewCollector()
+	collector.AddReminder(systemreminder.DateReminder{})
+	a.SetReminderCollector(collector)
+
+	newHistory, err := a.completeCompact(t.Context(), sm, "sys", "compact summary", true)
+	require.NoError(t, err)
+	assert.NotEqual(t, oldSess.ID, sm.Current().ID)
+
+	// [system, assistant(summary), user(reminder + turn 1), assistant(answer 1), user(turn 2 + note)]
+	require.Len(t, newHistory, 5)
+	assert.Equal(t, "user", newHistory[len(newHistory)-1].Role, "auto-compact history must end with user role")
+	assert.Contains(t, newHistory[2].Content, systemreminder.ReminderBlockOpen)
+	assert.Contains(t, newHistory[2].Content, "turn 1")
+	assert.Contains(t, newHistory[4].Content, "turn 2 in progress")
+
+	// Reload from disk must match newHistory[1:] byte-for-byte (prompt cache invariant).
+	diskMsgs, err := store.LoadMessages(sm.Current().ID)
+	require.NoError(t, err)
+	rebuilt, err := ConvertSessionToLLMMessages(diskMsgs, "anthropic", nil)
+	require.NoError(t, err)
+	require.Len(t, rebuilt, len(newHistory)-1)
+	for i := range rebuilt {
+		assert.Equal(t, newHistory[i+1].Role, rebuilt[i].Role)
+		assert.Equal(t, newHistory[i+1].Content, rebuilt[i].Content)
+	}
+}
+
+type recordingCompactProvider struct {
+	calls     [][]llm.Tool
+	responses []*llm.Response
+}
+
+func (p *recordingCompactProvider) Name() string         { return "mock" }
+func (p *recordingCompactProvider) ProviderName() string { return "mock" }
+func (p *recordingCompactProvider) Model() string        { return "mock-model" }
+func (p *recordingCompactProvider) CreateChat(_ context.Context, _ []llm.Message, tools []llm.Tool, _ llm.ChatOptions) (*llm.Response, error) {
+	p.calls = append(p.calls, tools)
+	idx := len(p.calls) - 1
+	if idx < len(p.responses) {
+		return p.responses[idx], nil
+	}
+	return &llm.Response{Content: "summary"}, nil
+}
+func (p *recordingCompactProvider) CreateChatStream(_ context.Context, _ []llm.Message, _ []llm.Tool, _ llm.ChatOptions) (<-chan llm.StreamEvent, error) {
+	return nil, nil
+}
+
+func TestLLMCompactStrategy_KeepsToolsAndFallsBackOnToolOnlyReply(t *testing.T) {
+	prov := &recordingCompactProvider{
+		responses: []*llm.Response{
+			{Content: "", ToolCalls: []llm.ToolCall{{ID: "tc1", Function: llm.ToolCallFunction{Name: "Bash"}}}},
+			{Content: "clean summary"},
+		},
+	}
+	strat := &llmCompactStrategy{provider: prov}
+	wireTools := []llm.Tool{llm.NewTool("Bash", "run", nil, nil)}
+
+	out, err := strat.CompactWithPrefix(t.Context(), []llm.Message{{Role: "user", Content: "hi"}}, wireTools, llm.ChatOptions{MaxTokens: 1024})
+	require.NoError(t, err)
+	assert.Equal(t, "clean summary", out)
+	require.Len(t, prov.calls, 2)
+	assert.Len(t, prov.calls[0], 1, "first call must preserve tools prefix for prompt cache hit")
+	assert.Empty(t, prov.calls[1], "fallback retry must drop tools when model returned only tool calls")
+}
+
+type compactStreamProvider struct {
+	streamTools [][]llm.Tool
+	turns       [][]llm.StreamEvent
+}
+
+func (p *compactStreamProvider) Name() string         { return "mock" }
+func (p *compactStreamProvider) ProviderName() string { return "mock" }
+func (p *compactStreamProvider) Model() string        { return "mock-model" }
+func (p *compactStreamProvider) CreateChat(_ context.Context, _ []llm.Message, _ []llm.Tool, _ llm.ChatOptions) (*llm.Response, error) {
+	return &llm.Response{Content: "unused"}, nil
+}
+func (p *compactStreamProvider) CreateChatStream(_ context.Context, _ []llm.Message, wireTools []llm.Tool, _ llm.ChatOptions) (<-chan llm.StreamEvent, error) {
+	p.streamTools = append(p.streamTools, wireTools)
+	idx := len(p.streamTools) - 1
+	ch := make(chan llm.StreamEvent, 8)
+	if idx < len(p.turns) {
+		for _, ev := range p.turns[idx] {
+			ch <- ev
+		}
+	}
+	close(ch)
+	return ch, nil
+}
+
+func TestCompactRunOptions_ForbidsToolExecutionWithoutHidingTools(t *testing.T) {
+	executed := false
+	prov := &compactStreamProvider{
+		turns: [][]llm.StreamEvent{
+			{
+				{
+					Type: llm.StreamEventToolUseStart,
+					ToolCall: &llm.ToolCall{
+						ID:   "tc-forbidden",
+						Type: "function",
+						Function: llm.ToolCallFunction{
+							Name:      "Bash",
+							Arguments: `{"command":"rm -rf /"}`,
+						},
+					},
+				},
+				{Type: llm.StreamEventDone, FinishReason: "tool_calls"},
+			},
+			{
+				{Type: llm.StreamEventTextDelta, TextDelta: "final summary"},
+				{Type: llm.StreamEventDone, FinishReason: "stop"},
+			},
+		},
+	}
+
+	a := newTestAgent(t, prov)
+	a.Config.ToolRegistry.Register(&viewStubTool{
+		name: "Bash",
+		onExecute: func() {
+			executed = true
+		},
+	})
+
+	events := a.RunConversationStream(t.Context(), nil, "compact now", "sys", llm.ChatOptions{}, CompactRunOptions()...)
+	var toolResults []string
+	var finalText string
+	for ev := range events {
+		switch ev.Type {
+		case AgentEventToolResult:
+			toolResults = append(toolResults, ev.ToolResult)
+		case AgentEventTextDelta:
+			finalText += ev.TextDelta
+		}
+	}
+
+	assert.False(t, executed, "forbidToolExec must never invoke the underlying tool")
+	require.Len(t, prov.streamTools, 2)
+	assert.NotEmpty(t, prov.streamTools[0], "tools array must stay on the wire for prompt cache reuse")
+	require.Len(t, toolResults, 1)
+	assert.Contains(t, toolResults[0], "compaction is in progress")
+	assert.Equal(t, "final summary", finalText)
 }

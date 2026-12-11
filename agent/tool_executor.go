@@ -120,6 +120,54 @@ func (a *AIAgent) groupToolCalls(ctx context.Context, toolCalls []llm.ToolCall) 
 // tool calls by their parallel capability and executes each group accordingly.
 // rs is the owning run's state, threaded through for session recording.
 func (a *AIAgent) executeToolCalls(ctx context.Context, rs *RunState, toolCalls []llm.ToolCall, ch chan<- AgentEvent) ([]llm.Message, error) {
+	// Cache-friendly compaction (/compact via CompactRunOptions) keeps the tools
+	// prefix on the wire for cache hits, but forbids executing any tool call.
+	// Return an immediate corrective error for every requested tool so the next
+	// iteration outputs the summary text directly without touching disk/state.
+	if forbidToolExecFrom(ctx) {
+		const refusal = "Error: compaction is in progress — do not call any tools. Output the compressed summary text directly."
+		toolMsgs := make([]llm.Message, 0, len(toolCalls))
+		for _, tc := range toolCalls {
+			ch <- AgentEvent{
+				Type:     AgentEventToolCallArgs,
+				ToolName: tc.Function.Name,
+				ToolID:   tc.ID,
+				ToolArgs: tc.Function.Arguments,
+			}
+			a.recordSession(rs, &session.Message{
+				Type:       session.MessageTypeToolCall,
+				Name:       tc.Function.Name,
+				Args:       tc.Function.Arguments,
+				ToolCallID: tc.ID,
+				Iteration:  rs.APICalls,
+				Seq:        rs.Seq,
+			})
+			ch <- AgentEvent{
+				Type:        AgentEventToolResult,
+				ToolName:    tc.Function.Name,
+				ToolID:      tc.ID,
+				ToolResult:  refusal,
+				ToolIsError: true,
+			}
+			a.recordSession(rs, &session.Message{
+				Type:       session.MessageTypeToolResult,
+				Name:       tc.Function.Name,
+				Result:     refusal,
+				IsError:    true,
+				ToolCallID: tc.ID,
+				Iteration:  rs.APICalls,
+				Seq:        rs.Seq,
+			})
+			toolMsgs = append(toolMsgs, llm.Message{
+				Role:       "tool",
+				ToolCallID: tc.ID,
+				Content:    refusal,
+				IsError:    true,
+			})
+		}
+		return toolMsgs, nil
+	}
+
 	groups := a.groupToolCalls(ctx, toolCalls)
 
 	var allMsgs []llm.Message

@@ -59,3 +59,25 @@ func TestApplyToolDelta_RemovesFullPrefixedToolName(t *testing.T) {
 		t.Errorf("kept tool %q unexpectedly removed from DiscoveredSet", keepTool.Name())
 	}
 }
+
+func TestManager_MigrateDiscoveredCopiesToolsAcrossCompaction(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	mgr := &Manager{
+		pool:       NewDeferredPool(),
+		sets:       make(map[string]*DiscoveredSet),
+		toolCache:  newToolListCache(),
+		serverCfgs: make(map[string]config.MCPServerConfig),
+		logger:     logger.Default(),
+	}
+
+	oldSet := mgr.SetFor("old-sess")
+	oldSet.Add("mcp__alpha__search")
+	oldSet.Add("mcp__alpha__fetch")
+
+	mgr.MigrateDiscovered("old-sess", "new-sess")
+
+	newSet := mgr.SetFor("new-sess")
+	if !newSet.Contains("mcp__alpha__search") || !newSet.Contains("mcp__alpha__fetch") {
+		t.Fatalf("migrated set missing tools: %v", newSet.List())
+	}
+}

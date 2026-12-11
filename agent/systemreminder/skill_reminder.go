@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 )
 
 // SkillMetaProvider provides a list of skill metadata for the reminder system.
@@ -24,6 +25,7 @@ type SkillMetaRecord struct {
 // changed (e.g., after skill_create). This avoids wasting context window on
 // repeated injections of a largely static catalog.
 type SkillListReminder struct {
+	mu       sync.Mutex
 	provider SkillMetaProvider
 	dirty    bool // true when the skill list has changed and needs re-injection
 }
@@ -37,24 +39,32 @@ func NewSkillListReminder(provider SkillMetaProvider) *SkillListReminder {
 // MarkDirty forces the reminder to re-fire on the next user message,
 // even if it has already fired in this session.
 func (r *SkillListReminder) MarkDirty() {
+	r.mu.Lock()
 	r.dirty = true
+	r.mu.Unlock()
 }
 
 // SetProvider updates the skill store backing and marks the reminder dirty
 // so the updated skill list is re-injected.
 func (r *SkillListReminder) SetProvider(provider SkillMetaProvider) {
+	r.mu.Lock()
 	r.provider = provider
 	r.dirty = true
+	r.mu.Unlock()
 }
 
 func (r *SkillListReminder) Generate(ctx context.Context, rctx Context) []string {
-	if r.provider == nil {
-		return nil
-	}
 	// Don't inject skill list at tool-result boundaries — it's not transient
 	// contextual information and the LLM already knows what skills are available
 	// from the previous injection.
 	if rctx.IsToolResult {
+		return nil
+	}
+	r.mu.Lock()
+	provider := r.provider
+	dirty := r.dirty
+	r.mu.Unlock()
+	if provider == nil {
 		return nil
 	}
 	// Only fire when the skill list has changed (or on the very first call,
@@ -62,10 +72,10 @@ func (r *SkillListReminder) Generate(ctx context.Context, rctx Context) []string
 	// here: in channel mode the session stores raw (unwrapped) user messages,
 	// so historyHasReminder() always returns false, making reminderIsFirst=true
 	// on every turn and causing the skill list to be re-injected on every message.
-	if !r.dirty {
+	if !dirty {
 		return nil
 	}
-	metas := r.provider.ListSkillMetas()
+	metas := provider.ListSkillMetas()
 	if len(metas) == 0 {
 		return nil
 	}
@@ -73,7 +83,9 @@ func (r *SkillListReminder) Generate(ctx context.Context, rctx Context) []string
 	if len(prompt) == 0 {
 		return nil
 	}
+	r.mu.Lock()
 	r.dirty = false
+	r.mu.Unlock()
 	return prompt
 }
 

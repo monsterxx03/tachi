@@ -866,6 +866,7 @@ func (a *AIAgent) runLoop(
 	// Carrying it on the context rather than on the agent keeps it immutable
 	// and scoped to this goroutine — nothing to restore, nothing to race on.
 	ctx = withToolView(ctx, buildToolView(in.Params))
+	ctx = withForbidToolExec(ctx, in.Params != nil && in.Params.forbidToolExec)
 
 	opts := in.Opts
 
@@ -1081,7 +1082,7 @@ func (a *AIAgent) maybeAutoCompact(ctx context.Context, rs *RunState, in *runInp
 	}
 
 	ch <- AgentEvent{Type: AgentEventAutoCompactStart}
-	summary, newHistory, err := a.doCompact(ctx, rs.Messages)
+	summary, newHistory, err := a.doCompact(ctx, rs, rs.Messages, *opts)
 	if err != nil {
 		rs.compactFailures++
 		a.Config.Logger.Error(ctx, "Auto compact failed", err, "attempt", rs.compactFailures, "maxAttempts", maxAutoCompactFailures)

@@ -338,6 +338,31 @@ func (m *Manager) EachDiscoveredSet(fn func(s *DiscoveredSet)) {
 	}
 }
 
+// MigrateDiscovered copies the tools discovered in oldSessionID into
+// newSessionID (persisting to the new session's mcp_discovered.json). Called
+// when compaction moves a conversation to a new child session so previously
+// discovered MCP tool schemas stay available without re-searching.
+func (m *Manager) MigrateDiscovered(oldSessionID, newSessionID string) {
+	if m == nil || oldSessionID == "" || newSessionID == "" || oldSessionID == newSessionID {
+		return
+	}
+	oldSet := m.SetFor(oldSessionID)
+	if oldSet == nil {
+		return
+	}
+	names := oldSet.List()
+	if len(names) == 0 {
+		return
+	}
+	newSet := m.SetFor(newSessionID)
+	if newSet == nil {
+		return
+	}
+	for _, name := range names {
+		newSet.Add(name)
+	}
+}
+
 // restoreDiscoveredFromDisk merges the persisted discovered-tool names back
 // into the given set, keeping only tools that still exist in the deferred
 // pool. Called by SetFor when a session's set is first created. Auto-load

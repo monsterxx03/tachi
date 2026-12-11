@@ -59,3 +59,21 @@ func TestPlanTrackingReminderWithoutPlanID(t *testing.T) {
 		t.Errorf("the reminder must tell the model how to pin the identity: %q", joined)
 	}
 }
+
+func TestPlanTrackingReminderSurvivesCompactionViaLogicalConversation(t *testing.T) {
+	const logicalID = "logical-conv-1"
+	const newSessID = "compacted-child-2"
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, ".tachi", "plans", "refactor-"+logicalID+".json"), `{
+  "title": "跨压缩计划", "plan_id": "plan-42", "content": "",
+  "steps": [{"content": "第二步", "status": "in_progress"}]
+}`)
+
+	lines := PlanTrackingReminder{}.Generate(wdctx.WithDir(t.Context(), dir),
+		Context{IsFirstMessage: true, SessionID: newSessID, LogicalConversation: logicalID})
+
+	joined := strings.Join(lines, "\n")
+	if !strings.Contains(joined, "plan-42") || !strings.Contains(joined, "跨压缩计划") {
+		t.Fatalf("expected active plan to survive compaction via LogicalConversation, got: %q", joined)
+	}
+}

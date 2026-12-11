@@ -154,10 +154,19 @@ func (t SavePlanTool) ExecuteContext(ctx context.Context, args string) (string, 
 	// not what any UI shows — the title is.
 	slug := planSlug(params.Title)
 	sessionID := SessionIDFromCtx(ctx)
-	filePath := filepath.Join(planDir, fmt.Sprintf("%s-%s.json", slug, sessionID))
+	ownerID := LogicalConversation(ctx)
+	if ownerID == "" {
+		ownerID = sessionID
+	}
+	filePath := filepath.Join(planDir, fmt.Sprintf("%s-%s.json", slug, ownerID))
 	if params.PlanID != "" {
-		if prev := findPlanFileByID(planDir, sessionID, params.PlanID); prev != "" {
+		if prev := findPlanFileByID(planDir, ownerID, params.PlanID); prev != "" {
 			filePath = prev
+		} else if sessionID != "" && sessionID != ownerID {
+			// Legacy compatibility: find plan saved under the pre-compaction sessionID.
+			if prev := findPlanFileByID(planDir, sessionID, params.PlanID); prev != "" {
+				filePath = prev
+			}
 		}
 	}
 
@@ -168,11 +177,11 @@ func (t SavePlanTool) ExecuteContext(ctx context.Context, args string) (string, 
 		return "", fmt.Errorf("write plan file: %w", err)
 	}
 
-	// Tidy up after the write, scoped to THIS session's plans: the finished ones are
+	// Tidy up after the write, scoped to THIS conversation's plans: the finished ones are
 	// archived, and any of its plans older than the retention window are removed. A save
-	// is the one moment where "this session's plans" is a meaningful set — a background
+	// is the one moment where "this conversation's plans" is a meaningful set — a background
 	// sweeper would have to guess who owns what.
-	archived, deleted := prunePlans(planDir, sessionID, filePath)
+	archived, deleted := prunePlans(planDir, ownerID, filePath)
 
 	// Compute summary
 	var pending, inProg, done int

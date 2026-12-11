@@ -83,6 +83,10 @@ type runParams struct {
 	// noAutoCompact turns the loop's auto-compaction off for this run — set through
 	// CompactRunOptions, which is the only thing that may set it.
 	noAutoCompact bool
+	// forbidToolExec keeps the request's tools prefix intact (for prompt cache
+	// hits during /compact) while refusing to execute any tool call the model
+	// emits, returning a corrective tool error instead.
+	forbidToolExec bool
 	// delegator is this machine's sending side, when the run was given one (WithDelegation).
 	// It is the run's half of the delegation gate: the TOOLS are its extras, and the reminders
 	// that describe nodes and outstanding work are generated from it — so a run without it can
@@ -219,24 +223,46 @@ func WithNoTools() RunOption {
 	}
 }
 
+// WithForbidToolExec keeps the agent's normal tool schemas on the wire (so the
+// provider prefix cache on tools -> system -> messages stays hot), while
+// refusing to execute any tool call the model emits during this run.
+func WithForbidToolExec() RunOption {
+	return func(p *runParams) {
+		p.forbidToolExec = true
+	}
+}
+
+type forbidToolExecKey struct{}
+
+func withForbidToolExec(ctx context.Context, v bool) context.Context {
+	if !v {
+		return ctx
+	}
+	return context.WithValue(ctx, forbidToolExecKey{}, true)
+}
+
+func forbidToolExecFrom(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(forbidToolExecKey{}).(bool)
+	return v
+}
+
 // CompactRunOptions are the per-run options every COMPACT run must carry, and the only place that
 // sets noAutoCompact. A compact run is an ordinary conversation turn whose user message IS the
 // compact instruction (the model has to see the whole history to summarise it), so without the
 // second half the loop is free to auto-compact at its own top — and it is precisely the history
 // that crossed the threshold which brings a reader to /compact.
 //
-// When that happened, the instruction was GONE from the request the summarising call made
-// (maybeAutoCompact had replaced rs.Messages with the summary) and the model saw 「请基于以上摘要
-// 继续对话。」 instead: it answered a continuation, and the frontend — which collects that reply as
-// its summary — compacted a SECOND time, into a child whose "summary" is the continuation. With
-// every tool hidden that continuation also arrives as the model's native tool-call markup in
-// plain text, a request with no tools having nothing to parse it against (the DSML leak).
-//
-// So both halves matter: WithNoTools keeps the summary text-only, and noAutoCompact makes it
-// exactly one compaction per /compact, with a summary that is a summary.
+// Rather than hiding tools with WithNoTools() — which changes the tools array at the very start
+// of the request prefix and forces a full uncached re-read of the entire history right when it is
+// largest — CompactRunOptions uses WithForbidToolExec(): the wire prefix stays identical to the
+// conversation's previous turn (hitting prompt cache), while the executor blocks any stray tool
+// call and instructs the model to output the summary directly.
 func CompactRunOptions() []RunOption {
 	return []RunOption{
-		WithNoTools(),
+		WithForbidToolExec(),
 		func(p *runParams) { p.noAutoCompact = true },
 	}
 }

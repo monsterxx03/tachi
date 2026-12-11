@@ -14,8 +14,8 @@
 ## 两个触发器，一套机制
 
 - **手打的 `/compact` 就是一轮普通对话**，它的用户消息本身就是压缩指令（`agent/commands.BuildCompactInstruction`）——模型必须**看见**整段历史才总结得出来，侧信道调用做不到这一点。循环的自动压缩（`maybeAutoCompact`，阈值在 `compact.threshold`）是另一个触发器。两者都止于 `FinalizeCompact`：对话搬进一个**子**会话，子会话的记录以摘要和「请基于以上摘要继续对话。」开头，父会话留着压缩前的历史，两者互链（`compacted_child_id` / `compacted_parent_id`）。
-- **一次压缩运行带着 `agent.CompactRunOptions()`——两半都要，而第二半才是承重的那半。** 隐藏工具让回复保持为文本；**把本循环自己的自动压缩关掉**才是让指令留在模型眼前的那一半。陷阱：压缩运行的历史**按定义**就已经越过阈值（不然读者也不会打 `/compact`），于是循环会先在自己这一轮的顶上压缩、用摘要替换掉 `rs.Messages`——请求里就再也没有那条指令了。模型于是回答一段延续，而前端把这个回复当成摘要收下，又压缩了**第二**次：两个新会话，读者最终落在的那个，摘要是对话的一个片段。桌面冒烟场景 `compact-race` 钉住它。
-- **一次把工具全藏起来的请求，可能连模型自己的工具调用标记都当文本收回来**（某款 DeepSeek 系模型会把它原生的 `｜｜DSML｜｜` 块写进普通内容，而 Tachi 逐字渲染——没有清洗器）。无工具的运行没东西拿它去解析，所以一次无工具运行必须是「答案按构造就是文本」的那一种；`WithNoTools()` 在全仓库只有 `CompactRunOptions` 一个调用点（另一类隐藏工具的运行——节点那次受管执行——限制工具集用的是 `WithToolSet(names…)`），而它并不是把一次运行标记为压缩的东西。
+- **一次压缩运行带着 `agent.CompactRunOptions()`——两半都要，而第二半才是承重的那半。** 第一半（`WithForbidToolExec`）保留线上 `tools` 前缀不动（让压缩请求本身继续命中 `tools → system → messages` 前缀缓存，避免在窗口最满时全价重读整段历史），但在执行侧拦截任何误发的工具调用并要求模型直接输出摘要；自动压缩的 `llmCompactStrategy.CompactWithPrefix` 同样沿用当前活着的 `tools` 列表，仅当模型返回空正文且带工具调用时才回退一次无工具请求。**把本循环自己的自动压缩关掉（`noAutoCompact`）**才是让指令留在模型眼前的那一半——否则历史按定义已经越过阈值，循环会在自己顶上先自动压缩，把指令吞掉。桌面冒烟场景 `compact-race` 钉住它。
+- **保留最近一轮与状态迁移**：`FinalizeCompact` 在切会话前提取旧会话最近一轮真实问答（跳过 `/compact` 指令本身，单侧上限 `compactKeepTurnMaxRunes` = 4000 字符）一并写入子会话；自动压缩若在回合中途触发，还会保留当前尚未答完的用户请求并确保历史以 `user` 结尾。`CompleteCompact` 会把旧会话的 MCP `DiscoveredSet` 迁入新会话、重置一次性提醒并收集新会话的首轮提醒块（写为 `MessageTypeReminder` 紧贴首条 `user` 消息，保证从磁盘重载逐字节一致）、清空 `ReadTool` 缓存与 `FileTracker`；自动压缩切会话前会先对旧会话当前回合执行 `endCheckpointTurn` 收口快照。活跃计划（`SavePlan` / `PlanTrackingReminder`）按 `LogicalConversation` 归属，天然跨压缩延续。
 
 ## 裁剪（/trim）——不换会话的那条路
 
@@ -30,7 +30,7 @@
 
 ## 子会话的记录
 
-- **`FinalizeCompact` 不拷贝的会话 meta 字段，全都被悄悄置零**，而且不会报出来。每一个都有自己的坏法：`AdditionalDirs`/`ProjectID`（工具、提示词和检查点在一棵错的树里彼此自洽）、`Pinned`（折叠掉的那一行上有个看不见的状态，外加对会话清理的永久豁免）、`Kind`/`SkipDream`/`SourceNodeID`（一个远端任务回来时变成用户自己的本地对话——就来源而言，是一份不再说明是谁干的活的记录）。给 meta 加字段，就是要决定它随不随对话走：`agent/compact_test.go` 钉住路径字段，`agent/managed_test.go` 钉住那三个把会话标记为远端执行的字段。 `SkipApproval` 是**故意**不跟着走的那一个（一次新的对话，没人被问过它要不要审批），而它的坏法是反过来的：agent 那一半不会自己知道记录变了，于是新会话顶着「需要审批」却被照旧放行——所以它由**桌面**在搬家那一刻重新指向（`followCompaction`），钉在 `desktop/compaction_test.go`。
+- **`FinalizeCompact` 不拷贝的会话 meta 字段，全都被悄悄置零**，而且不会报出来。每一个都有自己的坏法：`AdditionalDirs`/`ProjectID`（工具、提示词和检查点在一棵错的树里彼此自洽）、`ThinkingLevel`（用户 `/thinking` 的会话级覆写丢失）、`Pinned`（折叠掉的那一行上有个看不见的状态，外加对会话清理的永久豁免）、`Kind`/`SkipDream`/`SourceNodeID`（一个远端任务回来时变成用户自己的本地对话——就来源而言，是一份不再说明是谁干的活的记录）。给 meta 加字段，就是要决定它随不随对话走：`agent/compact_test.go` 钉住路径字段与 `ThinkingLevel`，`agent/managed_test.go` 钉住那三个把会话标记为远端执行的字段。 `SkipApproval` 是**故意**不跟着走的那一个（一次新的对话，没人被问过它要不要审批），而它的坏法是反过来的：agent 那一半不会自己知道记录变了，于是新会话顶着「需要审批」却被照旧放行——所以它由**桌面**在搬家那一刻重新指向（`followCompaction`），钉在 `desktop/compaction_test.go`。
 - **`ThreadID` 和 `Pinned` 是「搬走」，不是拷贝**——父会话在同一步把它们放开。一个绑定，只由它仍然有意义的那个记录持有：一份留在父会话上的 thread 绑定，会让 `FindByThreadID` 解析到压缩前的历史，压缩之后每一轮过去都会再触发一次压缩，就是这么来的。
 
 ## 前端欠这次交接什么

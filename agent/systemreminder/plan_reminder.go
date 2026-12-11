@@ -20,15 +20,21 @@ import (
 type PlanTrackingReminder struct{}
 
 func (r PlanTrackingReminder) Generate(ctx context.Context, rctx Context) []string {
-	// Don't fire on the first message of a new conversation — there's no plan yet.
-	if rctx.IsFirstMessage {
-		return nil
-	}
-	if rctx.SessionID == "" {
+	// Prefer LogicalConversation so active plans survive compaction into a child
+	// session; fall back to SessionID for pre-migration plans or callers that
+	// only populate SessionID.
+	if rctx.LogicalConversation == "" && rctx.SessionID == "" {
 		return nil
 	}
 
-	plan := findActivePlan(config.FindProjectRootFrom(workDir(ctx)), rctx.SessionID)
+	root := config.FindProjectRootFrom(workDir(ctx))
+	var plan *planInfo
+	if rctx.LogicalConversation != "" {
+		plan = findActivePlan(root, rctx.LogicalConversation)
+	}
+	if plan == nil && rctx.SessionID != "" && rctx.SessionID != rctx.LogicalConversation {
+		plan = findActivePlan(root, rctx.SessionID)
+	}
 	if plan == nil {
 		return nil
 	}

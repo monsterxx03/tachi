@@ -808,8 +808,9 @@ func (a *AIAgent) ClearSession() {
 	if a.Config.SessionManager != nil {
 		a.Config.SessionManager.EndCurrent()
 	}
-	// Clear skill activation state so the same skills can be re-activated.
-	a.activeSkills = nil
+	// Clear skill activation state and reset one-shot reminders so the new
+	// conversation receives fresh skill & deferred-MCP catalogs.
+	a.resetRemindersForNewSession()
 	// And the session-scoped permission approvals (both copies of the one answer): this
 	// conversation is over, so a new one asks again. (The rules themselves are not state —
 	// they still describe the same commands.)
@@ -842,6 +843,19 @@ func (a *AIAgent) clearReadToolCache() {
 	}
 	if rt, ok := a.Config.ToolRegistry.GetTool(tools.ToolNameRead).(*tools.ReadTool); ok {
 		rt.ClearCache()
+	}
+}
+
+// resetRemindersForNewSession resets per-conversation reminder state so a
+// fresh or compacted session re-injects one-shot catalogs (skills, deferred
+// MCP servers) and allows previously activated skills to be viewed again.
+func (a *AIAgent) resetRemindersForNewSession() {
+	a.activeSkills = nil
+	if a.skillListReminder != nil {
+		a.skillListReminder.MarkDirty()
+	}
+	if a.deferredToolReminder != nil {
+		a.deferredToolReminder.MarkDirty()
 	}
 }
 

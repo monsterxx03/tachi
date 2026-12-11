@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/monsterxx03/tachi/agent/commands"
 	"github.com/monsterxx03/tachi/llm"
@@ -19,6 +20,14 @@ type CompactStrategy interface {
 	Compact(ctx context.Context, messages []llm.Message, maxTokens int) (string, error)
 }
 
+// cacheAwareCompactStrategy is the optional extended interface implemented by
+// llmCompactStrategy so auto-compaction can send the SAME tools prefix and
+// request options as the live conversation turn (hitting provider prefix cache
+// on tools -> system -> messages instead of invalidating the full window).
+type cacheAwareCompactStrategy interface {
+	CompactWithPrefix(ctx context.Context, messages []llm.Message, llmTools []llm.Tool, opts llm.ChatOptions) (string, error)
+}
+
 // llmCompactStrategy is the production implementation that calls the LLM
 // provider to generate a summary.
 type llmCompactStrategy struct {
@@ -26,8 +35,12 @@ type llmCompactStrategy struct {
 }
 
 func (s *llmCompactStrategy) Compact(ctx context.Context, messages []llm.Message, maxTokens int) (string, error) {
+	return s.CompactWithPrefix(ctx, messages, nil, llm.ChatOptions{MaxTokens: maxTokens})
+}
+
+func (s *llmCompactStrategy) CompactWithPrefix(ctx context.Context, messages []llm.Message, llmTools []llm.Tool, opts llm.ChatOptions) (string, error) {
 	compactPrompt := commands.BuildCompactInstruction()
-	compactMsgs := make([]llm.Message, len(messages))
+	compactMsgs := make([]llm.Message, len(messages), len(messages)+1)
 	copy(compactMsgs, messages)
 	compactMsgs = append(compactMsgs, llm.Message{Role: "user", Content: compactPrompt})
 
@@ -36,11 +49,19 @@ func (s *llmCompactStrategy) Compact(ctx context.Context, messages []llm.Message
 	// caller (doCompact sets llm.WithSessionID on the compact context).
 	ctx = llm.WithUsageKind(ctx, llm.UsageKindCompact)
 
-	resp, err := s.provider.CreateChat(ctx, compactMsgs, nil, llm.ChatOptions{
-		MaxTokens: maxTokens,
-	})
+	resp, err := s.provider.CreateChat(ctx, compactMsgs, llmTools, opts)
 	if err != nil {
 		return "", fmt.Errorf("compact LLM call: %w", err)
+	}
+
+	// Safeguard: keeping llmTools on the wire preserves the provider prefix cache,
+	// but if a model ignores the no-tool prompt and returns tool calls with empty
+	// summary text, fall back to a tool-less call so compaction never returns "".
+	if strings.TrimSpace(resp.Content) == "" && len(resp.ToolCalls) > 0 && len(llmTools) > 0 {
+		resp, err = s.provider.CreateChat(ctx, compactMsgs, nil, opts)
+		if err != nil {
+			return "", fmt.Errorf("compact LLM call (no-tools fallback): %w", err)
+		}
 	}
 	return resp.Content, nil
 }
