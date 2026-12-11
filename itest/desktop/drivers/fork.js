@@ -1,27 +1,24 @@
-// fork — 在一条 user 消息上右键「从这里分支」：把这一轮**之前**的对话拷成一个新会话，工作区、检查点
-// 与原会话一律不动。
+// fork — 在一条助手回答底部点 Fork 图标按钮：把截至这条回答（含本轮）的对话拷成一个新会话，
+// 工作区、检查点与原会话一律不动；用户气泡右键菜单不再包含「从这里分支」。
 //
-// 与 rewind 是同一条切线上的两个方向，所以 fixture 也是那种形状，只是要证明的东西相反：
-//   * 分支里**只有**第一轮的对话（第二轮的回答不在），而它落在新会话上（`data-session-id` 换了、
-//     标题行带着「· 分支」）；
-//   * 原会话**一点没动**：切回去，第二轮还在。
-//   * 工作区也没动 —— 那一半界面上看不见，由 Go 侧查（第一轮用 bash 写的文件仍在）。
-//
-// 切口是「第二轮的开头」，所以这一轮的提示词回到输入框里（与回退同一个动作：改一改再问一次）。
+// fixture 跑两轮（第一轮用 bash 写文件，第二轮纯文本），然后在第一条助手回答底部点 Fork：
+//   * 用户气泡右键菜单里只留回退，不再出现「从这里分支」；
+//   * 分支里**只有**第一轮的对话（第二轮的回答不在），且落在新会话上（`data-session-id` 换了、
+//     标题行带着「· 分支」），输入框保持干净；
+//   * 原会话**一点没动**：切回去，第二轮还在，且最新一条回答底部也有可用的 Fork 按钮；
+//   * 工作区也没动 —— 由 Go 侧查（第一轮用 bash 写的文件仍在，messages.jsonl 为逐字节前缀）。
 ;(async () => {
   if (!(await smoke.waitFor('.composer-input', 'app 挂载（编辑器出现）'))) return smoke.finish()
   if (!(await smoke.waitForSession())) return smoke.finish()
 
   const sessionId = () => smoke.q('.app').getAttribute('data-session-id')
   const bubbles = () => smoke.qa('.msg-user')
+  const replies = () => smoke.qa('.chat-content > .msg-assistant')
   const assistantText = () => smoke.allText('.assistant-text').join(' | ')
   const sidebarTitles = () => smoke.allText('.session-title')
   const titlebar = () => smoke.text('.titlebar-title')
   const inputValue = () => (smoke.q('.composer-input') || {}).value || ''
 
-  // 一轮：发送，然后等它**结算**（等 stop 按钮出现是个陷阱 —— 脚本化的 mock 比下一次轮询还快，
-  // 一轮可以开始了又结束而没被看见过「在跑」；而两次提示词之间必须有这个间隔，否则第二条会作为
-  // 插话排进第一轮）。
   const runTurn = async (text, expect) => {
     smoke.type('.composer-input', text)
     smoke.click('.send-btn')
@@ -34,24 +31,31 @@
   if (!(await runTurn('用 bash 写文件', '写好了。'))) return smoke.finish()
   if (!(await runTurn('第二轮', '第二轮回复。'))) return smoke.finish()
   const src = sessionId()
-  smoke.check('起手：两次对话都在屏幕上', bubbles().length === 2, String(bubbles().length))
+  smoke.check('起手：两次对话都在屏幕上', bubbles().length === 2 && replies().length === 2,
+    `user=${bubbles().length} assistant=${replies().length}`)
 
-  // ── 右键第二条消息：这一轮的边界就是分叉点 ────────────────────────────────
+  // ── 右键用户消息：不再包含「从这里分支」 ───────────────────────────────────
   const second = bubbles()[1]
   second.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 260 }))
   if (!(await smoke.waitFor('.ctx-menu', '气泡菜单出现', 5000))) return smoke.finish()
-  const items = () => smoke.qa('.ctx-menu .ctx-item')
-  smoke.check('气泡菜单里「回退到这里」与「从这里分支」并列',
-    items().some((b) => b.textContent.indexOf('回退到这里') >= 0) &&
-    items().some((b) => b.textContent.indexOf('从这里分支') >= 0),
-    smoke.allText('.ctx-menu .ctx-item').join(' | '))
-  const forkItem = items().find((b) => b.textContent.indexOf('从这里分支') >= 0)
-  smoke.check('这一轮有检查点，所以分支项可用', !!forkItem && !forkItem.disabled,
-    forkItem ? (forkItem.title || '可点') : '找不到')
-  if (!forkItem || forkItem.disabled) return smoke.finish()
-  forkItem.click()
+  const menuItems = smoke.allText('.ctx-menu .ctx-item')
+  smoke.check('用户气泡右键菜单里不再有「从这里分支」',
+    menuItems.some((t) => t.indexOf('回退到这里') >= 0) &&
+    !menuItems.some((t) => t.indexOf('分支') >= 0),
+    menuItems.join(' | '))
+  smoke.key(document.body, 'Escape')
+  if (!(await smoke.waitFor(() => !smoke.q('.ctx-menu'), '右键菜单关闭', 3000))) return smoke.finish()
 
-  // ── 落在新会话里，历史截止到那一轮之前 ────────────────────────────────────
+  // ── 点第一条助手回答底部的 Fork 按钮：切口在第一轮之后 ─────────────────────
+  const firstForkBtn = replies()[0] && replies()[0].querySelector('.msg-footer .footer-fork-btn')
+  const lastForkBtn = replies()[1] && replies()[1].querySelector('.msg-footer .footer-fork-btn')
+  smoke.check('第一条与最后一条助手回答底部都有可用的 Fork 图标按钮',
+    !!firstForkBtn && !firstForkBtn.disabled && !!lastForkBtn && !lastForkBtn.disabled,
+    `first=${!!firstForkBtn} last=${!!lastForkBtn}`)
+  if (!firstForkBtn || firstForkBtn.disabled) return smoke.finish()
+  firstForkBtn.click()
+
+  // ── 落在新会话里，历史截止到第一轮结束 ────────────────────────────────────
   const switched = await smoke.waitFor(() => (sessionId() !== src ? true : null), '切到新分支的会话', 15000)
   smoke.check('分支创建之后落在新会话上（不是原地）', !!switched, sessionId() + ' vs ' + src)
   const listed = await smoke.waitFor(() => (sidebarTitles().some((t) => t.indexOf('· 分支') >= 0) ? true : null),
@@ -61,11 +65,11 @@
   smoke.check('工具栏标题也换成了分支的', titlebar().indexOf('· 分支') >= 0, titlebar())
   const shown = await smoke.waitFor(() => (assistantText().indexOf('写好了。') >= 0 ? true : null),
     '分支里能看到第一轮的回答', 8000)
-  smoke.check('分支里带着分叉点之前的那一轮', !!shown, assistantText())
-  smoke.check('分支里没有分叉点那一轮的回答（切口就在它之前）',
+  smoke.check('分支里带着分叉点那一轮的回答', !!shown, assistantText())
+  smoke.check('分支里没有后续那一轮的回答（切口在第一轮之后）',
     assistantText().indexOf('第二轮回复。') < 0, assistantText())
   smoke.check('分支里只有一个用户气泡（第二次提问不在里面）', bubbles().length === 1, String(bubbles().length))
-  smoke.check('这一轮的提示词回到输入框（改一改再问一次）', inputValue() === '第二轮', inputValue())
+  smoke.check('输入框保持为空（从回答之后继续聊，不塞回旧提问）', inputValue() === '', inputValue())
   smoke.check('分支是空的新对话：没有在跑的一轮', !smoke.q('.stop-btn'), 'stop=' + !!smoke.q('.stop-btn'))
 
   // ── 原会话一点没动 ────────────────────────────────────────────────────────

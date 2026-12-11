@@ -20,7 +20,7 @@ import {
 } from './components'
 import { clampMenu, usePopoverPosition } from './popover'
 import { Icon, ICON_MD, ICON_SM, ICON_XS } from './icons'
-import { Activity, ArrowDown, Clock, FileDiff, FileText, Folder, PanelLeft, PanelRight, PenLine, Plus, Search, Server, Sparkles, Square } from 'lucide-react'
+import { Activity, ArrowDown, Check, Clock, Copy, FileDiff, FileText, Folder, GitFork, PanelLeft, PanelRight, PenLine, Plus, Search, Server, Sparkles, Square } from 'lucide-react'
 import { TurnPart } from './parts'
 import { UserImageStrip } from './markdown'
 import { TurnDiffOverlay } from './diff'
@@ -119,7 +119,7 @@ function useElapsedMs(ts: string | undefined, running: boolean): number {
   return Number.isNaN(start) ? 0 : Math.max(0, now - start)
 }
 
-const AssistantBubble = memo(function AssistantBubble({ m, workDir, elapsedMs, onFoldToggle, ask, onAnswer, perms, onPermAnswer, onToggleDiff, onToggleAllDiffs, onOpenDiffPanel, onReviewChanges, onReviewAll, onOpenOneOff, reviewPending, reviewDone, reviewNotice, allReviewPending, allReviewDone, allReviewNotice, allReviewFiles, sessionBusy }: {
+const AssistantBubble = memo(function AssistantBubble({ m, workDir, elapsedMs, onFoldToggle, ask, onAnswer, perms, onPermAnswer, onToggleDiff, onToggleAllDiffs, onOpenDiffPanel, onReviewChanges, onReviewAll, onOpenOneOff, onFork, reviewPending, reviewDone, reviewNotice, allReviewPending, allReviewDone, allReviewNotice, allReviewFiles, sessionBusy }: {
   m: Message
   workDir: string
   // Diff interaction: one card at a time, or the whole turn from the footer chip.
@@ -146,6 +146,8 @@ const AssistantBubble = memo(function AssistantBubble({ m, workDir, elapsedMs, o
   allReviewNotice?: string
   // Opens the side-channel panel — where a review's process, findings and report live.
   onOpenOneOff?: () => void
+  // Forks the conversation right AFTER this reply into a new session (leaves the source untouched).
+  onFork?: () => void
   reviewPending?: boolean
   // The finished review's chip text ("已评审 3 条 · 查看"). Passed as a primitive so this
   // memoized bubble keeps a stable props shape; undefined means "no review yet".
@@ -387,9 +389,29 @@ const AssistantBubble = memo(function AssistantBubble({ m, workDir, elapsedMs, o
                 never the arguments or the outputs: "copy this" is about what it said.
                 Not offered while the turn runs: there is no finished answer to take yet. */}
             {!m.running ? (
-              <button type="button" className="footer-btn" title="复制这一轮的回答文字（只含模型的正文，不含工具参数与工具输出）"
-                onClick={() => { copyText(answerTextOf(m.parts)); setCopied(true) }}>
-                {copied ? '已复制' : '复制回答'}
+              <button
+                type="button"
+                className={`footer-btn footer-icon-btn footer-copy-btn ${copied ? 'is-copied' : ''}`}
+                title={copied ? '已复制' : '复制回答（只含模型的正文，不含工具参数与工具输出）'}
+                aria-label={copied ? '已复制' : '复制回答'}
+                data-copied={copied ? '1' : undefined}
+                onClick={() => { copyText(answerTextOf(m.parts)); setCopied(true) }}
+              >
+                <Icon as={copied ? Check : Copy} size={ICON_XS} />
+              </button>
+            ) : null}
+            {/* Fork right AFTER this reply: copies the conversation up through this turn into a new
+                session so the reader can continue in another direction without touching this one. */}
+            {!m.running && onFork ? (
+              <button
+                type="button"
+                className="footer-btn footer-icon-btn footer-fork-btn"
+                disabled={sessionBusy}
+                title={sessionBusy ? '对话正在运行，请先停止这一轮再分支' : '从这里分支：复制截至这条回答的对话为新会话'}
+                aria-label="从这里分支"
+                onClick={onFork}
+              >
+                <Icon as={GitFork} size={ICON_XS} />
               </button>
             ) : null}
             {/* The turn's changes stay a FIRST-CLASS entry rather than moving into the menu: it is
@@ -2170,23 +2192,14 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
     refreshWorkspace(id)
   }, [allSessions, projects, focusGroup, msgCache, setSessionPage, scrollToBottom, refreshRunning, refreshProvider, refreshUsage, refreshMCP, refreshWorkspace, flashAction])
 
-  // forkFrom copies the conversation up to the start of `turn` into a NEW session and lands in it.
+  // forkAt copies the conversation up through the assistant reply ending at `keepRecords`
+  // (or the whole conversation when keepRecords < 0) into a NEW session and lands in it.
   //
-  // It is the rewind's sibling, and the difference is the whole point of having both: a rewind takes
-  // THIS conversation (and the workspace) back to that point, a fork leaves both exactly as they are
-  // and starts another conversation that ends there. The prompt that began the turn goes back into
-  // the composer, for the same reason it does after a rewind — re-asking it is what the reader came
-  // for — and the ORIGINAL stays where it is, one click away.
-  //
-  // Where it lands is decided by the record the backend just created (`row`): see clickSession.
-  const forkFrom = useCallback(async (sid: string, turn: number, userText: string) => {
-    const res: { session?: SessionItem; error?: string } =
-      await (AgentService as any).ForkSession?.(sid, turn).catch((e: unknown) => ({ error: String(e) }))
+  // The original session, its workspace, and its checkpoints are left untouched — the reader
+  // simply continues from after that reply in a new branch.
+  const forkAt = useCallback(async (sid: string, keepRecords: number) => {
+    const res = await AgentService.ForkSessionAt(sid, keepRecords).catch((e: unknown) => ({ session: undefined, error: String(e) }))
     if (!res?.session?.id) {
-      // A refusal (a turn still running, a pruned checkpoint, no checkpoints at all) is shown where
-      // the reader is looking. Appended as its own notice rather than through applyToSession — the
-      // same shape the rewind's notice uses, and for the same reason: the transcript may be
-      // anything at all at this moment, and applyToSession only attaches to a RUNNING assistant.
       updateSession(sid, (list) => [...list, {
         id: `notice-fork-${Date.now()}`, role: 'assistant',
         parts: [{ type: 'notice', label: '没有创建分支', summary: res?.error || '未知原因', done: true }],
@@ -2197,8 +2210,7 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
     setSessions(list.map((s) => ({ ...s, active: s.id === res.session!.id })))
     const created = list.find((s) => s.id === res.session!.id) || res.session
     await clickSession(res.session.id, created)
-    if (userText) composer.setInput(userText)
-  }, [updateSession, clickSession, composer])
+  }, [updateSession, clickSession])
 
   // restoreFromProject puts the session back on what its project points at NOW. It is a plain
   // directory change (the project owns nothing here), which is also why it is safe: no file moves.
@@ -3557,6 +3569,7 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
                       onReviewAll={isLatest ? startReviewAll : undefined}
                       allReviewFiles={isLatest ? wholeTreeFiles : undefined}
                       onOpenOneOff={() => setOneOffOpen(true)}
+                      onFork={(m.recordIndex != null || isLatest) ? () => void forkAt(currentId, m.recordIndex != null ? m.recordIndex + 1 : -1) : undefined}
                       reviewPending={reviewPending?.msgId === m.id && !reviewPending.whole}
                       reviewDone={reviewDoneLabel({ msgId: m.id, whole: false }, reviewResult, oneoff.items)}
                       reviewNotice={reviewNotice?.msgId === m.id && !reviewNotice.whole ? reviewNotice.text : undefined}
@@ -3815,15 +3828,10 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
       {rewindMenu && (() => {
         // The menu is built here rather than inline so the target resolution reads in one
         // place: which turn contains this bubble, and whether it can start a rewind at all.
-        // A fork asks the SAME question of the same list — one gesture, one answer: the two
-        // items differ in what they do to the conversation, never in which turn they mean.
         const rt = rewindTargetForMessage(rewindMenu.msg, rewindMenu.turns || [])
         const why = rt.kind === 'steer'
           ? '插话不单独成检查点：请用本轮开头那条消息'
           : rt.kind === 'none' ? '这一轮没有检查点（可能已被裁剪）' : undefined
-        const target = rt.kind === 'ok' && rt.turn != null
-          ? rewindMenu.turns?.find((t) => t.turn === rt.turn)
-          : undefined
         return (
           <div className="ctx-menu" role="menu" ref={clampMenu(rewindMenu.x, rewindMenu.y)} style={{ left: rewindMenu.x, top: rewindMenu.y }}>
             <button className="ctx-item" role="menuitem" disabled={!rewindMenu.msg.text}
@@ -3833,15 +3841,6 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
             <button className="ctx-item" role="menuitem" disabled={rt.kind !== 'ok'}
               title={why}
               onClick={() => { if (rt.kind === 'ok' && rt.turn != null) void openRewindCard(rewindMenu.sid, rt.turn) }}>回退到这里</button>
-            {/* 从这里分支：把这条消息**之前**的对话拷成一个新会话（工作区、检查点、原会话一律不动）。 */}
-            <button className="ctx-item" role="menuitem" disabled={rt.kind !== 'ok'}
-              title={why || '复制成新会话（两边都不动）'}
-              onClick={() => {
-                if (rt.kind !== 'ok' || rt.turn == null) return
-                const sid = rewindMenu.sid
-                setRewindMenu(null)
-                void forkFrom(sid, rt.turn, target?.userText || '')
-              }}>从这里分支…</button>
           </div>
         )
       })()}

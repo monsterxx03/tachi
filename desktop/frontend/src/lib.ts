@@ -205,6 +205,7 @@ export function buildTurns(sms: SessionMessage[]): Message[] {
       turns.push(cur)
     }
     if (!cur.parts) cur.parts = []
+    if (sm.index != null) cur.recordIndex = sm.index
     if (sm.role === 'assistant') {
       if (sm.thinking) cur.parts.push({ type: 'thinking', text: sm.thinking })
       if (sm.content) cur.parts.push({ type: 'text', text: sm.content })

@@ -132,13 +132,20 @@
   const foot = bubbles[bubbles.length - 1] && bubbles[bubbles.length - 1].querySelector('.msg-footer')
   smoke.check('完成的回答下面只有一行操作栏', !!foot && !!foot.querySelector('.footer-btn'),
     foot ? smoke.text(foot) : '(没有 .msg-footer)')
-  const copyBtn = foot && Array.from(foot.querySelectorAll('.footer-btn')).find((b) => smoke.text(b) === '复制回答')
-  smoke.check('复制回答就在那一行上', !!copyBtn, foot ? smoke.text(foot) : '')
+  const copyBtn = foot && foot.querySelector('.footer-copy-btn')
+  const forkBtn = foot && foot.querySelector('.footer-fork-btn')
+  smoke.check('复制回答已改成图标按钮（不占文字）',
+    !!copyBtn && !!copyBtn.querySelector('svg') && smoke.text(copyBtn) === '' && copyBtn.getAttribute('aria-label') === '复制回答',
+    copyBtn ? `text=${smoke.text(copyBtn)} label=${copyBtn.getAttribute('aria-label')}` : '(没有 .footer-copy-btn)')
+  smoke.check('回答底部同时有 Fork 图标按钮',
+    !!forkBtn && !!forkBtn.querySelector('svg') && forkBtn.getAttribute('aria-label') === '从这里分支',
+    forkBtn ? `label=${forkBtn.getAttribute('aria-label')}` : '(没有 .footer-fork-btn)')
   if (copyBtn) {
     smoke.click(copyBtn)
     const copiedReply = await smoke.waitFor(
-      () => (smoke.text(copyBtn) === '已复制' ? true : null), '复制回答给出反馈', 3000)
-    smoke.check('点「复制回答」给出反馈', !!copiedReply, smoke.text(copyBtn))
+      () => (copyBtn.classList.contains('is-copied') && copyBtn.getAttribute('aria-label') === '已复制' ? true : null),
+      '复制按钮给出反馈', 3000)
+    smoke.check('点复制图标按钮给出反馈', !!copiedReply, copyBtn.getAttribute('aria-label') || '')
   }
   const trigger = foot && foot.querySelector('.turn-menu-btn')
   smoke.check('尾部有 ⋯ 菜单入口，且没有把评审入口平铺在外面',

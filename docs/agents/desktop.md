@@ -89,7 +89,7 @@ make desktop-smoke ARGS="-keep"                         # keep the sandbox after
 | diff 的上下/左右布局（配对、空格子、列滚动、这个选择熬不熬得过） | `diff-layout`、`review-all` |
 | 评审 / 提交侧面板（过程 / 意见 / 报告）、报告、发现 | `oneoff-panel`、`oneoff-footer`、`oneoff-report`、`review-all` |
 | rewind / 检查点 | `rewind`、`compact` |
-| 从某条 user 消息分支出新会话（切口、原会话与工作区不动、分支不带检查点） | `fork` |
+| 从某条助手回答底部 Fork 按钮分支出新会话（切口在该回答之后、右键菜单不含分支、原会话与工作区不动、分支不带检查点） | `fork` |
 | 上下文计量环、用量数字、自动压缩（循环在单轮中途自己压缩） | `ctx-ring`、`compact`、`auto-compact`、`compact-race` |
 | 压缩 WINDOW（子会话在那一轮还在跑时就存在：哪一行显示「运行中」、往子会话里发一条会怎样） | `compact-window` |
 | MCP 面板、OAuth、延迟加载的工具的提醒 | `mcp-auth` |

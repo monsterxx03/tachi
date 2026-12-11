@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"math"
 
 	"github.com/monsterxx03/tachi/session"
 )
@@ -65,4 +66,48 @@ func (a *AIAgent) ForkSession(ctx context.Context, turn int, title string) (*ses
 		return nil, fmt.Errorf("第 %d 轮没有检查点（可能已被裁剪），不能作为分支点", turn)
 	}
 	return sm.Fork(rec.Records, rec.APIRecords, title)
+}
+
+// ForkSessionAtRecord copies the conversation's history up to keepRecords
+// messages into a new session and returns it — used when forking AFTER a
+// specific assistant reply (keepRecords = lastRecordIndex + 1).
+//
+// Unlike ForkSession (which cuts before a checkpointed turn), this works both
+// for the latest reply (copying the whole conversation) and for conversations
+// without checkpoints (including a fork of an earlier fork). Passing
+// keepRecords < 0 copies the entire conversation as it stands.
+func (a *AIAgent) ForkSessionAtRecord(ctx context.Context, keepRecords int, title string) (*session.Session, error) {
+	if a.TurnInFlight() {
+		return nil, fmt.Errorf("有回合正在运行，请先停止再分支")
+	}
+	sm := a.Config.SessionManager
+	if sm == nil || !sm.HasCurrent() {
+		return nil, fmt.Errorf("当前没有会话")
+	}
+	if keepRecords == 0 {
+		return nil, fmt.Errorf("没有可分支的对话记录")
+	}
+	if keepRecords < 0 {
+		return sm.Fork(math.MaxInt, math.MaxInt, title)
+	}
+	b := a.sessionBoundary()
+	keepAPI := 0
+	if b.Known && keepRecords >= b.Records {
+		// Forking after the latest reply: carry the full API request log too.
+		keepAPI = b.APIRecords
+	} else if a.checkpointsEnabled() {
+		if m := a.checkpointManager(ctx); m != nil {
+			if turns, err := m.Turns(); err == nil {
+				for _, t := range turns {
+					if t.Records == keepRecords {
+						if rec, ok, rerr := m.Record(t.Turn); rerr == nil && ok {
+							keepAPI = rec.APIRecords
+						}
+						break
+					}
+				}
+			}
+		}
+	}
+	return sm.Fork(keepRecords, keepAPI, title)
 }

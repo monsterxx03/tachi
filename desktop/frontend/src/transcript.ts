@@ -59,6 +59,7 @@ export function reconcileParts(live: Message, recorded: Message): Message {
     ts: live.ts || recorded.ts,
     turn: live.turn ?? recorded.turn,
     changes: live.changes ?? recorded.changes,
+    recordIndex: recorded.recordIndex ?? live.recordIndex,
   }
 }
 

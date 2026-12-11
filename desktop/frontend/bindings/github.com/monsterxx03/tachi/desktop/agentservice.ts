@@ -246,6 +246,17 @@ export function ForkSession(id: string, turn: number): $CancellablePromise<$mode
 }
 
 /**
+ * ForkSessionAt copies the conversation up through the assistant reply ending at
+ * keepRecords (keepRecords = lastRecordIndex + 1, or < 0 for the whole history)
+ * into a new session and returns it. Used by the fork button in each message
+ * footer so the reader can branch AFTER any reply — including the latest one
+ * and replies in sessions without checkpoints.
+ */
+export function ForkSessionAt(id: string, keepRecords: number): $CancellablePromise<$models.ForkResultVO> {
+    return $Call.ByID(2860950321, id, keepRecords);
+}
+
+/**
  * GetContextInfo returns the context-usage breakdown for the session the ring
  * belongs to. An unknown session (or one whose agent is not built yet) yields
  * the zero value, which the frontend renders as "not measured yet".

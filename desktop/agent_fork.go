@@ -76,6 +76,33 @@ func (s *AgentService) ForkSession(id string, turn int) ForkResultVO {
 	return ForkResultVO{Session: &info}
 }
 
+// ForkSessionAt copies the conversation up through the assistant reply ending at
+// keepRecords (keepRecords = lastRecordIndex + 1, or < 0 for the whole history)
+// into a new session and returns it. Used by the fork button in each message
+// footer so the reader can branch AFTER any reply — including the latest one
+// and replies in sessions without checkpoints.
+func (s *AgentService) ForkSessionAt(id string, keepRecords int) ForkResultVO {
+	d := s.desk
+	ag, refuse := d.agentOf(id)
+	if refuse != "" {
+		return ForkResultVO{Error: refuse}
+	}
+	if why := d.forkBusyRefusal(id); why != "" {
+		return ForkResultVO{Error: why}
+	}
+	title := forkTitle(d.sessionTitle(id))
+	fork, err := ag.ForkSessionAtRecord(context.Background(), keepRecords, title)
+	if err != nil {
+		logger.New("desktop").Info(context.Background(), "fork refused",
+			"session", id, "keepRecords", keepRecords, "err", err)
+		return ForkResultVO{Error: err.Error()}
+	}
+	logger.New("desktop").Info(context.Background(), "session forked",
+		"session", id, "keepRecords", keepRecords, "fork", fork.ID)
+	info := toSessionInfo(fork)
+	return ForkResultVO{Session: &info}
+}
+
 // forkTitle is the fork's row title: the source's, marked. A source that has no
 // title yet (a conversation whose first turn never named it) stays nameless, so the
 // fork's own first message names it the way any new session's does — inventing one

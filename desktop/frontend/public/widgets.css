@@ -528,6 +528,20 @@
   transition: background 0.12s var(--ease), color 0.12s var(--ease);
 }
 .footer-btn:hover { background: var(--accent-soft); color: var(--accent-2); }
+.footer-btn:disabled { opacity: 0.45; cursor: default; }
+.footer-btn:disabled:hover { background: transparent; color: var(--text-faint); }
+/* Compact icon-only gestures in the turn footer (copy answer, fork from here). */
+.footer-icon-btn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  justify-content: center;
+}
+.footer-copy-btn.is-copied,
+.footer-copy-btn.is-copied:hover {
+  background: var(--green-wash);
+  color: var(--green);
+}
 /* The ⋯ menu: the entries about a turn's WORK, which used to be a row of chips under every
    answer. Anchored to its own trigger (see .popover-anchor) and opening UPWARD — the newest
    turn's footer sits just above the composer, so a panel below it would land behind the
