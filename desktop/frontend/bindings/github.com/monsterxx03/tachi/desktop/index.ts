@@ -17,6 +17,7 @@ export type {
     AgentState,
     AskAnsweredEvent,
     AskEvent,
+    BackgroundTaskVO,
     CommandVO,
     ContextInfoVO,
     ContextPartVO,

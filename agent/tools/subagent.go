@@ -47,6 +47,35 @@ type SubagentOutcome struct {
 	Err    error
 }
 
+// RunningSubagentInfo describes one background sub-agent that has not finished
+// yet. Prompt is the task it was given, truncated by the runner — a UI that
+// shows it is listing work, not replaying it.
+type RunningSubagentInfo struct {
+	ID        string    `json:"id"`
+	Prompt    string    `json:"prompt"`
+	StartedAt time.Time `json:"startedAt"`
+}
+
+// BackgroundSubagentLister is implemented by runners that can report the
+// background sub-agents they started and stop one of them. A background
+// sub-agent outlives the turn that dispatched it, so without this an entry
+// point has no way to show what is still running — nor to abandon one, which is
+// why it is a separate interface from AsyncSubagentRunner: stopping is an entry
+// point's decision, and a runner that cannot honour it must keep satisfying the
+// dispatch contract alone.
+type BackgroundSubagentLister interface {
+	// RunningSubagents returns a snapshot of the sub-agents still running.
+	RunningSubagents() []RunningSubagentInfo
+	// StopSubagent abandons one running sub-agent. The run's own goroutine still
+	// reports its outcome (through done), so a stop is not silent to the model.
+	StopSubagent(id string) error
+	// BindChange registers the callback fired whenever that set changes (a
+	// dispatch, a finish, a stop). A later call replaces the previous one: an
+	// entry point owns the notification, and a forked child sharing the parent's
+	// runner must not take it over.
+	BindChange(fn func())
+}
+
 // SubagentArgs holds the parsed arguments for the SubAgent tool.
 type SubagentArgs struct {
 	Prompt         string   `json:"prompt"`

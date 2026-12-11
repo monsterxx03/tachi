@@ -20,11 +20,12 @@ import {
 } from './components'
 import { clampMenu, usePopoverPosition } from './popover'
 import { Icon, ICON_MD, ICON_SM, ICON_XS } from './icons'
-import { ArrowDown, Clock, FileDiff, FileText, Folder, PanelLeft, PanelRight, PenLine, Plus, Search, Server, Sparkles, Square } from 'lucide-react'
+import { Activity, ArrowDown, Clock, FileDiff, FileText, Folder, PanelLeft, PanelRight, PenLine, Plus, Search, Server, Sparkles, Square } from 'lucide-react'
 import { TurnPart } from './parts'
 import { UserImageStrip } from './markdown'
 import { TurnDiffOverlay } from './diff'
 import { CronPage, CronPanel } from './cron'
+import { TasksPanel, taskKey } from './tasks'
 import { OneOffPanel, useOneOffs, oneOffRunLabel, ONE_OFF_PANEL_DEFAULT_WIDTH } from './oneoff'
 import { FileTreePanel, FILE_TREE_DEFAULT_WIDTH } from './filetree'
 import { FileView } from './fileview'
@@ -33,7 +34,7 @@ import { useFileTree, type OpenFile } from './useFileTree'
 import { RewindChainOverlay } from './rewindchain'
 import { ProjectPalette, SessionPalette, FilePalette, type ProjectChoice } from './palette'
 import type { OneOffRun } from './agentEvents'
-import type { OneOffVO, PeerBoardVO, ProjectVO, RewindPreviewVO, RewindTurnVO, CronJobVO, CronTargetVO, FileMatchVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
+import type { BackgroundTaskVO, OneOffVO, PeerBoardVO, ProjectVO, RewindPreviewVO, RewindTurnVO, CronJobVO, CronTargetVO, FileMatchVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import { PlanChip, PlanPanel } from './plan'
 import { SettingsPage } from './settings'
 import { RemotePage } from './remote'
@@ -48,7 +49,7 @@ import type { PlanVO, SessionRootsVO } from '../bindings/github.com/monsterxx03/
 import { pushPart, finishNotice, setPartDiffs, togglePartDiff, turnDiffStat } from './transcript'
 import { useSessionTranscript } from './useTranscript'
 
-import { useAgentStatus, useSessionUsage, useAgentStream, useOneOffStream, useWorkspaceChanged, useMCPAuth, useMCPReady, usePeersChanged, useUnseenSessions, useCronRunningSessions } from './agentEvents'
+import { useAgentStatus, useSessionUsage, useAgentStream, useOneOffStream, useWorkspaceChanged, useMCPAuth, useMCPReady, usePeersChanged, useTasksChanged, useUnseenSessions, useCronRunningSessions } from './agentEvents'
 import { useComposer, Composer, ComposerStatus } from './composer'
 // CHAT_FIND_SCOPE is what ⌘F may find in the CONVERSATION: the reader's own words and the model's
 // prose, and nothing else. Most of a session's text is tool arguments and tool output — a search over
@@ -901,6 +902,14 @@ function App() {
   const [cronCreating, setCronCreating] = useState(false)
   const [cronNotice, setCronNotice] = useState('')
   const cronRunningSessions = useCronRunningSessions()
+  // Background tasks of the current session (commands + async sub-agents).
+  // Pulled on session switch, panel open, and `agent:tasks_changed`; never polled.
+  const [tasksOpen, setTasksOpen] = useState(false)
+  const tasksPopover = usePopoverPosition(tasksOpen)
+  const [bgTasks, setBgTasks] = useState<BackgroundTaskVO[]>([])
+  const [tasksNotice, setTasksNotice] = useState('')
+  const [stoppingTasks, setStoppingTasks] = useState<Record<string, boolean>>({})
+  const [stoppingAllTasks, setStoppingAllTasks] = useState(false)
   // The side-channel panel (third column): /review and /commit run as one-off forks, and
   // their process belongs here rather than in the conversation — see
   // docs/2026-09-12-desktop-oneoff-panel-design.md. The panel is a reader over the same
@@ -1822,6 +1831,77 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
   // hear about — the probe that opening the panel kicks off lands after the read that kicked it —
   // and the count on the trigger is drawn from the same snapshot, so a closed panel follows too.
   usePeersChanged(loadAgents)
+
+  // ── Background tasks (current session) ─────────────────────────────────────
+  // Every session owns its own ProcessManager and sub-agent runner; the ref
+  // guards against a stale response landing after the reader switched sessions.
+  const bgTasksSessionRef = useRef(currentId)
+  bgTasksSessionRef.current = currentId
+  const loadBgTasks = useCallback(async (sid: string) => {
+    if (!sid) {
+      setBgTasks([])
+      return
+    }
+    try {
+      const list = (await AgentService.ListBackgroundTasks(sid)) || []
+      if (bgTasksSessionRef.current === sid) setBgTasks(list)
+    } catch {
+      if (bgTasksSessionRef.current === sid) setBgTasks([])
+    }
+  }, [])
+
+  useEffect(() => {
+    setBgTasks([])
+    setTasksNotice('')
+    setStoppingTasks({})
+    setStoppingAllTasks(false)
+    if (currentId) void loadBgTasks(currentId)
+  }, [currentId, loadBgTasks])
+
+  useEffect(() => {
+    if (tasksOpen && currentId) void loadBgTasks(currentId)
+  }, [tasksOpen, currentId, loadBgTasks])
+
+  useTasksChanged((sid) => {
+    if (!sid || sid === bgTasksSessionRef.current) {
+      void loadBgTasks(bgTasksSessionRef.current)
+    }
+  })
+
+  const stopBackgroundTask = useCallback(async (task: BackgroundTaskVO) => {
+    const sid = bgTasksSessionRef.current
+    if (!sid) return
+    const key = taskKey(task)
+    setStoppingTasks((prev) => ({ ...prev, [key]: true }))
+    try {
+      const res = await AgentService.StopBackgroundTask(sid, task.kind, task.name).catch((e) => String(e))
+      if (bgTasksSessionRef.current === sid) {
+        setTasksNotice(res || '')
+        await loadBgTasks(sid)
+      }
+    } finally {
+      setStoppingTasks((prev) => {
+        const next = { ...prev }
+        delete next[key]
+        return next
+      })
+    }
+  }, [loadBgTasks])
+
+  const stopAllBackgroundTasks = useCallback(async () => {
+    const sid = bgTasksSessionRef.current
+    if (!sid) return
+    setStoppingAllTasks(true)
+    try {
+      const res = await AgentService.StopAllBackgroundTasks(sid).catch((e) => String(e))
+      if (bgTasksSessionRef.current === sid) {
+        setTasksNotice(res || '')
+        await loadBgTasks(sid)
+      }
+    } finally {
+      setStoppingAllTasks(false)
+    }
+  }, [loadBgTasks])
   const { auth: mcpAuth, setAuth: setMCPAuth, clearAuth: clearMCPAuth } = useMCPAuth(refreshMCP)
   // ...and once more when the backend says its pool is settled: a panel that was already open
   // while the servers were still coming up would otherwise keep the empty snapshot it read.
@@ -3671,6 +3751,31 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
                       onRunNow={(job) => void runCronNow(job)}
                       onDelete={(job) => void deleteCronJob(job)}
                       floating={cronPopover}
+                    />
+                  ) : null}
+                </span>
+                <span className="popover-anchor" ref={tasksPopover.anchorRef}>
+                  <button
+                    className={`tasks-btn ${bgTasks.length > 0 ? 'is-active' : ''}`}
+                    title={bgTasks.length > 0 ? `后台任务（${bgTasks.length} 个运行中）` : '后台任务'}
+                    aria-label="后台任务"
+                    onClick={() => setTasksOpen((v) => !v)}
+                  >
+                    <span className="tasks-ico">
+                      <Icon as={Activity} size={ICON_XS} />
+                    </span>
+                    {bgTasks.length > 0 ? <span className="tasks-btn-count">{bgTasks.length}</span> : null}
+                  </button>
+                  {tasksOpen ? (
+                    <TasksPanel
+                      tasks={bgTasks}
+                      stopping={stoppingTasks}
+                      stoppingAll={stoppingAllTasks}
+                      notice={tasksNotice || undefined}
+                      onStop={(task) => void stopBackgroundTask(task)}
+                      onStopAll={() => void stopAllBackgroundTasks()}
+                      onClose={() => { setTasksOpen(false); setTasksNotice('') }}
+                      floating={tasksPopover}
                     />
                   ) : null}
                 </span>

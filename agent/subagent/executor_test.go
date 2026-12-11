@@ -3,6 +3,8 @@ package subagent
 import (
 	"context"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -335,4 +337,188 @@ func TestExecutor_StartSubagentReportsFromItsOwnGoroutine(t *testing.T) {
 
 func TestExecutorImplementsAsyncRunner(t *testing.T) {
 	var _ tools.AsyncSubagentRunner = (*Executor)(nil)
+}
+
+// ---- Background runs: visible and stoppable ----
+
+// blockingChildAgent emits nothing until its context is cancelled — the shape
+// of a background sub-agent that is still working.
+type blockingChildAgent struct{ started chan struct{} }
+
+func (c *blockingChildAgent) Run(ctx context.Context, _ llm.Provider, _, _ string, _ llm.ChatOptions) <-chan StreamEvent {
+	ch := make(chan StreamEvent)
+	go func() {
+		defer close(ch)
+		close(c.started)
+		<-ctx.Done()
+	}()
+	return ch
+}
+
+func newBlockingExecutor(t *testing.T, child *blockingChildAgent) *Executor {
+	t.Helper()
+	a := &fakeAgent{childAgentFactory: func(*logger.Logger, llm.Provider, int, []string, string) ChildAgent {
+		return child
+	}}
+	return NewExecutor(a, config.SubagentConfig{MaxConcurrency: 2})
+}
+
+func TestExecutorImplementsBackgroundLister(t *testing.T) {
+	var _ tools.BackgroundSubagentLister = (*Executor)(nil)
+}
+
+// A dispatched run is listed while it works and gone once it reports — the
+// whole reason the executor keeps a record of it.
+func TestExecutor_RunningSubagentsTracksDispatchAndFinish(t *testing.T) {
+	child := &blockingChildAgent{started: make(chan struct{})}
+	exec := newBlockingExecutor(t, child)
+
+	done := make(chan tools.SubagentOutcome, 1)
+	id, err := exec.StartSubagent(context.Background(), tools.SubagentArgs{Prompt: "look around"}, func(o tools.SubagentOutcome) {
+		done <- o
+	})
+	if err != nil {
+		t.Fatalf("StartSubagent: %v", err)
+	}
+	<-child.started
+
+	running := exec.RunningSubagents()
+	if len(running) != 1 {
+		t.Fatalf("running = %d, want 1", len(running))
+	}
+	if running[0].ID != id {
+		t.Errorf("running id = %q, want %q", running[0].ID, id)
+	}
+	if running[0].Prompt != "look around" {
+		t.Errorf("running prompt = %q, want the task it was given", running[0].Prompt)
+	}
+	if running[0].StartedAt.IsZero() {
+		t.Error("running start time must be set")
+	}
+
+	if err := exec.StopSubagent(id); err != nil {
+		t.Fatalf("StopSubagent: %v", err)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a stopped run never reported its outcome")
+	}
+	if got := exec.RunningSubagents(); len(got) != 0 {
+		t.Errorf("running after finish = %d, want 0", len(got))
+	}
+}
+
+// Stopping is not silent: the run reports through done like any other, so the
+// model hears that the work it dispatched was abandoned.
+func TestExecutor_StopSubagentReportsTheOutcome(t *testing.T) {
+	child := &blockingChildAgent{started: make(chan struct{})}
+	exec := newBlockingExecutor(t, child)
+
+	done := make(chan tools.SubagentOutcome, 1)
+	id, _ := exec.StartSubagent(context.Background(), tools.SubagentArgs{Prompt: "wait"}, func(o tools.SubagentOutcome) {
+		done <- o
+	})
+	<-child.started
+	if err := exec.StopSubagent(id); err != nil {
+		t.Fatalf("StopSubagent: %v", err)
+	}
+	select {
+	case out := <-done:
+		if out.ID != id {
+			t.Errorf("outcome id = %q, want %q", out.ID, id)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no outcome after a stop")
+	}
+}
+
+func TestExecutor_StopSubagentUnknownID(t *testing.T) {
+	exec := NewExecutor(&fakeAgent{}, config.SubagentConfig{})
+	if err := exec.StopSubagent("nope"); err == nil {
+		t.Fatal("stopping an id that is not running must report it")
+	}
+}
+
+// A blocking run belongs to the turn that started it (the user can Stop it), so
+// it is never listed as a background task.
+func TestExecutor_BlockingRunIsNotListed(t *testing.T) {
+	child := &blockingChildAgent{started: make(chan struct{})}
+	exec := newBlockingExecutor(t, child)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-child.started
+		cancel()
+	}()
+	if _, _, _, err := exec.RunSubagent(ctx, tools.SubagentArgs{Prompt: "blocking"}); err != nil {
+		t.Fatalf("RunSubagent: %v", err)
+	}
+	if got := exec.RunningSubagents(); len(got) != 0 {
+		t.Errorf("running = %d, want 0 — a blocking run is not a background task", len(got))
+	}
+}
+
+// The change callback fires on a dispatch and on a finish, so a view bound to it
+// never has to poll to stay honest.
+func TestExecutor_BindChangeFiresOnDispatchAndFinish(t *testing.T) {
+	child := &blockingChildAgent{started: make(chan struct{})}
+	exec := newBlockingExecutor(t, child)
+
+	var mu sync.Mutex
+	var changes int
+	exec.BindChange(func() {
+		mu.Lock()
+		changes++
+		mu.Unlock()
+	})
+
+	id, _ := exec.StartSubagent(context.Background(), tools.SubagentArgs{Prompt: "x"}, func(tools.SubagentOutcome) {})
+	<-child.started
+	mu.Lock()
+	afterDispatch := changes
+	mu.Unlock()
+	if afterDispatch == 0 {
+		t.Fatal("a dispatch must notify")
+	}
+
+	if err := exec.StopSubagent(id); err != nil {
+		t.Fatalf("StopSubagent: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		mu.Lock()
+		n := changes
+		mu.Unlock()
+		if n > afterDispatch {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("a finish must notify")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// A second bind replaces the first: the entry point showing the conversation
+// owns the notification, and a forked child must not take it over.
+func TestExecutor_BindChangeReplaces(t *testing.T) {
+	child := &blockingChildAgent{started: make(chan struct{})}
+	exec := newBlockingExecutor(t, child)
+
+	var first, second atomic.Int32
+	exec.BindChange(func() { first.Add(1) })
+	exec.BindChange(func() { second.Add(1) })
+
+	id, _ := exec.StartSubagent(context.Background(), tools.SubagentArgs{Prompt: "x"}, func(tools.SubagentOutcome) {})
+	<-child.started
+	if err := exec.StopSubagent(id); err != nil {
+		t.Fatalf("StopSubagent: %v", err)
+	}
+	if first.Load() != 0 {
+		t.Errorf("the replaced callback fired %d times", first.Load())
+	}
+	if second.Load() == 0 {
+		t.Error("the bound callback never fired")
+	}
 }

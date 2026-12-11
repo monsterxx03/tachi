@@ -6,6 +6,8 @@ import (
 	"errors"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -407,4 +409,95 @@ func TestProcessManager_Wait(t *testing.T) {
 			t.Errorf("expected no snapshot for an untracked process, got %+v", info)
 		}
 	})
+}
+
+// ---- Change notification ----
+
+// The change callback fires whenever the set of running processes changes — a
+// start, a stop, a natural exit — so a "what is still running" view bound to it
+// never has to poll to stay honest.
+func TestProcessManager_BindChangeFiresOnStartStopAndExit(t *testing.T) {
+	pm := NewProcessManager()
+	var mu sync.Mutex
+	var changes int
+	pm.BindChange(func() {
+		mu.Lock()
+		changes++
+		mu.Unlock()
+	})
+	count := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return changes
+	}
+
+	if _, err := pm.Start(context.Background(), "sleeper", "sleep 30"); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if count() == 0 {
+		t.Fatal("a start must notify")
+	}
+
+	if _, err := pm.Stop("sleeper"); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	afterStop := count()
+	if afterStop < 2 {
+		t.Errorf("changes after a stop = %d, want at least a start and a stop", afterStop)
+	}
+
+	exits := captureExits(pm)
+	if _, err := pm.Start(context.Background(), "quick", "true"); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	waitForExit(t, exits, "quick", 5*time.Second)
+	deadline := time.Now().Add(2 * time.Second)
+	for count() <= afterStop && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if count() <= afterStop {
+		t.Error("a natural exit must notify")
+	}
+}
+
+// A second bind replaces the first: the view belongs to whoever is showing the
+// conversation right now, and a forked child must not take it over.
+func TestProcessManager_BindChangeReplaces(t *testing.T) {
+	pm := NewProcessManager()
+	var first, second atomic.Int32
+	pm.BindChange(func() { first.Add(1) })
+	pm.BindChange(func() { second.Add(1) })
+
+	if _, err := pm.Start(context.Background(), "quick", "true"); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if first.Load() != 0 {
+		t.Errorf("the replaced callback fired %d times", first.Load())
+	}
+	if second.Load() == 0 {
+		t.Error("the bound callback never fired")
+	}
+}
+
+// KillAll (/stopall) empties the map in one sweep and must still tell a bound
+// view that the running set changed (and stay quiet when nothing was running).
+func TestProcessManager_BindChangeFiresOnKillAll(t *testing.T) {
+	pm := NewProcessManager()
+	var changes atomic.Int32
+	pm.BindChange(func() { changes.Add(1) })
+
+	// Nothing running: KillAll changes nothing and stays quiet.
+	pm.KillAll()
+	if changes.Load() != 0 {
+		t.Errorf("KillAll on empty manager fired %d times, want 0", changes.Load())
+	}
+
+	if _, err := pm.Start(context.Background(), "sleeper", "sleep 30"); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	before := changes.Load()
+	pm.KillAll()
+	if changes.Load() <= before {
+		t.Error("KillAll with running processes must notify")
+	}
 }

@@ -419,13 +419,12 @@ func (d *desktopApp) postTaskEvent(logicalID string, e tasks.Event) {
 	q.Post(e)
 }
 
-// stopAllTasks terminates this session's background processes and holds the
-// automatic wake — the desktop's 「全停」, the counterpart of the TUI's Ctrl+X.
+// stopAllTasks terminates this session's background processes and running
+// background sub-agents, and holds the automatic wake — the desktop's 「全停」,
+// the counterpart of the TUI's Ctrl+X.
 //
 // It is executed DIRECTLY by the composer (not as a command turn) so it works
 // while a turn is running, which is exactly when "stop everything" is wanted.
-// A running sub-agent is not tracked here: it has no cancel handle, and its
-// completion is reported like any other task.
 func (d *desktopApp) stopAllTasks(id string) string {
 	if id == "" {
 		return "没有活跃会话"
@@ -443,17 +442,27 @@ func (d *desktopApp) stopAllTasks(id string) string {
 		return "没有在跑的会话"
 	}
 
-	running := a.Config.ProcessManager.List()
-	a.KillBackgroundProcesses()
+	stopped := 0
+	if pm := a.Config.ProcessManager; pm != nil {
+		stopped += len(pm.List())
+		a.KillBackgroundProcesses()
+	}
+	if lister, ok := a.Config.SubagentRunner.(tools.BackgroundSubagentLister); ok {
+		for _, sub := range lister.RunningSubagents() {
+			if err := lister.StopSubagent(sub.ID); err == nil {
+				stopped++
+			}
+		}
+	}
 	// A deliberate stop should not be followed by the agent picking the work up
 	// on its own a second later; the next message releases it (see drainWake).
 	if logical != "" {
 		d.pauseWake(logical)
 	}
-	if len(running) == 0 {
+	if stopped == 0 {
 		return "没有在跑的后台任务"
 	}
-	return fmt.Sprintf("已停止 %d 个后台任务", len(running))
+	return fmt.Sprintf("已停止 %d 个后台任务", stopped)
 }
 
 // wakeDisplayText is the shared summary renderer (systemreminder), under the name a

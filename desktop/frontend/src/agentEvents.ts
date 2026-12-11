@@ -668,3 +668,20 @@ export function usePeersChanged(onChanged: () => void): void {
     return () => off?.()
   }, [])
 }
+
+// ── Background tasks of a session changed ──────────────────────────────────
+// Background commands and sub-agents outlive the turn that started them. The
+// backend emits this event whenever either source's running set changes (start,
+// natural exit, stop), carrying the session id so only the matching session
+// re-reads ListBackgroundTasks.
+export function useTasksChanged(onChanged: (sessionId: string) => void): void {
+  const ref = useRef(onChanged)
+  ref.current = onChanged
+  useEffect(() => {
+    const off = Events.On('agent:tasks_changed', (event) => {
+      const d = event.data as { sessionId?: string } | null
+      ref.current(d?.sessionId || '')
+    })
+    return () => off?.()
+  }, [])
+}

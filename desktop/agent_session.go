@@ -541,6 +541,7 @@ func (s *AgentService) NewSession(projectID string) SessionInfo {
 	r.running = false
 	d.activeID = sess.ID
 	d.mu.Unlock()
+	d.bindTaskChange(a, sm, sess.ID)
 	d.setSessionState(sess.ID, AgentState{Status: StatusIdle, Label: "空闲", Detail: "新会话"})
 	d.emitSessionsChanged(sess.ID)
 	return toSessionInfo(sess)

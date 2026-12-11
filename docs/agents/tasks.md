@@ -66,7 +66,7 @@
 
 ### 各入口怎么接
 
-- **desktop**（`desktop/taskwake.go`）：等叶子会话的 `turnDone`，`beginTurnWith` 开一轮（`laneTranscript`）。成功不推送、失败照推；失败的通知按 `run.wakeTurn` 判断。「全停」是 `/stopall`：它由输入框**直接执行**（不走命令回合，否则会话一忙就会被拒），杀掉本会话所有后台进程并按住唤醒。
+- **desktop**（`desktop/taskwake.go`、`desktop/agent_tasks.go`）：等叶子会话的 `turnDone`，`beginTurnWith` 开一轮（`laneTranscript`）。成功不推送、失败照推；失败的通知按 `run.wakeTurn` 判断。「全停」是 `/stopall`（以及状态栏后台任务面板里的「全部停止」）：它由输入框**直接执行**（不走命令回合，否则会话一忙就会被拒），杀掉本会话所有后台进程与运行中的异步子 agent 并按住唤醒。状态栏的后台任务按钮（`.tasks-btn` → `TasksPanel`）经 `ListBackgroundTasks` / `StopBackgroundTask` / `StopAllBackgroundTasks` 直接读 `ProcessManager` 与 `tools.BackgroundSubagentLister`，靠两边的 `BindChange` 推 `agent:tasks_changed` 刷新（不轮询），可单独停止任意一条后台命令或子 agent（停止子 agent 仍经 `done` 报告取消结果，不静默消失）。
 - **tui**（`tui/taskwake.go`）：watcher 在 `Run` 里启动，队列信号 → `tea.Msg` → 只有 `stateIdle` 才开一轮；忙/弹窗时事件留给下一轮的提醒。成功的唤醒轮不发终端通知（`wakeTurn`），失败照常。`Ctrl+C` 只停这一轮（不再杀后台进程）并按住唤醒，`Ctrl+X` 是「全停」，任何一次提交都会松开按住。
 - **channel**（`channel/manager/taskwake.go`）：每个线程的队列自带 watcher，合并后走 `OnCronTrigger` 的现成机制（acquire agent、加载线程会话、跑一轮、投递）。合成的 job 只用来命名线程和文本，不会入队/落盘。`/stop` 按住该线程的唤醒，下一条入站消息松开。
 
@@ -74,7 +74,7 @@
 
 `RunningTasksReminder` 把还没结束的后台进程告诉模型——忘了 `bg_name` 也还能 `wait_name`/`stop_name`。它按**会话**记住上一次说过的内容，集合不变就沉默：同一条列表每轮重发是白花的 token，而带运行时长会让文本每轮都变（prompt 缓存和 `freshReminders` 的去重都会因此失效）。
 
-只列后台进程。运行中的子 agent 没有任何按名字的动作（没有 wait、没有 stop），给模型一个用不上的 handle 只是噪音；它的结束会照常作为任务事件到达。
+只列后台进程。给模型看的提醒不列运行中的子 agent——模型没有按名字对子 agent 做 wait/stop 的工具动作，给它一个用不上的 handle 只是噪音；停止子 agent 属于入口/用户的决定（通过 `tools.BackgroundSubagentLister`），它的结束（含被停止）照常作为任务事件到达。
 
 ## 入口能力决定工具行为
 

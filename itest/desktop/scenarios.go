@@ -4640,6 +4640,29 @@ permissions:
 			},
 		},
 		//
+		// bg-tasks: 状态栏后台任务按钮与面板（drivers/bg-tasks.js）。一轮里模型用 Bash background=true
+		// 启动一个后台命令，结束后命令继续在后台跑：窗口未经轮询、仅靠 agent:tasks_changed 就把按钮计数
+		// 抬到 1，点开面板看到名字与命令，点「停止」把它杀掉并回到空态。
+		{
+			name: "bg-tasks",
+			files: map[string]string{
+				"README.md": "# smoke\n\nbg-tasks scenario's working directory\n",
+			},
+			steps: []mockllm.Step{
+				{Reply: mockllm.Stream(
+					mockllm.ToolCallStart("call_bg", "Bash", `{"command":"sleep 30","background":true,"bg_name":"bg-demo"}`),
+					mockllm.Finish("tool_calls"),
+					mockllm.UsageWithCache(1500, 40, 1400, 10),
+					mockllm.Done(),
+				)},
+				{Reply: textStream("已把 bg-demo 放到后台运行。", 800)},
+			},
+			after: func(c *checkCtx) {
+				c.check("mock 脚本跑完且没有多余/缺失的请求", c.mockErr == nil, errText(c.mockErr))
+				c.check("共两次模型请求（工具调用 + 结束回复）", len(c.requests) == 2, requestCount(c.requests))
+			},
+		},
+		//
 		// mobile-api: 手机接口，打的是**运行中的进程**而不是窗口。
 		//
 		// 端口由 runner 挑（config 块也是它写的，见 scenario.mobile），所以这一场没有窗口里

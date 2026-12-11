@@ -95,6 +95,7 @@ make desktop-smoke ARGS="-keep"                         # keep the sandbox after
 | MCP 面板、OAuth、延迟加载的工具的提醒 | `mcp-auth` |
 | 定时任务（侧栏入口、完整页、新建表单、保存后的列表与弹层，以及弹层的 Esc / 按外面就关） | `cron-page` |
 | 定时任务真的跑一轮（`@every` 种子、消息区、会话记录、一次性清理） | `cron-run` |
+| 后台任务面板（状态栏 `.tasks-btn` 按钮与计数、空态、经 `agent:tasks_changed` 实时亮起、单独停止） | `bg-tasks` |
 | Agents 面板（状态栏按钮、每个节点的名字/身份/来源/可达性、展开后的 card、刷新是一次真往返） | `agents-panel` |
 | skill 发现 / 目录 | `skill-catalog`、`project-context` |
 | 工作区根目录（加/删、git 分支、@-文件） | `roots-branch`、`multi-root`、`at-file-reload` |

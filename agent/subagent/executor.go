@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/monsterxx03/tachi/agent/tools"
@@ -22,7 +23,32 @@ type Executor struct {
 	cfg         config.SubagentConfig
 	sem         *syncx.Semaphore // concurrency semaphore
 	worktreeMgr *WorktreeManager
+
+	// runs is the set of background sub-agents that have not finished yet,
+	// keyed by the id StartSubagent returned. It exists because a background run
+	// outlives the turn that dispatched it: without a record of it, nothing can
+	// list what is still running and nothing can abandon one (the run is
+	// deliberately detached from the turn's cancellation).
+	runsMu sync.Mutex
+	runs   map[string]*runningSubagent
+
+	// changeMu guards onChange, which an entry point binds to learn that the set
+	// above changed. A later bind replaces the earlier one (see BindChange).
+	changeMu sync.Mutex
+	onChange func()
 }
+
+// runningSubagent is one dispatched background run: what it was asked to do,
+// when it started, and the handle that abandons it.
+type runningSubagent struct {
+	info   tools.RunningSubagentInfo
+	cancel context.CancelFunc
+}
+
+// runningPromptRunes bounds the prompt kept for display. A panel listing work
+// needs a label, not the whole task — and the full prompt is already in the
+// sub-agent's own session record.
+const runningPromptRunes = 160
 
 // NewExecutor creates a new Executor bound to the given parent agent.
 func NewExecutor(a Agent, cfg config.SubagentConfig) *Executor {
@@ -34,6 +60,7 @@ func NewExecutor(a Agent, cfg config.SubagentConfig) *Executor {
 		agent: a,
 		cfg:   cfg,
 		sem:   syncx.NewSemaphore(maxConc),
+		runs:  make(map[string]*runningSubagent),
 	}
 }
 
@@ -97,17 +124,102 @@ func (e *Executor) StartSubagent(
 	done func(tools.SubagentOutcome),
 ) (string, error) {
 	shortID := strutil.ShortUUID(8)
+	// Detached from the TURN (WithoutCancel keeps the values the child needs —
+	// working directory, session, usage kind) but not from an explicit stop:
+	// the entry point that dispatched it may abandon it long after the turn is
+	// over, and that decision needs a handle of its own.
+	bg, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	e.register(shortID, args.Prompt, cancel)
 	go func() {
-		bg := context.WithoutCancel(ctx)
+		defer cancel()
+		// Safety net if runTask panics; the normal paths below unregister BEFORE
+		// calling done so whoever the outcome wakes never finds this run still
+		// listed as running (unregister is idempotent).
+		defer e.unregister(shortID)
 		if err := e.sem.Acquire(bg); err != nil {
+			e.unregister(shortID)
 			done(tools.SubagentOutcome{ID: shortID, Err: err})
 			return
 		}
 		defer e.sem.Release()
 		result, stats, err := e.runTask(bg, shortID, args)
+		e.unregister(shortID)
 		done(tools.SubagentOutcome{ID: shortID, Result: result, Stats: stats, Err: err})
 	}()
 	return shortID, nil
+}
+
+// register records a dispatched run so it can be listed and stopped.
+func (e *Executor) register(id, prompt string, cancel context.CancelFunc) {
+	e.runsMu.Lock()
+	e.runs[id] = &runningSubagent{
+		info: tools.RunningSubagentInfo{
+			ID:        id,
+			Prompt:    strutil.Truncate(prompt, runningPromptRunes),
+			StartedAt: time.Now(),
+		},
+		cancel: cancel,
+	}
+	e.runsMu.Unlock()
+	e.notifyChange()
+}
+
+// unregister forgets a finished run. A run that was never registered (a
+// dispatch that failed before this point) changes nothing and stays quiet.
+func (e *Executor) unregister(id string) {
+	e.runsMu.Lock()
+	_, tracked := e.runs[id]
+	delete(e.runs, id)
+	e.runsMu.Unlock()
+	if tracked {
+		e.notifyChange()
+	}
+}
+
+// RunningSubagents returns a snapshot of the background runs still in flight.
+// It implements tools.BackgroundSubagentLister.
+func (e *Executor) RunningSubagents() []tools.RunningSubagentInfo {
+	e.runsMu.Lock()
+	defer e.runsMu.Unlock()
+	out := make([]tools.RunningSubagentInfo, 0, len(e.runs))
+	for _, r := range e.runs {
+		out = append(out, r.info)
+	}
+	return out
+}
+
+// StopSubagent abandons one running background sub-agent. The run's own
+// goroutine still reports its outcome — a stop is a decision the model should
+// hear about, not a silent disappearance — so the completion event arrives as
+// usual, carrying the cancellation as its error.
+func (e *Executor) StopSubagent(id string) error {
+	e.runsMu.Lock()
+	r, ok := e.runs[id]
+	e.runsMu.Unlock()
+	if !ok {
+		return fmt.Errorf("no running sub-agent with id %q", id)
+	}
+	r.cancel()
+	return nil
+}
+
+// BindChange points the executor at the callback fired whenever the set of
+// running background sub-agents changes. A later call replaces the earlier one:
+// the entry point owns this notification, and a forked child sharing the
+// parent's executor must not take it over.
+func (e *Executor) BindChange(fn func()) {
+	e.changeMu.Lock()
+	e.onChange = fn
+	e.changeMu.Unlock()
+}
+
+func (e *Executor) notifyChange() {
+	e.changeMu.Lock()
+	fn := e.onChange
+	e.changeMu.Unlock()
+	if fn != nil {
+		fn()
+	}
 }
 
 // runTask is the shared setup both entry points use: the provider, the iteration

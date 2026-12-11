@@ -471,6 +471,14 @@ export function IsCronScheduled(): $CancellablePromise<boolean> {
 }
 
 /**
+ * ListBackgroundTasks answers what session id is running in the background.
+ * A session that was never opened has no agent and therefore nothing running.
+ */
+export function ListBackgroundTasks(id: string): $CancellablePromise<$models.BackgroundTaskVO[] | null> {
+    return $Call.ByID(1460948898, id);
+}
+
+/**
  * ListCommands returns the slash commands the desktop supports, in registry
  * order (which is what the palette shows).
  */
@@ -1484,6 +1492,14 @@ export function Stop(): $CancellablePromise<string> {
 }
 
 /**
+ * StopAllBackgroundTasks stops every running background process and sub-agent
+ * of session id and pauses automatic wake — the panel's counterpart of /stopall.
+ */
+export function StopAllBackgroundTasks(id: string): $CancellablePromise<string> {
+    return $Call.ByID(2604006995, id);
+}
+
+/**
  * StopAndSend stops the named session's turn (if any) and immediately starts a new one with text —
  * the "send now" action for the pending queue. Unlike Stop followed by SendMessage, it waits for
  * the previous turn's goroutine to fully exit first, so the new turn can never race the old one for
@@ -1494,6 +1510,16 @@ export function Stop(): $CancellablePromise<string> {
  */
 export function StopAndSend(sessionID: string, text: string, display: string): $CancellablePromise<string> {
     return $Call.ByID(1733339567, sessionID, text, display);
+}
+
+/**
+ * StopBackgroundTask stops exactly one background task of session id. It
+ * returns what happened, in words — the same contract as the other actions that
+ * can refuse (a task that finished a moment ago is not an error to explain
+ * away, it is the answer).
+ */
+export function StopBackgroundTask(id: string, kind: string, name: string): $CancellablePromise<string> {
+    return $Call.ByID(1265452085, id, kind, name);
 }
 
 /**

@@ -162,6 +162,37 @@ type ProcessManager struct {
 	// late bind must not move the conversation's news to the child's queue.
 	sinkMu sync.Mutex
 	sink   func(tasks.Event)
+
+	// onChange is told whenever the set of running processes changes — a start,
+	// a natural exit, a stop. Unlike the sink it is a UI notification, not the
+	// model's news: an entry point binds it to keep a "what is still running"
+	// view honest. A later bind replaces the earlier one, because the view
+	// belongs to whoever is showing the conversation right now.
+	changeMu sync.Mutex
+	onChange func()
+}
+
+// BindChange points the manager at the callback fired whenever the set of
+// running background processes changes.
+func (pm *ProcessManager) BindChange(fn func()) {
+	if pm == nil {
+		return
+	}
+	pm.changeMu.Lock()
+	pm.onChange = fn
+	pm.changeMu.Unlock()
+}
+
+func (pm *ProcessManager) notifyChange() {
+	if pm == nil {
+		return
+	}
+	pm.changeMu.Lock()
+	fn := pm.onChange
+	pm.changeMu.Unlock()
+	if fn != nil {
+		fn()
+	}
 }
 
 // NewProcessManager creates a new ProcessManager.
@@ -215,6 +246,7 @@ func (pm *ProcessManager) report(mp *ManagedProcess) {
 	// CompareAndDelete, not Delete: a stopped process frees its name for reuse, and
 	// the late exit goroutine of the OLD process must not remove the NEW one.
 	pm.processes.CompareAndDelete(mp.Name, mp)
+	pm.notifyChange()
 }
 
 // Start launches a command in the background. If a process with the same name
@@ -312,6 +344,7 @@ func (pm *ProcessManager) register(mp *ManagedProcess, waitSelf bool) bool {
 			mp.recordExit(err)
 		}()
 	}
+	pm.notifyChange()
 	return true
 }
 
@@ -371,6 +404,9 @@ func (pm *ProcessManager) Stop(name string) (*ManagedProcessInfo, error) {
 		return nil, fmt.Errorf("background process '%s' not found — it may have finished already (finished background tasks are reported to you automatically) or been stopped", name)
 	}
 	mp := v.(*ManagedProcess)
+	// The set changed the moment the name left the map — whether or not the
+	// process still had anything left to kill.
+	pm.notifyChange()
 
 	if mp.status.Load() != _psRunning {
 		return mp.toInfo(), nil // already stopped by Wait goroutine or earlier stop
@@ -477,15 +513,21 @@ func (pm *ProcessManager) Get(name string) *ManagedProcessInfo {
 	return v.(*ManagedProcess).toInfo()
 }
 
-// KillAll stops all tracked processes. Called on agent shutdown.
+// KillAll stops all tracked processes. Called on agent shutdown and /stopall.
 // Best-effort cleanup; errors are silently ignored.
 func (pm *ProcessManager) KillAll() {
+	changed := false
 	pm.processes.Range(func(key, value any) bool {
-		pm.processes.Delete(key)
+		if _, loaded := pm.processes.LoadAndDelete(key); loaded {
+			changed = true
+		}
 		mp := value.(*ManagedProcess)
 		if mp.status.Load() == _psRunning {
 			stopProcess(mp)
 		}
 		return true
 	})
+	if changed {
+		pm.notifyChange()
+	}
 }

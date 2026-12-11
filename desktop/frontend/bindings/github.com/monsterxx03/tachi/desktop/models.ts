@@ -147,6 +147,17 @@ export interface AskEvent {
 }
 
 /**
+ * BackgroundTaskVO is one thing this conversation is still running.
+ */
+export interface BackgroundTaskVO {
+    "kind": string;
+    "name": string;
+    "title": string;
+    "startedAt": string;
+    "uptime"?: string;
+}
+
+/**
  * CommandVO describes a slash command for the composer's "/" palette.
  */
 export interface CommandVO {
