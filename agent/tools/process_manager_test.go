@@ -10,8 +10,10 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/monsterxx03/tachi/agent/tasks"
+	"github.com/monsterxx03/tachi/pkg/container"
 )
 
 // captureExits binds a sink to pm and returns the events it reports. A process
@@ -499,5 +501,38 @@ func TestProcessManager_BindChangeFiresOnKillAll(t *testing.T) {
 	pm.KillAll()
 	if changes.Load() <= before {
 		t.Error("KillAll with running processes must notify")
+	}
+}
+
+func TestTruncateRecent_KeepsTailAndHandlesSmallWrappedBuffer(t *testing.T) {
+	// Case 1: Large buffer exceeding recentOutputCap keeps the TAIL (most recent output).
+	large := container.NewRingBuf(recentOutputCap * 4)
+	_, _ = large.Write([]byte("OLD_HEAD_MARKER\n"))
+	_, _ = large.Write([]byte(strings.Repeat("x", recentOutputCap*2)))
+	_, _ = large.Write([]byte("\n最新错误堆栈_TAIL_MARKER"))
+
+	got := truncateRecent(large)
+	if !strings.HasPrefix(got, "[HEAD DROPPED]\n") {
+		t.Fatalf("expected [HEAD DROPPED] prefix, got %q", got[:min(32, len(got))])
+	}
+	if strings.Contains(got, "OLD_HEAD_MARKER") {
+		t.Error("truncated output should drop old head, not keep it")
+	}
+	if !strings.HasSuffix(got, "最新错误堆栈_TAIL_MARKER") {
+		t.Errorf("truncated output should preserve tail marker, got suffix %q", got[max(0, len(got)-40):])
+	}
+	if len(got) > recentOutputCap {
+		t.Errorf("truncated output len %d exceeds cap %d", len(got), recentOutputCap)
+	}
+	if !utf8.ValidString(got) {
+		t.Error("truncated output is not valid UTF-8")
+	}
+
+	// Case 2: Small wrapped buffer (< recentOutputCap) must not panic.
+	small := container.NewRingBuf(64)
+	_, _ = small.Write([]byte(strings.Repeat("a", 100) + "END"))
+	gotSmall := truncateRecent(small)
+	if !strings.HasPrefix(gotSmall, "[HEAD DROPPED]\n") || !strings.HasSuffix(gotSmall, "END") {
+		t.Fatalf("small wrapped buffer = %q, want [HEAD DROPPED] + tail", gotSmall)
 	}
 }

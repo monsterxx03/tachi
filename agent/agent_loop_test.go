@@ -1560,6 +1560,53 @@ func TestMaybeAutoCompact_StrategyError(t *testing.T) {
 	assert.True(t, compactErr, "error should be reported in AutoCompactDone event")
 }
 
+func TestMaybeAutoCompact_StopsRetryingAfterMaxFailures(t *testing.T) {
+	trueVal := true
+	strat := &fakeCompactStrategy{err: fmt.Errorf("context length exceeded")}
+	a := newTestAgent(t, nil,
+		withFakeSession(),
+		withCompactStrategy(strat),
+	)
+	a.Config.FullConfig = &config.Config{
+		Compact: config.CompactConfig{
+			Auto:      &trueVal,
+			Threshold: 0.5,
+			MaxTokens: 1024,
+			Timeout:   time.Minute,
+		},
+	}
+	a.Config.Resolved.ContextWindow = 1000
+	a.conv.setEstimate(600, tokenbreakdown.Breakdown{})
+
+	rs := &RunState{
+		Messages: []llm.Message{
+			{Role: "system", Content: "You are Tachi."},
+			{Role: "user", Content: "hello"},
+		},
+		Budget: NewIterationBudget(0),
+	}
+
+	_, err := a.Config.SessionManager.New("test", "/tmp")
+	require.NoError(t, err)
+
+	ch := make(chan AgentEvent, 20)
+	ctx := context.Background()
+
+	// Attempt 1: fails, allows one retry (returns compacted=true).
+	_, cont1 := a.maybeAutoCompact(ctx, rs, &runInput{UserText: "hello"}, &llm.ChatOptions{}, ch)
+	assert.True(t, cont1, "first transient failure should trigger one retry")
+
+	// Attempt 2: fails again, hits maxAutoCompactFailures -> stops retrying (returns false).
+	_, cont2 := a.maybeAutoCompact(ctx, rs, &runInput{UserText: "hello"}, &llm.ChatOptions{}, ch)
+	assert.False(t, cont2, "hitting failure cap must stop retrying and let loop proceed")
+
+	// Attempt 3: skipped immediately without invoking strategy again.
+	callsBefore := strat.calls
+	_, cont3 := a.maybeAutoCompact(ctx, rs, &runInput{UserText: "hello"}, &llm.ChatOptions{}, ch)
+	assert.False(t, cont3)
+	assert.Equal(t, callsBefore, strat.calls, "strategy must not be called again after hitting failure cap")
+}
+
 func TestMaybeAutoCompact_BelowThreshold(t *testing.T) {
 	trueVal := true
 	a := newTestAgent(t, nil, withFakeSession())

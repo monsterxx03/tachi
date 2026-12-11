@@ -715,3 +715,54 @@ func TestReadToolTextLimitUnchanged(t *testing.T) {
 		t.Fatal("expected oversized text to be rejected")
 	}
 }
+
+func TestReadTool_CacheIsolatedBySessionAndClearable(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sample.txt")
+	const body = "hello from file"
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+
+	tool := NewReadTool()
+	args := fmt.Sprintf(`{"path": %q}`, path)
+
+	ctxA := WithSessionID(context.Background(), "sess-a")
+	ctxB := WithSessionID(context.Background(), "sess-b")
+
+	out1, err := tool.ExecuteContext(ctxA, args)
+	if err != nil {
+		t.Fatalf("first read in sess-a: %v", err)
+	}
+	if out1 != body {
+		t.Fatalf("got %q, want %q", out1, body)
+	}
+
+	// Second read in the SAME session hits cache.
+	out2, err := tool.ExecuteContext(ctxA, args)
+	if err != nil {
+		t.Fatalf("second read in sess-a: %v", err)
+	}
+	if !strings.Contains(out2, "File unchanged since last read") {
+		t.Fatalf("expected cache hit in sess-a, got %q", out2)
+	}
+
+	// Read in a DIFFERENT session must NOT see sess-a's cache hit.
+	outB, err := tool.ExecuteContext(ctxB, args)
+	if err != nil {
+		t.Fatalf("first read in sess-b: %v", err)
+	}
+	if outB != body {
+		t.Fatalf("expected full body in sess-b, got %q", outB)
+	}
+
+	// ClearCache invalidates all sessions (e.g. after /compact, /trim, /rewind, /new).
+	tool.ClearCache()
+	outAfterClear, err := tool.ExecuteContext(ctxA, args)
+	if err != nil {
+		t.Fatalf("read after ClearCache: %v", err)
+	}
+	if outAfterClear != body {
+		t.Fatalf("expected full body after ClearCache, got %q", outAfterClear)
+	}
+}

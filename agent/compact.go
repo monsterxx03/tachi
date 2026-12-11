@@ -53,6 +53,9 @@ func (a *AIAgent) CompleteCompact(sm SessionManager, systemPrompt, summary strin
 	// numbers. Passing nil for the run state is the documented way to prime the
 	// estimate outside a turn.
 	a.EstimateAndUpdateTokens(nil, newHistory)
+	// Previous ReadFile outputs were summarised away — clear the cache so a
+	// follow-up ReadFile returns the file rather than pointing at vanished output.
+	a.clearReadToolCache()
 
 	return newHistory, nil
 }

@@ -18,7 +18,7 @@ import (
 type ToolListDelta struct {
 	ServerName string
 	Added      []MCPTool // tools that didn't exist before
-	Removed    []string  // names of tools that no longer exist
+	Removed    []string  // full tool names ("mcp__<server>__<tool>") that no longer exist
 	Modified   []MCPTool // tools whose schema has changed
 }
 
@@ -278,12 +278,10 @@ func (m *Manager) RefreshNow(ctx context.Context, serverName string) (*ToolListD
 // the changes detected in a refresh. newTools is the complete current tool
 // list for the server.
 func (m *Manager) applyToolDelta(serverName string, delta *ToolListDelta, newTools []MCPTool) {
-	prefix := "mcp__" + serverName + "__"
-
-	// 1. Handle removals: remove from pool and from every per-session
+	// 1. Handle removals: delta.Removed already carries full names ("mcp__<server>__<tool>")
+	// from toolListCache.Snapshot. Remove from pool and from every per-session
 	// discovered set (a removed tool is gone for all sessions).
-	for _, name := range delta.Removed {
-		fullName := prefix + name
+	for _, fullName := range delta.Removed {
 		m.pool.Remove(fullName)
 		m.EachDiscoveredSet(func(s *DiscoveredSet) { s.Remove(fullName) })
 		m.logger.Info(context.Background(), "MCP: refresh removed", "tool", fullName)
@@ -323,7 +321,9 @@ func (m *Manager) applyToolDelta(serverName string, delta *ToolListDelta, newToo
 // When only whitelist is configured, only matching tools are kept.
 // When only blacklist is configured, matching tools are excluded.
 func (m *Manager) shouldSkipTool(serverName string, toolName string) bool {
+	m.mu.RLock()
 	srvCfg, hasCfg := m.serverCfgs[serverName]
+	m.mu.RUnlock()
 	if !hasCfg {
 		return false
 	}

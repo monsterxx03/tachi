@@ -308,8 +308,9 @@ func (e *Executor) run(
 		}
 	}
 
+	// Leave MaxTokens unset (0) so ChildAgent.Run applies config.DefaultSubagentMaxTokens
+	// instead of capping subagent responses at a small hardcoded ceiling.
 	ch := child.Run(ctx, provider, systemPrompt, args.Prompt, llm.ChatOptions{
-		MaxTokens: 4096,
 		Thinking:  &thinking,
 		SessionID: subagentSessionID,
 	})

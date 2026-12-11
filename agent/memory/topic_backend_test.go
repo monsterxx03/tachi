@@ -574,6 +574,10 @@ func TestTopicBackend_ReinforceFact(t *testing.T) {
 	stateJSON := fmt.Sprintf(`{
   "last_dream_at": "2026-06-01T00:00:00Z",
   "sessions_dreamed": 1,
+  "session_watermarks": {
+    "sess-1": "2026-06-01T00:00:00Z"
+  },
+  "backlog": true,
   "fact_states": {
     "%s": {
       "id": "%s",
@@ -617,6 +621,12 @@ func TestTopicBackend_ReinforceFact(t *testing.T) {
 	}
 	if !strings.Contains(string(data), `"sessions_dreamed": 1`) {
 		t.Error("last_dream.json should preserve sessions_dreamed")
+	}
+	if !strings.Contains(string(data), `"session_watermarks"`) || !strings.Contains(string(data), `"sess-1"`) {
+		t.Error("last_dream.json should preserve session_watermarks")
+	}
+	if !strings.Contains(string(data), `"backlog": true`) {
+		t.Error("last_dream.json should preserve backlog")
 	}
 }
 

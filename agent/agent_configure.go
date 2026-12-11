@@ -282,11 +282,9 @@ func (a *AIAgent) startMCPToolRefresher(ctx context.Context, cfg *config.Config)
 // refresher. It updates the tool registry (for eagerly-registered tools) and
 // marks the DeferredToolReminder dirty so the LLM is notified.
 func (a *AIAgent) onMCPToolsRefreshed(delta *mcp.ToolListDelta) {
-	prefix := "mcp__" + delta.ServerName + "__"
-
-	// 1. Remove tools from the active registry if they were eagerly registered
-	for _, name := range delta.Removed {
-		fullName := prefix + name
+	// 1. Remove tools from the active registry if they were eagerly registered.
+	// delta.Removed already carries full names ("mcp__<server>__<tool>").
+	for _, fullName := range delta.Removed {
 		if a.Config.ToolRegistry.GetTool(fullName) != nil {
 			a.Config.ToolRegistry.Unregister(fullName)
 			a.Config.Logger.Info(context.Background(), "MCP: refresh unregistered from tool registry", "tool", fullName)

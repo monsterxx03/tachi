@@ -830,6 +830,21 @@ func (a *AIAgent) ClearSession() {
 	// And the judgment gate's memo, for the same reason: it is a per-session
 	// shortcut, and a new conversation is not the one whose commands were judged.
 	a.ResetAskVerdicts()
+	// Drop cached ReadFile hits so the new conversation always sees full file
+	// contents instead of "unchanged since last read" hints from the prior session.
+	a.clearReadToolCache()
+}
+
+// clearReadToolCache invalidates the registered ReadTool's in-memory cache so
+// subsequent reads return full file contents after history leaves context
+// (/compact, /trim, /rewind, /new).
+func (a *AIAgent) clearReadToolCache() {
+	if a.Config.ToolRegistry == nil {
+		return
+	}
+	if rt, ok := a.Config.ToolRegistry.GetTool(tools.ToolNameRead).(*tools.ReadTool); ok {
+		rt.ClearCache()
+	}
 }
 
 // GetTool retrieves a tool from the agent's registry by name.

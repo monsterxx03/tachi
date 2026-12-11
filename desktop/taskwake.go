@@ -181,9 +181,8 @@ func (d *desktopApp) settleAndTake(ctx context.Context, q *tasks.Queue, window t
 		case <-ctx.Done():
 			return q.Pending()
 		case <-q.Signals():
-			if !timer.Stop() {
-				<-timer.C
-			}
+			// Go 1.23+ guarantees Reset drains/clears any prior firing; the old
+			// `if !timer.Stop() { <-timer.C }` idiom deadlocks when Stop returns false.
 			timer.Reset(window)
 		case <-timer.C:
 			return q.Pending()

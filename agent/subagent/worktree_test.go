@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/monsterxx03/tachi/agent/tools"
+	"github.com/monsterxx03/tachi/agent/wdctx"
 	"github.com/monsterxx03/tachi/config"
 	"github.com/monsterxx03/tachi/pkg/logger"
 )
@@ -245,7 +246,7 @@ func TestWorktreeManager_Create_FnErrorStillReturnsPatch(t *testing.T) {
 
 func TestWorktreeManager_createWorktree_remoteTrackingRef(t *testing.T) {
 	wm := &WorktreeManager{}
-	_, err := wm.createWorktree(t.Context(), "origin/somebranch")
+	_, _, err := wm.createWorktree(t.Context(), "", "origin/somebranch")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "remote tracking")
 }
@@ -255,9 +256,10 @@ func TestWorktreeManager_createWorktree_emptyBranch(t *testing.T) {
 
 	wm := &WorktreeManager{worktreeDir: t.TempDir(), logger: logger.Default()}
 
-	path, err := wm.createWorktree(t.Context(), "")
+	path, baseSHA, err := wm.createWorktree(t.Context(), "", "")
 	require.NoError(t, err)
 	assert.DirExists(t, path)
+	assert.NotEmpty(t, baseSHA)
 
 	// Verify it's a detached HEAD worktree
 	cmd := exec.Command("git", "-C", path, "rev-parse", "--abbrev-ref", "HEAD")
@@ -273,7 +275,7 @@ func TestWorktreeManager_removeWorktree(t *testing.T) {
 
 	wm := &WorktreeManager{worktreeDir: t.TempDir(), logger: logger.Default()}
 
-	path, err := wm.createWorktree(t.Context(), "")
+	path, _, err := wm.createWorktree(t.Context(), "", "")
 	require.NoError(t, err)
 	assert.DirExists(t, path)
 
@@ -319,8 +321,61 @@ func TestWorktreeManager_Create_FallbackToSharedDir_NoGitWorktree(t *testing.T) 
 
 func TestCollectPatch_EmptyPath(t *testing.T) {
 	wm := &WorktreeManager{}
-	patch := wm.collectPatch("")
+	patch := wm.collectPatch("", "")
 	assert.Empty(t, patch)
+}
+
+func TestWorktreeManager_Create_CapturesCommittedChangesAndUsesWdctx(t *testing.T) {
+	if !gitWorktreeAvailable() {
+		t.Skip("git worktree unavailable")
+	}
+
+	// Build a standalone git repo in t.TempDir() so we prove wdctx.WithDir is
+	// honored instead of the process CWD, and test committed changes inside it.
+	repoDir := t.TempDir()
+	runGit := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "git %v failed: %s", args, string(out))
+	}
+	runGit(repoDir, "init")
+	require.NoError(t, os.WriteFile(filepath.Join(repoDir, "seed.txt"), []byte("seed\n"), 0644))
+	runGit(repoDir, "add", "-A")
+	runGit(repoDir, "commit", "-m", "initial")
+
+	wtRoot := t.TempDir()
+	wm := NewWorktreeManager(config.SubagentConfig{
+		Worktree:        true,
+		WorktreeDir:     wtRoot,
+		WorktreeCleanup: new(true),
+	}, logger.Default())
+
+	ctx := wdctx.WithDir(t.Context(), repoDir)
+	result, _, err := wm.Create(ctx, "", func(ctx context.Context, wtPath string) (string, *tools.SubagentResult, error) {
+		require.FileExists(t, filepath.Join(wtPath, "seed.txt"))
+
+		// Commit a change inside the detached worktree, plus leave an uncommitted change.
+		require.NoError(t, os.WriteFile(filepath.Join(wtPath, "committed.txt"), []byte("committed work\n"), 0644))
+		runGit(wtPath, "add", "-A")
+		runGit(wtPath, "commit", "-m", "subagent commit")
+
+		require.NoError(t, os.WriteFile(filepath.Join(wtPath, "uncommitted.txt"), []byte("trailing edit\n"), 0644))
+		return "done", nil, nil
+	})
+
+	require.NoError(t, err)
+	assert.Contains(t, result, "[WORKTREE_PATCH]")
+	assert.Contains(t, result, "committed.txt")
+	assert.Contains(t, result, "committed work")
+	assert.Contains(t, result, "uncommitted.txt")
+	assert.Contains(t, result, "trailing edit")
 }
 
 func TestIsGitRepo(t *testing.T) {

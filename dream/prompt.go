@@ -140,27 +140,48 @@ func buildUserPrompt(plan Plan, summaries []SessionSummary, maxMessageChars int)
 
 // FilterSessionMessages extracts user+assistant pairs from session messages,
 // skipping tool_call/tool_result/thinking messages to reduce token usage.
+//
+// Tool-using turns emit multiple MessageTypeAssistant records (intermediate
+// iterations often carry empty text or a short preamble before calling tools,
+// while the final iteration carries the actual answer/conclusion). Keep the
+// last non-empty assistant message in each turn and flush when the next user
+// message starts or the transcript ends.
 func FilterSessionMessages(msgs []session.Message) []MessagePair {
 	var pairs []MessagePair
 	var lastUser string
 	var lastUserTime time.Time
+	var lastAssistant string
+	var hasAssistant bool
+
+	flush := func() {
+		if lastUser != "" && hasAssistant {
+			pairs = append(pairs, MessagePair{
+				User:      lastUser,
+				Assistant: lastAssistant,
+				Timestamp: lastUserTime,
+			})
+		}
+		lastUser = ""
+		lastAssistant = ""
+		hasAssistant = false
+	}
 
 	for _, m := range msgs {
 		switch m.Type {
 		case session.MessageTypeUser:
+			flush()
 			lastUser = m.Content
 			lastUserTime = m.Timestamp
 		case session.MessageTypeAssistant:
 			if lastUser != "" {
-				pairs = append(pairs, MessagePair{
-					User:      lastUser,
-					Assistant: m.Content,
-					Timestamp: lastUserTime,
-				})
-				lastUser = ""
+				hasAssistant = true
+				if m.Content != "" {
+					lastAssistant = m.Content
+				}
 			}
 		}
 	}
+	flush()
 	return pairs
 }
 

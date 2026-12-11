@@ -412,6 +412,34 @@ func TestFilterSessionMessages_Timestamps(t *testing.T) {
 	}
 }
 
+func TestFilterSessionMessages_KeepsFinalAssistantOnToolTurn(t *testing.T) {
+	t1 := time.Now().Add(-1 * time.Hour)
+	t2 := time.Now().Add(-30 * time.Minute)
+	msgs := []session.Message{
+		{Type: session.MessageTypeUser, Content: "fix the race", Timestamp: t1},
+		{Type: session.MessageTypeAssistant, Content: "", Timestamp: t1.Add(time.Second)},
+		{Type: session.MessageTypeToolCall, Name: "ReadFile", Timestamp: t1.Add(2 * time.Second)},
+		{Type: session.MessageTypeToolResult, Name: "ReadFile", Timestamp: t1.Add(3 * time.Second)},
+		{Type: session.MessageTypeAssistant, Content: "Let me edit the file.", Timestamp: t1.Add(4 * time.Second)},
+		{Type: session.MessageTypeToolCall, Name: "EditFile", Timestamp: t1.Add(5 * time.Second)},
+		{Type: session.MessageTypeToolResult, Name: "EditFile", Timestamp: t1.Add(6 * time.Second)},
+		{Type: session.MessageTypeAssistant, Content: "Fixed the race by adding a mutex.", Timestamp: t1.Add(7 * time.Second)},
+		{Type: session.MessageTypeUser, Content: "next question", Timestamp: t2},
+		{Type: session.MessageTypeAssistant, Content: "direct answer", Timestamp: t2.Add(time.Second)},
+	}
+
+	pairs := FilterSessionMessages(msgs)
+	if len(pairs) != 2 {
+		t.Fatalf("expected 2 pairs, got %d", len(pairs))
+	}
+	if pairs[0].Assistant != "Fixed the race by adding a mutex." {
+		t.Errorf("pair 0 assistant = %q, want final answer", pairs[0].Assistant)
+	}
+	if pairs[1].Assistant != "direct answer" {
+		t.Errorf("pair 1 assistant = %q, want direct answer", pairs[1].Assistant)
+	}
+}
+
 func TestBuildSessionSummaries_FirstDream(t *testing.T) {
 	// First dream: lastDreamAt is zero → all pairs included.
 	now := time.Now()

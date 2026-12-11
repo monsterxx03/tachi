@@ -50,9 +50,8 @@ func (m *Model) watchTaskQueue(ctx context.Context, p *tea.Program) {
 		for {
 			select {
 			case <-q.Signals():
-				if !timer.Stop() {
-					<-timer.C
-				}
+				// Go 1.23+ guarantees Reset drains/clears any prior firing; the old
+				// `if !timer.Stop() { <-timer.C }` idiom deadlocks when Stop returns false.
 				timer.Reset(taskWakeSettle)
 			case <-timer.C:
 				break settle

@@ -41,6 +41,15 @@ type ReadTool struct {
 	acpMode bool // true = route reads through ACP readTextFile when a connection is available
 }
 
+// ClearCache drops all cached file read entries so subsequent ReadFile calls
+// return the full file contents again. Callers invoke this whenever earlier
+// tool outputs leave the model's context (/compact, /trim, /rewind, /new).
+func (t *ReadTool) ClearCache() {
+	t.mu.Lock()
+	clear(t.cache)
+	t.mu.Unlock()
+}
+
 // SetACPMode enables ACP mode. In ACP mode ExecuteContext routes reads
 // through conn.ReadTextFile (client-side file system) instead of the local
 // filesystem.
@@ -205,8 +214,11 @@ func (t *ReadTool) ExecuteContext(ctx context.Context, args string) (string, err
 		return "", fmt.Errorf("%w. Use offset/limit to read it in parts", err)
 	}
 
-	// Check cache: if the file hasn't changed since last read, return a short hint
-	key := readCacheKey(filePath, argsMap.Offset, argsMap.Limit)
+	// Check cache: if the file hasn't changed since last read in this session,
+	// return a short hint. Keying by session ID isolates sessions sharing one
+	// ReadTool (e.g. TUI switching sessions); ClearCache drops entries when
+	// earlier tool outputs leave context (/compact, /trim, /rewind, /new).
+	key := readCacheKey(SessionIDFromCtx(ctx), filePath, argsMap.Offset, argsMap.Limit)
 	t.mu.RLock()
 	if cached, ok := t.cache[key]; ok {
 		if cached.mtime.Equal(info.ModTime()) && cached.size == info.Size() {
@@ -344,8 +356,8 @@ func countLines(path string) int {
 	return n
 }
 
-func readCacheKey(path string, offset, limit int) string {
-	return fmt.Sprintf("%s|%d|%d", path, offset, limit)
+func readCacheKey(sessionID, path string, offset, limit int) string {
+	return fmt.Sprintf("%s|%s|%d|%d", sessionID, path, offset, limit)
 }
 
 func formatCacheHit(mtime time.Time) string {

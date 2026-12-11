@@ -53,7 +53,9 @@ func (wm *WorktreeManager) Create(
 		branch = wm.defaultBranch
 	}
 
-	worktreePath, err := wm.createWorktree(ctx, branch)
+	repoDir, _ := wdctx.MaybeDir(ctx)
+
+	worktreePath, baseSHA, err := wm.createWorktree(ctx, repoDir, branch)
 	if err != nil {
 		wm.logger.Error(ctx, "WorktreeManager: failed to create worktree, falling back to shared dir", err)
 		result, stats, fnErr := fn(ctx, "")
@@ -66,11 +68,13 @@ func (wm *WorktreeManager) Create(
 	wtCtx := wdctx.WithDir(ctx, worktreePath)
 	result, stats, err := fn(wtCtx, worktreePath)
 
-	// Collect patch before cleanup (use fresh context; original may be cancelled)
-	patch := wm.collectPatch(worktreePath)
+	// Collect patch before cleanup (use fresh context; original may be cancelled).
+	// Diffing against baseSHA captures both uncommitted changes AND any commits
+	// the sub-agent made inside the worktree before removal.
+	patch := wm.collectPatch(worktreePath, baseSHA)
 
 	if wm.cleanup {
-		wm.removeWorktree(worktreePath)
+		wm.removeWorktreeIn(repoDir, worktreePath)
 	}
 
 	if patch != "" {
@@ -84,13 +88,13 @@ func (wm *WorktreeManager) Create(
 	return result, stats, err
 }
 
-func (wm *WorktreeManager) createWorktree(ctx context.Context, branch string) (string, error) {
-	if !isGitRepo() {
-		return "", fmt.Errorf("not a git repository")
+func (wm *WorktreeManager) createWorktree(ctx context.Context, repoDir, branch string) (string, string, error) {
+	if !isGitRepoIn(repoDir) {
+		return "", "", fmt.Errorf("not a git repository")
 	}
 
 	if trimmed, ok := strings.CutPrefix(branch, "origin/"); ok {
-		return "", fmt.Errorf("branch name %q looks like a remote tracking ref; use %q instead", branch, trimmed)
+		return "", "", fmt.Errorf("branch name %q looks like a remote tracking ref; use %q instead", branch, trimmed)
 	}
 
 	worktreeName := "tachi-subagent-" + strutil.ShortUUID(8)
@@ -99,13 +103,13 @@ func (wm *WorktreeManager) createWorktree(ctx context.Context, branch string) (s
 	args := []string{"worktree", "add", "--detach", worktreePath}
 
 	if branch != "" {
-		if !branchExists(branch) {
+		if !branchExistsIn(repoDir, branch) {
 			wm.logger.Info(ctx, "WorktreeManager: branch not found locally, fetching", "branch", branch)
-			if err := fetchBranch(ctx, branch); err != nil {
-				return "", fmt.Errorf("failed to fetch branch %q: %w", branch, err)
+			if err := fetchBranchIn(ctx, repoDir, branch); err != nil {
+				return "", "", fmt.Errorf("failed to fetch branch %q: %w", branch, err)
 			}
-			if !branchExists(branch) {
-				return "", fmt.Errorf("branch %q does not exist after fetch", branch)
+			if !branchExistsIn(repoDir, branch) {
+				return "", "", fmt.Errorf("branch %q does not exist after fetch", branch)
 			}
 		}
 		args = append(args, branch)
@@ -113,22 +117,32 @@ func (wm *WorktreeManager) createWorktree(ctx context.Context, branch string) (s
 		args = append(args, "HEAD")
 	}
 
-	if err := shutil.Run(ctx, "", "git", args...); err != nil {
-		return "", fmt.Errorf("git worktree add failed: %w", err)
+	if err := shutil.Run(ctx, repoDir, "git", args...); err != nil {
+		return "", "", fmt.Errorf("git worktree add failed: %w", err)
 	}
 
-	return worktreePath, nil
+	baseSHA, err := shutil.Output(ctx, worktreePath, "git", "rev-parse", "HEAD")
+	if err != nil {
+		// Non-fatal: collectPatch falls back to diffing against HEAD.
+		baseSHA = ""
+	}
+
+	return worktreePath, strings.TrimSpace(baseSHA), nil
 }
 
 func (wm *WorktreeManager) removeWorktree(path string) {
-	if err := shutil.Run(context.Background(), "", "git", "worktree", "remove", "--force", path); err != nil {
+	wm.removeWorktreeIn("", path)
+}
+
+func (wm *WorktreeManager) removeWorktreeIn(repoDir, path string) {
+	if err := shutil.Run(context.Background(), repoDir, "git", "worktree", "remove", "--force", path); err != nil {
 		wm.logger.Error(context.Background(), "WorktreeManager: failed to remove worktree", err, "path", path)
 	}
 }
 
 const patchTimeout = 30 * time.Second
 
-func (wm *WorktreeManager) collectPatch(worktreePath string) string {
+func (wm *WorktreeManager) collectPatch(worktreePath, baseSHA string) string {
 	if worktreePath == "" {
 		return ""
 	}
@@ -141,12 +155,17 @@ func (wm *WorktreeManager) collectPatch(worktreePath string) string {
 		return ""
 	}
 
-	statOut, err := shutil.Output(bgCtx, worktreePath, "git", "diff", "--cached", "--stat")
+	baseRef := baseSHA
+	if baseRef == "" {
+		baseRef = "HEAD"
+	}
+
+	statOut, err := shutil.Output(bgCtx, worktreePath, "git", "diff", "--cached", "--stat", baseRef)
 	if err != nil || statOut == "" {
 		return ""
 	}
 
-	diffOut, err := shutil.Output(bgCtx, worktreePath, "git", "diff", "--cached")
+	diffOut, err := shutil.Output(bgCtx, worktreePath, "git", "diff", "--cached", baseRef)
 	if err != nil {
 		wm.logger.Error(context.Background(), "WorktreeManager: git diff failed", err)
 		return ""
@@ -166,15 +185,23 @@ func (wm *WorktreeManager) collectPatch(worktreePath string) string {
 }
 
 func isGitRepo() bool {
-	return shutil.Success(context.Background(), "", "git", "rev-parse", "--git-dir")
+	return isGitRepoIn("")
+}
+
+func isGitRepoIn(dir string) bool {
+	return shutil.Success(context.Background(), dir, "git", "rev-parse", "--git-dir")
 }
 
 func branchExists(branch string) bool {
-	return shutil.Success(context.Background(), "", "git", "rev-parse", "--verify", "refs/heads/"+branch)
+	return branchExistsIn("", branch)
 }
 
-func fetchBranch(ctx context.Context, branch string) error {
-	return shutil.Run(ctx, "", "git", "fetch", "origin", branch+":"+branch)
+func branchExistsIn(dir, branch string) bool {
+	return shutil.Success(context.Background(), dir, "git", "rev-parse", "--verify", "refs/heads/"+branch)
+}
+
+func fetchBranchIn(ctx context.Context, dir, branch string) error {
+	return shutil.Run(ctx, dir, "git", "fetch", "origin", branch+":"+branch)
 }
 
 // fallbackIfEmpty returns the fallback value when s is empty.

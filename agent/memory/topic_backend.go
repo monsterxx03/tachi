@@ -749,17 +749,10 @@ func (t *TopicBackend) loadDecayStates(projectRoot string) map[string]*FactState
 	return result
 }
 
-// dreamStateJSON mirrors dream.State for deserializing last_dream.json
-// without importing the dream package (avoids circular dependency).
+// dreamStateJSON holds only the fact_states slice of last_dream.json when
+// reading (avoids importing the dream package and creating a circular dep).
 type dreamStateJSON struct {
-	LastDreamAt     time.Time             `json:"last_dream_at"`
-	SessionsDreamed int                   `json:"sessions_dreamed"`
-	TopicsCreated   int                   `json:"topics_created"`
-	FactsAdded      int                   `json:"facts_added"`
-	FactsSuperseded int                   `json:"facts_superseded"`
-	FactsPruned     int                   `json:"facts_pruned"`
-	Errors          []string              `json:"errors,omitempty"`
-	FactStates      map[string]*FactState `json:"fact_states,omitempty"`
+	FactStates map[string]*FactState `json:"fact_states,omitempty"`
 }
 
 // loadFactStatesFromFile reads last_dream.json from the given memory dir
@@ -777,28 +770,37 @@ func loadFactStatesFromFile(memoryDir string) map[string]*FactState {
 }
 
 // writeFactStates persists fact_states back to last_dream.json, preserving
-// all existing top-level fields. Uses a temp-file + rename to avoid
-// corruption on crash (atomic write).
+// ALL existing top-level fields (including session_watermarks, backlog, and any
+// future dream.State fields) via raw JSON map round-trip. Uses atomic write to
+// avoid corruption on crash.
 func writeFactStates(memoryDir string, updateFn func(map[string]*FactState)) error {
 	statePath := filepath.Join(memoryDir, DreamStateFile)
 
-	// Read existing state, preserving all fields.
-	data, err := os.ReadFile(statePath)
-	var state dreamStateJSON
-	if err == nil {
-		if uerr := json.Unmarshal(data, &state); uerr != nil {
+	raw := make(map[string]json.RawMessage)
+	if data, err := os.ReadFile(statePath); err == nil {
+		if uerr := json.Unmarshal(data, &raw); uerr != nil || raw == nil {
 			// Corrupt file — start fresh.
-			state = dreamStateJSON{}
+			raw = make(map[string]json.RawMessage)
 		}
 	}
-	if state.FactStates == nil {
-		state.FactStates = make(map[string]*FactState)
+
+	factStates := make(map[string]*FactState)
+	if encoded, ok := raw["fact_states"]; ok && len(encoded) > 0 {
+		if uerr := json.Unmarshal(encoded, &factStates); uerr != nil || factStates == nil {
+			factStates = make(map[string]*FactState)
+		}
 	}
 
-	updateFn(state.FactStates)
+	updateFn(factStates)
+
+	updated, err := json.Marshal(factStates)
+	if err != nil {
+		return err
+	}
+	raw["fact_states"] = updated
 
 	// Write to temp file first, then rename for atomicity.
-	return fileutil.AtomicWriteJSONShared(statePath, &state)
+	return fileutil.AtomicWriteJSONShared(statePath, raw)
 }
 
 // ReinforceFacts strengthens the decay state of the facts a recall returned.

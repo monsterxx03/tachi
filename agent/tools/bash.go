@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -407,22 +406,26 @@ func (t BashTool) executeLocal(ctx context.Context, a *bashArgs) (string, error)
 		return "", fmt.Errorf("failed to execute command: %w", err)
 	}
 
-	// adopted/adoptCh: handoff to the background. The wait goroutine stays
-	// the sole caller of cmd.Wait() (exec.Cmd forbids concurrent Wait); on
-	// exit it reports the state to the adopted process via recordExit.
-	var adopted atomic.Pointer[ManagedProcess]
-	adoptCh := make(chan *ManagedProcess, 1)
+	// handoffMu synchronizes auto-background adoption with process exit so
+	// mp.recordExit is invoked by exactly one side (either the wait goroutine
+	// if adopted before exit, or the caller if the process already exited).
+	// The wait goroutine remains the sole caller of cmd.Wait().
+	var (
+		handoffMu sync.Mutex
+		exited    bool
+		exitErr   error
+		adoptedMP *ManagedProcess
+	)
 	waitCh := make(chan error, 1)
 	go func() {
 		err := cmd.Wait()
-		if mp := adopted.Load(); mp != nil {
+		handoffMu.Lock()
+		exited = true
+		exitErr = err
+		mp := adoptedMP
+		handoffMu.Unlock()
+		if mp != nil {
 			mp.recordExit(err)
-		} else {
-			select {
-			case mp := <-adoptCh: // main already adopted (process exited right after): record here
-				mp.recordExit(err)
-			default: // main not there yet: normal waitCh path
-			}
 		}
 		waitCh <- err
 	}()
@@ -497,14 +500,15 @@ func (t BashTool) executeLocal(ctx context.Context, a *bashArgs) (string, error)
 				killAndDrain()
 				return "", fmt.Errorf("failed to background command: %w", err)
 			}
-			// Rendezvous: exactly one of these paths records the exit state
-			// (the process may have exited between the drain above and now).
-			select {
-			case adoptCh <- mp: // wait goroutine is at the receive point: it records
-			case err := <-waitCh: // goroutine passed the receive point: record here
-				mp.recordExit(err)
-			default: // goroutine still in cmd.Wait(): normal path
-				adopted.Store(mp)
+			// Handoff under handoffMu: exactly one side calls mp.recordExit, even
+			// if the process exited right between the drain above and Adopt.
+			handoffMu.Lock()
+			adoptedMP = mp
+			alreadyExited := exited
+			doneErr := exitErr
+			handoffMu.Unlock()
+			if alreadyExited {
+				mp.recordExit(doneErr)
 			}
 			stdout, _ := formatRingOutput(stdoutBuf)
 			result := BashResult{

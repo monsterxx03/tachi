@@ -305,6 +305,9 @@ func (a *AIAgent) reestimateAfterHistoryRewrite(ctx context.Context, history []l
 	}
 	a.EstimateAndUpdateTokens(nil, history)
 	a.conv.resetAfterHistoryRewrite()
+	// Both callers (/trim and /rewind) drop earlier tool outputs from context;
+	// drop ReadTool's cache so re-reading an unchanged file returns its contents.
+	a.clearReadToolCache()
 }
 
 // recordedSystemPrompt is the system prompt of the newest recorded API request,

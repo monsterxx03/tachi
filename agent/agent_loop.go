@@ -1060,11 +1060,20 @@ func (a *AIAgent) terminalError(ctx context.Context, rs *RunState, exitReason st
 // current session); on failure the original history and ctx are kept and
 // the next iteration retries — eventual success if the LLM responds before
 // hitting the limit.
+// maxAutoCompactFailures bounds consecutive auto-compact failures within a single
+// turn. One transient failure retries once; repeated failures (e.g. history already
+// exceeding the window or compact provider errors) stop retrying so an unlimited
+// conversation loop cannot spin forever on compaction instead of proceeding.
+const maxAutoCompactFailures = 2
+
 func (a *AIAgent) maybeAutoCompact(ctx context.Context, rs *RunState, in *runInput, opts *llm.ChatOptions, ch chan<- AgentEvent) (context.Context, bool) {
 	if rs.SkipSessionWrites {
 		return ctx, false
 	}
 	if in.Params != nil && in.Params.noAutoCompact {
+		return ctx, false
+	}
+	if rs.compactFailures >= maxAutoCompactFailures {
 		return ctx, false
 	}
 	if !a.shouldAutoCompact() {
@@ -1074,10 +1083,14 @@ func (a *AIAgent) maybeAutoCompact(ctx context.Context, rs *RunState, in *runInp
 	ch <- AgentEvent{Type: AgentEventAutoCompactStart}
 	summary, newHistory, err := a.doCompact(ctx, rs.Messages)
 	if err != nil {
-		a.Config.Logger.Error(ctx, "Auto compact failed", err)
+		rs.compactFailures++
+		a.Config.Logger.Error(ctx, "Auto compact failed", err, "attempt", rs.compactFailures, "maxAttempts", maxAutoCompactFailures)
 		ch <- AgentEvent{Type: AgentEventAutoCompactDone, Result: &RunResult{Error: err}}
-		return ctx, true
+		// Allow a single retry on transient failure; once the cap is hit, fall
+		// through to the LLM call instead of spinning infinitely.
+		return ctx, rs.compactFailures < maxAutoCompactFailures
 	}
+	rs.compactFailures = 0
 
 	oldMsgCount := len(rs.Messages)
 	rs.mu.Lock()

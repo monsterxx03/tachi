@@ -128,24 +128,28 @@ func (mp *ManagedProcess) toInfo() *ManagedProcessInfo {
 
 // truncateRecent caps the recent-output snapshot (adopted foreground
 // processes may carry a 1MB ring buffer; List must stay context-safe).
-// Overwritten (wrapped) buffers are flagged so readers know the head is gone.
+// Keeps the TAIL (most recent output) so failures and stack traces at the end
+// are preserved, and flags wrapped/trimmed buffers so readers know earlier
+// bytes were dropped.
 func truncateRecent(buf *container.RingBuf) string {
 	s := buf.String()
-	if len(s) <= recentOutputCap && !buf.Wrapped() {
+	wrapped := buf.Wrapped()
+	if len(s) <= recentOutputCap && !wrapped {
 		return s
 	}
-	head := ""
-	if buf.Wrapped() {
-		head = "[HEAD DROPPED]\n"
+	const headDropMarker = "[HEAD DROPPED]\n"
+	if len(s) <= recentOutputCap {
+		return headDropMarker + s
 	}
-	cut := recentOutputCap - len(head)
-	if cut < 0 {
-		cut = 0
+	maxBody := recentOutputCap - len(headDropMarker)
+	if maxBody < 0 {
+		maxBody = 0
 	}
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
+	start := len(s) - maxBody
+	for start < len(s) && !utf8.RuneStart(s[start]) {
+		start++
 	}
-	return head + s[:cut] + "\n... (truncated)"
+	return headDropMarker + s[start:]
 }
 
 // ProcessManager manages background processes started by the Bash tool.

@@ -11,8 +11,10 @@ import (
 type fakeCompactStrategy struct {
 	summary string
 	err     error
+	calls   int
 }
 
 func (s *fakeCompactStrategy) Compact(_ context.Context, _ []llm.Message, _ int) (string, error) {
+	s.calls++
 	return s.summary, s.err
 }
