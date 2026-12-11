@@ -389,7 +389,7 @@ export function DeviceDetail({
         </Pressable>
 
         <Text style={[styles.section, { color: t.faint }]}>这台电脑</Text>
-        <View style={[styles.card, { borderColor: t.border, backgroundColor: t.panel }]}>
+        <View style={[styles.card, styles.cardPad, { borderColor: t.border, backgroundColor: t.panel }]}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
             <View style={{ flex: 1, minWidth: 0 }}>
               <Text style={{ color: t.text, fontSize: 13.5 }}>保持唤醒</Text>
@@ -444,7 +444,7 @@ export function DeviceDetail({
                   onSubmitEditing={() => void applyCustomDuration()}
                   placeholder="分钟，空 = 不自动关"
                   placeholderTextColor={t.faint}
-                  style={[styles.nameInput, { width: 150, color: t.text, borderColor: t.borderStrong, backgroundColor: t.bg }]}
+                  style={[styles.nameInput, { marginTop: 0, width: 150, color: t.text, borderColor: t.borderStrong, backgroundColor: t.bg }]}
                 />
                 <Pressable
                   disabled={awakeBusy}
@@ -470,7 +470,7 @@ export function DeviceDetail({
         </View>
 
         <Text style={[styles.section, { color: t.faint }]}>名字</Text>
-        <View style={[styles.card, { borderColor: t.border, backgroundColor: t.panel }]}>
+        <View style={[styles.card, styles.cardPad, { borderColor: t.border, backgroundColor: t.panel }]}>
           {editingName ? (
             <TextInput
               value={draft}
@@ -546,23 +546,24 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  back: { width: 34, height: 34, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
+  back: { width: 34, height: 34, borderRadius: 7, alignItems: 'center', justifyContent: 'center' },
   headInfo: { flex: 1, minWidth: 0, paddingHorizontal: 4 },
   title: { fontSize: 15, fontWeight: '600' },
   body: { padding: 12, paddingBottom: 24 },
   section: { fontSize: 11.5, fontWeight: '600', paddingHorizontal: 6, paddingTop: 16, paddingBottom: 8, letterSpacing: 0.4 },
-  card: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 2 },
+  card: { borderWidth: 1, borderRadius: 11, paddingHorizontal: 12, paddingVertical: 2 },
+  cardPad: { paddingVertical: 12 },
   addrRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 11, borderBottomWidth: StyleSheet.hairlineWidth },
   pencil: { width: 30, height: 30, alignItems: 'center', justifyContent: 'center', marginRight: -6 },
-  linkRow: { flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 1, borderRadius: 12, paddingHorizontal: 13, paddingVertical: 14, marginTop: 10 },
+  linkRow: { flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 1, borderRadius: 11, paddingHorizontal: 13, paddingVertical: 14, marginTop: 10 },
   seg: { flexDirection: 'row', gap: 7 },
   segItem: { height: 30, borderWidth: 1, borderRadius: 15, paddingHorizontal: 11, alignItems: 'center', justifyContent: 'center' },
-  nameInput: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 9, fontSize: 13.5, marginTop: 8 },
+  nameInput: { borderWidth: 1, borderRadius: 7, paddingHorizontal: 12, paddingVertical: 9, fontSize: 13.5, marginTop: 8 },
   danger: {
     marginTop: 22,
     height: 44,
     borderWidth: 1,
-    borderRadius: 12,
+    borderRadius: 11,
     alignItems: 'center',
     justifyContent: 'center',
   },

@@ -35,8 +35,13 @@ export function RenameDialog({
 
   return (
     <Modal visible transparent animationType="fade" onRequestClose={onCancel}>
-      <Pressable style={styles.backdrop} onPress={onCancel}>
-        <View style={[styles.dialog, { backgroundColor: t.panel, borderColor: t.border }]}>
+      <Pressable style={[styles.backdrop, { backgroundColor: t.scrim }]} onPress={onCancel}>
+        <View
+          style={[
+            styles.dialog,
+            { backgroundColor: t.panel, borderColor: t.border, shadowColor: t.shadow },
+          ]}
+        >
           <Text style={[styles.dialogTitle, { color: t.text }]}>重命名</Text>
           <TextInput
             value={draft}
@@ -65,9 +70,20 @@ export function RenameDialog({
 }
 
 const styles = StyleSheet.create({
-  backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.35)', alignItems: 'center', justifyContent: 'center', padding: 24 },
-  dialog: { width: '100%', maxWidth: 420, borderRadius: 14, borderWidth: 1, padding: 16, gap: 12 },
+  backdrop: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
+  dialog: {
+    width: '100%',
+    maxWidth: 420,
+    borderRadius: 11,
+    borderWidth: 1,
+    padding: 16,
+    gap: 12,
+    shadowOpacity: 0.14,
+    shadowRadius: 18,
+    shadowOffset: { width: 0, height: 8 },
+    elevation: 8,
+  },
   dialogTitle: { fontSize: 15, fontWeight: '600' },
-  dialogInput: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, fontSize: 15 },
+  dialogInput: { borderWidth: 1, borderRadius: 7, paddingHorizontal: 11, paddingVertical: 9, fontSize: 15 },
   dialogRow: { flexDirection: 'row', justifyContent: 'flex-end', gap: 20, paddingTop: 2 },
 });

@@ -43,7 +43,8 @@ export function ScanPairing({
           onPress={() => void requestPermission()}
           style={({ pressed }) => [
             styles.permissionBtn,
-            { backgroundColor: pressed ? t.accentStrong : t.accent },
+            // 填充上压白字：桌面一律用 --accent-strong，按下去再深一档
+            { backgroundColor: pressed ? t.accentHover : t.accentStrong },
           ]}
         >
           <Text style={{ color: t.onAccent, fontSize: 14, fontWeight: '600' }}>允许使用相机</Text>

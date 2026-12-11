@@ -75,8 +75,8 @@ export function Opening({
         <ActivityIndicator size="small" color={t.faint} style={styles.spinner} />
       </View>
 
-      {/* 真内容在标题下面还有一条用量条（金额 / 缓存命中 / 模型）。不占上它，内容接上来时
-          整块会往下跳 40 多像素 —— 那就是另一处「卡了一下」。 */}
+      {/* 真内容在标题下面还有一条指标行（金额 / 速度 / 上下文 / 模型）。不占上它，内容接上来时
+          整块会往下跳 30 多像素 —— 那就是另一处「卡了一下」。 */}
       <Animated.View
         style={[styles.meta, { borderBottomColor: t.border, backgroundColor: t.bgTop }, breathing]}
       >
@@ -110,9 +110,9 @@ export function Opening({
         </View>
       ) : null}
 
-      {/* 输入框的位置也占上：真内容接上来时，底下不会凭空长出一条。 */}
+      {/* 输入岛的位置也占上：真内容接上来时，底下不会凭空长出一条。 */}
       <Animated.View style={[styles.composer, breathing]}>
-        <View style={[styles.input, { backgroundColor: t.panel, borderColor: t.border }]} />
+        <View style={[styles.input, { backgroundColor: t.panel, borderColor: t.borderStrong }]} />
       </Animated.View>
     </Animated.View>
   );
@@ -125,7 +125,7 @@ function Hint({ lines, mine, t }: { lines: string[]; mine?: boolean; t: ThemeTok
       {lines.map((w, i) => (
         <View
           key={i}
-          style={[styles.line, { width: w, backgroundColor: mine ? t.accentSoft : t.washStrong }]}
+          style={[styles.line, { width: w, backgroundColor: mine ? t.userBg : t.washStrong }]}
         />
       ))}
     </View>
@@ -153,8 +153,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    height: 44,
-    paddingHorizontal: 16,
+    height: 34,
+    paddingHorizontal: 14,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   metaChip: { height: 9, borderRadius: 5 },
@@ -172,6 +172,7 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     paddingVertical: 10,
   },
-  composer: { paddingHorizontal: 12, paddingBottom: 12 },
-  input: { height: 44, borderWidth: 1, borderRadius: 14 },
+  composer: { paddingHorizontal: 12, paddingBottom: 8 },
+  // 尺寸照着 Chat 的输入岛（dock 48 高、18 的圆角），接上来时不跳
+  input: { height: 48, borderWidth: 1, borderRadius: 18 },
 });

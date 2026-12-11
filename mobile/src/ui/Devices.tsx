@@ -69,7 +69,7 @@ export function Devices({
         </View>
         <Pressable
           onPress={onAddDevice}
-          style={({ pressed }) => [styles.add, { borderColor: t.border, backgroundColor: pressed ? t.wash : 'transparent' }]}
+          style={({ pressed }) => [styles.add, { backgroundColor: pressed ? t.wash : 'transparent' }]}
           accessibilityLabel="添加电脑"
         >
           <Feather name="plus" size={18} color={t.faint} />
@@ -193,13 +193,13 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  back: { width: 34, height: 34, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
-  add: { width: 34, height: 34, borderRadius: 10, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  back: { width: 34, height: 34, borderRadius: 7, alignItems: 'center', justifyContent: 'center' },
+  add: { width: 34, height: 34, borderRadius: 7, alignItems: 'center', justifyContent: 'center' },
   headInfo: { flex: 1, minWidth: 0, paddingHorizontal: 4 },
   title: { fontSize: 15, fontWeight: '600' },
   dot: { width: 6, height: 6, borderRadius: 3 },
   body: { padding: 12, paddingBottom: 24 },
-  card: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 12 },
+  card: { borderWidth: 1, borderRadius: 11, paddingHorizontal: 12 },
   device: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -360,20 +360,14 @@ export function SessionList({
           <Pressable
             onPress={onNew}
             accessibilityLabel="新建对话"
-            style={({ pressed }) => [
-              styles.gear,
-              { borderColor: t.border, backgroundColor: pressed ? t.wash : 'transparent' },
-            ]}
+            style={({ pressed }) => [styles.gear, { backgroundColor: pressed ? t.wash : 'transparent' }]}
           >
             <Feather name="plus" size={18} color={t.faint} />
           </Pressable>
           <Pressable
             onPress={onSettings}
             accessibilityLabel="电脑与设置"
-            style={({ pressed }) => [
-              styles.gear,
-              { borderColor: t.border, backgroundColor: pressed ? t.wash : 'transparent' },
-            ]}
+            style={({ pressed }) => [styles.gear, { backgroundColor: pressed ? t.wash : 'transparent' }]}
           >
             <Feather name="settings" size={17} color={t.faint} />
           </Pressable>
@@ -536,19 +530,32 @@ const SessionRow = memo(function SessionRow({
   ];
 
   return (
-    <View style={row.stale ? styles.stale : undefined}>
-      <SwipeRow actions={actions}>
-        <Pressable
-          onPress={() => onOpen(row.device, s.id)}
-          onLongPress={() => onRename(row)}
-          // 长按要「按住一会儿」才算，不是一碰就弹：这一屏的主要动作是打开会话
-          delayLongPress={400}
-          style={({ pressed }) => [
-            styles.row,
-            selected && { backgroundColor: t.accentSoft, borderColor: t.accentLine },
-            !selected && pressed && { backgroundColor: t.wash },
-          ]}
-        >
+    <SwipeRow actions={actions}>
+      <Pressable
+        onPress={() => onOpen(row.device, s.id)}
+        onLongPress={() => onRename(row)}
+        // 长按要「按住一会儿」才算，不是一碰就弹：这一屏的主要动作是打开会话
+        delayLongPress={400}
+        style={({ pressed }) => [
+          styles.row,
+          // 选中行是一块浮起来的纸（桌面 `.session.active`：--active-row-bg + 一圈细影），
+          // 不是通栏的色块 —— 状态标记各自留在自己的颜色里。
+          // 不给 Android 的 elevation：activeRow 是半透明色，elevation 的阴影会透过底色
+          // 在行内画出一圈灰框，只用 hairline 细边就已经清楚。
+          selected && {
+            backgroundColor: t.activeRow,
+            borderColor: t.border,
+            shadowColor: t.shadow,
+            shadowOpacity: 0.08,
+            shadowRadius: 3,
+            shadowOffset: { width: 0, height: 1 },
+          },
+          !selected && pressed && { backgroundColor: t.wash },
+        ]}
+      >
+        {/* 淡化只给前景文字层，不能套在 SwipeRow 外面：Android 上父级 opacity 会让不透明的
+            前景层也变半透，把底下藏着的「置顶 / 删除」按钮整排透出来。 */}
+        <View style={row.stale ? styles.stale : undefined}>
           <View style={styles.rowTop}>
             {s.pinned ? <Feather name="bookmark" size={12} color={t.faint} style={{ marginTop: 1 }} /> : null}
             <Text style={[styles.rowTitle, { color: t.title }]} numberOfLines={1}>
@@ -589,9 +596,9 @@ const SessionRow = memo(function SessionRow({
               </>
             ) : null}
           </View>
-        </Pressable>
-      </SwipeRow>
-    </View>
+        </View>
+      </Pressable>
+    </SwipeRow>
   );
 });
 
@@ -599,12 +606,13 @@ const styles = StyleSheet.create({
   root: { flex: 1 },
   head: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, paddingTop: 14, paddingHorizontal: 16, paddingBottom: 8 },
   headText: { flex: 1, minWidth: 0 },
-  brand: { fontSize: 25, fontWeight: '600', letterSpacing: -0.4 },
+  brand: { fontSize: 20, fontWeight: '600', letterSpacing: -0.4 },
   subRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4 },
   onlineDot: { width: 6, height: 6, borderRadius: 3 },
   sub: { fontSize: 12, flexShrink: 1 },
   errLine: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 8, marginTop: 6 },
-  gear: { width: 34, height: 34, borderRadius: 10, borderWidth: 1, alignItems: 'center', justifyContent: 'center', marginTop: 2 },
+  // 图标按钮没有边框（桌面 `.sidebar-search` / `.theme-toggle` 也是素的），按下才有一层 wash
+  gear: { width: 34, height: 34, borderRadius: 7, alignItems: 'center', justifyContent: 'center', marginTop: 2 },
 
   chipsRow: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingLeft: 16, paddingBottom: 8 },
   // 机器的部分自己横滚；「全部」在它外面，固定不动

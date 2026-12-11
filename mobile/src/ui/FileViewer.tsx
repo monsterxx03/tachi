@@ -219,20 +219,20 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  back: { width: 34, height: 34, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
+  back: { width: 34, height: 34, borderRadius: 7, alignItems: 'center', justifyContent: 'center' },
   headInfo: { flex: 1, minWidth: 0, paddingHorizontal: 4 },
   title: { fontSize: 14.5, fontWeight: '600' },
   imageHost: { flex: 1, padding: 16 },
   textWrap: { padding: 16 },
   doc: {
     borderWidth: 1,
-    borderRadius: 10,
+    borderRadius: 11,
     padding: 14,
     fontSize: 13,
     lineHeight: 21,
     fontFamily: 'monospace',
   },
   /** 渲染出来的 markdown：同一张卡片，但里面是正文样式，所以不要 monospace、不要行高。 */
-  docCard: { borderWidth: 1, borderRadius: 10, padding: 14, overflow: 'hidden' },
+  docCard: { borderWidth: 1, borderRadius: 11, padding: 14, overflow: 'hidden' },
   notice: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 30 },
 });

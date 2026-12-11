@@ -1,39 +1,109 @@
 import MarkdownView, {
-  renderRules as defaultRules,
   type MarkdownStyleMap,
   type RenderRules,
 } from '@ronradtke/react-native-markdown-display';
+import { Highlight, type PrismTheme } from 'prism-react-renderer';
 import { useMemo } from 'react';
-import { StyleSheet, Text as RNText, type TextProps } from 'react-native';
+import { ScrollView, StyleSheet, Text as RNText, View, type TextProps, type TextStyle } from 'react-native';
 import { useTheme } from '../theme/ThemeContext';
 import type { ThemeTokens } from '../theme/tokens';
 import { Mermaid } from './Mermaid';
 
 /**
  * 正文的 markdown 交给成熟库渲染（markdown-it 解析，表格 / 列表 / 代码块都是它自己的规则），
- * 我们自己只补两件事：
+ * 我们自己补三件事：
  *
- *   1. 围栏里的 `mermaid` 换成 WebView 那张图（库的其余围栏照旧，自带复制按钮）。
- *   2. 所有文字都能长按选中 —— 手机上没有别的办法复制 agent 的输出。
+ *   1. 围栏里的 `mermaid` 换成 WebView 那张图。
+ *   2. 围栏代码块整个自己画（见 `fence`）：库自带的那一套用的是 Prism 的 oneLight / oneDark，
+ *      冷色、和暖纸不搭，而且它的 token 颜色**盖在**我们的 `fence_token` 之上 —— 我们写什么
+ *      颜色都不算。桌面的代码块是暖色语法高亮（`widgets.css` 的 `.hljs-*` + `--syn-*`），这里
+ *      用同一份色、同一种分类。
+ *   3. 所有文字都能长按选中 —— 手机上没有别的办法复制 agent 的输出。
  */
 function SelectableText(props: TextProps) {
   return <RNText selectable {...props} />;
 }
 
-function rulesOf(): RenderRules {
-  // 库的默认规则是工厂：先给它那个可长按选中的 Text，mermaid 之外照旧用它。
-  const base = defaultRules(SelectableText);
+/** 桌面的 `--syn-*` 那一套，分类照着 `widgets.css` 的 `.hljs-*` 规则来。 */
+function prismTheme(t: ThemeTokens): PrismTheme {
   return {
-    fence: (node, children, parent, styles, onCopyCode, colorScheme) => {
+    plain: { color: t.text, backgroundColor: 'transparent' },
+    styles: [
+      { types: ['comment', 'prolog', 'cdata'], style: { color: t.synComment, fontStyle: 'italic' } },
+      { types: ['doctype', 'punctuation', 'entity', 'operator', 'url'], style: { color: t.text } },
+      { types: ['keyword', 'literal', 'builtin', 'type', 'tag', 'atrule', 'selector'], style: { color: t.synKw } },
+      { types: ['string', 'char', 'attr-value', 'attr-name', 'regex', 'inserted'], style: { color: t.synStr } },
+      { types: ['number', 'boolean', 'constant', 'symbol', 'property', 'variable'], style: { color: t.synNum } },
+      { types: ['function', 'class-name', 'maybe-function', 'method'], style: { color: t.synFn } },
+      { types: ['deleted'], style: { color: t.red } },
+    ],
+  };
+}
+
+function rulesOf(t: ThemeTokens): RenderRules {
+  const theme = prismTheme(t);
+  return {
+    fence: (node, _children, _parent, styles) => {
       const lang =
         typeof node.sourceInfo === 'string' ? (node.sourceInfo.trim().split(/\s+/)[0] ?? '') : '';
       if (lang === 'mermaid') return <Mermaid key={node.key} source={node.content.trim()} />;
-      return base.fence!(node, children, parent, styles, onCopyCode, colorScheme);
+      // 围栏的最后一行是空的（``` 前面那个换行），去掉它代码块才不多一个空行
+      const code = node.content.replace(/\n$/, '');
+      return (
+        <View key={node.key} style={styles._VIEW_SAFE_fence}>
+          {lang ? (
+            <View style={styles._VIEW_SAFE_fence_header}>
+              <SelectableText style={styles.fence_language_label}>{lang}</SelectableText>
+            </View>
+          ) : null}
+          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+            <Highlight theme={theme} code={code} language={lang || 'text'}>
+              {({ tokens, getTokenProps }) => (
+                <View style={styles._VIEW_SAFE_fence_code}>
+                  {tokens.map((line, lineIndex) => {
+                    const visible = line.filter((token) => !token.empty);
+                    return (
+                      <View key={lineIndex} style={CODE_LINE}>
+                        {visible.length === 0 ? (
+                          // 空行在 Prism 里只有一个 empty token；直接滤掉会让整行高度塌成 0
+                          <SelectableText style={styles.fence_token}>{' '}</SelectableText>
+                        ) : (
+                          visible.map((token, tokenIndex) => {
+                            const props = getTokenProps({ token });
+                            const s = props.style ?? {};
+                            return (
+                              <SelectableText
+                                key={tokenIndex}
+                                style={[
+                                  styles.fence_token,
+                                  // 主题给的颜色；fontStyle / fontWeight 是 CSS 的值，RN 认同一套名字
+                                  s.color != null ? { color: String(s.color) } : null,
+                                  s.fontStyle != null ? { fontStyle: s.fontStyle as TextStyle['fontStyle'] } : null,
+                                  s.fontWeight != null ? { fontWeight: String(s.fontWeight) as TextStyle['fontWeight'] } : null,
+                                ]}
+                              >
+                                {props.children}
+                              </SelectableText>
+                            );
+                          })
+                        )}
+                      </View>
+                    );
+                  })}
+                </View>
+              )}
+            </Highlight>
+          </ScrollView>
+        </View>
+      );
     },
   };
 }
 
-function styleOf(t: ThemeTokens, color: string): MarkdownStyleMap {
+/** 一行代码：token 横着排（库自带那份也是这么画的） */
+const CODE_LINE = { flexDirection: 'row' } as const;
+
+function styleOf(t: ThemeTokens, color: string, inUser?: boolean): MarkdownStyleMap {
   const mono = { fontFamily: 'monospace' };
   const heading = (size: number) => ({
     color: t.title,
@@ -63,39 +133,46 @@ function styleOf(t: ThemeTokens, color: string): MarkdownStyleMap {
     em: { fontStyle: 'italic' },
     s: { textDecorationLine: 'line-through' },
     link: { color: t.accent2, textDecorationLine: 'underline' },
-    hr: { backgroundColor: t.border, height: StyleSheet.hairlineWidth, marginVertical: 12 },
+    hr: { backgroundColor: t.borderStrong, height: StyleSheet.hairlineWidth, marginVertical: 12 },
+    // 引用块：桌面 `.assistant-text blockquote` —— 左边一条强调色的线 + 最淡的强调色底
     blockquote: {
-      backgroundColor: 'transparent',
-      borderColor: t.borderStrong,
-      borderLeftWidth: 2,
-      marginLeft: 0,
-      paddingHorizontal: 10,
-      marginVertical: 7,
-    },
-    bullet_list_icon: { color: t.faint, marginLeft: 8, marginRight: 8 },
-    ordered_list_icon: { color: t.faint, marginLeft: 8, marginRight: 8 },
-    code_inline: {
-      color: t.codeInk,
-      backgroundColor: t.codeBg,
-      paddingHorizontal: 4,
-      paddingVertical: 1,
+      backgroundColor: t.accentSofter,
+      borderColor: t.accentLine,
+      borderLeftWidth: 2.5,
       borderRadius: 4,
+      marginLeft: 0,
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+      marginVertical: 8,
+    },
+    bullet_list_icon: { color: t.accent, marginLeft: 8, marginRight: 8 },
+    ordered_list_icon: { color: t.accent, marginLeft: 8, marginRight: 8 },
+    code_inline: {
+      // 用户气泡里按桌面 `--user-code-bg / --user-code-ink`：气泡本身已是暖亚麻底，
+      // 再用 --panel-2 会和气泡底几乎同色，改用 washStrong 才看得出边界。
+      color: inUser ? t.userInk : t.codeInk,
+      backgroundColor: inUser ? t.washStrong : t.inputBg,
+      paddingHorizontal: 5,
+      paddingVertical: 1,
+      borderRadius: 5,
       borderWidth: 0,
       ...mono,
     },
     fence: {
       borderColor: t.border,
       borderWidth: StyleSheet.hairlineWidth,
-      borderRadius: 8,
+      borderRadius: 11,
+      overflow: 'hidden',
       backgroundColor: t.codeBg,
       marginVertical: 8,
     },
+    // 头和代码是同一块（桌面 `.code-head`：--code-head 的底、11px 的上圆角）
     fence_header: {
-      backgroundColor: t.wash,
+      backgroundColor: t.codeHead,
       borderBottomColor: t.border,
       borderBottomWidth: StyleSheet.hairlineWidth,
-      paddingHorizontal: 10,
-      paddingVertical: 4,
+      paddingHorizontal: 12,
+      paddingVertical: 5,
     },
     fence_language_label: { color: t.faint, fontSize: 11, ...mono },
     fence_copy_text: { color: t.faint, fontSize: 11 },
@@ -105,17 +182,18 @@ function styleOf(t: ThemeTokens, color: string): MarkdownStyleMap {
     //
     // 必须显式写 transparent：外层 MarkdownView 开了 mergeStyle，样式是「库默认 + 我们的」
     // 合并出来的 —— 这个键不写，落回来的不是「不上色」，而是库默认的 #f5f5f5，缝一样在。
-    fence_code: { backgroundColor: 'transparent', padding: 10 },
-    fence_token: { color: t.codeInk, fontSize: 12.5, lineHeight: 19, ...mono },
+    fence_code: { backgroundColor: 'transparent', padding: 12 },
+    // 颜色由主题的 token 逐个给（见 prismTheme）；这里只是字号与等宽
+    fence_token: { color: t.text, fontSize: 12.5, lineHeight: 19, ...mono },
     // 缩进式代码块（四个空格）走的是另一条规则，样式表里没有它就落回库的默认浅灰 + 冷色边框，
     // 和围栏站在一起是两种灰。给它同一套：一种底色、一条边框、圆角、等宽。
     code_block: {
-      color: t.codeInk,
+      color: t.text,
       backgroundColor: t.codeBg,
       borderColor: t.border,
       borderWidth: StyleSheet.hairlineWidth,
-      borderRadius: 8,
-      padding: 10,
+      borderRadius: 11,
+      padding: 12,
       marginVertical: 8,
       ...mono,
     },
@@ -124,6 +202,7 @@ function styleOf(t: ThemeTokens, color: string): MarkdownStyleMap {
       borderColor: t.border,
       borderWidth: StyleSheet.hairlineWidth,
       borderRadius: 8,
+      overflow: 'hidden',
       marginVertical: 8,
     },
     tr: {
@@ -152,8 +231,8 @@ function styleOf(t: ThemeTokens, color: string): MarkdownStyleMap {
 export function Markdown({ text, ink }: { text: string; ink?: string }) {
   const { tokens: t } = useTheme();
   const color = ink ?? t.text;
-  const rules = useMemo(() => rulesOf(), []);
-  const style = useMemo(() => styleOf(t, color), [t, color]);
+  const rules = useMemo(() => rulesOf(t), [t]);
+  const style = useMemo(() => styleOf(t, color, ink != null), [t, color, ink]);
 
   return (
     <MarkdownView style={style} rules={rules} textcomponent={SelectableText} mergeStyle>

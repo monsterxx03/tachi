@@ -313,8 +313,12 @@ function Shell() {
 
   if (!m.ready) return <SafeAreaView style={[styles.root, { backgroundColor: t.bg }]} edges={['top', 'bottom']} />;
 
+  // 顶栏与底部安全区跟着当前这一屏最外层的底色走：平板壳或手机会话列表底层是导轨色（--chrome），
+  // 其它整屏页面底层是正文画布（--bg）。如果不对齐，状态栏下面会出现一条色差接缝。
+  const chromeBg = m.pairing && !addingDevice && !showNew && !showSettings && (wide || !m.openId) ? t.sid : t.bg;
+
   return (
-    <SafeAreaView style={[styles.root, { backgroundColor: t.bg }]} edges={['top']}>
+    <SafeAreaView style={[styles.root, { backgroundColor: chromeBg }]} edges={['top']}>
       <View style={[styles.root, { paddingBottom: keyboard > 0 ? keyboard : insets.bottom }]}>
         <StatusBar style={isDark ? 'light' : 'dark'} />
         {/* 配对那一屏自己有错误位；把上一台的连接错误压在它上面只会吓人一跳 */}
@@ -373,11 +377,17 @@ function Shell() {
             />
           )
         ) : wide ? (
-          <View style={styles.wide}>
-            {sideCollapsed ? null : (
-              <View style={[styles.wideSide, { borderRightColor: t.border, backgroundColor: t.sid }]}>{list()}</View>
-            )}
-            <View style={styles.wideMain}>
+          // 平板：和桌面同一个层次 —— 导轨是导轨（--chrome），正文是一块浮在它上面的圆角画布
+          // （桌面 `.main`：margin 6px、--radius-lg、--shadow-canvas），而不是左右两块平铺。
+          <View style={[styles.wide, { backgroundColor: t.sid }]}>
+            {sideCollapsed ? null : <View style={styles.wideSide}>{list()}</View>}
+            <View
+              style={[
+                styles.wideMain,
+                sideCollapsed && styles.wideMainFolded,
+                { backgroundColor: t.bg, borderColor: t.border, shadowColor: t.shadow },
+              ]}
+            >
               <ChatPane
                 m={m}
                 showInfo={showInfo}
@@ -421,8 +431,22 @@ export default function App() {
 const styles = StyleSheet.create({
   root: { flex: 1 },
   wide: { flex: 1, flexDirection: 'row' },
-  wideSide: { width: 320, borderRightWidth: StyleSheet.hairlineWidth },
-  wideMain: { flex: 1 },
+  wideSide: { width: 320 },
+  wideMain: {
+    flex: 1,
+    marginTop: 6,
+    marginRight: 6,
+    marginBottom: 6,
+    borderRadius: 11,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+    shadowOpacity: 0.07,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 2,
+  },
+  // 侧栏收起时左边也留出同一圈 6px（桌面 `.app-body.sidebar-folded .main`）
+  wideMainFolded: { marginLeft: 6 },
   emptyPane: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   notice: {
     flexDirection: 'row',
