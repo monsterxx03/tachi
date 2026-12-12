@@ -154,6 +154,64 @@ func TestBuildQuestionsFromElicitationForm_EmptyAndDuplicateDescriptions(t *test
 	assert.Equal(t, "v2", content["second"])
 }
 
+func TestBuildQuestionsFromElicitationForm_AbsorbsCompanionOtherAndShortensHeaders(t *testing.T) {
+	form := &acp.UnstableCreateElicitationForm{
+		Mode: "form",
+		RequestedSchema: acp.UnstableElicitationSchema{
+			Type:     "object",
+			Required: []string{"q1", "q2"},
+			Properties: map[string]any{
+				"q1": map[string]any{
+					"type":  "string",
+					"title": "刚才完成的外部助手提问弹窗功能，接下来想怎么处理？",
+					"enum":  []any{"实测后再提交", "直接先提交"},
+				},
+				// Companion "Other" placed in the map without Required ordering (mirrors agy acp)
+				"Other": map[string]any{
+					"type":        "string",
+					"title":       "Other",
+					"description": "Optional free-form answer to: 刚才完成的外部助手提问弹窗功能，接下来想怎么处理？",
+				},
+				"q2": map[string]any{
+					"type":  "array",
+					"title": "前面提到的其余 ACP 客户端能力里，后面还想优先补上哪些？",
+					"items": map[string]any{
+						"enum": []any{"暂时够用了", "网页跳转类提问"},
+					},
+				},
+				"Other_2": map[string]any{
+					"type":        "string",
+					"title":       "Other",
+					"description": "Optional free-form answer to: 前面提到的其余 ACP 客户端能力里，后面还想优先补上哪些？",
+				},
+			},
+		},
+	}
+
+	spec := buildQuestionsFromElicitationForm(form)
+	require.Len(t, spec.questions, 2)
+	assert.Equal(t, "Q1", spec.questions[0].Header)
+	assert.Equal(t, "Q2", spec.questions[1].Header)
+	assert.True(t, spec.questions[1].MultiSelect)
+
+	// 1) Option only -> sets q1, omits Other; Free text only -> sets Other_2, omits q2
+	content := buildElicitationContent(spec, map[string]string{
+		spec.questions[0].Question: "实测后再提交",
+		spec.questions[1].Question: "先看情况，暂时不加",
+	})
+	assert.Equal(t, "实测后再提交", content["q1"])
+	assert.NotContains(t, content, "Other")
+	assert.NotContains(t, content, "q2")
+	assert.Equal(t, "先看情况，暂时不加", content["Other_2"])
+
+	// 2) Both selected options and free text in built-in "其他回答"
+	bothContent := buildElicitationContent(spec, map[string]string{
+		spec.questions[1].Question: "网页跳转类提问, 顺便看下超时, 细节",
+	})
+	assert.Equal(t, []any{"网页跳转类提问"}, bothContent["q2"])
+	assert.Equal(t, "顺便看下超时, 细节", bothContent["Other_2"])
+}
+
 func TestRunACPLoop_ElicitationFormInteractive(t *testing.T) {
 	for _, tc := range []struct {
 		name           string

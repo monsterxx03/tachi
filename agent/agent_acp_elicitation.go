@@ -16,10 +16,24 @@ import (
 
 type elicitationField struct {
 	propKey      string
+	otherPropKey string
 	questionText string
 	schemaType   string
 	multiSelect  bool
 	valueByLabel map[string]any
+}
+
+type rawElicitationField struct {
+	propKey      string
+	otherPropKey string
+	title        string
+	desc         string
+	qText        string
+	schemaType   string
+	opts         []tools.QuestionOption
+	multi        bool
+	valByLabel   map[string]any
+	absorbed     bool
 }
 
 type elicitationFormSpec struct {
@@ -52,9 +66,7 @@ func buildQuestionsFromElicitationForm(form *acp.UnstableCreateElicitationForm) 
 	}
 
 	keys := orderedSchemaKeys(form.RequestedSchema.Properties, form.RequestedSchema.Required)
-	questions := make([]tools.Question, 0, len(keys))
-	fields := make([]elicitationField, 0, len(keys))
-	seenQuestions := make(map[string]int, len(keys))
+	rawFields := make([]rawElicitationField, 0, len(keys))
 	formMsg := strings.TrimSpace(form.Message)
 
 	for _, key := range keys {
@@ -62,11 +74,6 @@ func buildQuestionsFromElicitationForm(form *acp.UnstableCreateElicitationForm) 
 		title := stringProp(propMap, "title")
 		desc := stringProp(propMap, "description")
 		schemaType := stringProp(propMap, "type")
-
-		header := title
-		if header == "" {
-			header = key
-		}
 
 		qText := desc
 		if qText == "" {
@@ -78,21 +85,53 @@ func buildQuestionsFromElicitationForm(form *acp.UnstableCreateElicitationForm) 
 		if qText == "" {
 			qText = key
 		}
-		qText = uniqueQuestionText(qText, key, seenQuestions)
 
 		opts, multi, valByLabel := extractElicitationOptions(propMap, schemaType)
+		rawFields = append(rawFields, rawElicitationField{
+			propKey:    key,
+			title:      title,
+			desc:       desc,
+			qText:      qText,
+			schemaType: schemaType,
+			opts:       opts,
+			multi:      multi,
+			valByLabel: valByLabel,
+		})
+	}
+
+	absorbCompanionOtherFields(rawFields)
+
+	questions := make([]tools.Question, 0, len(rawFields))
+	fields := make([]elicitationField, 0, len(rawFields))
+	seenQuestions := make(map[string]int, len(rawFields))
+
+	for _, rf := range rawFields {
+		if rf.absorbed {
+			continue
+		}
+		qText := uniqueQuestionText(rf.qText, rf.propKey, seenQuestions)
+		header := rf.title
+		if header == "" {
+			header = rf.propKey
+		}
+		// Avoid repeating the entire long question in the header chip.
+		if header == qText || (len([]rune(header)) > 20 && strings.Contains(qText, header)) {
+			header = fmt.Sprintf("Q%d", len(questions)+1)
+		}
+
 		questions = append(questions, tools.Question{
 			Question:    qText,
 			Header:      header,
-			Options:     opts,
-			MultiSelect: multi,
+			Options:     rf.opts,
+			MultiSelect: rf.multi,
 		})
 		fields = append(fields, elicitationField{
-			propKey:      key,
+			propKey:      rf.propKey,
+			otherPropKey: rf.otherPropKey,
 			questionText: qText,
-			schemaType:   schemaType,
-			multiSelect:  multi,
-			valueByLabel: valByLabel,
+			schemaType:   rf.schemaType,
+			multiSelect:  rf.multi,
+			valueByLabel: rf.valByLabel,
 		})
 	}
 
@@ -100,6 +139,44 @@ func buildQuestionsFromElicitationForm(form *acp.UnstableCreateElicitationForm) 
 		questions: questions,
 		fields:    fields,
 	}
+}
+
+// absorbCompanionOtherFields folds external agents' per-question "Other"
+// free-text fields (e.g. "Optional free-form answer to: <question>") into
+// the corresponding choice question, because Tachi's UI already renders a
+// built-in free-text input on every question.
+func absorbCompanionOtherFields(fields []rawElicitationField) {
+	for i := range fields {
+		target, ok := companionOtherTarget(fields[i])
+		if !ok {
+			continue
+		}
+		for j := range fields {
+			if i == j || fields[j].absorbed || len(fields[j].opts) == 0 || fields[j].otherPropKey != "" {
+				continue
+			}
+			if fields[j].qText == target || fields[j].title == target || fields[j].desc == target || fields[j].propKey == target {
+				fields[j].otherPropKey = fields[i].propKey
+				fields[i].absorbed = true
+				break
+			}
+		}
+	}
+}
+
+func companionOtherTarget(f rawElicitationField) (string, bool) {
+	if len(f.opts) > 0 || (f.schemaType != "" && f.schemaType != "string") {
+		return "", false
+	}
+	if !strings.EqualFold(f.title, "Other") && !strings.EqualFold(f.propKey, "other") {
+		return "", false
+	}
+	const prefix = "optional free-form answer to:"
+	if !strings.HasPrefix(strings.ToLower(f.desc), prefix) {
+		return "", false
+	}
+	target := strings.TrimSpace(f.desc[len(prefix):])
+	return target, target != ""
 }
 
 func orderedSchemaKeys(props map[string]any, required []string) []string {
@@ -276,9 +353,61 @@ func buildElicitationContent(spec elicitationFormSpec, answers map[string]string
 		if !ok {
 			continue
 		}
+		if f.otherPropKey != "" {
+			matched, freeText := splitMatchedOptionsAndFreeText(f, raw)
+			if len(matched) > 0 {
+				if f.multiSelect {
+					content[f.propKey] = matched
+				} else {
+					content[f.propKey] = matched[0]
+				}
+			}
+			if freeText != "" {
+				content[f.otherPropKey] = freeText
+			}
+			continue
+		}
 		content[f.propKey] = convertElicitationAnswer(f, raw)
 	}
 	return content
+}
+
+func splitMatchedOptionsAndFreeText(f elicitationField, raw string) ([]any, string) {
+	if len(f.valueByLabel) == 0 {
+		return nil, raw
+	}
+	if val, ok := f.valueByLabel[raw]; ok {
+		return []any{val}, ""
+	}
+	labels := make([]string, 0, len(f.valueByLabel))
+	for lbl := range f.valueByLabel {
+		labels = append(labels, lbl)
+	}
+	sort.Slice(labels, func(i, j int) bool {
+		if len(labels[i]) != len(labels[j]) {
+			return len(labels[i]) > len(labels[j])
+		}
+		return labels[i] < labels[j]
+	})
+
+	var matched []any
+	rest := strings.TrimSpace(raw)
+	for rest != "" {
+		found := false
+		for _, lbl := range labels {
+			if rest == lbl || strings.HasPrefix(rest, lbl+",") {
+				matched = append(matched, f.valueByLabel[lbl])
+				rest = strings.TrimSpace(strings.TrimPrefix(rest, lbl))
+				rest = strings.TrimSpace(strings.TrimPrefix(rest, ","))
+				found = true
+				break
+			}
+		}
+		if !found {
+			break
+		}
+	}
+	return matched, rest
 }
 
 func convertElicitationAnswer(f elicitationField, raw string) any {
