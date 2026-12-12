@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -53,6 +54,28 @@ func (a *AIAgent) IsACP() bool {
 	return a.Config.Resolved != nil && a.Config.Resolved.IsACP()
 }
 
+// supportsAskUser reports whether the current frontend can answer interactive
+// AskUserQuestion / ACP elicitation prompts.
+func (a *AIAgent) supportsAskUser() bool {
+	if a.Config.PermissionMode != PermissionModeSkip || a.Config.AskUserEnabled {
+		return true
+	}
+	return a.Config.ToolRegistry != nil && a.Config.ToolRegistry.GetTool(tools.ToolNameAskUser) != nil
+}
+
+func (a *AIAgent) newACPClientConfig(spec *llm.ACPBackendSpec, cwd string, allowElicitation bool) acpclient.Config {
+	return acpclient.Config{
+		Command:               spec.Command,
+		Args:                  spec.Args,
+		Env:                   spec.Env,
+		WorkDir:               cwd,
+		ClientName:            "tachi",
+		ClientVersion:         llm.Version,
+		Logger:                a.Config.Logger,
+		EnableFormElicitation: allowElicitation,
+	}
+}
+
 // acpClientFor returns the live client for the current backend spec, starting it on first use
 // and replacing it when it died or the spec changed.
 func (a *AIAgent) acpClientFor(ctx context.Context, cwd string) (*acpclient.Client, error) {
@@ -66,15 +89,7 @@ func (a *AIAgent) acpClientFor(ctx context.Context, cwd string) (*acpclient.Clie
 		return a.acp.client, nil
 	}
 	a.closeACPLocked()
-	c, err := acpclient.Start(ctx, acpclient.Config{
-		Command:       spec.Command,
-		Args:          spec.Args,
-		Env:           spec.Env,
-		WorkDir:       cwd,
-		ClientName:    "tachi",
-		ClientVersion: llm.Version,
-		Logger:        a.Config.Logger,
-	})
+	c, err := acpclient.Start(ctx, a.newACPClientConfig(spec, cwd, a.supportsAskUser()))
 	if err != nil {
 		return nil, err
 	}
@@ -86,7 +101,7 @@ func (a *AIAgent) acpClientFor(ctx context.Context, cwd string) (*acpclient.Clie
 // resolved ACP provider (or a test override is installed), the agent's long-lived client
 // is reused; otherwise an ephemeral client is started for the caller to close (e.g. a
 // one-off run configured with a dedicated ACP provider).
-func (a *AIAgent) acpClientForSpec(ctx context.Context, spec *llm.ACPBackendSpec, cwd string) (client *acpclient.Client, ephemeral bool, err error) {
+func (a *AIAgent) acpClientForSpec(ctx context.Context, spec *llm.ACPBackendSpec, cwd string, allowElicitation bool) (client *acpclient.Client, ephemeral bool, err error) {
 	a.acp.mu.Lock()
 	override := a.acp.override
 	a.acp.mu.Unlock()
@@ -100,15 +115,7 @@ func (a *AIAgent) acpClientForSpec(ctx context.Context, spec *llm.ACPBackendSpec
 	if spec == nil {
 		return nil, false, fmt.Errorf("acp backend spec is missing")
 	}
-	c, err := acpclient.Start(ctx, acpclient.Config{
-		Command:       spec.Command,
-		Args:          spec.Args,
-		Env:           spec.Env,
-		WorkDir:       cwd,
-		ClientName:    "tachi",
-		ClientVersion: llm.Version,
-		Logger:        a.Config.Logger,
-	})
+	c, err := acpclient.Start(ctx, a.newACPClientConfig(spec, cwd, allowElicitation))
 	if err != nil {
 		return nil, false, err
 	}
@@ -193,10 +200,11 @@ type acpTurn struct {
 	ctx context.Context
 	ch  chan<- AgentEvent
 
-	mu       sync.Mutex
-	closed   bool
-	permWG   sync.WaitGroup
-	text     strings.Builder
+	mu        sync.Mutex
+	closed    bool
+	permWG    sync.WaitGroup
+	elicitSeq atomic.Int64
+	text      strings.Builder
 	thought  strings.Builder
 	calls    []*acpToolState
 	byID     map[string]*acpToolState
@@ -701,7 +709,8 @@ func (a *AIAgent) runACPLoop(ctx context.Context, rs *RunState, in *runInput, ch
 	if spec == nil && a.IsACP() {
 		spec = a.Config.Resolved.ACP
 	}
-	client, ephemeral, err := a.acpClientForSpec(ctx, spec, cwd)
+	allowElicitation := !rs.SkipSessionWrites && a.supportsAskUser()
+	client, ephemeral, err := a.acpClientForSpec(ctx, spec, cwd, allowElicitation)
 	if err != nil {
 		reason := ExitReasonError
 		if ctx.Err() != nil {
@@ -795,12 +804,18 @@ func (a *AIAgent) runACPLoop(ctx context.Context, rs *RunState, in *runInput, ch
 	turn := &acpTurn{a: a, rs: rs, ctx: ctx, ch: ch, byID: map[string]*acpToolState{}}
 	permCtx, permCancel := context.WithCancel(ctx)
 	defer permCancel()
-	resp, err := client.Prompt(ctx, sid, blocks, acpclient.TurnCallbacks{
+	callbacks := acpclient.TurnCallbacks{
 		OnUpdate: turn.onUpdate,
 		OnPermission: func(_ context.Context, req acp.RequestPermissionRequest) (acpclient.PermissionDecision, error) {
 			return a.permissionFor(permCtx, turn, ch, req)
 		},
-	})
+	}
+	if allowElicitation {
+		callbacks.OnElicitation = func(_ context.Context, req acp.UnstableCreateElicitationRequest) (acp.UnstableCreateElicitationResponse, error) {
+			return a.elicitFor(permCtx, turn, ch, req)
+		}
+	}
+	resp, err := client.Prompt(ctx, sid, blocks, callbacks)
 	permCancel()
 
 	turn.mu.Lock()

@@ -18,6 +18,7 @@ type fakeACPAgent struct {
 
 	mu            sync.Mutex
 	conn          *acp.AgentSideConnection
+	initCaps      acp.ClientCapabilities
 	sessions      map[string][]string // sessionID -> additionalDirs
 	sessionMCPs   map[string][]acp.McpServer
 	mcpCaps       acp.McpCapabilities
@@ -38,7 +39,10 @@ func newFakeACPAgent() *fakeACPAgent {
 	}
 }
 
-func (f *fakeACPAgent) Initialize(_ context.Context, _ acp.InitializeRequest) (acp.InitializeResponse, error) {
+func (f *fakeACPAgent) Initialize(_ context.Context, req acp.InitializeRequest) (acp.InitializeResponse, error) {
+	f.mu.Lock()
+	f.initCaps = req.ClientCapabilities
+	f.mu.Unlock()
 	sessCaps := acp.SessionCapabilities{
 		Close:                 &acp.SessionCloseCapabilities{},
 		AdditionalDirectories: &acp.SessionAdditionalDirectoriesCapabilities{},
@@ -125,6 +129,10 @@ func (f *fakeACPAgent) Prompt(ctx context.Context, req acp.PromptRequest) (acp.P
 }
 
 func setupPipeClient(t *testing.T, agent *fakeACPAgent) *Client {
+	return setupPipeClientWithConfig(t, agent, Config{ClientName: "tachi-test"})
+}
+
+func setupPipeClientWithConfig(t *testing.T, agent *fakeACPAgent, cfg Config) *Client {
 	t.Helper()
 	c2aR, c2aW := io.Pipe()
 	a2cR, a2cW := io.Pipe()
@@ -132,7 +140,10 @@ func setupPipeClient(t *testing.T, agent *fakeACPAgent) *Client {
 	agentConn := acp.NewAgentSideConnection(agent, a2cW, c2aR)
 	agent.conn = agentConn
 
-	client, err := NewWithStreams(t.Context(), Config{ClientName: "tachi-test"}, c2aW, a2cR)
+	if cfg.ClientName == "" {
+		cfg.ClientName = "tachi-test"
+	}
+	client, err := NewWithStreams(t.Context(), cfg, c2aW, a2cR)
 	require.NoError(t, err)
 
 	t.Cleanup(func() {
@@ -449,5 +460,115 @@ func TestClient_MCPServersPassthroughAndSync(t *testing.T) {
 		srv.mu.Lock()
 		assert.Empty(t, srv.sessionMCPs[sid2])
 		srv.mu.Unlock()
+	})
+}
+
+func TestClient_FormElicitation(t *testing.T) {
+	t.Run("advertises capability and routes form request when enabled", func(t *testing.T) {
+		srv := newFakeACPAgent()
+		var gotResp acp.UnstableCreateElicitationResponse
+		srv.onPrompt = func(ctx context.Context, conn *acp.AgentSideConnection, req acp.PromptRequest) (acp.PromptResponse, error) {
+			resp, err := conn.UnstableCreateElicitation(ctx, acp.UnstableCreateElicitationRequest{
+				Form: &acp.UnstableCreateElicitationForm{
+					SessionId: req.SessionId,
+					Mode:      "form",
+					Message:   "Pick a target",
+					RequestedSchema: acp.UnstableElicitationSchema{
+						Type: "object",
+						Properties: map[string]any{
+							"env": map[string]any{"type": "string", "title": "Env"},
+						},
+						Required: []string{"env"},
+					},
+				},
+			})
+			if err != nil {
+				return acp.PromptResponse{}, err
+			}
+			gotResp = resp
+			return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+		}
+
+		client := setupPipeClientWithConfig(t, srv, Config{EnableFormElicitation: true})
+		assert.True(t, client.SupportsFormElicitation())
+		srv.mu.Lock()
+		require.NotNil(t, srv.initCaps.Elicitation)
+		require.NotNil(t, srv.initCaps.Elicitation.Form)
+		assert.Nil(t, srv.initCaps.Elicitation.Url)
+		srv.mu.Unlock()
+
+		sid, _, err := client.EnsureSession(t.Context(), "", "/work", nil, nil)
+		require.NoError(t, err)
+
+		resp, err := client.Prompt(t.Context(), sid, []acp.ContentBlock{acp.TextBlock("go")}, TurnCallbacks{
+			OnElicitation: func(_ context.Context, req acp.UnstableCreateElicitationRequest) (acp.UnstableCreateElicitationResponse, error) {
+				require.NotNil(t, req.Form)
+				return acp.UnstableCreateElicitationResponse{
+					Accept: &acp.UnstableCreateElicitationAccept{
+						Action:  "accept",
+						Content: map[string]any{"env": "prod"},
+					},
+				}, nil
+			},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, acp.StopReasonEndTurn, resp.StopReason)
+		require.NotNil(t, gotResp.Accept)
+		assert.Equal(t, "prod", gotResp.Accept.Content["env"])
+	})
+
+	t.Run("does not advertise capability and rejects request when disabled", func(t *testing.T) {
+		srv := newFakeACPAgent()
+		var elicitErr error
+		srv.onPrompt = func(ctx context.Context, conn *acp.AgentSideConnection, req acp.PromptRequest) (acp.PromptResponse, error) {
+			_, elicitErr = conn.UnstableCreateElicitation(ctx, acp.UnstableCreateElicitationRequest{
+				Form: &acp.UnstableCreateElicitationForm{
+					SessionId: req.SessionId,
+					Mode:      "form",
+					Message:   "Should fail",
+					RequestedSchema: acp.UnstableElicitationSchema{
+						Type:       "object",
+						Properties: map[string]any{},
+					},
+				},
+			})
+			return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+		}
+
+		client := setupPipeClient(t, srv)
+		assert.False(t, client.SupportsFormElicitation())
+		srv.mu.Lock()
+		assert.Nil(t, srv.initCaps.Elicitation)
+		srv.mu.Unlock()
+
+		sid, _, err := client.EnsureSession(t.Context(), "", "/work", nil, nil)
+		require.NoError(t, err)
+		_, err = client.Prompt(t.Context(), sid, []acp.ContentBlock{acp.TextBlock("go")}, TurnCallbacks{})
+		require.NoError(t, err)
+		require.Error(t, elicitErr)
+	})
+
+	t.Run("rejects url elicitation when only form is enabled", func(t *testing.T) {
+		srv := newFakeACPAgent()
+		var elicitErr error
+		srv.onPrompt = func(ctx context.Context, conn *acp.AgentSideConnection, req acp.PromptRequest) (acp.PromptResponse, error) {
+			_, elicitErr = conn.UnstableCreateElicitation(ctx, acp.UnstableCreateElicitationRequest{
+				Url: &acp.UnstableCreateElicitationUrl{
+					SessionId:     req.SessionId,
+					ElicitationId: "e-1",
+					Mode:          "url",
+					Message:       "Open browser",
+					Url:           "https://example.com/auth",
+				},
+			})
+			return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+		}
+
+		client := setupPipeClientWithConfig(t, srv, Config{EnableFormElicitation: true})
+		sid, _, err := client.EnsureSession(t.Context(), "", "/work", nil, nil)
+		require.NoError(t, err)
+		_, err = client.Prompt(t.Context(), sid, []acp.ContentBlock{acp.TextBlock("go")}, TurnCallbacks{})
+		require.NoError(t, err)
+		require.Error(t, elicitErr)
 	})
 }

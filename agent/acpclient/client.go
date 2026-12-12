@@ -32,13 +32,14 @@ const (
 
 // Config holds launch and identity settings for an external ACP agent process.
 type Config struct {
-	Command       string
-	Args          []string
-	Env           []string
-	WorkDir       string
-	ClientName    string
-	ClientVersion string
-	Logger        *logger.Logger
+	Command               string
+	Args                  []string
+	Env                   []string
+	WorkDir               string
+	ClientName            string
+	ClientVersion         string
+	Logger                *logger.Logger
+	EnableFormElicitation bool
 }
 
 // PermissionDecision is Tachi's normalized answer to an external agent's
@@ -51,11 +52,12 @@ const (
 	PermissionAllowAlways
 )
 
-// TurnCallbacks receives streamed notifications and permission prompts scoped
-// to a single in-flight Prompt call.
+// TurnCallbacks receives streamed notifications, permission prompts, and
+// elicitation forms scoped to a single in-flight Prompt call.
 type TurnCallbacks struct {
-	OnUpdate     func(ctx context.Context, update acp.SessionUpdate)
-	OnPermission func(ctx context.Context, req acp.RequestPermissionRequest) (PermissionDecision, error)
+	OnUpdate      func(ctx context.Context, update acp.SessionUpdate)
+	OnPermission  func(ctx context.Context, req acp.RequestPermissionRequest) (PermissionDecision, error)
+	OnElicitation func(ctx context.Context, req acp.UnstableCreateElicitationRequest) (acp.UnstableCreateElicitationResponse, error)
 }
 
 type openSession struct {
@@ -206,9 +208,15 @@ func newClient(cfg Config, stdin io.Closer, stderr *tailBuffer, cmd *exec.Cmd) *
 }
 
 func (c *Client) initialize(ctx context.Context) error {
+	var caps acp.ClientCapabilities
+	if c.cfg.EnableFormElicitation {
+		caps.Elicitation = &acp.ElicitationCapabilities{
+			Form: &acp.ElicitationFormCapabilities{},
+		}
+	}
 	resp, err := c.conn.Initialize(ctx, acp.InitializeRequest{
 		ProtocolVersion:    acp.ProtocolVersionNumber,
-		ClientCapabilities: acp.ClientCapabilities{},
+		ClientCapabilities: caps,
 		ClientInfo: &acp.Implementation{
 			Name:    c.cfg.ClientName,
 			Version: c.cfg.ClientVersion,
@@ -244,6 +252,12 @@ func (c *Client) Capabilities() acp.AgentCapabilities {
 // content in Prompt requests.
 func (c *Client) SupportsImages() bool {
 	return c.caps.PromptCapabilities.Image
+}
+
+// SupportsFormElicitation reports whether this client advertised form-based
+// elicitation during Initialize.
+func (c *Client) SupportsFormElicitation() bool {
+	return c != nil && c.cfg.EnableFormElicitation
 }
 
 func (c *Client) supportsResume() bool {
@@ -716,9 +730,7 @@ func (h *clientHandler) SessionUpdate(ctx context.Context, n acp.SessionNotifica
 }
 
 func (h *clientHandler) RequestPermission(ctx context.Context, req acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
-	h.c.mu.Lock()
-	cb, ok := h.c.turns[string(req.SessionId)]
-	h.c.mu.Unlock()
+	cb, ok := h.turnFor(string(req.SessionId), false)
 	if !ok || cb.OnPermission == nil {
 		return cancelledPermissionResponse(), nil
 	}
@@ -727,6 +739,39 @@ func (h *clientHandler) RequestPermission(ctx context.Context, req acp.RequestPe
 		return cancelledPermissionResponse(), nil
 	}
 	return selectPermissionOption(req.Options, decision), nil
+}
+
+func (h *clientHandler) UnstableCreateElicitation(ctx context.Context, req acp.UnstableCreateElicitationRequest) (acp.UnstableCreateElicitationResponse, error) {
+	if !h.c.cfg.EnableFormElicitation {
+		return acp.UnstableCreateElicitationResponse{}, acp.NewMethodNotFound(acp.ClientMethodElicitationCreate)
+	}
+	if req.Form == nil {
+		return acp.UnstableCreateElicitationResponse{}, acp.NewInvalidParams(map[string]any{"error": "only form elicitation is supported"})
+	}
+	cb, ok := h.turnFor(string(req.Form.SessionId), true)
+	if !ok || cb.OnElicitation == nil {
+		return acp.NewUnstableCreateElicitationResponseCancel(), nil
+	}
+	resp, err := cb.OnElicitation(ctx, req)
+	if err != nil || ctx.Err() != nil {
+		return acp.NewUnstableCreateElicitationResponseCancel(), nil
+	}
+	return resp, nil
+}
+
+func (h *clientHandler) turnFor(sessionID string, allowSingleFallback bool) (TurnCallbacks, bool) {
+	h.c.mu.Lock()
+	defer h.c.mu.Unlock()
+	if sessionID != "" {
+		cb, ok := h.c.turns[sessionID]
+		return cb, ok
+	}
+	if allowSingleFallback && len(h.c.turns) == 1 {
+		for _, cb := range h.c.turns {
+			return cb, true
+		}
+	}
+	return TurnCallbacks{}, false
 }
 
 func cancelledPermissionResponse() acp.RequestPermissionResponse {

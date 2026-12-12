@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -64,6 +65,53 @@ func (a *AIAgent) askFrontend(ctx context.Context, tc llm.ToolCall, preview stri
 		return ConfirmDeny, fmt.Errorf("approval did not arrive within %s — the user was not available, "+
 			"so the action was NOT performed. Say what was blocked and carry on without it, or put the "+
 			"question in your reply", AskTimeoutFromCtx(ctx))
+	}
+}
+
+var errAskUserTimeout = errors.New("ask user timed out")
+
+// askUserFrontend emits AgentEventAskUser and blocks until the interactive
+// frontend supplies answers on AskUserResp, the run is cancelled, or the
+// per-run ask timeout expires.
+func (a *AIAgent) askUserFrontend(ctx context.Context, toolID, toolArgs string, questions []tools.Question, ch chan<- AgentEvent) (tools.AskUserResult, error) {
+	a.dispatchEvent(ctx, hooks.EventAskUserQuestion, hooks.Payload{
+		ToolName: tools.ToolNameAskUser,
+		ToolID:   toolID,
+	})
+	select {
+	case ch <- AgentEvent{
+		Type:      AgentEventAskUser,
+		ToolName:  tools.ToolNameAskUser,
+		ToolID:    toolID,
+		ToolArgs:  toolArgs,
+		Questions: questions,
+	}:
+	case <-ctx.Done():
+		return tools.AskUserResult{}, ctx.Err()
+	}
+
+	// The wait is bounded when the RUN says so (a turn woken by a finished
+	// task: the user may be asleep). Without a bound this blocks forever,
+	// which is right for a turn the user just sent.
+	var askDeadline <-chan time.Time
+	if d := AskTimeoutFromCtx(ctx); d > 0 {
+		timer := time.NewTimer(d)
+		defer timer.Stop()
+		askDeadline = timer.C
+	}
+	select {
+	case resp := <-a.Channels.AskUserResp:
+		a.dispatchEvent(ctx, hooks.EventAskUserResponse, hooks.Payload{
+			ToolName: tools.ToolNameAskUser,
+			ToolID:   toolID,
+		})
+		return resp, nil
+	case <-ctx.Done():
+		return tools.AskUserResult{}, ctx.Err()
+	case <-askDeadline:
+		return tools.AskUserResult{}, fmt.Errorf("%w: AskUserQuestion got no answer within %s — the user was not available. "+
+			"Put the question in your reply and finish instead of waiting",
+			errAskUserTimeout, AskTimeoutFromCtx(ctx))
 	}
 }
 
