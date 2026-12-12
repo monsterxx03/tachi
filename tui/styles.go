@@ -77,6 +77,22 @@ var (
 				Foreground(lipgloss.Color(colorLavender)).
 				Italic(true)
 
+	// --- /btw side-note styles ---
+	//
+	// The note is the one block in the timeline that is NOT a turn: a mauve rail and a label
+	// are what make it read as an aside at a glance, while the answer itself keeps the normal
+	// text colour so it stays readable.
+	btwRailStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorMauve))
+
+	btwHeaderStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorMauve)).
+			Bold(true)
+
+	btwQuestionStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorSubtext1)).
+				Italic(true)
+
 	thinkingViewHeaderStyle = lipgloss.NewStyle().
 				Foreground(lipgloss.Color(colorLavender)).
 				Background(lipgloss.Color(colorMantle)).

@@ -73,6 +73,11 @@ type ChatView struct {
 	// below any streaming output, so they stay visible during LLM output.
 	pendingItems []string
 
+	// btwIdx is the item of the live /btw note, -1 when there is none. The note is appended to
+	// items like any other message, so its index is stable until Clear/LoadHistory rebuilds the
+	// list — both of which reset it, because a note belongs to the conversation that asked it.
+	btwIdx int
+
 	mdRenderer    *glamour.TermRenderer
 	mdRenderWidth int
 	userScrolled  bool
@@ -84,8 +89,8 @@ type ChatView struct {
 	// Only the small active tail block [streamFrozenRawLen : streamTailRawLen]
 	// is touched on character deltas — avoiding O(L^2) string copies and
 	// re-scanning of already-frozen ANSI content.
-	streamFrozenBuf   strings.Builder
-	streamFrozenItem  ListItem
+	streamFrozenBuf    strings.Builder
+	streamFrozenItem   ListItem
 	streamFrozenRawLen int
 	streamTailRawLen   int
 	streamTailStyled   string
@@ -110,6 +115,7 @@ func NewChatView() ChatView {
 		mdRenderWidth:   80,
 		list:            NewScrollList(1),
 		refreshThrottle: 16 * time.Millisecond, // ~60fps cap
+		btwIdx:          -1,
 	}
 }
 
@@ -257,6 +263,74 @@ func (c *ChatView) AppendTextDelta(s string) {
 		return
 	}
 	c.throttledRefresh()
+}
+
+// ── /btw side note ──────────────────────────────────────────────────────────
+//
+// A note is an ordinary item in the list (so its index is stable and it scrolls with
+// everything else), written to in place while the answer streams. It is drawn ONCE per
+// frame rather than through the block-incremental markdown pipeline: a note is short by
+// nature, and re-rendering it every frame is cheaper than a second cache to keep honest.
+
+// StartBtw appends the note's frame and remembers where it is.
+func (c *ChatView) StartBtw(question string) {
+	c.btwIdx = len(c.items)
+	c.items = append(c.items, &messageCacheItem{msg: chatMessage{
+		Role:        "btw",
+		BtwQuestion: question,
+		BtwRunning:  true,
+	}})
+	c.userScrolled = false
+	c.refresh()
+}
+
+// btwItem is the live note, or nil when there is none (cleared by Clear/LoadHistory, or
+// never started). Every writer goes through it, so a stale note can never be written to.
+func (c *ChatView) btwItem() *messageCacheItem {
+	if c.btwIdx < 0 || c.btwIdx >= len(c.items) {
+		return nil
+	}
+	it := c.items[c.btwIdx]
+	if it == nil || it.msg.Role != "btw" {
+		return nil
+	}
+	return it
+}
+
+// AppendBtwDelta adds streamed answer text to the live note.
+func (c *ChatView) AppendBtwDelta(s string) {
+	it := c.btwItem()
+	if it == nil || s == "" {
+		return
+	}
+	it.msg.Content += s
+	it.clearCache()
+	c.throttledRefresh()
+}
+
+// AddBtwTool records one line of what the note did — a dim line, not a tool card. It is
+// shown because a note that read a file should say so; it is not a process group because
+// the note is a glance, not a turn to fold.
+func (c *ChatView) AddBtwTool(line string) {
+	it := c.btwItem()
+	if it == nil || line == "" {
+		return
+	}
+	it.msg.BtwTools = append(it.msg.BtwTools, line)
+	it.clearCache()
+	c.throttledRefresh()
+}
+
+// FinishBtw stops the note and keeps its answer on screen.
+func (c *ChatView) FinishBtw(errMsg string) {
+	it := c.btwItem()
+	if it == nil {
+		return
+	}
+	it.msg.BtwRunning = false
+	it.msg.BtwError = errMsg
+	it.clearCache()
+	c.ForceRefresh()
 }
 
 func (c *ChatView) AppendThinkingDelta(s string) {
@@ -516,6 +590,7 @@ func (c *ChatView) ResetStreaming() {
 func (c *ChatView) Clear() {
 	c.items = nil
 	c.pendingItems = nil
+	c.btwIdx = -1
 	c.ResetStreaming()
 	c.userScrolled = false
 	c.list.Reset()
@@ -544,6 +619,9 @@ func (c *ChatView) RemovePendingItems() {
 // resuming a previous session. Tool calls are paired with their results and
 // consecutive tool steps are grouped identically to live streaming turns.
 func (c *ChatView) LoadHistory(sessionMsgs []session.Message) {
+	// A reloaded conversation starts with no note: the live one belonged to what was on
+	// screen, and it is not part of any session file.
+	c.btwIdx = -1
 	toolResults := make(map[string]session.Message)
 	for _, msg := range sessionMsgs {
 		if msg.Type == session.MessageTypeToolResult {
@@ -813,6 +891,8 @@ func (c *ChatView) renderMessageContent(msg chatMessage, inner int) string {
 		return renderProcessGroup(msg.ProcessSteps, c.toolsExpanded, c.spinFrame, inner)
 	case "tool_calls":
 		return msg.Content
+	case "btw":
+		return c.renderBtwBlock(msg, inner)
 	case "error":
 		return renderErrorBlock(msg.Content, inner)
 	case "tool_confirmation":
@@ -824,6 +904,43 @@ func (c *ChatView) renderMessageContent(msg chatMessage, inner int) string {
 	default:
 		return msg.Content
 	}
+}
+
+// renderBtwBlock draws a /btw note as a railed block: a header naming the question, one dim
+// line per tool it used, then the answer. The rail is what makes it read as an aside — the
+// block shares the timeline but not the density of a turn, and it has no footer (no cost, no
+// turn, no rewind) because none of those belong to a question answered on the side.
+func (c *ChatView) renderBtwBlock(msg chatMessage, inner int) string {
+	rail := btwRailStyle.Render("│")
+	var b strings.Builder
+
+	header := btwHeaderStyle.Render("旁注")
+	if msg.BtwRunning {
+		header += dimStyle.Render(" · 回答中…")
+	}
+	if q := strings.TrimSpace(msg.BtwQuestion); q != "" {
+		header += "  " + btwQuestionStyle.Render(q)
+	}
+	b.WriteString(" " + rail + " " + header)
+
+	for _, line := range msg.BtwTools {
+		b.WriteString("\n " + rail + " " + dimStyle.Render("· "+line))
+	}
+
+	if msg.Content != "" {
+		b.WriteString("\n " + rail)
+		for _, line := range strings.Split(c.renderMarkdown(msg.Content), "\n") {
+			if strings.TrimSpace(line) == "" {
+				b.WriteString("\n " + rail)
+				continue
+			}
+			b.WriteString("\n " + rail + " " + line)
+		}
+	}
+	if msg.BtwError != "" {
+		b.WriteString("\n " + rail + " " + errorBlockStyle.Render("✗ "+msg.BtwError))
+	}
+	return b.String()
 }
 
 func renderUserMessage(content string, inner int) string {
@@ -1108,22 +1225,6 @@ func formatToolCallSummary(tc map[string]int) string {
 		}
 	}
 	return b.String()
-}
-
-func truncate(s string, maxLen int) string {
-	return strutil.FirstLineOrTruncate(s, maxLen)
-}
-
-// truncateThinking collapses a thinking block to show only the last N lines,
-// with a "… (N more lines)" indicator when truncation occurs.
-func truncateThinking(s string, maxLines int) string {
-	lines := strings.Split(s, "\n")
-	if len(lines) <= maxLines {
-		return s
-	}
-	hidden := len(lines) - maxLines
-	lastLines := strings.Join(lines[hidden:], "\n")
-	return fmt.Sprintf("… (%d more lines)", hidden) + "\n" + lastLines
 }
 
 func getToolArgsPreview(name, argsJSON string) string {

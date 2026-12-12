@@ -275,6 +275,10 @@ func (s *AgentService) DeleteSession(id string, alsoWorktree bool) string {
 		d.mu.Unlock()
 		return refuseDeleteRunning
 	}
+	// A note is not a turn, so it does not refuse the delete the way a running turn does — it
+	// is simply abandoned with the conversation it was about.
+	note := d.btwRuns[id]
+	delete(d.btwRuns, id)
 	if err := d.sm.Delete(id); err != nil {
 		d.mu.Unlock()
 		return err.Error()
@@ -284,6 +288,10 @@ func (s *AgentService) DeleteSession(id string, alsoWorktree bool) string {
 		d.activeID = ""
 	}
 	d.mu.Unlock()
+	// Outside the lock: the cancel must not run while d.mu is held (cancelBtw takes it).
+	if note != nil {
+		note.cancel()
+	}
 	// The conversation is gone, so a scheduled task bound to it has no destination left. This
 	// runs BEFORE the list event: a reader that reloads the sidebar on agent:sessions_changed
 	// also re-reads the per-row cron counts, and those must already exclude the retired jobs.

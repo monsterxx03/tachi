@@ -174,6 +174,10 @@ const (
 	mobileEvIdle         = "idle"
 	mobileEvCompactStart = "compact_start"
 	mobileEvCompactDone  = "compact_done"
+	// mobileEvBtw is a /btw side question: one event stream of its own, carrying kind =
+	// start | text | tool | done | error and a btwId that ties them together. It is NOT part of
+	// the conversation — the phone draws it as a note and never sends it back.
+	mobileEvBtw          = "btw"
 	mobileEvState        = "state"
 	mobileEvTps          = "tps"
 	mobileEvUsage        = "usage"

@@ -1,6 +1,6 @@
 import { Platform } from 'react-native';
 import { ApiError } from '../api/client';
-import type { ServerEvent, SessionMessage, Snapshot } from '../api/types';
+import type { BtwNote, ServerEvent, SessionMessage, Snapshot } from '../api/types';
 
 /** 正在跑的这一轮：文字在流、工具在转。轮次一结束就清掉，改用记录（记录是权威的）。 */
 export interface ToolRun {
@@ -55,9 +55,14 @@ function patchTool(parts: LivePart[], id: string, patch: Partial<ToolRun>): Live
 export interface ChatState {
   snapshot: Snapshot | null;
   live: Live;
+  /**
+   * /btw 旁注，按发生的先后。它不是对话的一部分（桌面不写任何东西），所以重载快照、重连、
+   * 换会话都会失去它 —— 那就是「便签」的意思。
+   */
+  btw: BtwNote[];
 }
 
-export const emptyChat: ChatState = { snapshot: null, live: emptyLive };
+export const emptyChat: ChatState = { snapshot: null, live: emptyLive, btw: [] };
 
 /**
  * 一条事件怎么落到界面上。**纯函数**：好单测，也和连接、存储那些副作用分开。
@@ -72,11 +77,38 @@ export function applyEvent(
 ): { state: ChatState; needsReload: boolean } {
   const same = (s: ChatState) => ({ state: s, needsReload: false });
 
-  switch (ev.type) {
+	  switch (ev.type) {
     case 'snapshot':
       // 快照是整个会话的权威状态，实时那一轮要清掉 —— 但最后一次实测速度留着：
       // 它就是这段对话最近的速度，清掉的话每轮结束都退回「—」。
-      return same({ snapshot: mergeSnapshot(st.snapshot, ev.snapshot), live: { ...emptyLive, lastTps: st.live.lastTps } });
+      // 旁注也跟着会话走：换了会话就没有它（同一会话重读快照时保留）。
+      return same({
+        snapshot: mergeSnapshot(st.snapshot, ev.snapshot),
+        live: { ...emptyLive, lastTps: st.live.lastTps },
+        btw: st.snapshot?.session.id === ev.snapshot.session.id ? st.btw : [],
+      });
+
+    // /btw 旁注：一条自己的流，不进快照、不进 live。一个 btwId 串起一次旁注。
+    case 'btw': {
+      const notes = st.btw || [];
+      const patch = (fn: (n: BtwNote) => BtwNote) => notes.map((n) => (n.btwId === ev.btwId ? fn(n) : n));
+      switch (ev.kind) {
+        case 'start':
+          return same({
+            ...st,
+            btw: [...notes, { btwId: ev.btwId, question: ev.question || '', text: '', tools: [], running: true }],
+          });
+        case 'text':
+          return same({ ...st, btw: patch((n) => ({ ...n, text: n.text + (ev.text || '') })) });
+        case 'tool':
+          return same({ ...st, btw: patch((n) => ({ ...n, tools: [...n.tools, ev.line || ''] })) });
+        case 'done':
+          return same({ ...st, btw: patch((n) => ({ ...n, running: false })) });
+        case 'error':
+          return same({ ...st, btw: patch((n) => ({ ...n, running: false, error: ev.error || '回答失败' })) });
+      }
+      return same(st);
+    }
 
     case 'text':
       return same({ ...st, live: { ...st.live, active: true, parts: appendDelta(st.live.parts, 'text', ev.text) } });

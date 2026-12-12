@@ -230,8 +230,29 @@ export type TurnEnd = 'complete' | 'interrupted' | 'error';
  * 服务端推来的增量。**只走投影**：没有整段历史，工具结果已经截断。
  * 记录是权威的 —— 这几条事件到达时都要重读一次快照（见 ReReadTrigger）。
  */
+/**
+ * /btw 旁注：不属于对话，也不属于正在跑的那一轮 —— 所以它既不在快照（snapshot）里，也不是
+ * live 的一段。它只存在于这块屏幕上：桌面那边不写任何东西，重连 / 换会话 / 重启就没了。
+ *
+ * 一个 btwId 串起一次旁注的所有事件：start 建它，text / tool 往它上面补，done / error 收尾。
+ */
+export interface BtwNote {
+  btwId: number;
+  question: string;
+  text: string;
+  /** 它做过的工具调用，一行一句（不是可展开的卡片：旁注是个一瞥，不是一轮） */
+  tools: string[];
+  running: boolean;
+  error?: string;
+}
+
 export type ServerEvent =
   | { type: 'snapshot'; snapshot: Snapshot }
+  /**
+   * /btw 旁注的一条事件。kind = start | text | tool | done | error；同一个 btwId 串起来。
+   * 它不是对话内容：不要用它改快照，也不要指望重载后还能看到。
+   */
+  | { type: 'btw'; btwId: number; kind: 'start' | 'text' | 'tool' | 'done' | 'error'; question?: string; text?: string; line?: string; error?: string }
   | { type: 'text'; text: string }
   | { type: 'thinking'; text: string }
   | { type: 'tool_start'; toolId: string; toolName: string; title: string; autoExpand?: boolean }

@@ -180,6 +180,15 @@ type desktopApp struct {
 	// steer rather than a second turn) and to its Stop. Guarded by mu.
 	mirrors map[string]*mirrorTurn
 
+	// btwRuns is the /btw side question in flight per session. At most one per session: a second
+	// /btw while one is being answered is refused, not queued. It is deliberately NOT a
+	// sessionRun — a note has no turn, writes nothing, and must not make the session look busy.
+	// Each entry carries its own number so a note's goroutine can tell ITS entry from a newer
+	// one that replaced it after an abandonment (deleting blindly would unseat the new note).
+	// Guarded by mu.
+	btwRuns map[string]*btwRun
+	btwSeq  int
+
 	// promptCache memoizes built system prompts, keyed by the exact build inputs
 	// (working directory + session ID) — see systemPromptFor. Guarded by
 	// promptMu, NOT by mu: the build is slow (it probes git) and must never run

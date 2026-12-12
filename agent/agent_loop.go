@@ -387,11 +387,16 @@ func (a *AIAgent) RunOneOffStream(
 		if useACP {
 			messages = []llm.Message{{Role: "user", Content: userMessage}}
 		} else {
-			// Fresh history (nil) — one-off runs never inherit messages.
-			// One-off runs never delegate: they have no conversation to file work under, and the
-			// command templates that use them (/commit, /review) are not the user asking for remote
-			// work. Nil here is that decision, made where the run is.
-			messages, reminderPieces = a.prepareTurnMessages(ctx, nil, nil, userMessage, systemPrompt)
+			// Fresh history by default — one-off runs only inherit messages when the caller asked
+			// (WithInitialHistory, used by the /btw side question). One-off runs never delegate:
+			// they have no conversation to file work under, and the command templates that use
+			// them (/commit, /review) are not the user asking for remote work. Nil here is that
+			// decision, made where the run is.
+			var initial []llm.Message
+			if params != nil {
+				initial = params.initialHistory
+			}
+			messages, reminderPieces = a.prepareTurnMessages(ctx, nil, initial, userMessage, systemPrompt)
 		}
 		reminderBlock := systemreminder.RenderPieces(reminderPieces)
 

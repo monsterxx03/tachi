@@ -29,6 +29,9 @@ var commandHandlers = map[string]func(*Model) tea.Cmd{
 		m.pendingQueue = nil
 		m.chatview.RemovePendingItems()
 		m.statusbar.SetPendingCount(0)
+		// A note belongs to the conversation that asked it: a new conversation must not
+		// inherit one, and its stream must not keep writing into the fresh view.
+		m.cancelBtw()
 		m.history = nil
 		m.chatview.Clear()
 		m.agent.ClearSession()
@@ -159,6 +162,9 @@ var commandHandlers = map[string]func(*Model) tea.Cmd{
 	},
 	"research": func(m *Model) tea.Cmd {
 		return m.handleResearchCommand()
+	},
+	"btw": func(m *Model) tea.Cmd {
+		return m.handleBtwCommand()
 	},
 }
 

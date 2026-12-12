@@ -22,7 +22,7 @@ import { clampMenu, usePopoverPosition } from './popover'
 import { Icon, ICON_MD, ICON_SM, ICON_XS } from './icons'
 import { Activity, ArrowDown, Check, Clock, Copy, FileDiff, FileText, Folder, GitFork, PanelLeft, PanelRight, PenLine, Plus, Search, Server, Sparkles, Square } from 'lucide-react'
 import { TurnPart } from './parts'
-import { UserImageStrip } from './markdown'
+import { MarkdownBlock, UserImageStrip } from './markdown'
 import { TurnDiffOverlay } from './diff'
 import { CronPage, CronPanel } from './cron'
 import { TasksPanel, taskKey } from './tasks'
@@ -119,6 +119,31 @@ function useElapsedMs(ts: string | undefined, running: boolean): number {
   const start = Date.parse(ts)
   return Number.isNaN(start) ? 0 : Math.max(0, now - start)
 }
+
+// BtwNote is a /btw side question's answer — a note beside the conversation, not a turn in it.
+//
+// It has no footer of its own (no cost, no rewind, no review, no fork) because none of those
+// describe a question that writes nothing; the rail and the label are what keep it from being
+// read as just another reply. `running` is the answer still streaming: the header says so,
+// rather than showing a spinner where a turn would show its process strip.
+const BtwNote = memo(function BtwNote({ m, workDir }: { m: Message; workDir: string }) {
+  return (
+    <div className="msg msg-btw">
+      <div className="btw-head">
+        <span className="btw-label">旁注</span>
+        <span className="btw-question">{m.btwQuestion}</span>
+        {m.running ? <span className="btw-live">回答中…</span> : null}
+      </div>
+      {(m.btwTools || []).length > 0 ? (
+        <div className="btw-tools">
+          {(m.btwTools || []).map((line, i) => <div className="btw-tool" key={i}>· {line}</div>)}
+        </div>
+      ) : null}
+      {m.text ? <div className="btw-body"><MarkdownBlock text={m.text} workDir={workDir} /></div> : null}
+      {m.btwError ? <div className="btw-error">✗ {m.btwError}</div> : null}
+    </div>
+  )
+})
 
 const AssistantBubble = memo(function AssistantBubble({ m, sessionId, workDir, elapsedMs, onFoldToggle, ask, onAnswer, perms, onPermAnswer, onToggleDiff, onToggleAllDiffs, onOpenDiffPanel, onReviewChanges, onReviewAll, onOpenOneOff, onFork, reviewPending, reviewDone, reviewNotice, allReviewPending, allReviewDone, allReviewNotice, allReviewFiles, sessionBusy }: {
   m: Message
@@ -3552,6 +3577,9 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
                   </div>
                 )}
                 {messages.map((m) => {
+                  if (m.role === 'btw') {
+                    return <BtwNote key={m.id} m={m} workDir={workDir} />
+                  }
                   if (m.role === 'user') {
                     return (
                       <Fragment key={m.id}>

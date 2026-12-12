@@ -100,6 +100,12 @@ var desktopCommandHandlers = map[string]func(*commandRun) error{
 	commandCommit:  runCommitCommand,
 	"sh":           runShellCommand,
 	commandStopAll: runStopAllCommand,
+	// /btw is LISTED so the palette offers it, but it never runs through this table: RunCommand
+	// starts it directly (see startBtw). The handler is the path nobody should take — a note has
+	// no turn to take, no busy state to hold and nothing to record.
+	commandBtw: func(*commandRun) error {
+		return errors.New("/btw 不走命令回合")
+	},
 }
 
 // The commands that run as one-off forks. Named because more than the tables below needs them:
@@ -165,6 +171,11 @@ func (s *AgentService) RunCommand(text string) string {
 	// session by design — so it runs directly instead of taking the turn machinery.
 	if name == commandStopAll {
 		return s.desk.stopAllTasks(s.desk.currentID())
+	}
+	// A side question has no turn in it either: it starts on its own stream and its events go
+	// out on their own lane (see startBtw), so it deliberately skips startCommand.
+	if name == commandBtw {
+		return s.desk.startBtw(s.desk.currentID(), args)
 	}
 	// A typed command has no turn behind it: the review it starts covers the whole tree.
 	return s.desk.startCommand(s.desk.currentID(), name, args, reviewScope{}, "", laneFor(name), desktopCommandHandlers[name])

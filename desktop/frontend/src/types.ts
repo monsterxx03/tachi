@@ -53,9 +53,17 @@ export interface Part {
 
 export interface Message {
   id: string
-  role: 'user' | 'assistant'
+  // 'btw' is a /btw side question's answer: a note in the timeline, not a turn. It exists only
+  // in this view (the backend writes nothing), so it is gone after a reload — which is the
+  // point, not a gap.
+  role: 'user' | 'assistant' | 'btw'
   text?: string
   ts?: string
+  // The note's own fields: the question its header shows, the tool calls it made (one dim line
+  // each), and what it failed with. `running` covers the answer still streaming.
+  btwQuestion?: string
+  btwTools?: string[]
+  btwError?: string
   // images are the pictures a USER message carried, as absolute paths (the session's own blobs when
   // the message was reloaded, the file the composer stored when it is the live bubble). The bubble
   // draws them below the text; the text itself is the reader's own words (see SessionMessage.images).

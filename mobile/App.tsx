@@ -117,6 +117,7 @@ function ChatPane({
         }}
         snapshot={m.chat.snapshot}
         live={m.chat.live}
+        btw={m.chat.btw}
         fileSource={(a) => (m.pairing && m.openId ? api.file(m.pairing, m.openId, a) : null)}
         onBack={m.close}
         onToggleList={onToggleList}

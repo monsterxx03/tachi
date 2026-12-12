@@ -110,6 +110,9 @@ func init() {
 	application.RegisterEvent[CronTurnEvent](cronTurnEventName)
 	// A job was created/edited/deleted/finished, so an open panel re-reads.
 	application.RegisterEvent[string](cronChangedEventName)
+	// /btw side notes: one stream of their own (see desktop/btw.go), carrying btwId + kind.
+	// A note is not a turn, so it comes through here rather than agent:event.
+	application.RegisterEvent[map[string]any](btwEventName)
 	// A dedicated conversation was created or bound. The sidebar must know before
 	// a notification about it can be clicked.
 	application.RegisterEvent[string](sessionsChangedEventName)

@@ -288,6 +288,43 @@ export function useAgentStream(deps: AgentStreamDeps) {
     refreshProvider, answerSteer, clearAsk, onSessionTitle, injectSteerVisual, onSessionPrefs,
   } = deps
 
+  // ── /btw side notes ──────────────────────────────────────────────────────
+  // One note is one message, assembled here and nowhere else: the backend writes nothing (no
+  // session record, no turn, no notification), so this is the note's only home — and it dies
+  // with the view, which is what "a note, not a turn" means.
+  //
+  // The events share a btwId: `start` inserts the message, everything else patches it. A second
+  // /btw in the same session gets a new id, so two notes cannot overwrite one another.
+  useEffect(() => {
+    const off = Events.On('agent:btw', (event) => {
+      const d = event.data as {
+        sessionId?: string; btwId?: number; kind?: string
+        question?: string; text?: string; line?: string; error?: string
+      }
+      if (!d?.sessionId || d.btwId == null) return
+      const id = `btw-${d.btwId}`
+      updateSession(d.sessionId, (list) => {
+        switch (d.kind) {
+          case 'start':
+            return [...list, {
+              id, role: 'btw' as const, text: '', ts: new Date().toISOString(),
+              btwQuestion: d.question || '', btwTools: [], running: true,
+            }]
+          case 'text':
+            return list.map((m) => (m.id === id ? { ...m, text: (m.text || '') + (d.text || '') } : m))
+          case 'tool':
+            return list.map((m) => (m.id === id ? { ...m, btwTools: [...(m.btwTools || []), d.line || ''] } : m))
+          case 'done':
+            return list.map((m) => (m.id === id ? { ...m, running: false } : m))
+          case 'error':
+            return list.map((m) => (m.id === id ? { ...m, running: false, btwError: d.error || '回答失败' } : m))
+        }
+        return list
+      })
+    })
+    return () => off?.()
+  }, [updateSession])
+
   // A scheduled run has no composer to place its user bubble, so the backend's
   // start event does it. The running placeholder is placed here too: the first
   // text delta would open one anyway, but until then the reader would see a

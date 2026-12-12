@@ -74,6 +74,14 @@ type chatMessage struct {
 	Role         string
 	Content      string
 	ProcessSteps []processStep // populated when Role == "process_group"
+
+	// The /btw note (Role == "btw"): the question its header shows, the tool calls it made
+	// (one dim line each — a note is a glance, not a turn), and whether it is still writing.
+	// Content is the answer and is the only part rendered as markdown.
+	BtwQuestion string
+	BtwTools    []string
+	BtwRunning  bool
+	BtwError    string
 }
 
 // pendingSwitchProvider stores the target provider name when switching to a
@@ -167,6 +175,15 @@ type Model struct {
 	pendingQueue     []string // messages queued during streaming for auto-send on TurnComplete
 	streamGen        int      // incremented on each new stream; used to ignore stale events
 	streamFlushArmed bool     // true while a 16ms streamFlushMsg timer is in flight
+
+	// The /btw side question runs on its OWN stream, generation and cancel handle, kept apart
+	// from eventCh/streamGen so neither side mistakes the other's events for its own. It never
+	// touches the turn's state: the session can be idle or busy while a note is being written,
+	// and the note is not part of the conversation.
+	btwCh      <-chan agent.AgentEvent
+	btwGen     int
+	btwCancel  context.CancelFunc
+	btwRunning bool
 
 	// pendingSwitchProvider stores provider switch info when switching to a
 	// smaller-context model that needs compaction first. When non-nil, the
@@ -712,6 +729,23 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case btwEventMsg:
+		if msg.gen != m.btwGen {
+			return m, nil // stale event from a note that was abandoned
+		}
+		return m, m.withFlush(m.handleBtwEvent(msg.event))
+
+	case btwDoneMsg:
+		if msg.gen != m.btwGen {
+			return m, nil
+		}
+		// The stream closed without a terminal event (a cancelled run, a dead provider).
+		// The note still has to stop looking like it is writing.
+		if m.btwRunning {
+			m.finishBtw("")
+		}
+		return m, nil
+
 	case tea.PasteMsg:
 		if m.state == stateIdle || turnRunning(m.state) {
 			// A paste carrying NOTHING means the clipboard held no text — which is exactly the case
@@ -952,6 +986,13 @@ func (m *Model) handleCtrlC() (tea.Model, tea.Cmd) {
 		if m.eventCh != nil {
 			return m, m.nextEvent()
 		}
+		return m, nil
+	}
+	// A note that is still being written may be what the reader is waiting on: Ctrl+C stops it
+	// before it means "quit", so a stuck side question does not leave the app with no way out
+	// but killing the process. The turn check above stays first — a real turn outranks a note.
+	if m.btwRunning {
+		m.cancelBtw()
 		return m, nil
 	}
 	return m, tea.Quit

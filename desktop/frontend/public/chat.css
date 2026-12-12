@@ -2026,3 +2026,53 @@ button.work-dir {
   cursor: pointer;
 }
 .oneoff-open-report:hover { border-color: var(--border-2); color: var(--text); }
+
+/* ── /btw side notes ────────────────────────────────────────────────────────
+   A note is not a turn: it shares the timeline but not the density. Three signals say so at
+   a glance — the rail on its left, the 旁注 label, and the absence of a footer (no cost, no
+   turn, no rewind). The body keeps the normal reading colour, because an answer is still
+   something to read comfortably, not decoration. */
+.msg-btw {
+  padding: 2px 0 2px 14px;
+  border-left: 2px solid var(--accent-line);
+}
+.btw-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.btw-label {
+  color: var(--accent-2);
+  font-size: var(--fs-meta);
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+.btw-question {
+  color: var(--text-dim);
+  font-size: var(--fs-bubble);
+  font-style: italic;
+}
+.btw-live {
+  color: var(--text-faint);
+  font-size: var(--fs-micro);
+}
+.btw-tools {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.btw-tool {
+  color: var(--text-faint);
+  font-size: var(--fs-micro);
+  font-variant-numeric: tabular-nums;
+}
+.btw-body {
+  margin-top: 8px;
+}
+.btw-error {
+  margin-top: 8px;
+  color: var(--red, #c2453a);
+  font-size: var(--fs-ui);
+}

@@ -72,11 +72,12 @@ func (m *Model) nextEvent() tea.Cmd {
 				}
 				flushPendingDelta()
 				batch = append(batch, ev)
-				if ev.Type == agent.AgentEventTextDelta {
+				switch ev.Type {
+				case agent.AgentEventTextDelta:
 					textBuf.WriteString(ev.TextDelta)
-				} else if ev.Type == agent.AgentEventThinkingDelta {
+				case agent.AgentEventThinkingDelta:
 					thinkBuf.WriteString(ev.ThinkingDelta)
-				} else {
+				default:
 					// Stop draining after any non-delta control event so modals
 					// (confirm / ask-user) and turn boundaries run immediately.
 					return agentEventBatchMsg{events: batch, gen: gen}

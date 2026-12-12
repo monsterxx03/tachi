@@ -31,7 +31,7 @@ function snap(partial: Partial<Snapshot> = {}): Snapshot {
 }
 
 function withSnapshot(partial: Partial<Snapshot> = {}): ChatState {
-  return { snapshot: snap(partial), live: emptyChat.live };
+  return { snapshot: snap(partial), live: emptyChat.live, btw: [] };
 }
 
 describe('applyEvent —— 增量怎么落到界面上', () => {
@@ -41,6 +41,30 @@ describe('applyEvent —— 增量怎么落到界面上', () => {
     st = applyEvent(st, { type: 'text', text: '好' }, 'mobile').state;
     expect(st.live.parts).toEqual([{ type: 'text', text: '你好' }]);
     expect(st.live.active).toBe(true);
+  });
+
+  // /btw 旁注：一条自己的流。它不进 live、不进 snapshot，而且在切会话后就消失
+  // （桌面什么都不写 —— 那就是便签的意思）。
+  it('/btw 旁注自己汇总成一条，不碰这一轮和对话', () => {
+    let st = withSnapshot();
+    st = applyEvent(st, { type: 'btw', btwId: 7, kind: 'start', question: '为什么这样写？' }, 'mobile').state;
+    st = applyEvent(st, { type: 'btw', btwId: 7, kind: 'tool', line: 'ReadFile a.go' }, 'mobile').state;
+    st = applyEvent(st, { type: 'btw', btwId: 7, kind: 'text', text: '因为锁' }, 'mobile').state;
+    st = applyEvent(st, { type: 'btw', btwId: 7, kind: 'text', text: '要一起拿。' }, 'mobile').state;
+    st = applyEvent(st, { type: 'btw', btwId: 7, kind: 'done' }, 'mobile').state;
+
+    expect(st.btw).toEqual([
+      { btwId: 7, question: '为什么这样写？', text: '因为锁要一起拿。', tools: ['ReadFile a.go'], running: false },
+    ]);
+    expect(st.live.parts).toEqual([]);
+    expect(st.snapshot?.messages.length).toBe(0);
+  });
+
+  it('换一段会话，旁注跟着没了', () => {
+    let st = withSnapshot({ session: { ...snap().session, id: 's1' } });
+    st = applyEvent(st, { type: 'btw', btwId: 1, kind: 'start', question: 'q' }, 'mobile').state;
+    st = applyEvent(st, { type: 'snapshot', snapshot: snap({ session: { ...snap().session, id: 's2' } }) }, 'mobile').state;
+    expect(st.btw).toEqual([]);
   });
 
   it('一轮里写一段、调工具、再写一段：三段各自留在自己的位置上', () => {

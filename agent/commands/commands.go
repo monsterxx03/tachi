@@ -53,6 +53,7 @@ var Registry = []Def{
 	{Name: "cron", Description: "List, inspect, or manage the cron jobs of this thread", InputHint: "list | <id> | pause|resume|run|delete <id>", Modes: []Mode{ModeChannel}},
 	{Name: "cd", Description: "Change working directory for this thread", InputHint: "<directory>", Modes: []Mode{ModeChannel}},
 	{Name: "sh", Description: "Run a shell command in the session working directory and echo its output (no LLM)", InputHint: "<command>", Modes: []Mode{ModeTUI, ModeChannel, ModeDesktop}},
+	{Name: "btw", Description: "Ask a side question about this conversation — the answer stays out of the history", InputHint: "<question>", Modes: []Mode{ModeTUI, ModeDesktop}},
 	{Name: "stop", Description: "Stop the current LLM turn", Modes: []Mode{ModeChannel}},
 	{Name: "stopall", Description: "Stop every background task of this session (the current turn keeps running)", Modes: []Mode{ModeDesktop}},
 	{Name: "research", Description: "Deep research on a topic. Usage: /research <topic> [--depth 2] [--breadth 3]", InputHint: "<topic>", Modes: []Mode{ModeTUI, ModeChannel, ModeACP}},

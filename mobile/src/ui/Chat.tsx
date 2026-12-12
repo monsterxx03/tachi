@@ -18,6 +18,7 @@ import { pickDocument, pickPhoto, type PickedFile } from '../api/pick';
 import type {
   AgentPanelRow,
   AttachmentRef,
+  BtwNote,
   PendingAsk,
   PendingMessage,
   SendMode,
@@ -786,9 +787,47 @@ function LiveBubble({ text }: { text: string }) {
   );
 }
 
+/**
+ * /btw 旁注：一次顺便问的问题。它和主对话一眼就能分开 —— 左边一条竖线、一个「旁注」标签，
+ * 并且没有只有轮次才有的东西（费用、耗时、折叠的过程）。回答用普通正文的颜色，不是装饰：
+ * 它仍然是一段要读的话。
+ *
+ * 它不是对话内容：桌面那边什么都不写，所以重连 / 切会话 / 重启就没了 —— 这就是「便签」。
+ */
+function BtwNoteView({ note }: { note: BtwNote }) {
+  const { tokens: t } = useTheme();
+  return (
+    <View style={[styles.btw, { borderLeftColor: t.accentLine }]}>
+      <View style={styles.btwHead}>
+        <Text style={[styles.btwLabel, { color: t.accent2 }]}>旁注</Text>
+        <Text style={[styles.btwQuestion, { color: t.dim }]} numberOfLines={2}>
+          {note.question}
+        </Text>
+        {note.running ? <Text style={[styles.btwLive, { color: t.faint }]}>回答中…</Text> : null}
+      </View>
+      {note.tools.length > 0 ? (
+        <View style={styles.btwTools}>
+          {note.tools.map((line, i) => (
+            <Text key={i} style={[styles.btwTool, { color: t.faint }]}>
+              · {line}
+            </Text>
+          ))}
+        </View>
+      ) : null}
+      {note.text ? (
+        <View style={styles.btwBody}>
+          <Markdown text={note.text} />
+        </View>
+      ) : null}
+      {note.error ? <Text style={[styles.btwError, { color: t.red }]}>✗ {note.error}</Text> : null}
+    </View>
+  );
+}
+
 export function Chat({
   snapshot,
   live,
+  btw,
   fileSource,
   onBack,
   onToggleList,
@@ -831,6 +870,8 @@ export function Chat({
   /** 那台机器的身份色（`ui/machineColor.ts`）；不给就退回主题的蓝 */
   machineColor?: string;
   live: Live;
+  /** /btw 旁注（见 api/types 的 BtwNote）。它不是对话的一部分：桌面不写，重载就没了。 */
+  btw: BtwNote[];
   fileSource?: (a: AttachmentRef) => FileSource | null;
   onBack: () => void;
   /** 宽屏：收起 / 展开左边那栏。没有它（窄屏）时 header 显示返回键。 */
@@ -1049,10 +1090,14 @@ export function Chat({
           ) : undefined
         }
         ListHeaderComponent={
-          // 列表头部在 inverted 列表里就是**视觉最底部**：先是实时那一轮（过程一行在正文
-          // 上面），再往下是待答项 —— 待答项永远最靠底，正在跑的内容不能把它挤上去。
-          liveTail.length || asks.length ? (
+          // 列表头部在 inverted 列表里就是**视觉最底部**：先是旁注（它们发生在之前，在上），
+          // 再是实时那一轮（过程一行在正文上面），再往下是待答项 —— 待答项永远最靠底，
+          // 正在跑的内容不能把它挤上去。
+          liveTail.length || asks.length || btw.length ? (
             <View>
+              {btw.map((n) => (
+                <BtwNoteView key={n.btwId} note={n} />
+              ))}
               {liveTail.map((it) => {
                 if (it.kind === 'live') return <LiveBubble key={it.key} text={it.text} />;
                 if (it.kind === 'process')
@@ -1232,6 +1277,18 @@ const styles = StyleSheet.create({
   // 平板那种宽屏下，一行别横跨整屏 —— 读一句话要来回甩头
   column: { width: '100%', maxWidth: 760, alignSelf: 'center' },
   live: { paddingVertical: 4 },
+
+  // /btw 旁注：左边一条竖线和「旁注」标签把它和主对话分开；它也没有轮次那一套（费用、
+  // 耗时、折叠过程）——不是没地方放，而是那些不属于一个问题。
+  btw: { borderLeftWidth: 2, paddingLeft: 12, paddingVertical: 2, marginVertical: 8 },
+  btwHead: { flexDirection: 'row', alignItems: 'baseline', flexWrap: 'wrap', gap: 8 },
+  btwLabel: { fontSize: 12, fontWeight: '600' },
+  btwQuestion: { fontSize: 13, fontStyle: 'italic', flexShrink: 1 },
+  btwLive: { fontSize: 11 },
+  btwTools: { marginTop: 6, gap: 2 },
+  btwTool: { fontSize: 11 },
+  btwBody: { marginTop: 8 },
+  btwError: { marginTop: 8, fontSize: 13 },
   liveText: { fontSize: 15, lineHeight: 25 },
   think: { borderLeftWidth: 2, paddingLeft: 10, marginVertical: 6, opacity: 0.9 },
   // 过程那一行：没有边框、没有底色（桌面的 `.tool-card`），按下时才有最淡的一层强调色

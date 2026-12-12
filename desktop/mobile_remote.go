@@ -219,6 +219,18 @@ func (d *desktopApp) mobileRunCommand(id, text string) (int, string) {
 	if refusal != "" {
 		return http.StatusBadRequest, "unknown_command"
 	}
+	// A side question is the one command whose output is NOT the transcript of a turn: it has
+	// its own event stream (see mobileEvBtw) and writes nothing, so it skips both the lane rule
+	// and the turn machinery below.
+	if name == commandBtw {
+		if running, _ := d.mobileRunState(id); running {
+			return http.StatusConflict, "turn_running"
+		}
+		if refusal := d.startBtw(id, args); refusal != "" {
+			return http.StatusConflict, "command_refused"
+		}
+		return 0, ""
+	}
 	if laneFor(name) != laneTranscript {
 		return http.StatusConflict, "command_desktop_only"
 	}

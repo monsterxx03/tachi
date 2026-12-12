@@ -47,6 +47,13 @@ type Event struct {
 	LastTps float64    `json:"lastTps,omitempty"`
 	Usage   *UsageInfo `json:"usage,omitempty"`
 	Cost    float64    `json:"cost,omitempty"`
+
+	// /btw 旁注：一条自己的流。Kind = start | text | tool | done | error，同一个 BtwID 串起来。
+	BtwID    int    `json:"btwId,omitempty"`
+	Kind     string `json:"kind,omitempty"`
+	Question string `json:"question,omitempty"`
+	Line     string `json:"line,omitempty"`
+	Error    string `json:"error,omitempty"`
 }
 
 // 协议里的不变量：每条连接 256 条事件的缓冲，满了发 lagged 并断开

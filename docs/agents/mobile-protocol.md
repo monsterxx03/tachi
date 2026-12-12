@@ -68,6 +68,8 @@
 
 - `/sh` 的输出以一**张工具卡**回来：`tool_start` 带 `autoExpand`，手机把卡片直接摊开；不走模型，也没有
   `user_message` 回声。
+- `/btw <问题>` 是一条**旁注**：它不占这一轮、不写记录，回来的是 `btw` 那几一条自己的流（见 WebSocket
+  那节）；同一会话在跑时拒绝（`turn_running`）。
 - `/compact` 的摘要以正文（`text`）流回来，然后 `session_moved` 把这段对话换到子会话 —— 手机照
   `session_moved` 那条规矩跟过去（重新 `open` 新 id）。
 | GET | `/v1/sessions/{id}/panels` | — | `{panels: Panels}`，MCP / agent / 定时任务三个只读面板 |
@@ -160,6 +162,7 @@
 | `error` | `message`, `interrupted` | 出错 |
 | `idle` | `end` | 真的一轮结束了（手机据此补发排队中的消息） |
 | `compact_start` / `compact_done` | `error?` | 压缩开始 / 结束。**成功之后还有一步换轨，见 `session_moved`** |
+| `btw` | `btwId`, `kind`（`start`/`text`/`tool`/`done`/`error`）, `question?`, `text?`, `line?`, `error?` | `/btw` 旁注：一条**自己的流**，同一个 `btwId` 串起一次旁注。它**不属于对话**：不进快照、不写记录、不占这一轮，所以重连 / 换会话就没了 —— 手机把它当一张便签画，别拼进消息列表 |
 | `session_moved` | `from`, `to`, `end` | 这段对话搬到另一个会话 id 了（压缩成功把它写进子会话）。订阅是跟着 id 走的：手机要把 `openId`、WS 订阅、还没发出去的队列一起搬过去。`end` 是这一轮为什么结束 —— 换轨之后的 `idle` 发往新 id，手机多半收不到，队列要靠它决定发不发（`complete` 就发，被打断/出错就留着） |
 | `state` | `state` | 会话状态变了 |
 | `tps` | `tps`, `lastTps` | 实时速度（工具边界之后变暗） |

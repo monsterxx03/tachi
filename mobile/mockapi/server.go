@@ -658,6 +658,14 @@ func (s *Server) handleMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// /btw 旁注：和真服务端一样，它不占这一轮、也不写记录 —— 只是自己的几条事件。
+	// 手机端用这个 mock 就能看到旁注卡片的完整生命周期。
+	if q, ok := strings.CutPrefix(strings.TrimSpace(req.Text), "/btw"); ok && strings.TrimSpace(q) != "" {
+		go s.runBtw(sess, strings.TrimSpace(q))
+		writeJSON(w, http.StatusOK, map[string]any{"accepted": true})
+		return
+	}
+
 	go s.runTurn(sess, shown, req.Mode)
 	writeJSON(w, http.StatusOK, map[string]any{"accepted": true})
 }

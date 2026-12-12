@@ -92,6 +92,24 @@ type runParams struct {
 	// that describe nodes and outstanding work are generated from it — so a run without it can
 	// neither call the tools nor be told about them.
 	delegator tools.RemoteDelegator
+	// initialHistory is a conversation a one-off run is allowed to READ (WithInitialHistory).
+	// Nil is the historic behaviour and stays the default: /commit and /review must keep the
+	// deliberately clean prefix that makes them cheap and focused. The one caller today is the
+	// /btw side question, which has to understand "why does THIS fail" — and inheriting the
+	// history changes only the request's prefix, never the session: a one-off run writes nothing
+	// back (see RunOneOffStream's SkipSessionWrites), so the question leaves no trace.
+	initialHistory []llm.Message
+}
+
+// WithInitialHistory gives a one-off run an existing conversation to read.
+//
+// Only the request is affected: the messages are copied into this run's own slice by
+// prepareTurnMessages, and a one-off run never writes to the session, so the conversation the
+// history came from is untouched and the next turn's prefix (and its cache) is unchanged.
+func WithInitialHistory(history []llm.Message) RunOption {
+	return func(p *runParams) {
+		p.initialHistory = history
+	}
 }
 
 // WithDelegation gives a run the delegation tools and the reminders that describe them.

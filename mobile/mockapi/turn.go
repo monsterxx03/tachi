@@ -335,3 +335,20 @@ func (s *Server) compactInto(old *session) *session {
 	s.order = append([]string{id}, s.order...)
 	return ns
 }
+
+// runBtw 演一遍 /btw：一条自己的事件流。和真服务端一样，它不写记录、不占这一轮 ——
+// 手机端用这个 mock 就能看到旁注卡片从开始到收尾的完整样子。
+func (s *Server) runBtw(sess *session, question string) {
+	id := sess.Session.ID
+	btwID := int(time.Now().UnixNano() % 1_000_000)
+	s.broadcast(id, Event{Type: "btw", BtwID: btwID, Kind: "start", Question: question})
+	time.Sleep(400 * time.Millisecond)
+	s.broadcast(id, Event{Type: "btw", BtwID: btwID, Kind: "tool", Line: "ReadFile session/store.go"})
+	time.Sleep(700 * time.Millisecond)
+	s.broadcast(id, Event{Type: "btw", BtwID: btwID, Kind: "tool", Line: "grep -rn retention ."})
+	for _, ch := range chunksOf("这是旁注的回答：它不进对话记录，关掉这一段就没了。") {
+		time.Sleep(100 * time.Millisecond)
+		s.broadcast(id, Event{Type: "btw", BtwID: btwID, Kind: "text", Text: ch})
+	}
+	s.broadcast(id, Event{Type: "btw", BtwID: btwID, Kind: "done"})
+}
