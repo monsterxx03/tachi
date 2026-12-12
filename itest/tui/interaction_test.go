@@ -256,7 +256,7 @@ var _ = ginkgo.Describe("TUI 交互", func() {
 		s.WaitIdle(1, specTimeout)
 
 		s.Command("/sessions")
-		s.Expect("Sessions (↑↓ Enter Esc)", specTimeout)
+		s.Expect("Sessions (", specTimeout)
 		gomega.Eventually(s.Screen, 10*time.Second).Should(gomega.ContainSubstring("会话一"))
 
 		// Esc 退出选择器回到对话
@@ -284,7 +284,7 @@ var _ = ginkgo.Describe("TUI 交互", func() {
 
 		// 第二次启动: --resume → 会话选择器列出已存会话
 		s2 := launch(home, mock, tui.WithResume())
-		s2.Expect("Sessions (↑↓ Enter Esc)", specTimeout)
+		s2.Expect("Sessions (", specTimeout)
 		gomega.Eventually(s2.Screen, 10*time.Second).Should(gomega.ContainSubstring("持久化测试"))
 
 		// 选中会话 → 历史加载, 之前的回答渲染回聊天区

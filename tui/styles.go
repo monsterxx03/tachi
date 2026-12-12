@@ -4,199 +4,421 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
+// Semantic color palette (Catppuccin Macchiato inspired).
+const (
+	colorCrust    = "#181926"
+	colorBase     = "#1E2030"
+	colorMantle   = "#24273A"
+	colorSurface0 = "#363A4F"
+	colorSurface1 = "#494D64"
+	colorSurface2 = "#5B6078"
+	colorOverlay0 = "#6E738D"
+	colorOverlay1 = "#8087A2"
+	colorSubtext0 = "#A5ADCB"
+	colorSubtext1 = "#B8C0E0"
+	colorText     = "#CAD3F5"
+
+	colorBlue     = "#8AADF4"
+	colorLavender = "#B7BDF8"
+	colorSapphire = "#7DC4E4"
+	colorTeal     = "#8BD5CA"
+	colorGreen    = "#A6DA95"
+	colorYellow   = "#EED49F"
+	colorPeach    = "#F5A97F"
+	colorRed      = "#ED8796"
+	colorMauve    = "#C6A0F6"
+
+	// Subtle tinted surfaces for diffs and cards.
+	colorDiffAddBg = "#1F302A"
+	colorDiffDelBg = "#342029"
+	colorDiffHdrBg = "#25293E"
+	colorUserBg    = "#24273A"
+	colorErrBg     = "#2E1E26"
+)
+
 var (
-	toolCallStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#F5A97F"))
-
-	toolResultOKStyle = lipgloss.NewStyle().
-				Foreground(lipgloss.Color("#A6DA95"))
-
-	toolResultErrStyle = lipgloss.NewStyle().
-				Foreground(lipgloss.Color("#ED8796"))
-
-	statusBarStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#6E738D")).
-			Background(lipgloss.Color("#1E2030"))
-
-	inputStyle = lipgloss.NewStyle()
-
-	dimStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#6E738D"))
-
-	thinkingStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#8087A2")).
-			Italic(true)
-
-	stateIdleStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#A6DA95"))
-
-	stateWaitingStyle = lipgloss.NewStyle().
-				Foreground(lipgloss.Color("#EED49F"))
-
-	stateStreamingStyle = lipgloss.NewStyle().
-				Foreground(lipgloss.Color("#8AADF4"))
-
-	stateConfirmStyle = lipgloss.NewStyle().
-				Foreground(lipgloss.Color("#F5A97F"))
-
-	completionSelectedStyle = lipgloss.NewStyle().
-				Background(lipgloss.Color("#363A4F")).
-				Foreground(lipgloss.Color("#CAD3F5"))
-
-	completionNormalStyle = lipgloss.NewStyle().
-				Foreground(lipgloss.Color("#6E738D"))
+	// --- Chat message styles ---
 
 	userMsgStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#7DC4E4")).
-			PaddingLeft(1)
+			Foreground(lipgloss.Color(colorText)).
+			Background(lipgloss.Color(colorUserBg)).
+			Border(lipgloss.ThickBorder(), false, false, false, true).
+			BorderForeground(lipgloss.Color(colorSapphire)).
+			BorderBackground(lipgloss.Color(colorUserBg)).
+			Padding(0, 1)
+
+	userPromptGlyphStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorSapphire)).
+				Background(lipgloss.Color(colorUserBg)).
+				Bold(true)
 
 	assistantMsgStyle = lipgloss.NewStyle().
-				PaddingLeft(1)
+				PaddingLeft(2)
 
-	selectModeStyle = lipgloss.NewStyle().
-			Bold(true).
-			Foreground(lipgloss.Color("#1E2030")).
-			Background(lipgloss.Color("#EED49F"))
+	dimStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorOverlay0))
 
-	confirmStyle = lipgloss.NewStyle().
-			Bold(true).
-			Foreground(lipgloss.Color("#EED49F"))
-
-	toolConfirmStyle = lipgloss.NewStyle().
-				Border(lipgloss.NormalBorder(), false, false, false, true).
-				BorderForeground(lipgloss.Color("#F5A97F")).
-				PaddingLeft(1)
-
-	diffDeletedStyle = lipgloss.NewStyle().
-				Foreground(lipgloss.Color("#ED8796")) // Red for deleted
-
-	diffAddedStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#A6DA95")) // Green for added
-
-	diffContextStyle = lipgloss.NewStyle().
-				Foreground(lipgloss.Color("#6E738D")) // Dim for context
-
-	diffHeaderStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#F5A97F")).
-			Bold(true)
-
-	usageNormalStyle = lipgloss.NewStyle().
-				Foreground(lipgloss.Color("#A6DA95"))
-
-	usageWarnStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#EED49F"))
-
-	usageHighStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#ED8796"))
-
-	// Live output-rate (TPS) indicator in the statusbar right half: green =
-	// fast, yellow = normal pace, red = slow. Mirrors the usage palette.
-	tpsFastStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#A6DA95"))
-
-	tpsNormalStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#EED49F"))
-
-	tpsSlowStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#ED8796"))
-
-	// Frozen TPS value (paused between generation segments): dimmed gray to
-	// distinguish it from the live colored rate.
-	tpsPausedStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#6E738D"))
-
-	// Session cost indicator (¥) in the statusbar right half: warm peach to
-	// stand out from the green/yellow/red usage palette without implying a
-	// warning level.
-	costStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#F5A97F"))
+	subtextStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorSubtext0))
 
 	boldStyle = lipgloss.NewStyle().
 			Bold(true)
 
-	sessionInfoStyle = lipgloss.NewStyle().
-				Foreground(lipgloss.Color("#B8C0E0"))
+	// --- Thinking styles ---
 
-	// MCP overlay styles
-	mcpOverlayBorder = lipgloss.NewStyle().
-				Border(lipgloss.RoundedBorder()).
-				BorderForeground(lipgloss.Color("#8AADF4")).
-				Padding(1, 2)
-
-	mcpOverlayTitle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#8AADF4")).
-			Bold(true)
-
-	mcpOverlayHint = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#6E738D"))
-
-	mcpToolHeader = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#F5A97F"))
-
-	mcpToolName = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#C6A0F6"))
-
-	mcpServerConnected = lipgloss.NewStyle().
-				Foreground(lipgloss.Color("#A6DA95"))
-
-	mcpServerDisconnected = lipgloss.NewStyle().
-				Foreground(lipgloss.Color("#ED8796"))
-
-	mcpServerSelected = lipgloss.NewStyle().
-				Background(lipgloss.Color("#363A4F")).
-				Foreground(lipgloss.Color("#CAD3F5"))
-
-	mcpStatusOK = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#A6DA95"))
-
-	mcpStatusWarn = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#EED49F"))
-
-	// MCP tool detail styles
-	mcpDetailColHeader = lipgloss.NewStyle().
-				Foreground(lipgloss.Color("#5B6078")).
-				Bold(true)
-
-	mcpDetailFieldName = lipgloss.NewStyle().
-				Foreground(lipgloss.Color("#7DC4E4"))
-
-	mcpDetailFieldType = lipgloss.NewStyle().
-				Foreground(lipgloss.Color("#A6DA95"))
-
-	mcpDetailFieldDesc = lipgloss.NewStyle().
-				Foreground(lipgloss.Color("#8087A2"))
-
-	pendingMsgStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#6E738D")).
+	thinkingStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorOverlay1)).
 			Italic(true)
 
-	pendingCountStyle = lipgloss.NewStyle().
-				Foreground(lipgloss.Color("#EED49F"))
+	thinkingRailStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorSurface2))
 
-	// Multi-round adversarial review indicator in the statusbar.
-	reviewBadgeStyle = lipgloss.NewStyle().
-				Foreground(lipgloss.Color("#C6A0F6")).
+	thinkingHeaderStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorLavender)).
+				Italic(true)
+
+	thinkingViewHeaderStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorLavender)).
+				Background(lipgloss.Color(colorMantle)).
+				Bold(true).
+				Padding(0, 1)
+
+	thinkingViewBodyStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorSubtext0))
+
+	// --- Tool call & process group styles ---
+
+	toolCallStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorPeach)).
+			Bold(true)
+
+	toolResultOKStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorGreen))
+
+	toolResultErrStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorRed))
+
+	toolSubagentStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorMauve)).
 				Bold(true)
 
-	// Thinking-level indicator in the statusbar (e.g. "think:high").
-	// Named distinctly from thinkingStyle (the thinking-view style).
+	toolTreeGuideStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorSurface1))
+
+	processFoldBarStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorSubtext0))
+
+	processFoldIconStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorBlue))
+
+	processFoldHintStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorSurface2))
+
+	// --- Error / notice / pending styles ---
+
+	errorBlockStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorRed)).
+			Background(lipgloss.Color(colorErrBg)).
+			Border(lipgloss.ThickBorder(), false, false, false, true).
+			BorderForeground(lipgloss.Color(colorRed)).
+			BorderBackground(lipgloss.Color(colorErrBg)).
+			Padding(0, 1)
+
+	pendingMsgStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorOverlay1)).
+			Italic(true).
+			PaddingLeft(2)
+
+	pendingBadgeStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorYellow)).
+				Bold(true)
+
+	compactDoneStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorTeal)).
+				Italic(true).
+				PaddingLeft(2)
+
+	oneoffNoteStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorOverlay0)).
+			PaddingLeft(2)
+
+	// --- Confirmation & Diff card styles ---
+
+	confirmStyle = lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color(colorYellow))
+
+	confirmKeyAllowStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorCrust)).
+				Background(lipgloss.Color(colorGreen)).
+				Bold(true).
+				Padding(0, 1)
+
+	confirmKeyAlwaysStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorCrust)).
+				Background(lipgloss.Color(colorPeach)).
+				Bold(true).
+				Padding(0, 1)
+
+	confirmKeyDenyStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorCrust)).
+				Background(lipgloss.Color(colorRed)).
+				Bold(true).
+				Padding(0, 1)
+
+	confirmLabelStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorText)).
+				Bold(true)
+
+	toolConfirmStyle = lipgloss.NewStyle().
+				Border(lipgloss.RoundedBorder()).
+				BorderForeground(lipgloss.Color(colorPeach)).
+				Padding(0, 1)
+
+	confirmCardTitleStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorPeach)).
+				Bold(true)
+
+	diffDeletedStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorRed)).
+				Background(lipgloss.Color(colorDiffDelBg))
+
+	diffAddedStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorGreen)).
+			Background(lipgloss.Color(colorDiffAddBg))
+
+	diffContextStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorSubtext0))
+
+	diffHeaderStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorBlue)).
+			Background(lipgloss.Color(colorDiffHdrBg)).
+			Bold(true)
+
+	// --- Layout divider & Input styles ---
+
+	dividerRuleStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorSurface1))
+
+	dividerActiveStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorBlue))
+
+	dividerConfirmStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorPeach))
+
+	dividerScrollBadgeStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorYellow)).
+				Bold(true)
+
+	dividerActivityStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorBlue))
+
+	dividerHintStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorOverlay0))
+
+	inputStyle = lipgloss.NewStyle().
+			PaddingLeft(1)
+
+	inputPromptActiveStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorSapphire)).
+				Bold(true)
+
+	inputPromptBusyStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorYellow)).
+				Bold(true)
+
+	completionSelectedStyle = lipgloss.NewStyle().
+				Background(lipgloss.Color(colorSurface0)).
+				Foreground(lipgloss.Color(colorText)).
+				Bold(true)
+
+	completionNormalStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorOverlay1))
+
+	// --- Welcome screen styles ---
+
+	welcomeBrandStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorBlue)).
+				Bold(true)
+
+	welcomeSubtitleStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorOverlay1))
+
+	welcomeBoxStyle = lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(lipgloss.Color(colorSurface1)).
+			Padding(1, 2)
+
+	welcomeKeyStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorSapphire)).
+			Bold(true)
+
+	welcomeLabelStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorOverlay0))
+
+	welcomeValueStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorSubtext1))
+
+	// --- StatusBar styles ---
+
+	statusBarStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorOverlay1)).
+			Background(lipgloss.Color(colorCrust))
+
+	statusBrandStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorText)).
+				Background(lipgloss.Color(colorCrust)).
+				Bold(true)
+
+	statusSepStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorSurface1)).
+			Background(lipgloss.Color(colorCrust))
+
+	statusProviderStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorSubtext1)).
+				Background(lipgloss.Color(colorCrust))
+
+	stateIdleStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorGreen)).
+			Background(lipgloss.Color(colorCrust))
+
+	stateWaitingStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorYellow)).
+				Background(lipgloss.Color(colorCrust))
+
+	stateStreamingStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorBlue)).
+				Background(lipgloss.Color(colorCrust))
+
+	stateConfirmStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorPeach)).
+				Background(lipgloss.Color(colorCrust))
+
+	selectModeStyle = lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color(colorCrust)).
+			Background(lipgloss.Color(colorYellow)).
+			Padding(0, 1)
+
+	usageNormalStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorGreen)).
+				Background(lipgloss.Color(colorCrust))
+
+	usageWarnStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorYellow)).
+			Background(lipgloss.Color(colorCrust))
+
+	usageHighStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorRed)).
+			Background(lipgloss.Color(colorCrust))
+
+	usageMeterTrackStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorSurface1)).
+				Background(lipgloss.Color(colorCrust))
+
+	// Live output-rate (TPS) indicator in the statusbar right half.
+	tpsFastStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorGreen)).
+			Background(lipgloss.Color(colorCrust))
+
+	tpsNormalStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorYellow)).
+			Background(lipgloss.Color(colorCrust))
+
+	tpsSlowStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorRed)).
+			Background(lipgloss.Color(colorCrust))
+
+	// Frozen TPS value (paused between generation segments).
+	tpsPausedStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorOverlay0)).
+			Background(lipgloss.Color(colorCrust))
+
+	// Session cost indicator (¥) in the statusbar right half.
+	costStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorPeach)).
+			Background(lipgloss.Color(colorCrust))
+
+	sessionInfoStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorSubtext0)).
+				Background(lipgloss.Color(colorCrust))
+
+	pendingCountStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorYellow)).
+				Background(lipgloss.Color(colorCrust)).
+				Bold(true)
+
+	reviewBadgeStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorMauve)).
+				Background(lipgloss.Color(colorCrust)).
+				Bold(true)
+
 	thinkingBadgeStyle = lipgloss.NewStyle().
-				Foreground(lipgloss.Color("#B7BDF8")).
+				Foreground(lipgloss.Color(colorLavender)).
+				Background(lipgloss.Color(colorCrust)).
 				Italic(true)
 
 	mcpConnectingStyle = lipgloss.NewStyle().
-				Foreground(lipgloss.Color("#EED49F")).
+				Foreground(lipgloss.Color(colorYellow)).
+				Background(lipgloss.Color(colorCrust)).
 				Italic(true)
 
 	mcpReadyStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#A6DA95"))
+			Foreground(lipgloss.Color(colorGreen)).
+			Background(lipgloss.Color(colorCrust))
 
 	mcpErrorStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#ED8796")).
+			Foreground(lipgloss.Color(colorRed)).
+			Background(lipgloss.Color(colorCrust)).
 			Italic(true)
 
-	compactDoneStyle = lipgloss.NewStyle().
-				Foreground(lipgloss.Color("#8BD5CA")).
-				Italic(true).
-				PaddingLeft(1)
+	// --- MCP overlay styles ---
+
+	mcpOverlayBorder = lipgloss.NewStyle().
+				Border(lipgloss.RoundedBorder()).
+				BorderForeground(lipgloss.Color(colorBlue)).
+				Padding(1, 2)
+
+	mcpOverlayTitle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorBlue)).
+			Bold(true)
+
+	mcpOverlayHint = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorOverlay0))
+
+	mcpToolHeader = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorPeach))
+
+	mcpToolName = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorMauve))
+
+	mcpServerConnected = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorGreen))
+
+	mcpServerDisconnected = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorRed))
+
+	mcpServerSelected = lipgloss.NewStyle().
+				Background(lipgloss.Color(colorSurface0)).
+				Foreground(lipgloss.Color(colorText))
+
+	mcpStatusOK = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorGreen))
+
+	mcpStatusWarn = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorYellow))
+
+	// MCP tool detail styles
+	mcpDetailColHeader = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorSurface2)).
+				Bold(true)
+
+	mcpDetailFieldName = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorSapphire))
+
+	mcpDetailFieldType = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorGreen))
+
+	mcpDetailFieldDesc = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorOverlay1))
 )

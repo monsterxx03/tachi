@@ -11,6 +11,19 @@ type agentEventMsg struct {
 	gen   int
 }
 
+// agentEventBatchMsg carries multiple already-buffered events drained in a
+// single channel read cycle (with adjacent text/thinking deltas coalesced).
+type agentEventBatchMsg struct {
+	events []agent.AgentEvent
+	gen    int
+}
+
+// streamFlushMsg flushes any streaming text/thinking deltas deferred by
+// ChatView's 60fps refreshThrottle so paused streams never linger stale.
+type streamFlushMsg struct {
+	gen int
+}
+
 // streamDoneMsg signals that a stream's event channel has closed.
 // The generation is checked to avoid acting on a previous stream's close.
 type streamDoneMsg struct {

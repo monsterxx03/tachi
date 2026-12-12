@@ -24,7 +24,8 @@ type messageCacheItem struct {
 	cached       string
 	cachedHeight int
 	innerW       int
-	lineOffsets  []int // 每行在 cached 中的字节起始偏移；用于 Render 快速跳跃到可见行
+	expanded     bool
+	lineOffsets  []int // 每行在 cached 中的字节起始偏移；用于 Render O(1) 切片可见行
 }
 
 func (m *messageCacheItem) clearCache() {
@@ -35,8 +36,10 @@ func (m *messageCacheItem) clearCache() {
 }
 
 // buildLineOffsets 扫描字符串中所有 '\n' 的位置，返回每行的起始字节偏移。
-// 结果可用于跳过非可见行的逐字节扫描。
 func buildLineOffsets(s string) []int {
+	if s == "" {
+		return nil
+	}
 	n := strings.Count(s, "\n") + 1
 	offsets := make([]int, 0, n)
 	offsets = append(offsets, 0)
@@ -49,16 +52,22 @@ func buildLineOffsets(s string) []int {
 }
 
 type ChatView struct {
-	list    ScrollList
-	items   []*messageCacheItem
-	width   int
-	height  int
-	content string
+	list          ScrollList
+	items         []*messageCacheItem
+	width         int
+	height        int
+	content       string
+	paddedContent string // pre-padded to height lines for O(1) zero-alloc View()
 
-	streaming       bool
-	currentText     strings.Builder
-	currentThinking strings.Builder
-	currentTools    []toolCallDisplay
+	welcome       WelcomeInfo
+	toolsExpanded bool
+	spinFrame     int
+
+	streaming            bool
+	currentText          strings.Builder
+	currentThinking      strings.Builder
+	currentThinkingLines int
+	currentTools         []toolCallDisplay
 
 	// pendingItems are queued messages shown at the very bottom of chat,
 	// below any streaming output, so they stay visible during LLM output.
@@ -68,56 +77,144 @@ type ChatView struct {
 	mdRenderWidth int
 	userScrolled  bool
 
-	// Streaming markdown render cache.
-	// When stream text grows, we re-render complete lines through glamour
-	// and cache the result keyed by the length of the complete portion.
-	// This avoids calling glamour on every character delta — only newlines
-	// trigger a re-render.
-	streamMDRendered    string
-	streamMDCompleteLen int
+	// Block-incremental streaming markdown cache.
+	// Completed top-level markdown blocks (terminated by a blank line outside
+	// code fences and indented continuations) are rendered ONCE and stored in
+	// streamFrozenBuf / streamFrozenItem as their own virtual ScrollList item.
+	// Only the small active tail block [streamFrozenRawLen : streamTailRawLen]
+	// is touched on character deltas — avoiding O(L^2) string copies and
+	// re-scanning of already-frozen ANSI content.
+	streamFrozenBuf   strings.Builder
+	streamFrozenItem  ListItem
+	streamFrozenRawLen int
+	streamTailRawLen   int
+	streamTailStyled   string
 
-	// streamMDStyled caches assistantMsgStyle.Render(streamMDRendered) so
-	// that we avoid re-processing the entire ANSI content through lipgloss
-	// on every non-newline text delta. Only invalidated when glamour
-	// re-renders (i.e. when new complete lines arrive).
-	streamMDStyled string
+	// Cached active stream tail (thinking + active markdown tail + tools) so
+	// ScrollToBottom() and Render() never compute renderStreamBlock() twice in
+	// the same refresh(), and ScrollList.Render() O(1)-slices visible lines.
+	streamBlockCache ListItem
+	streamBlockDirty bool
 
-	// refreshThrottle caps the rate of refresh() calls during streaming.
-	// Non-newline text deltas are batched up to this interval to reduce
-	// glamour re-parsing, ScrollList scanning, and Bubble Tea's ANSI
-	// re-rendering. Newline deltas always trigger an immediate refresh
-	// so the user sees line-by-line output in real time.
+	// refreshThrottle caps the rate of refresh() calls during streaming (~60fps).
+	// When a delta is deferred by the throttle, pendingFlush is set so the next
+	// flush tick or state transition renders it with <=16ms latency.
 	lastRefreshAt   time.Time
 	refreshThrottle time.Duration
+	pendingFlush    bool
 }
 
 func NewChatView() ChatView {
-	md, _ := glamour.NewTermRenderer(
-		glamour.WithStandardStyle("dark"),
-		glamour.WithWordWrap(80),
-	)
 	return ChatView{
-		mdRenderer:      md,
+		mdRenderer:      newTachiMarkdownRenderer(80),
+		mdRenderWidth:   80,
 		list:            NewScrollList(1),
 		refreshThrottle: 16 * time.Millisecond, // ~60fps cap
 	}
 }
 
+func (c *ChatView) SetWelcomeInfo(info WelcomeInfo) {
+	c.welcome = info
+}
+
+func (c *ChatView) ToggleToolsExpanded() {
+	c.toolsExpanded = !c.toolsExpanded
+	c.invalidateAllCaches()
+	c.refresh()
+}
+
+func (c *ChatView) ToolsExpanded() bool {
+	return c.toolsExpanded
+}
+
+func (c *ChatView) ScrollToBottom() {
+	c.userScrolled = false
+	c.refresh()
+}
+
+// AdvanceSpinner ticks the running-tool spinner frame and refreshes when a tool
+// is actively executing (or a throttled stream delta is waiting to flush).
+func (c *ChatView) AdvanceSpinner() {
+	c.spinFrame++
+	if c.streaming && c.hasRunningTool() {
+		c.streamBlockDirty = true
+		c.refresh()
+		return
+	}
+	c.FlushIfDirty()
+}
+
+// FlushIfDirty renders any streaming deltas that were deferred by refreshThrottle.
+func (c *ChatView) FlushIfDirty() {
+	if !c.pendingFlush {
+		return
+	}
+	c.pendingFlush = false
+	c.lastRefreshAt = time.Now()
+	c.refresh()
+}
+
+// NeedsFlush reports whether a streaming delta was deferred by refreshThrottle.
+func (c *ChatView) NeedsFlush() bool {
+	return c.pendingFlush
+}
+
+func (c *ChatView) hasRunningTool() bool {
+	for _, tc := range c.currentTools {
+		if !tc.Done {
+			return true
+		}
+	}
+	return false
+}
+
+// LiveActivity returns a concise status phrase describing what the agent is
+// currently doing, used by the input divider bar during active turns.
+func (c *ChatView) LiveActivity() string {
+	for i := len(c.currentTools) - 1; i >= 0; i-- {
+		tc := c.currentTools[i]
+		if !tc.Done {
+			label := tc.Name
+			if tc.Preview != "" {
+				label += "(" + strutil.TruncateFitted(tc.Preview, 36) + ")"
+			}
+			if !tc.StartedAt.IsZero() {
+				if d := time.Since(tc.StartedAt); d >= 500*time.Millisecond {
+					label += " · " + strings.Trim(formatDuration(d), "()")
+				}
+			}
+			return "执行 " + label
+		}
+	}
+	if c.currentText.Len() > 0 {
+		return "生成回复中…"
+	}
+	if c.currentThinking.Len() > 0 {
+		return "思考中…"
+	}
+	return ""
+}
+
 func (c *ChatView) SetSize(w, h int) {
+	if w == c.width && h == c.height {
+		return
+	}
+	widthChanged := w != c.width
 	c.width = w
 	c.height = h
 	c.list.SetHeight(h)
 
-	newWrapWidth := w - 4
-	if newWrapWidth != c.mdRenderWidth {
-		md, _ := glamour.NewTermRenderer(
-			glamour.WithStandardStyle("dark"),
-			glamour.WithWordWrap(newWrapWidth),
-		)
-		c.mdRenderer = md
-		c.mdRenderWidth = newWrapWidth
+	if widthChanged {
+		newWrapWidth := max(w-4, 20)
+		if newWrapWidth != c.mdRenderWidth {
+			c.mdRenderer = newTachiMarkdownRenderer(newWrapWidth)
+			c.mdRenderWidth = newWrapWidth
+		}
+		// Only invalidate rendered markdown caches when horizontal width changed.
+		// Height-only changes (e.g. input box growing or completions opening) reuse
+		// every cached item and its lineOffsets with zero Glamour re-renders.
+		c.invalidateAllCaches()
 	}
-	c.invalidateAllCaches()
 	c.refresh()
 }
 
@@ -129,54 +226,93 @@ func (c *ChatView) AddMessage(msg chatMessage) {
 	c.refresh()
 }
 
+// streamIsOffscreen reports whether the user is scrolled up far enough that
+// the live streaming block at index len(c.items) is completely below the
+// visible viewport.
+func (c *ChatView) streamIsOffscreen() bool {
+	if !c.userScrolled {
+		return false
+	}
+	lastEnd := c.list.LastRenderedEndIdx()
+	return lastEnd >= 0 && lastEnd < len(c.items)
+}
+
 func (c *ChatView) AppendTextDelta(s string) {
+	if s == "" {
+		return
+	}
 	needsFlush := c.hasCompletedTools()
 	if needsFlush {
 		c.flushTurn()
 	}
 	c.currentText.WriteString(s)
+	c.streamBlockDirty = true
+
 	if needsFlush {
 		// flushTurn 把完整段落移入 items，立即刷新让用户看到分段
 		c.ForceRefresh()
-	} else {
-		c.throttledRefresh(strings.Contains(s, "\n"))
+		return
 	}
+	if c.streamIsOffscreen() {
+		return
+	}
+	c.throttledRefresh()
 }
 
 func (c *ChatView) AppendThinkingDelta(s string) {
+	if s == "" {
+		return
+	}
 	needsFlush := c.hasCompletedTools()
 	if needsFlush {
 		c.flushTurn()
 	}
+	if c.currentThinking.Len() == 0 {
+		c.currentThinkingLines = 1
+	}
+	c.currentThinkingLines += strings.Count(s, "\n")
 	c.currentThinking.WriteString(s)
+	c.streamBlockDirty = true
+
 	if needsFlush {
 		c.ForceRefresh()
-	} else {
-		c.throttledRefresh(strings.Contains(s, "\n"))
+		return
 	}
+	if c.streamIsOffscreen() {
+		return
+	}
+	c.throttledRefresh()
 }
 
-// throttledRefresh calls refresh() immediately if the delta contains a newline
-// (so the user sees new lines in real time), otherwise caps the refresh rate
-// to refreshThrottle (~60fps). Non-newline character deltas during fast LLM
-// streaming are batched, dramatically reducing glamour + printString overhead.
-func (c *ChatView) throttledRefresh(hasNewline bool) {
-	if hasNewline || time.Since(c.lastRefreshAt) >= c.refreshThrottle {
+// throttledRefresh caps refresh() rate to refreshThrottle (~60fps). When
+// refreshThrottle == 0 (e.g. benchmarks/unit tests), refreshes immediately.
+// Deferred deltas set pendingFlush so a short flush timer renders them promptly
+// even if the stream pauses right after.
+func (c *ChatView) throttledRefresh() {
+	if c.refreshThrottle <= 0 || time.Since(c.lastRefreshAt) >= c.refreshThrottle {
+		c.pendingFlush = false
 		c.lastRefreshAt = time.Now()
 		c.refresh()
+		return
 	}
+	c.pendingFlush = true
 }
 
-// ForceRefresh bypasses the throttle and refreshes immediately. Used when
-// the visual state needs to be updated without delay (e.g. after flushTurn).
+// ForceRefresh bypasses the throttle and refreshes immediately.
 func (c *ChatView) ForceRefresh() {
+	c.pendingFlush = false
 	c.lastRefreshAt = time.Now()
 	c.refresh()
 }
 
 func (c *ChatView) AddToolCall(name, id string) {
-	c.currentTools = append(c.currentTools, toolCallDisplay{Name: name, ID: id})
-	c.refresh()
+	c.currentTools = append(c.currentTools, toolCallDisplay{
+		Name:      name,
+		ID:        id,
+		StartedAt: time.Now(),
+	})
+	c.streamBlockDirty = true
+	c.ForceRefresh()
 }
 
 func (c *ChatView) UpdateToolArgs(id, args string) {
@@ -187,7 +323,8 @@ func (c *ChatView) UpdateToolArgs(id, args string) {
 			break
 		}
 	}
-	c.refresh()
+	c.streamBlockDirty = true
+	c.ForceRefresh()
 }
 
 func (c *ChatView) UpdateToolResult(id, result string, isError bool, duration time.Duration) {
@@ -200,12 +337,12 @@ func (c *ChatView) UpdateToolResult(id, result string, isError bool, duration ti
 			break
 		}
 	}
-	c.refresh()
+	c.streamBlockDirty = true
+	c.ForceRefresh()
 }
 
 // UpdateSubagentToolCall increments the tool call counter for a subagent's
-// internal tool. This enables real-time display of what tools the subagent
-// is using.
+// internal tool.
 func (c *ChatView) UpdateSubagentToolCall(id, toolName string) {
 	for i := range c.currentTools {
 		if c.currentTools[i].ID == id {
@@ -216,11 +353,11 @@ func (c *ChatView) UpdateSubagentToolCall(id, toolName string) {
 			break
 		}
 	}
-	c.refresh()
+	c.streamBlockDirty = true
+	c.throttledRefresh()
 }
 
 // MarkSubagent flags a tool call display as being a subagent invocation.
-// This adds a visual indicator in the TUI.
 func (c *ChatView) MarkSubagent(id string) {
 	for i := range c.currentTools {
 		if c.currentTools[i].ID == id {
@@ -228,11 +365,12 @@ func (c *ChatView) MarkSubagent(id string) {
 			break
 		}
 	}
-	c.refresh()
+	c.streamBlockDirty = true
+	c.ForceRefresh()
 }
 
 // MarkPendingToolsInterrupted marks all in-progress (not Done) tool calls as
-// interrupted. Used when Ctrl+C cancels the agent loop during tool execution.
+// interrupted.
 func (c *ChatView) MarkPendingToolsInterrupted() {
 	for i := range c.currentTools {
 		if !c.currentTools[i].Done {
@@ -241,13 +379,15 @@ func (c *ChatView) MarkPendingToolsInterrupted() {
 			c.currentTools[i].Done = true
 		}
 	}
-	c.refresh()
+	c.streamBlockDirty = true
+	c.ForceRefresh()
 }
 
 func (c *ChatView) FinishStreaming() {
 	c.flushTurn()
 	c.userScrolled = false
-	c.refresh()
+	c.pendingFlush = false
+	c.ForceRefresh()
 }
 
 func (c *ChatView) hasCompletedTools() bool {
@@ -262,8 +402,58 @@ func (c *ChatView) hasCompletedTools() bool {
 	return true
 }
 
+// appendProcessSteps appends structured thinking/tool steps to c.items, merging
+// into an immediately preceding process_group so consecutive tool rounds in a
+// turn collapse into a single cohesive summary bar.
+func (c *ChatView) appendProcessSteps(steps []processStep) {
+	if len(steps) == 0 {
+		return
+	}
+	if n := len(c.items); n > 0 && c.items[n-1].msg.Role == "process_group" {
+		c.items[n-1].msg.ProcessSteps = append(c.items[n-1].msg.ProcessSteps, steps...)
+		c.items[n-1].clearCache()
+		return
+	}
+	c.items = append(c.items, &messageCacheItem{msg: chatMessage{
+		Role:         "process_group",
+		ProcessSteps: steps,
+	}})
+}
+
+func (c *ChatView) resetStreamMDCache() {
+	c.streamFrozenBuf.Reset()
+	c.streamFrozenItem = ListItem{}
+	c.streamFrozenRawLen = 0
+	c.streamTailRawLen = 0
+	c.streamTailStyled = ""
+	c.streamBlockCache = ListItem{}
+	c.streamBlockDirty = true
+}
+
 func (c *ChatView) flushTurn() {
 	if c.currentThinking.Len() == 0 && c.currentText.Len() == 0 && len(c.currentTools) == 0 {
+		return
+	}
+
+	hasTools := len(c.currentTools) > 0
+	hasText := c.currentText.Len() > 0
+
+	// When a segment has tools and NO assistant text, keep thinking + tools
+	// together inside one process_group so multi-round tool loops fold cleanly.
+	if hasTools && !hasText {
+		steps := make([]processStep, 0, len(c.currentTools)+1)
+		if c.currentThinking.Len() > 0 {
+			steps = append(steps, processStep{Thinking: c.currentThinking.String()})
+			c.currentThinking.Reset()
+			c.currentThinkingLines = 0
+		}
+		for i := range c.currentTools {
+			tc := c.currentTools[i]
+			steps = append(steps, processStep{Tool: &tc})
+		}
+		c.appendProcessSteps(steps)
+		c.currentTools = nil
+		c.resetStreamMDCache()
 		return
 	}
 
@@ -273,32 +463,54 @@ func (c *ChatView) flushTurn() {
 			Content: c.currentThinking.String(),
 		}})
 		c.currentThinking.Reset()
+		c.currentThinkingLines = 0
 	}
 
-	if c.currentText.Len() > 0 {
-		c.items = append(c.items, &messageCacheItem{msg: chatMessage{
+	if hasText {
+		text := c.currentText.String()
+		item := &messageCacheItem{msg: chatMessage{
 			Role:    "assistant",
-			Content: c.currentText.String(),
-		}})
+			Content: text,
+		}}
+		// Reuse already-rendered incremental markdown when the entire stream text
+		// ended on a newline with no remaining plain-text tail, avoiding one full
+		// Glamour re-parse at FinishStreaming!
+		if c.streamTailRawLen == len(text) && c.width > 0 {
+			combined := c.assembleStreamMD()
+			if combined != "" {
+				inner := max(c.width-2, 1)
+				trimmed := strings.TrimRight(combined, "\n")
+				item.cached = trimmed
+				item.cachedHeight = strings.Count(trimmed, "\n") + 1
+				item.innerW = inner
+				item.expanded = c.toolsExpanded
+				item.lineOffsets = buildLineOffsets(trimmed)
+			}
+		}
+		c.items = append(c.items, item)
 		c.currentText.Reset()
 	}
 
-	for _, tc := range c.currentTools {
-		c.items = append(c.items, &messageCacheItem{msg: chatMessage{
-			Role:    "tool_calls",
-			Content: c.renderToolCall(tc),
-		}})
+	if hasTools {
+		steps := make([]processStep, 0, len(c.currentTools))
+		for i := range c.currentTools {
+			tc := c.currentTools[i]
+			steps = append(steps, processStep{Tool: &tc})
+		}
+		c.appendProcessSteps(steps)
+		c.currentTools = nil
 	}
-	c.currentTools = nil
+
+	c.resetStreamMDCache()
 }
 
 func (c *ChatView) ResetStreaming() {
 	c.currentText.Reset()
 	c.currentThinking.Reset()
+	c.currentThinkingLines = 0
 	c.currentTools = nil
-	c.streamMDRendered = ""
-	c.streamMDCompleteLen = 0
-	c.streamMDStyled = ""
+	c.pendingFlush = false
+	c.resetStreamMDCache()
 }
 
 func (c *ChatView) Clear() {
@@ -329,9 +541,9 @@ func (c *ChatView) RemovePendingItems() {
 }
 
 // LoadHistory loads session messages into the chat view for display when
-// resuming a previous session. Tool calls are paired with their results.
+// resuming a previous session. Tool calls are paired with their results and
+// consecutive tool steps are grouped identically to live streaming turns.
 func (c *ChatView) LoadHistory(sessionMsgs []session.Message) {
-	// First pass: index tool results by ToolCallID
 	toolResults := make(map[string]session.Message)
 	for _, msg := range sessionMsgs {
 		if msg.Type == session.MessageTypeToolResult {
@@ -339,12 +551,9 @@ func (c *ChatView) LoadHistory(sessionMsgs []session.Message) {
 		}
 	}
 
-	for _, msg := range sessionMsgs {
+	for i, msg := range sessionMsgs {
 		switch msg.Type {
 		case session.MessageTypeUser:
-			// DisplayContent when present: the user's own words. Content is what was SENT —
-			// for a turn that used @-file references that is the file inlined into the
-			// message, which is not what a reader should be shown (see session.Message).
 			content := msg.Content
 			if msg.DisplayContent != "" {
 				content = msg.DisplayContent
@@ -357,9 +566,13 @@ func (c *ChatView) LoadHistory(sessionMsgs []session.Message) {
 				Role: "assistant", Content: msg.Content,
 			}})
 		case session.MessageTypeThinking:
-			c.items = append(c.items, &messageCacheItem{msg: chatMessage{
-				Role: "thinking", Content: msg.Content,
-			}})
+			if nextIsToolCall(sessionMsgs, i+1) {
+				c.appendProcessSteps([]processStep{{Thinking: msg.Content}})
+			} else {
+				c.items = append(c.items, &messageCacheItem{msg: chatMessage{
+					Role: "thinking", Content: msg.Content,
+				}})
+			}
 		case session.MessageTypeToolCall:
 			argsStr := convertSessionArgsToString(msg.Args)
 			result, hasResult := toolResults[msg.ToolCallID]
@@ -374,9 +587,7 @@ func (c *ChatView) LoadHistory(sessionMsgs []session.Message) {
 				tc.Result = agent.StripToolMarkers(result.Result)
 				tc.IsError = result.IsError
 			}
-			c.items = append(c.items, &messageCacheItem{msg: chatMessage{
-				Role: "tool_calls", Content: c.renderToolCall(tc),
-			}})
+			c.appendProcessSteps([]processStep{{Tool: &tc}})
 		case session.MessageTypeToolResult, session.MessageTypeConfirm:
 			// Tool results are rendered inline with their tool call; confirm is UI-only
 		case session.MessageTypeReminder:
@@ -388,8 +599,20 @@ func (c *ChatView) LoadHistory(sessionMsgs []session.Message) {
 	c.refresh()
 }
 
-// convertSessionArgsToString converts the Args field from session (stored as any)
-// to a JSON string for display.
+func nextIsToolCall(msgs []session.Message, start int) bool {
+	for i := start; i < len(msgs); i++ {
+		switch msgs[i].Type {
+		case session.MessageTypeToolCall:
+			return true
+		case session.MessageTypeToolResult, session.MessageTypeConfirm, session.MessageTypeReminder:
+			continue
+		default:
+			return false
+		}
+	}
+	return false
+}
+
 func convertSessionArgsToString(args any) string {
 	if args == nil {
 		return "{}"
@@ -409,69 +632,87 @@ func convertSessionArgsToString(args any) string {
 func (c ChatView) Update(msg tea.Msg) (ChatView, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.MouseWheelMsg:
+		var delta int
 		switch msg.Button {
 		case tea.MouseWheelUp:
-			c.list.ScrollBy(&c, -chatMouseScrollLines)
+			delta = -chatMouseScrollLines
 		case tea.MouseWheelDown:
-			c.list.ScrollBy(&c, chatMouseScrollLines)
+			delta = chatMouseScrollLines
 		default:
 			return c, nil
 		}
-		c.userScrolled = !c.list.AtBottom(&c)
+		c.userScrolled = !c.list.ScrollByAtBottom(&c, delta)
 		c.refresh()
 	case tea.KeyMsg:
 		s := msg.String()
 		switch s {
 		case "pgup":
-			c.list.ScrollBy(&c, -max(c.list.Height()/2, 1))
-			c.userScrolled = !c.list.AtBottom(&c)
+			c.userScrolled = !c.list.ScrollByAtBottom(&c, -max(c.list.Height()/2, 1))
 			c.refresh()
 		case "pgdown":
-			c.list.ScrollBy(&c, max(c.list.Height()/2, 1))
-			c.userScrolled = !c.list.AtBottom(&c)
+			c.userScrolled = !c.list.ScrollByAtBottom(&c, max(c.list.Height()/2, 1))
 			c.refresh()
 		case "ctrl+u":
-			c.list.ScrollBy(&c, -chatMouseScrollLines)
-			c.userScrolled = !c.list.AtBottom(&c)
+			c.userScrolled = !c.list.ScrollByAtBottom(&c, -chatMouseScrollLines)
 			c.refresh()
 		case "ctrl+d":
-			c.list.ScrollBy(&c, chatMouseScrollLines)
-			c.userScrolled = !c.list.AtBottom(&c)
+			c.userScrolled = !c.list.ScrollByAtBottom(&c, chatMouseScrollLines)
 			c.refresh()
+		case "end":
+			if c.userScrolled {
+				c.userScrolled = false
+				c.refresh()
+			}
 		}
 	}
 	return c, nil
 }
 
 func (c ChatView) View() string {
+	if c.ListLen() == 0 && c.width > 0 && c.height > 0 {
+		return renderWelcome(c.welcome, c.width, c.height)
+	}
 	if c.height <= 0 {
 		return c.content
 	}
-	lines := strings.Count(c.content, "\n") + 1
-	if c.content == "" {
-		lines = 0
-	}
-	if lines >= c.height {
-		return c.content
-	}
-	var b strings.Builder
-	b.Grow(len(c.content) + c.height)
-	b.WriteString(c.content)
-	for range c.height - lines {
-		b.WriteByte('\n')
-	}
-	return b.String()
+	return c.paddedContent
 }
 
 // ListItemProvider 实现
 
+func (c *ChatView) streamHasFrozenItem() bool {
+	return c.streaming && c.streamFrozenItem.Height > 0
+}
+
 func (c *ChatView) ListLen() int {
 	n := len(c.items)
+	if c.streamHasFrozenItem() {
+		n++
+	}
 	if c.streamVisible() {
 		n++
 	}
 	n += len(c.pendingItems)
 	return n
+}
+
+func (c *ChatView) cachedStreamItem() ListItem {
+	if !c.streamBlockDirty {
+		return c.streamBlockCache
+	}
+	s := strings.TrimRight(c.renderStreamBlock(), "\n")
+	if s == "" {
+		c.streamBlockCache = ListItem{}
+	} else {
+		offs := buildLineOffsets(s)
+		c.streamBlockCache = ListItem{
+			Content:     s,
+			Height:      len(offs),
+			LineOffsets: offs,
+		}
+	}
+	c.streamBlockDirty = false
+	return c.streamBlockCache
 }
 
 func (c *ChatView) ListItem(idx int) ListItem {
@@ -484,25 +725,30 @@ func (c *ChatView) ListItem(idx int) ListItem {
 		s, h := c.renderItemCached(c.items[idx])
 		return ListItem{Content: s, Height: h, LineOffsets: c.items[idx].lineOffsets}
 	}
-	// Stream block (dynamic, not cached)
-	streamIdx := len(c.items)
-	if c.streamVisible() && idx == streamIdx {
-		s := strings.TrimRight(c.renderStreamBlock(), "\n")
-		if s == "" {
-			return ListItem{}
+	cur := len(c.items)
+	// Frozen streaming markdown prefix (own virtual item; zero copy on tail deltas)
+	if c.streamHasFrozenItem() {
+		if idx == cur {
+			return c.streamFrozenItem
 		}
-		return ListItem{Content: s, Height: strings.Count(s, "\n") + 1}
+		cur++
+	}
+	// Active stream tail block (cached per refresh with precomputed LineOffsets)
+	if c.streamVisible() {
+		if idx == cur {
+			return c.cachedStreamItem()
+		}
+		cur++
 	}
 	// Pending items — always at the very bottom
-	pendingIdx := idx - len(c.items)
-	if c.streamVisible() {
-		pendingIdx--
-	}
+	pendingIdx := idx - cur
 	if pendingIdx >= 0 && pendingIdx < len(c.pendingItems) {
 		inner := max(c.width-2, 1)
-		s := pendingMsgStyle.Width(inner).Render("[待发送] " + c.pendingItems[pendingIdx])
-		height := strings.Count(s, "\n") + 1
-		return ListItem{Content: s, Height: height}
+		s := pendingMsgStyle.Width(inner).Render(
+			pendingBadgeStyle.Render("⏳ 待发送") + "  " + c.pendingItems[pendingIdx],
+		)
+		offs := buildLineOffsets(s)
+		return ListItem{Content: s, Height: len(offs), LineOffsets: offs}
 	}
 	return ListItem{}
 }
@@ -511,6 +757,16 @@ func (c *ChatView) ListItemHeight(idx int) int {
 	if idx < len(c.items) {
 		_, h := c.renderItemCached(c.items[idx])
 		return h
+	}
+	cur := len(c.items)
+	if c.streamHasFrozenItem() {
+		if idx == cur {
+			return c.streamFrozenItem.Height
+		}
+		cur++
+	}
+	if c.streamVisible() && idx == cur {
+		return c.cachedStreamItem().Height
 	}
 	return c.ListItem(idx).Height
 }
@@ -530,105 +786,253 @@ func (c *ChatView) streamVisible() bool {
 
 func (c *ChatView) renderItemCached(m *messageCacheItem) (string, int) {
 	inner := max(c.width-2, 1)
-	if m.cached != "" && m.innerW == inner {
+	if m.cached != "" && m.innerW == inner && m.expanded == c.toolsExpanded {
 		return m.cached, m.cachedHeight
 	}
 	s := strings.TrimRight(c.renderMessageContent(m.msg, inner), "\n")
-	h := 0
-	if s != "" {
-		h = strings.Count(s, "\n") + 1
-	}
+	offs := buildLineOffsets(s)
+	h := len(offs)
 	m.cached = s
 	m.cachedHeight = h
 	m.innerW = inner
-	m.lineOffsets = buildLineOffsets(s)
+	m.expanded = c.toolsExpanded
+	m.lineOffsets = offs
 	return s, h
 }
 
 func (c *ChatView) renderMessageContent(msg chatMessage, inner int) string {
 	switch msg.Role {
 	case "user":
-		return userMsgStyle.Width(inner).Render(msg.Content)
+		return renderUserMessage(msg.Content, inner)
 	case "assistant":
 		rendered := c.renderMarkdown(msg.Content)
 		return assistantMsgStyle.MaxWidth(inner).Render(rendered)
 	case "thinking":
-		thinking := truncateThinking(msg.Content, 5)
-		return thinkingStyle.Render("Thinking: " + thinking)
+		return renderThinkingBlock(msg.Content, 4, inner)
+	case "process_group":
+		return renderProcessGroup(msg.ProcessSteps, c.toolsExpanded, c.spinFrame, inner)
 	case "tool_calls":
 		return msg.Content
 	case "error":
-		return toolResultErrStyle.Width(inner).Render("Error: " + msg.Content)
+		return renderErrorBlock(msg.Content, inner)
 	case "tool_confirmation":
-		return toolConfirmStyle.Width(inner).Render(renderDiffWithHighlight(msg.Content, inner))
+		return renderConfirmCard(msg.Content, inner)
 	case "compact_done":
-		return compactDoneStyle.Width(inner).Render(msg.Content)
+		return compactDoneStyle.Width(inner).Render("◈ " + msg.Content)
 	case "oneoff_note":
-		// Quiet hint line: path to the sidecar transcript of a just-finished
-		// one-off command (/commit, /review).
-		return dimStyle.Width(inner).Render(msg.Content)
+		return oneoffNoteStyle.Width(inner).Render("↳ " + msg.Content)
 	default:
 		return msg.Content
 	}
 }
 
-func (c *ChatView) renderStreamBlock() string {
+func renderUserMessage(content string, inner int) string {
+	boxW := max(inner, 10)
+	textW := max(boxW-5, 10)
+	wrapped := wordWrap(content, textW)
+	lines := strings.Split(wrapped, "\n")
 	var b strings.Builder
+	for i, line := range lines {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		if i == 0 {
+			b.WriteString(userPromptGlyphStyle.Render("❯") + " " + line)
+		} else {
+			b.WriteString("  " + line)
+		}
+	}
+	return " " + strings.ReplaceAll(userMsgStyle.Width(boxW-1).Render(b.String()), "\n", "\n ")
+}
+
+func renderErrorBlock(content string, inner int) string {
+	boxW := max(inner, 10)
+	body := boldStyle.Render("✗ Error") + "  " + content
+	return " " + strings.ReplaceAll(errorBlockStyle.Width(boxW-1).Render(body), "\n", "\n ")
+}
+
+func (c *ChatView) renderStreamBlock() string {
+	inner := max(c.width-2, 1)
+	var b strings.Builder
+	// Only render thinking inside the active block if no frozen text has been
+	// promoted yet; once text starts freezing, flush thinking into items first
+	// (see updateStreamFrozen) so chronological order stays exact.
 	if c.currentThinking.Len() > 0 {
-		thinking := truncateThinking(c.currentThinking.String(), 5)
-		b.WriteString(thinkingStyle.Render("Thinking: " + thinking))
+		b.WriteString(renderThinkingBlockWithCount(c.currentThinking.String(), c.currentThinkingLines, 4, inner))
 	}
 	if c.currentText.Len() > 0 {
-		if b.Len() > 0 {
-			b.WriteString("\n")
+		if tail := c.renderStreamTail(c.currentText.String()); tail != "" {
+			if b.Len() > 0 {
+				b.WriteString("\n\n")
+			}
+			b.WriteString(tail)
 		}
-		// renderStreamText already returns styled content (via streamMDStyled
-		// cache for complete lines, or direct assistantMsgStyle.Render for
-		// partial single-line text). No outer wrapper needed.
-		b.WriteString(c.renderStreamText(c.currentText.String()))
 	}
 	for _, tc := range c.currentTools {
 		if b.Len() > 0 {
 			b.WriteString("\n")
 		}
-		b.WriteString(c.renderToolCall(tc))
+		b.WriteString(renderToolCallLine(tc, "  ", c.spinFrame, inner))
 	}
 	return b.String()
 }
 
-// renderStreamText renders streaming text efficiently: complete lines are
-// markdown-rendered and styled, with both results cached so that glamour
-// and lipgloss are only re-run when new complete lines arrive (not on every
-// character delta). The trailing in-progress line is shown as plain text to
-// avoid flickering on partial markdown syntax.
-func (c *ChatView) renderStreamText(text string) string {
-	lastNL := strings.LastIndex(text, "\n")
+func (c *ChatView) assembleStreamMD() string {
+	frozen := c.streamFrozenBuf.String()
+	if frozen == "" {
+		return c.streamTailStyled
+	}
+	if c.streamTailStyled == "" {
+		return frozen
+	}
+	return frozen + "\n\n" + c.streamTailStyled
+}
+
+// promoteFrozenMarkdown advances streamFrozenBuf whenever completed top-level
+// markdown blocks exist in currentText[streamFrozenRawLen : lastNL+1].
+// Must be called BEFORE ScrollList queries ListLen/ListItemHeight so the
+// virtual frozen item is already up to date.
+func (c *ChatView) promoteFrozenMarkdown() {
+	if !c.streaming || c.currentText.Len() == 0 {
+		return
+	}
+	text := c.currentText.String()
+	lastNL := strings.LastIndexByte(text, '\n')
 	if lastNL < 0 {
-		// No complete lines yet: apply styling directly. The text is short
-		// (single partial line), so lipgloss cost is negligible.
+		return
+	}
+	completeLen := lastNL + 1
+	if completeLen == c.streamTailRawLen {
+		return
+	}
+
+	active := text[c.streamFrozenRawLen:completeLen]
+	if cut := findSafeMarkdownCut(active); cut > 0 {
+		// Commit any preceding thinking block into c.items so it stays ABOVE
+		// streamFrozenItem in chronological order.
+		if c.currentThinking.Len() > 0 {
+			c.items = append(c.items, &messageCacheItem{msg: chatMessage{
+				Role:    "thinking",
+				Content: c.currentThinking.String(),
+			}})
+			c.currentThinking.Reset()
+			c.currentThinkingLines = 0
+		}
+		frozenChunk := strings.TrimSpace(active[:cut])
+		if frozenChunk != "" {
+			rendered := c.renderMarkdown(frozenChunk)
+			if rendered == "" {
+				rendered = frozenChunk
+			}
+			styled := assistantMsgStyle.Render(rendered)
+			if c.streamFrozenBuf.Len() > 0 {
+				c.streamFrozenBuf.WriteString("\n\n")
+			}
+			c.streamFrozenBuf.WriteString(styled)
+			s := c.streamFrozenBuf.String()
+			offs := buildLineOffsets(s)
+			c.streamFrozenItem = ListItem{
+				Content:     s,
+				Height:      len(offs),
+				LineOffsets: offs,
+			}
+		}
+		c.streamFrozenRawLen += cut
+		active = text[c.streamFrozenRawLen:completeLen]
+	}
+
+	if strings.TrimSpace(active) == "" {
+		c.streamTailStyled = ""
+	} else {
+		src := closeUnfinishedFence(active)
+		rendered := c.renderMarkdown(src)
+		if rendered == "" {
+			rendered = active
+		}
+		c.streamTailStyled = assistantMsgStyle.Render(rendered)
+	}
+	c.streamTailRawLen = completeLen
+}
+
+// renderStreamTail returns ONLY the active (unfrozen) markdown tail + in-progress
+// line. Frozen blocks live in streamFrozenItem, so per-delta rendering never
+// copies or scans the already-frozen prefix.
+func (c *ChatView) renderStreamTail(text string) string {
+	lastNL := strings.LastIndexByte(text, '\n')
+	if lastNL < 0 {
 		return assistantMsgStyle.Render(text)
 	}
-
-	completeLines := text[:lastNL+1]
 	inProgress := text[lastNL+1:]
-
-	if len(completeLines) != c.streamMDCompleteLen {
-		rendered := c.renderMarkdown(completeLines)
-		if rendered == "" {
-			rendered = completeLines
-		}
-		c.streamMDRendered = rendered
-		c.streamMDCompleteLen = len(completeLines)
-		// Cache the styled version of complete lines so that between
-		// newline deltas we skip assistantMsgStyle.Render on the full
-		// ANSI content — the dominant per-delta cost for long output.
-		c.streamMDStyled = assistantMsgStyle.Render(rendered)
-	}
-
 	if inProgress == "" {
-		return c.streamMDStyled
+		return c.streamTailStyled
 	}
-	return c.streamMDStyled + inProgress
+	if c.streamTailStyled == "" {
+		return "  " + inProgress
+	}
+	return c.streamTailStyled + "\n  " + inProgress
+}
+
+// findSafeMarkdownCut scans a chunk of complete markdown lines (ending with '\n')
+// and returns the byte offset of the last safe top-level block boundary (a blank
+// line outside fenced code blocks followed by a non-indented line). Returns 0 if
+// no safe cut point exists yet.
+func findSafeMarkdownCut(s string) int {
+	inFence := false
+	fenceChar := byte(0)
+	hasContent := false
+	lastSafe := 0
+
+	pos := 0
+	for pos < len(s) {
+		nl := strings.IndexByte(s[pos:], '\n')
+		if nl < 0 {
+			break
+		}
+		line := s[pos : pos+nl]
+		lineEnd := pos + nl + 1
+		trimmed := strings.TrimSpace(line)
+
+		if len(trimmed) >= 3 && (strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~")) {
+			ch := trimmed[0]
+			if !inFence {
+				inFence = true
+				fenceChar = ch
+			} else if ch == fenceChar {
+				inFence = false
+				fenceChar = 0
+			}
+			hasContent = true
+		} else if trimmed == "" {
+			if !inFence && hasContent && lineEnd < len(s) {
+				// Peek at the next line: do not split before an indented continuation
+				// (e.g. multi-paragraph list items or indented code blocks).
+				nextByte := s[lineEnd]
+				if nextByte != ' ' && nextByte != '\t' && nextByte != '\n' {
+					lastSafe = lineEnd
+				}
+			}
+		} else {
+			hasContent = true
+		}
+		pos = lineEnd
+	}
+	return lastSafe
+}
+
+// closeUnfinishedFence appends a synthetic closing ``` fence if markdown text
+// currently has an odd number of fenced code delimiters, keeping glamour's
+// streaming output clean while a code block is still arriving.
+func closeUnfinishedFence(s string) string {
+	fences := 0
+	for line := range strings.SplitSeq(s, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "```") {
+			fences++
+		}
+	}
+	if fences%2 == 1 {
+		return s + "\n```\n"
+	}
+	return s
 }
 
 func (c *ChatView) invalidateAllCaches() {
@@ -637,16 +1041,36 @@ func (c *ChatView) invalidateAllCaches() {
 			it.clearCache()
 		}
 	}
-	c.streamMDRendered = ""
-	c.streamMDCompleteLen = 0
-	c.streamMDStyled = ""
+	c.resetStreamMDCache()
 }
 
 func (c *ChatView) refresh() {
+	c.promoteFrozenMarkdown()
 	if !c.userScrolled {
 		c.list.ScrollToBottom(c)
 	}
 	c.content = c.list.Render(c)
+	c.paddedContent = padContentToHeight(c.content, c.height)
+}
+
+func padContentToHeight(content string, height int) string {
+	if height <= 0 {
+		return content
+	}
+	lines := 0
+	if content != "" {
+		lines = strings.Count(content, "\n") + 1
+	}
+	if lines >= height {
+		return content
+	}
+	var b strings.Builder
+	b.Grow(len(content) + height - lines)
+	b.WriteString(content)
+	for range height - lines {
+		b.WriteByte('\n')
+	}
+	return b.String()
 }
 
 func (c *ChatView) renderMarkdown(text string) string {
@@ -658,52 +1082,6 @@ func (c *ChatView) renderMarkdown(text string) string {
 		return text
 	}
 	return strings.TrimRight(rendered, "\n")
-}
-
-func (c *ChatView) renderToolCall(tc toolCallDisplay) string {
-	preview := tc.Preview
-	var b strings.Builder
-
-	nameTag := tc.Name
-	if tc.IsSubagent {
-		nameTag = tc.Name + " ⊞" // subagent indicator
-	}
-
-	if tc.Done {
-		if tc.IsError {
-			fmt.Fprintf(&b, "%s %s(%s)\n",
-				toolResultErrStyle.Render("x"),
-				toolCallStyle.Render(nameTag),
-				dimStyle.Render(preview))
-			fmt.Fprintf(&b, "  %s", toolResultErrStyle.Render(truncate(tc.Result, 200)))
-		} else {
-			fmt.Fprintf(&b, "%s %s(%s)%s\n",
-				toolResultOKStyle.Render("v"),
-				toolCallStyle.Render(nameTag),
-				dimStyle.Render(preview),
-				renderToolDuration(tc))
-			summary := dimStyle.Render(truncate(tc.Result, 200))
-			fmt.Fprintf(&b, "  %s", summary)
-		}
-	} else {
-		spinnerChar := "~"
-		if tc.IsSubagent {
-			spinnerChar = "⊡" // running subagent indicator
-		}
-		fmt.Fprintf(&b, "%s %s(%s)%s",
-			toolCallStyle.Render(spinnerChar),
-			toolCallStyle.Render(nameTag),
-			dimStyle.Render(preview),
-			renderToolDuration(tc))
-	}
-
-	// Append subagent internal tool call counts (live or final).
-	if tc.IsSubagent && len(tc.SubagentToolCalls) > 0 {
-		toolSummary := formatToolCallSummary(tc.SubagentToolCalls)
-		fmt.Fprintf(&b, "\n  %s", dimStyle.Render("tools: "+toolSummary))
-	}
-
-	return b.String()
 }
 
 // formatToolCallSummary renders a tool call count map as a compact string
@@ -738,7 +1116,6 @@ func truncate(s string, maxLen int) string {
 
 // truncateThinking collapses a thinking block to show only the last N lines,
 // with a "… (N more lines)" indicator when truncation occurs.
-// This keeps the chat view readable when thinking blocks are very long.
 func truncateThinking(s string, maxLines int) string {
 	lines := strings.Split(s, "\n")
 	if len(lines) <= maxLines {
@@ -751,48 +1128,69 @@ func truncateThinking(s string, maxLines int) string {
 
 func getToolArgsPreview(name, argsJSON string) string {
 	summary := tools.ToolArgsSummary(name, argsJSON)
-	// Truncate long summaries for TUI preview display.
 	switch name {
 	case tools.ToolNameBash, tools.ToolNameWebSearch:
 		return strutil.TruncateFitted(summary, 60)
 	case tools.ToolNameWebFetch:
 		return "WebFetch: " + strutil.TruncateFitted(summary, 60)
 	case tools.ToolNameSubAgent:
-		// ToolArgsSummary already returns "[branch] prompt" or just "prompt"
 		return strutil.TruncateFitted(summary, 60)
 	}
 	return summary
 }
 
-// renderDiffWithHighlight renders diff content with syntax highlighting for +/- lines
+// renderConfirmCard wraps a confirmation title + diff/details inside a clean
+// rounded card with full-width tinted +/- diff rows.
+func renderConfirmCard(content string, inner int) string {
+	cardW := max(inner-2, 24)
+	bodyW := max(cardW-4, 16)
+
+	title, body, hasBody := strings.Cut(content, "\n")
+	var b strings.Builder
+	b.WriteString(confirmCardTitleStyle.Render("⚠ " + strings.TrimSpace(title)))
+	if hasBody && strings.TrimSpace(body) != "" {
+		b.WriteByte('\n')
+		b.WriteString(dividerRuleStyle.Render(strings.Repeat("─", bodyW)))
+		b.WriteByte('\n')
+		b.WriteString(renderDiffWithHighlight(body, bodyW))
+	}
+
+	rendered := toolConfirmStyle.Width(cardW).Render(strings.TrimRight(b.String(), "\n"))
+	return " " + strings.ReplaceAll(rendered, "\n", "\n ")
+}
+
+// renderDiffWithHighlight renders diff content with full-row background tinting
+// for added (+), deleted (-), and hunk header (@@) lines.
 func renderDiffWithHighlight(content string, width int) string {
 	lines := strings.Split(content, "\n")
 	var b strings.Builder
+	rowW := max(width, 16)
 
-	for _, line := range lines {
+	for i, line := range lines {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
 		if len(line) == 0 {
 			continue
 		}
-		switch line[0] {
-		case '-':
-			b.WriteString(diffDeletedStyle.Render(line))
-			b.WriteString("\n")
-		case '+':
-			b.WriteString(diffAddedStyle.Render(line))
-			b.WriteString("\n")
-		case '@':
-			b.WriteString(diffHeaderStyle.Render(line))
-			b.WriteString("\n")
+		clipped := strutil.TruncateFitted(line, rowW)
+		switch {
+		case strings.HasPrefix(line, "--- ") || strings.HasPrefix(line, "+++ "):
+			b.WriteString(diffHeaderStyle.Width(rowW).Render(clipped))
+		case line[0] == '-':
+			b.WriteString(diffDeletedStyle.Width(rowW).Render(clipped))
+		case line[0] == '+':
+			b.WriteString(diffAddedStyle.Width(rowW).Render(clipped))
+		case line[0] == '@':
+			b.WriteString(diffHeaderStyle.Width(rowW).Render(clipped))
 		default:
-			b.WriteString(diffContextStyle.Render(line))
-			b.WriteString("\n")
+			b.WriteString(diffContextStyle.Render(clipped))
 		}
 	}
 	return b.String()
 }
 
 // renderToolDuration renders tool execution duration with sub-agent stats when available.
-// For sub-agents, shows "5 iters, 12.3s". For other tools, shows "(1.2s)".
 func renderToolDuration(tc toolCallDisplay) string {
 	if tc.IsSubagent && tc.IterCount > 0 {
 		return dimStyle.Render(fmt.Sprintf(" %d iters, %s", tc.IterCount, formatDuration(tc.Duration)))
@@ -803,8 +1201,7 @@ func renderToolDuration(tc toolCallDisplay) string {
 	return ""
 }
 
-// formatDuration formats a time.Duration as a concise human-readable string
-// suitable for display in tool execution results.
+// formatDuration formats a time.Duration as a concise human-readable string.
 func formatDuration(d time.Duration) string {
 	if d < time.Microsecond {
 		return "(<1µs)"

@@ -130,7 +130,7 @@ func TestThinkingView_ResetOnToolCallStart(t *testing.T) {
 		gen: 1,
 	})
 
-	if !strings.Contains(m.thinkingView.content, "turn 1") {
+	if !strings.Contains(m.thinkingView.all.String(), "turn 1") {
 		t.Fatal("thinking view should contain turn 1 thinking")
 	}
 
@@ -144,8 +144,8 @@ func TestThinkingView_ResetOnToolCallStart(t *testing.T) {
 		gen: 1,
 	})
 
-	if m.thinkingView.content != "" {
-		t.Errorf("thinking view should be empty after tool call start, got: %q", m.thinkingView.content)
+	if m.thinkingView.all.String() != "" {
+		t.Errorf("thinking view should be empty after tool call start, got: %q", m.thinkingView.all.String())
 	}
 }
 

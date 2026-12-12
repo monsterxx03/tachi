@@ -25,7 +25,11 @@ type InputSubmitMsg string
 // inputPlaceholder is the hint line an empty input shows. It names the keys the TUI binds ITSELF
 // (the ones a reader could not guess): Ctrl+V is the paste, and the reason it has to be named is
 // that the terminal's own Cmd+V can only ever deliver text.
-const inputPlaceholder = "Send a message... (Enter to send, Shift+Enter for newline; Ctrl+P/N history, Ctrl+V paste)"
+const inputPlaceholder = "Send a message... (Enter 发送 · Shift+Enter 换行 · Ctrl+V 粘贴)"
+
+// maxVisibleCompletions caps how many slash-command completion rows are shown
+// at once so long skill/command lists don't crush the chat viewport.
+const maxVisibleCompletions = 8
 
 // maxCompletionDescLen is the maximum rune length for a skill description
 // shown in slash-command completions. Longer descriptions are truncated.
@@ -78,6 +82,10 @@ type InputArea struct {
 	pasteBuffer    string
 	pasteThreshold int
 
+	// busy mirrors turnRunning(state) so the prompt glyph visually signals that
+	// submitted text will be queued for the next turn.
+	busy bool
+
 	logger *logger.Logger
 }
 
@@ -89,7 +97,7 @@ func NewInputArea(historyMax int, historyPath string, l *logger.Logger) InputAre
 	ta.Prompt = ""
 	ta.SetPromptFunc(2, func(info textarea.PromptInfo) string {
 		if info.LineNumber == 0 {
-			return "> "
+			return inputPromptActiveStyle.Render("❯") + " "
 		}
 		return "  "
 	})
@@ -124,7 +132,34 @@ func NewInputArea(historyMax int, historyPath string, l *logger.Logger) InputAre
 
 func (i *InputArea) SetWidth(w int) {
 	i.width = w
-	i.textarea.SetWidth(w - 2)
+	i.textarea.SetWidth(max(w-3, 1))
+}
+
+// SetBusy switches the prompt glyph accent between idle (sapphire) and busy/queueing (yellow).
+func (i *InputArea) SetBusy(busy bool) {
+	if i.busy == busy {
+		return
+	}
+	i.busy = busy
+	if busy {
+		i.textarea.Placeholder = "输入可排队到下一轮... (Enter 排队 · Ctrl+C 停止)"
+		i.textarea.SetPromptFunc(2, func(info textarea.PromptInfo) string {
+			if info.LineNumber == 0 {
+				return inputPromptBusyStyle.Render("❯") + " "
+			}
+			return "  "
+		})
+	} else {
+		if i.enabled {
+			i.textarea.Placeholder = inputPlaceholder
+		}
+		i.textarea.SetPromptFunc(2, func(info textarea.PromptInfo) string {
+			if info.LineNumber == 0 {
+				return inputPromptActiveStyle.Render("❯") + " "
+			}
+			return "  "
+		})
+	}
 }
 
 // SetSkills sets the skill names and descriptions used for slash-command
@@ -167,16 +202,24 @@ func (i *InputArea) InsertText(text string) {
 	i.clearAtCompletions()
 }
 
+func (i *InputArea) visibleCompletionLines() int {
+	n := len(i.completions)
+	if n == 0 {
+		return 0
+	}
+	if n > maxVisibleCompletions {
+		return maxVisibleCompletions + 1 // +1 header/scroll counter
+	}
+	return n
+}
+
 // SetMaxHeight dynamically caps the total height of the input area (textarea +
 // completions) to at most maxTotal. This allows the parent layout to constrain
 // the input area and force internal scrolling in the textarea when screen space
 // is tight.
 func (i *InputArea) SetMaxHeight(maxTotal int) {
 	// Reserve lines for slash-completions and @-completions
-	completionLines := 0
-	if i.completions != nil {
-		completionLines = len(i.completions)
-	}
+	completionLines := i.visibleCompletionLines()
 	if i.atMatches != nil {
 		completionLines += 1 + len(i.atMatches) // header + matches
 	}
@@ -187,7 +230,11 @@ func (i *InputArea) SetMaxHeight(maxTotal int) {
 func (i *InputArea) SetEnabled(enabled bool) {
 	i.enabled = enabled
 	if enabled {
-		i.textarea.Placeholder = inputPlaceholder
+		if i.busy {
+			i.textarea.Placeholder = "输入可排队到下一轮... (Enter 排队 · Ctrl+C 停止)"
+		} else {
+			i.textarea.Placeholder = inputPlaceholder
+		}
 		i.histIdx = -1
 		i.histScratch = ""
 		i.clearAtCompletions()
@@ -204,7 +251,7 @@ func (i *InputArea) SetEnabled(enabled bool) {
 }
 
 func (i InputArea) Height() int {
-	h := i.textarea.Height() + len(i.completions)
+	h := i.textarea.Height() + i.visibleCompletionLines()
 	if i.atMatches != nil {
 		h += 1 + len(i.atMatches) // header + matches
 	}
@@ -721,16 +768,32 @@ func (i InputArea) View() string {
 
 	var b strings.Builder
 
-	// Render slash command completions first
+	// Render slash command completions first (windowed when list is long)
 	if hasCompletions {
+		start, end := 0, len(i.completions)
+		if len(i.completions) > maxVisibleCompletions {
+			start = max(i.selectedIdx-maxVisibleCompletions+1, 0)
+			if start+maxVisibleCompletions > len(i.completions) {
+				start = len(i.completions) - maxVisibleCompletions
+			}
+			end = start + maxVisibleCompletions
+			b.WriteString(dimStyle.Render(fmt.Sprintf("  / 命令 (%d/%d  ↑↓ 选择  Tab 补全)", i.selectedIdx+1, len(i.completions))))
+			b.WriteString("\n")
+		}
 		maxNameLen := 0
 		for _, cmd := range i.completions {
 			if len(cmd.Name) > maxNameLen {
 				maxNameLen = len(cmd.Name)
 			}
 		}
-		for idx, cmd := range i.completions {
-			line := fmt.Sprintf("  %-*s  %s", maxNameLen, cmd.Name, cmd.Description)
+		for idx := start; idx < end; idx++ {
+			cmd := i.completions[idx]
+			marker := "  "
+			if idx == i.selectedIdx {
+				marker = "▸ "
+			}
+			line := fmt.Sprintf(" %s%-*s  %s", marker, maxNameLen, cmd.Name, cmd.Description)
+			line = strutil.TruncateFitted(line, max(i.width-1, 10))
 			if idx == i.selectedIdx {
 				b.WriteString(completionSelectedStyle.Width(i.width).Render(line))
 			} else {

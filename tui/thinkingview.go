@@ -12,13 +12,30 @@ import (
 // output of the current turn. It replaces the chat view when the user presses
 // Ctrl+O during streaming. After each tool call boundary, the view is reset
 // so it only shows in-progress thinking, not historical content.
+//
+// Performance design:
+//   - Append() is strictly O(1) (writes to strings.Builder + sets dirty flag);
+//     zero wrapping or scrolling occurs while ThinkingView is closed.
+//   - Completed '\n'-terminated lines are wrapped incrementally once and cached
+//     in wrappedLines; only newly appended lines are wrapped when ViewString()
+//     or Update() runs.
+//   - cachedOffsets enables O(1) line slicing in ScrollList.Render(), making
+//     mouse-wheel and PgUp/PgDn scrolling virtually zero-allocation.
 type ThinkingView struct {
 	list         ScrollList
 	width        int
 	height       int
-	content      string
 	all          strings.Builder // complete thinking text accumulated
 	userScrolled bool
+
+	dirty         bool
+	cachedWidth   int
+	wrappedRawLen int      // byte offset in all up to the last completed '\n' already wrapped
+	wrappedLines  []string // pre-styled visual lines ("  " + styled text) for all[:wrappedRawLen]
+	cachedContent string   // joined pre-styled wrapped output
+	cachedOffsets []int    // line byte offsets into cachedContent
+	cachedHeader  string   // width-keyed rendered header banner
+	cachedHeaderW int
 }
 
 func NewThinkingView() ThinkingView {
@@ -28,91 +45,198 @@ func NewThinkingView() ThinkingView {
 }
 
 func (tv *ThinkingView) SetSize(w, h int) {
+	if w == tv.width && h == tv.height {
+		return
+	}
+	widthChanged := w != tv.width
 	tv.width = w
 	tv.height = h
-	tv.list.SetHeight(h)
+	// Reserve 1 line for the header banner when height allows.
+	bodyH := h
+	if h > 2 {
+		bodyH = h - 1
+	}
+	tv.list.SetHeight(bodyH)
+	if widthChanged {
+		tv.dirty = true
+	}
+	tv.ensureWrapped()
 	if !tv.userScrolled {
 		tv.list.ScrollToBottom(tv)
 	}
-	tv.refresh()
 }
 
 func (tv *ThinkingView) Reset() {
 	tv.all.Reset()
-	tv.content = ""
 	tv.userScrolled = false
+	tv.dirty = false
+	tv.wrappedRawLen = 0
+	tv.wrappedLines = nil
+	tv.cachedContent = ""
+	tv.cachedOffsets = nil
 	tv.list.Reset()
 }
 
-// Append appends a delta to the live thinking output.
+// Append appends a delta to the live thinking output in O(1) time. Wrapping is
+// deferred lazily until ViewString() or Update() actually needs to render.
 func (tv *ThinkingView) Append(s string) {
+	if s == "" {
+		return
+	}
 	tv.all.WriteString(s)
-	tv.content = tv.all.String()
+	tv.dirty = true
+}
+
+func (tv *ThinkingView) ensureWrapped() {
+	if tv.all.Len() == 0 {
+		tv.cachedContent = ""
+		tv.cachedOffsets = nil
+		tv.wrappedLines = nil
+		tv.wrappedRawLen = 0
+		tv.dirty = false
+		return
+	}
+
+	wrapW := max(tv.width-2, 1)
+	if !tv.dirty && tv.cachedWidth == wrapW && tv.cachedContent != "" {
+		return
+	}
+
+	raw := tv.all.String()
+	if tv.cachedWidth != wrapW {
+		// Width changed: rebuild incrementally cached lines from scratch once.
+		tv.wrappedLines = tv.wrappedLines[:0]
+		tv.wrappedRawLen = 0
+		tv.cachedWidth = wrapW
+	}
+
+	// Wrap only newly completed '\n'-terminated lines since wrappedRawLen,
+	// pre-styling each line once so scrolling incurs zero Lipgloss work.
+	lastNL := strings.LastIndexByte(raw, '\n')
+	if lastNL >= tv.wrappedRawLen {
+		newCompleted := raw[tv.wrappedRawLen:lastNL]
+		for line := range strings.SplitSeq(newCompleted, "\n") {
+			wrapped := wrapLineToWidth(line, wrapW)
+			if strings.ContainsRune(wrapped, '\n') {
+				for wl := range strings.SplitSeq(wrapped, "\n") {
+					tv.wrappedLines = append(tv.wrappedLines, "  "+thinkingViewBodyStyle.Render(wl))
+				}
+			} else {
+				tv.wrappedLines = append(tv.wrappedLines, "  "+thinkingViewBodyStyle.Render(wrapped))
+			}
+		}
+		tv.wrappedRawLen = lastNL + 1
+	}
+
+	// Build final cachedContent = completed wrappedLines + wrapped trailing partial line.
+	var tailWrapped string
+	if tv.wrappedRawLen < len(raw) {
+		tw := wrapLineToWidth(raw[tv.wrappedRawLen:], wrapW)
+		if strings.ContainsRune(tw, '\n') {
+			var tb strings.Builder
+			first := true
+			for wl := range strings.SplitSeq(tw, "\n") {
+				if !first {
+					tb.WriteByte('\n')
+				}
+				first = false
+				tb.WriteString("  ")
+				tb.WriteString(thinkingViewBodyStyle.Render(wl))
+			}
+			tailWrapped = tb.String()
+		} else {
+			tailWrapped = "  " + thinkingViewBodyStyle.Render(tw)
+		}
+	} else if lastNL == len(raw)-1 {
+		tailWrapped = ""
+	}
+
+	var b strings.Builder
+	b.Grow(len(raw) + len(tv.wrappedLines)*2 + 32)
+	for i, wl := range tv.wrappedLines {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(wl)
+	}
+	if tv.wrappedRawLen < len(raw) || lastNL == len(raw)-1 {
+		if len(tv.wrappedLines) > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(tailWrapped)
+	}
+
+	tv.cachedContent = b.String()
+	tv.cachedOffsets = buildLineOffsets(tv.cachedContent)
+	tv.dirty = false
 	if !tv.userScrolled {
 		tv.list.ScrollToBottom(tv)
 	}
 }
 
 func (tv *ThinkingView) Update(msg tea.Msg) (ThinkingView, tea.Cmd) {
+	tv.ensureWrapped()
 	switch msg := msg.(type) {
 	case tea.MouseWheelMsg:
+		var delta int
 		switch msg.Button {
 		case tea.MouseWheelUp:
-			tv.list.ScrollBy(tv, -chatMouseScrollLines)
+			delta = -chatMouseScrollLines
 		case tea.MouseWheelDown:
-			tv.list.ScrollBy(tv, chatMouseScrollLines)
+			delta = chatMouseScrollLines
 		default:
 			return *tv, nil
 		}
-		tv.userScrolled = !tv.list.AtBottom(tv)
-		tv.refresh()
+		tv.userScrolled = !tv.list.ScrollByAtBottom(tv, delta)
 	case tea.KeyMsg:
 		s := msg.String()
 		switch s {
 		case "pgup":
-			tv.list.ScrollBy(tv, -max(tv.list.Height()/2, 1))
-			tv.userScrolled = !tv.list.AtBottom(tv)
-			tv.refresh()
+			tv.userScrolled = !tv.list.ScrollByAtBottom(tv, -max(tv.list.Height()/2, 1))
 		case "pgdown":
-			tv.list.ScrollBy(tv, max(tv.list.Height()/2, 1))
-			tv.userScrolled = !tv.list.AtBottom(tv)
-			tv.refresh()
+			tv.userScrolled = !tv.list.ScrollByAtBottom(tv, max(tv.list.Height()/2, 1))
 		case "ctrl+u":
-			tv.list.ScrollBy(tv, -chatMouseScrollLines)
-			tv.userScrolled = !tv.list.AtBottom(tv)
-			tv.refresh()
+			tv.userScrolled = !tv.list.ScrollByAtBottom(tv, -chatMouseScrollLines)
 		case "ctrl+d":
-			tv.list.ScrollBy(tv, chatMouseScrollLines)
-			tv.userScrolled = !tv.list.AtBottom(tv)
-			tv.refresh()
+			tv.userScrolled = !tv.list.ScrollByAtBottom(tv, chatMouseScrollLines)
 		}
 	}
 	return *tv, nil
 }
 
 // ViewString returns the visible portion of the thinking content, padded to
-// fill the component height.
+// fill the component height. Lines are pre-styled inside ensureWrapped(), so
+// scrolling requires zero per-line Lipgloss calls.
 func (tv *ThinkingView) ViewString() string {
-	rendered := tv.list.Render(tv)
-	if rendered == "" {
+	tv.ensureWrapped()
+	body := tv.list.Render(tv)
+	if body == "" {
 		return ""
 	}
 
 	if tv.height <= 0 {
-		return rendered
+		return body
 	}
 
-	lines := strings.Count(rendered, "\n") + 1
-	if rendered == "" {
-		lines = 0
+	var out string
+	if tv.height > 2 && tv.width > 0 {
+		if tv.cachedHeaderW != tv.width || tv.cachedHeader == "" {
+			tv.cachedHeader = thinkingViewHeaderStyle.Width(tv.width).Render("✦ Thinking — 当前回合思考过程  (↑↓/PgUp/PgDn 滚动 · Ctrl+O 返回)")
+			tv.cachedHeaderW = tv.width
+		}
+		out = tv.cachedHeader + "\n" + body
+	} else {
+		out = body
 	}
+
+	lines := strings.Count(out, "\n") + 1
 	if lines >= tv.height {
-		return rendered
+		return out
 	}
 
 	var b strings.Builder
-	b.Grow(len(rendered) + tv.height)
-	b.WriteString(rendered)
+	b.Grow(len(out) + tv.height)
+	b.WriteString(out)
 	for range tv.height - lines {
 		b.WriteByte('\n')
 	}
@@ -122,45 +246,30 @@ func (tv *ThinkingView) ViewString() string {
 // ListItemProvider 实现
 
 func (tv *ThinkingView) ListLen() int {
-	if tv.content == "" {
+	if tv.all.Len() == 0 {
 		return 0
 	}
 	return 1
 }
 
 func (tv *ThinkingView) ListItem(idx int) ListItem {
-	if idx != 0 || tv.content == "" {
+	if idx != 0 || tv.all.Len() == 0 {
 		return ListItem{}
 	}
-	// Wrap text to the available width so long lines don't overflow.
-	wrapped := tv.wrapContent(tv.content)
-	return ListItem{Content: wrapped, Height: strings.Count(wrapped, "\n") + 1}
+	tv.ensureWrapped()
+	return ListItem{
+		Content:     tv.cachedContent,
+		Height:      len(tv.cachedOffsets),
+		LineOffsets: tv.cachedOffsets,
+	}
 }
 
 func (tv *ThinkingView) ListItemHeight(idx int) int {
-	if idx != 0 || tv.content == "" {
+	if idx != 0 || tv.all.Len() == 0 {
 		return 0
 	}
-	return tv.wrappedLineCount(tv.content)
-}
-
-func (tv *ThinkingView) refresh() {
-	tv.content = tv.all.String()
-}
-
-// wrapContent wraps text to tv.width - 2 characters (gutter), measuring
-// display width via runewidth for CJK support.
-func (tv *ThinkingView) wrapContent(text string) string {
-	w := max(
-		// gutter
-		tv.width-2, 1)
-	return wordWrap(text, w)
-}
-
-// wrappedLineCount returns the number of lines after wrapping text.
-func (tv *ThinkingView) wrappedLineCount(text string) int {
-	w := max(tv.width-2, 1)
-	return wordWrapLineCount(text, w)
+	tv.ensureWrapped()
+	return len(tv.cachedOffsets)
 }
 
 // wordWrap wraps text at word boundaries to fit within maxWidth display
@@ -230,24 +339,4 @@ func wrapLineToWidth(line string, maxWidth int) string {
 	flush(false)
 
 	return out.String()
-}
-
-// wordWrapLineCount estimates the number of lines after word wrapping.
-func wordWrapLineCount(text string, maxWidth int) int {
-	if maxWidth <= 0 || text == "" {
-		return strings.Count(text, "\n") + 1
-	}
-
-	n := 0
-	for line := range strings.SplitSeq(text, "\n") {
-		w := runewidth.StringWidth(line)
-		if w <= maxWidth || line == "" {
-			n++
-			continue
-		}
-
-		// Rough estimate: each segment is at most maxWidth chars
-		n += (w + maxWidth - 1) / maxWidth
-	}
-	return n
 }

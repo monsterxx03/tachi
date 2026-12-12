@@ -153,9 +153,13 @@ func (m *Model) renderProviderSelection() string {
 		info := fmt.Sprintf("%s (%s)", p.Type, p.Model)
 		active := " "
 		if info == currentInfo {
-			active = "*"
+			active = "●"
 		}
-		line := fmt.Sprintf(" %s %-*s  %s", active, maxNameLen, p.Name, info)
+		cursor := "  "
+		if idx == m.providerSelIdx {
+			cursor = "▸ "
+		}
+		line := fmt.Sprintf(" %s%s %-*s  %s", cursor, active, maxNameLen, p.Name, info)
 		if idx == m.providerSelIdx {
 			b.WriteString(completionSelectedStyle.Width(m.width).Render(line))
 		} else {
@@ -248,6 +252,7 @@ func (m *Model) switchToProvider(idx int) tea.Cmd {
 	m.reapplySessionThinking()
 	m.statusbar.SetProviderInfo(providerInfo)
 	m.statusbar.SetContextWindow(targetCW)
+	m.chatview.welcome.ProviderInfo = providerInfo
 
 	// Persist the new provider name to the session metadata.
 	if sm := m.agent.SessionManager(); sm != nil {
@@ -347,6 +352,7 @@ func (m *Model) applyPendingSwitch() {
 	m.reapplySessionThinking()
 	m.statusbar.SetProviderInfo(ps.providerInfo)
 	m.statusbar.SetContextWindow(m.agent.ContextWindow())
+	m.chatview.welcome.ProviderInfo = ps.providerInfo
 
 	// Persist the new provider name to the session metadata.
 	if ps.providerName != "" {

@@ -57,6 +57,7 @@ type toolCallDisplay struct {
 	IsError           bool
 	IsSubagent        bool
 	Done              bool
+	StartedAt         time.Time
 	Duration          time.Duration
 	IterCount         int            // sub-agent iteration count
 	SubagentToolCalls map[string]int // real-time subagent internal tool call counts
@@ -70,8 +71,9 @@ type pendingConfirm struct {
 }
 
 type chatMessage struct {
-	Role    string
-	Content string
+	Role         string
+	Content      string
+	ProcessSteps []processStep // populated when Role == "process_group"
 }
 
 // pendingSwitchProvider stores the target provider name when switching to a
@@ -162,8 +164,9 @@ type Model struct {
 	researchReminder string
 	reviewReminder   string
 
-	pendingQueue []string // messages queued during streaming for auto-send on TurnComplete
-	streamGen    int      // incremented on each new stream; used to ignore stale events
+	pendingQueue     []string // messages queued during streaming for auto-send on TurnComplete
+	streamGen        int      // incremented on each new stream; used to ignore stale events
+	streamFlushArmed bool     // true while a 16ms streamFlushMsg timer is in flight
 
 	// pendingSwitchProvider stores provider switch info when switching to a
 	// smaller-context model that needs compaction first. When non-nil, the
@@ -286,6 +289,7 @@ func NewModel(cfg ModelConfig) *Model {
 	// Show the initial thinking level (provider config default until /thinking
 	// or /model changes it).
 	m.syncThinkingBadge()
+	m.chatview.SetWelcomeInfo(buildWelcomeInfo(cfg.ProviderInfo, m.currentThinkingLevel()))
 
 	// Start watching for MCP background init completion (async connect).
 	// This returns immediately; the actual wait happens in the background.
@@ -324,7 +328,9 @@ func (m *Model) syncSessionInfo() {
 // don't support it) — those are what's actually sent to the API, but the
 // statusbar reflects what the user configured.
 func (m *Model) syncThinkingBadge() {
-	m.statusbar.SetThinkingLevel(m.currentThinkingLevel())
+	level := m.currentThinkingLevel()
+	m.statusbar.SetThinkingLevel(level)
+	m.chatview.welcome.ThinkingLevel = level
 }
 
 // currentThinkingLevel resolves the user-facing thinking level for the current
@@ -683,7 +689,28 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.gen != m.streamGen {
 			return m, nil // stale event from a previous stream
 		}
-		return m, m.handleAgentEvent(msg.event)
+		return m, m.withFlush(m.handleAgentEvent(msg.event))
+
+	case agentEventBatchMsg:
+		if msg.gen != m.streamGen {
+			return m, nil // stale batch from a previous stream
+		}
+		var cmd tea.Cmd
+		for _, ev := range msg.events {
+			cmd = m.handleAgentEvent(ev)
+			if cmd == nil {
+				// Modal / terminal event paused or finished the stream — stop consuming.
+				break
+			}
+		}
+		return m, m.withFlush(cmd)
+
+	case streamFlushMsg:
+		m.streamFlushArmed = false
+		if msg.gen == m.streamGen {
+			m.chatview.FlushIfDirty()
+		}
+		return m, nil
 
 	case tea.PasteMsg:
 		if m.state == stateIdle || turnRunning(m.state) {
@@ -708,6 +735,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case spinner.TickMsg:
 		if m.state == stateWaiting || m.state == stateStreaming {
+			m.chatview.AdvanceSpinner()
 			return m, m.statusbar.Update(msg)
 		}
 
@@ -819,6 +847,11 @@ func (m *Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.chatview.userScrolled = false
 			m.chatview.refresh()
 		}
+		return m, nil
+	}
+	// Ctrl+E toggles expanded/folded view of multi-step tool process groups
+	if msg.String() == "ctrl+e" && (m.state == stateIdle || turnRunning(m.state)) {
+		m.chatview.ToggleToolsExpanded()
 		return m, nil
 	}
 	switch m.state {
@@ -1009,6 +1042,11 @@ func (m *Model) handleKeyIdle(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		var cmd tea.Cmd
 		m.chatview, cmd = m.chatview.Update(msg)
 		return m, cmd
+	case "end":
+		if m.chatview.userScrolled {
+			m.chatview.ScrollToBottom()
+			return m, nil
+		}
 	}
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(msg)
@@ -1020,9 +1058,9 @@ func (m *Model) handleKeyIdle(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m *Model) layout() {
 	const (
-		statusHeight     = 1
-		separatorsHeight = 2 // two "\n" in View() between sections
-		minChatHeight    = 3
+		dividerHeight = 1
+		statusHeight  = 1
+		minChatHeight = 3
 	)
 
 	// Set widths first — Height() depends on textarea width for wrapping
@@ -1037,31 +1075,26 @@ func (m *Model) layout() {
 		m.mcpView.SetSize(m.width, m.height)
 		return
 	case stateSelectingModel:
-		// +1 for the picker's title line; the cap is the picker's window (see providerVisibleRows,
-		// which has to agree with this or the highlight scrolls off the edge of the box).
-		inputHeight = min(len(m.providerShown)+1, m.height/2)
+		// +1 for the picker's title line; cap matches providerVisibleRows.
+		inputHeight = min(max(len(m.providerShown), 1)+1, max(m.height/2, 2))
 	case stateSelectingSession:
-		inputHeight = min(len(m.sessionList)+2, m.height/2)
+		inputHeight = min(max(len(m.sessionList), 1)+1, max(m.height/2, 2))
 	case stateAwaitingConfirmation:
-		// Estimate height based on diff content (roughly 1 line per 80 chars + header/footer)
-		if m.pendingConfirm != nil {
-			diffLines := strings.Count(m.pendingConfirm.diff, "\n") + 1
-			inputHeight = min(10+diffLines, m.height/3)
-		}
+		// Diff card renders in chatview; the bottom prompt bar is 1 line.
+		inputHeight = 1
 	case stateAskUserQuestion:
 		if m.askUserView != nil {
-			inputHeight = min(m.askUserView.Height(), m.height/2)
+			inputHeight = min(m.askUserView.Height(), max(m.height/2, 4))
 		}
 	default:
-		// For regular text input, dynamically cap the textarea height so the
-		// statusbar stays anchored at the bottom. Content that doesn't fit
-		// scrolls internally inside the textarea.
-		maxInputHeight := max(m.height-statusHeight-separatorsHeight-minChatHeight, 1)
+		// Dynamically cap textarea height so divider + statusbar stay anchored
+		// at the bottom. Content that doesn't fit scrolls internally inside textarea.
+		maxInputHeight := max(m.height-dividerHeight-statusHeight-minChatHeight, 1)
 		m.input.SetMaxHeight(maxInputHeight)
 		inputHeight = m.input.Height()
 	}
 
-	chatHeight := max(m.height-inputHeight-statusHeight-separatorsHeight, minChatHeight)
+	chatHeight := max(m.height-inputHeight-dividerHeight-statusHeight, minChatHeight)
 
 	m.chatview.SetSize(m.width, chatHeight)
 }
@@ -1070,30 +1103,30 @@ func (m *Model) setState(st state) {
 	m.state = st
 	m.statusbar.SetState(st)
 	m.chatview.SetStreaming(st == stateStreaming)
+	m.input.SetBusy(turnRunning(st))
 	m.input.SetEnabled(st == stateIdle || turnRunning(st))
 }
 
 func (m *Model) renderConfirmPrompt() string {
-	var b strings.Builder
+	var title string
+	denyLabel := "拒绝"
 	switch {
 	case m.pendingConfirm != nil && m.pendingConfirm.toolName == tools.ToolNameBash:
-		b.WriteString(confirmStyle.Render("Run this command? [y]once [a]lways(session) [n]deny: "))
+		title = "执行此命令？"
 	case m.pendingConfirm != nil && m.pendingConfirm.toolName == tools.ToolNameMCPSearchTools:
-		// [a]lways is the 「本会话允许」 this card's own gate honours (see
-		// agent/mcp_budget.go): no further cost card in this session.
-		b.WriteString(confirmStyle.Render("Load MCP tools? [y]once [a]lways(session) [n]deny: "))
+		title = "加载 MCP 工具？"
 	case m.pendingConfirm != nil && (m.pendingConfirm.toolName == tools.ToolNameRead ||
 		m.pendingConfirm.toolName == tools.ToolNameWrite ||
 		m.pendingConfirm.toolName == tools.ToolNameEdit):
-		// A file ask (agent_permission_files.go). [a]lways is this session's
-		// 「本会话全部允许」 for the file RULES — a judgment-raised ask still runs
-		// the judgment, exactly as it does for bash. Deny refuses THIS call and
-		// the turn carries on, so the hint says so rather than 「deny」.
-		b.WriteString(confirmStyle.Render("Allow this file access? [y]once [a]lways(session) [n]refuse: "))
+		title = "允许文件访问？"
 	default:
-		b.WriteString(confirmStyle.Render("Apply this edit? [y]es [a]lways(session) [n]o: "))
+		title = "应用此编辑？"
 	}
-	return b.String()
+	return " " +
+		confirmLabelStyle.Render(title) + "  " +
+		confirmKeyAllowStyle.Render("y") + " " + subtextStyle.Render("允许一次") + "  " +
+		confirmKeyAlwaysStyle.Render("a") + " " + subtextStyle.Render("本会话允许") + "  " +
+		confirmKeyDenyStyle.Render("n") + " " + subtextStyle.Render(denyLabel)
 }
 
 func (m *Model) renderAskUserPrompt() string {
@@ -1108,6 +1141,13 @@ func (m *Model) View() tea.View {
 		return tea.NewView("Loading...")
 	}
 
+	if m.state == stateManagingMCP {
+		// Overlay fills the whole screen — no input/statusbar below
+		v := tea.NewView(m.mcpView.View())
+		v.AltScreen = true
+		return v
+	}
+
 	inputSection := m.input.View()
 	switch m.state {
 	case stateSelectingModel:
@@ -1119,27 +1159,31 @@ func (m *Model) View() tea.View {
 	case stateAskUserQuestion:
 		inputSection = m.renderAskUserPrompt()
 	}
+	inputSection = strings.TrimRight(inputSection, "\n")
 
 	var content strings.Builder
 
-	if m.state == stateManagingMCP {
-		// Overlay fills the whole screen — no input/statusbar below
-		v := tea.NewView(m.mcpView.View())
-		v.AltScreen = true
-		return v
-	}
-
 	if m.thinkingMode {
-		// Thinking-only view: replaces chat with full thinking output
-		// Height matches what layout() gives to chatview (m.height - input - statusbar - 2 separators)
-		m.thinkingView.SetSize(m.width, m.height-m.input.Height()-3)
-		content.WriteString(m.thinkingView.ViewString())
+		// Thinking-only view: replaces chat with full thinking output using exact chatHeight.
+		thinkH := max(m.chatview.height, 3)
+		if m.thinkingView.width != m.width || m.thinkingView.height != thinkH {
+			m.thinkingView.SetSize(m.width, thinkH)
+		}
+		tvOut := m.thinkingView.ViewString()
+		if tvOut == "" {
+			header := thinkingViewHeaderStyle.Width(m.width).Render("✦ Thinking — 当前回合思考过程  (Ctrl+O 返回)")
+			empty := "\n  " + dimStyle.Render("暂无思考内容")
+			tvOut = padOrClipHeight(header+empty, thinkH)
+		}
+		content.WriteString(tvOut)
 	} else {
 		content.WriteString(m.chatview.View())
 	}
-	content.WriteString("\n")
+	content.WriteByte('\n')
+	content.WriteString(m.renderInputDivider())
+	content.WriteByte('\n')
 	content.WriteString(inputSection)
-	content.WriteString("\n")
+	content.WriteByte('\n')
 	content.WriteString(m.statusbar.View())
 
 	v := tea.NewView(content.String())

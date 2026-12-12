@@ -288,6 +288,8 @@ func keyFor(seq string) (tea.KeyPressMsg, bool) {
 		return tea.KeyPressMsg{Code: tea.KeyPgDown}, true
 	case "ctrl+c":
 		return tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}, true
+	case "ctrl+e":
+		return tea.KeyPressMsg{Code: 'e', Mod: tea.ModCtrl}, true
 	case "ctrl+o":
 		return tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl}, true
 	case "ctrl+k":

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -12,16 +13,110 @@ import (
 	"github.com/monsterxx03/tachi/pkg/strutil"
 )
 
+const maxEventDrainBatch = 64
+
+// nextEvent waits for the next AgentEvent from m.eventCh, then non-blockingly
+// drains any already-queued events in the channel buffer, coalescing adjacent
+// text or thinking deltas so fast streaming bursts trigger one Update+View
+// instead of dozens.
 func (m *Model) nextEvent() tea.Cmd {
 	ch := m.eventCh
 	gen := m.streamGen
 	return func() tea.Msg {
-		event, ok := <-ch
+		first, ok := <-ch
 		if !ok {
 			return streamDoneMsg{gen: gen}
 		}
-		return agentEventMsg{event: event, gen: gen}
+		if first.Type != agent.AgentEventTextDelta && first.Type != agent.AgentEventThinkingDelta {
+			return agentEventMsg{event: first, gen: gen}
+		}
+
+		// Non-blocking drain to coalesce already-buffered delta bursts.
+		batch := make([]agent.AgentEvent, 1, 4)
+		batch[0] = first
+		var textBuf, thinkBuf strings.Builder
+		if first.Type == agent.AgentEventTextDelta {
+			textBuf.WriteString(first.TextDelta)
+		} else {
+			thinkBuf.WriteString(first.ThinkingDelta)
+		}
+		flushPendingDelta := func() {
+			last := &batch[len(batch)-1]
+			if last.Type == agent.AgentEventTextDelta && textBuf.Len() > len(last.TextDelta) {
+				last.TextDelta = textBuf.String()
+			} else if last.Type == agent.AgentEventThinkingDelta && thinkBuf.Len() > len(last.ThinkingDelta) {
+				last.ThinkingDelta = thinkBuf.String()
+			}
+			textBuf.Reset()
+			thinkBuf.Reset()
+		}
+
+		for range maxEventDrainBatch - 1 {
+			select {
+			case ev, ok := <-ch:
+				if !ok {
+					flushPendingDelta()
+					if len(batch) == 1 {
+						return agentEventMsg{event: batch[0], gen: gen}
+					}
+					return agentEventBatchMsg{events: batch, gen: gen}
+				}
+				lastType := batch[len(batch)-1].Type
+				if ev.Type == agent.AgentEventTextDelta && lastType == agent.AgentEventTextDelta {
+					textBuf.WriteString(ev.TextDelta)
+					continue
+				}
+				if ev.Type == agent.AgentEventThinkingDelta && lastType == agent.AgentEventThinkingDelta {
+					thinkBuf.WriteString(ev.ThinkingDelta)
+					continue
+				}
+				flushPendingDelta()
+				batch = append(batch, ev)
+				if ev.Type == agent.AgentEventTextDelta {
+					textBuf.WriteString(ev.TextDelta)
+				} else if ev.Type == agent.AgentEventThinkingDelta {
+					thinkBuf.WriteString(ev.ThinkingDelta)
+				} else {
+					// Stop draining after any non-delta control event so modals
+					// (confirm / ask-user) and turn boundaries run immediately.
+					return agentEventBatchMsg{events: batch, gen: gen}
+				}
+			default:
+				flushPendingDelta()
+				if len(batch) == 1 {
+					return agentEventMsg{event: batch[0], gen: gen}
+				}
+				return agentEventBatchMsg{events: batch, gen: gen}
+			}
+		}
+
+		flushPendingDelta()
+		if len(batch) == 1 {
+			return agentEventMsg{event: batch[0], gen: gen}
+		}
+		return agentEventBatchMsg{events: batch, gen: gen}
 	}
+}
+
+func (m *Model) armStreamFlush() tea.Cmd {
+	if !m.chatview.NeedsFlush() || m.streamFlushArmed {
+		return nil
+	}
+	m.streamFlushArmed = true
+	gen := m.streamGen
+	return tea.Tick(16*time.Millisecond, func(time.Time) tea.Msg {
+		return streamFlushMsg{gen: gen}
+	})
+}
+
+func (m *Model) withFlush(next tea.Cmd) tea.Cmd {
+	if flush := m.armStreamFlush(); flush != nil {
+		if next == nil {
+			return flush
+		}
+		return tea.Batch(next, flush)
+	}
+	return next
 }
 
 func (m *Model) handleAgentEvent(event agent.AgentEvent) tea.Cmd {
@@ -94,6 +189,7 @@ func (m *Model) handleAgentEvent(event agent.AgentEvent) tea.Cmd {
 			Role:    "tool_confirmation",
 			Content: confirmTitle + "\n" + event.ToolDiff,
 		})
+		m.layout()
 		if len(event.ToolDiff) > 100 {
 			m.logger.Info(context.Background(), "TUI: diff preview", "text", strutil.Truncate(event.ToolDiff, 100))
 		} else {

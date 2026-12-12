@@ -44,17 +44,19 @@ type StatusBar struct {
 }
 
 const (
-	maxSessionTitleLen = 30
+	maxSessionTitleLen = 28
 
 	// TPS color-tier thresholds (tokens per second): below normal = red
 	// (slow, e.g. reasoning models), normal→fast = yellow, fast+ = green.
 	tpsNormalThreshold = 60
 	tpsFastThreshold   = 200
+
+	// Width of the mini context-window usage bar in cells.
+	contextMeterWidth = 6
 )
 
 // statusbarTruncStyle performs true truncation (lipgloss MaxWidth) as opposed
-// to statusBarStyle's Width(), which word-wraps. Used to keep the statusbar
-// on a single line when the left+right halves overflow the terminal width.
+// to statusBarStyle's Width(), which word-wraps.
 var statusbarTruncStyle = lipgloss.NewStyle()
 
 func NewStatusBar(providerInfo string, contextWindow int64) StatusBar {
@@ -81,10 +83,14 @@ func (s *StatusBar) ProviderInfo() string            { return s.providerInfo }
 
 func (s *StatusBar) SetPendingCount(n int) { s.pendingCount = n }
 
+// SpinnerFrame returns the current unstyled spinner glyph so sibling bars
+// (e.g. the input divider) stay visually synchronized with the statusbar.
+func (s *StatusBar) SpinnerFrame() string {
+	return strings.TrimSpace(s.spinner.View())
+}
+
 // AddStreamedOutput accumulates estimated output tokens (text AND thinking
-// deltas) for the live TPS display. The first delta starts the timing
-// segment; the rate reflects the provider's full generation throughput,
-// matching the API's output-token accounting (which includes reasoning).
+// deltas) for the live TPS display.
 func (s *StatusBar) AddStreamedOutput(text string) {
 	if text == "" {
 		return
@@ -96,9 +102,7 @@ func (s *StatusBar) AddStreamedOutput(text string) {
 }
 
 // ResetTPS clears the live tokens-per-second tracking (tool-call boundary or
-// turn end). The most recent rate is frozen into lastTPS so the status bar
-// keeps showing it dimmed (paused) instead of disappearing; the next output
-// delta starts a fresh timing segment.
+// turn end), freezing the last computed rate into lastTPS.
 func (s *StatusBar) ResetTPS() {
 	if tps := s.currentTPS(); tps > 0 {
 		s.lastTPS = tps
@@ -107,8 +111,7 @@ func (s *StatusBar) ResetTPS() {
 	s.tpsStart = time.Time{}
 }
 
-// ClearTPS fully clears the live-rate state including the frozen last rate,
-// so no stale value lingers (e.g. after /new or a session switch).
+// ClearTPS fully clears the live-rate state including the frozen last rate.
 func (s *StatusBar) ClearTPS() {
 	s.ResetTPS()
 	s.lastTPS = 0
@@ -127,8 +130,7 @@ func (s *StatusBar) currentTPS() int64 {
 	return int64(float64(s.tpsTokens) / elapsed.Seconds())
 }
 
-// hasTPS reports whether any TPS value would currently be rendered: a live
-// rate during streaming, or the frozen (paused) rate from the last segment.
+// hasTPS reports whether any TPS value would currently be rendered.
 func (s *StatusBar) hasTPS() bool {
 	return s.currentTPS() > 0 || s.lastTPS > 0
 }
@@ -160,111 +162,152 @@ func (s StatusBar) View() string {
 	case stateIdle:
 		dot = stateIdleStyle.Render("●")
 	case stateWaiting:
-		dot = stateWaitingStyle.Render(s.spinner.View())
+		dot = stateWaitingStyle.Render(strings.TrimSpace(s.spinner.View()))
 	case stateStreaming:
-		dot = stateStreamingStyle.Render(s.spinner.View())
+		dot = stateStreamingStyle.Render(strings.TrimSpace(s.spinner.View()))
 	case stateSelectingModel, stateSelectingSession:
 		dot = stateWaitingStyle.Render("●")
 	case stateAwaitingConfirmation, stateAskUserQuestion:
 		dot = stateConfirmStyle.Render("●")
 	}
 
-	left := fmt.Sprintf(" %s %s", dot, "tachi")
+	sep := statusSepStyle.Render(" │ ")
+	sp := statusBarStyle.Render(" ")
 
-	// Session info: title · #shortID
+	// Build right half first so we know exact budget available for the left half.
+	var right string
+	if (s.totalUsage != nil && s.totalUsage.LastInputTokens > 0) || s.hasTPS() {
+		right = s.buildUsageRight()
+	}
+	rightW := lipgloss.Width(right)
+	availLeft := max(s.width-rightW, 0)
+
+	// Priority-ordered segments on the left side:
+	//   1. Brand: " ● tachi" (always shown)
+	//   2. Critical modal/activity badges: SELECT, compacting, pending, review
+	//   3. Model + thinking level
+	//   4. MCP status compact pill
+	//   5. Session title · #shortID (drops or shrinks gracefully first on narrow screens)
+	brand := sp + dot + sp + statusBrandStyle.Render("tachi")
+
+	var criticalSegs []string
+	if s.copyMode {
+		criticalSegs = append(criticalSegs, selectModeStyle.Render("SELECT"))
+	}
+	if s.compacting {
+		criticalSegs = append(criticalSegs, mcpConnectingStyle.Render("compacting…"))
+	}
+	if s.pendingCount > 0 {
+		criticalSegs = append(criticalSegs, pendingCountStyle.Render(fmt.Sprintf("⏳ %d pending", s.pendingCount)))
+	}
+	if s.reviewBadge != "" {
+		criticalSegs = append(criticalSegs, reviewBadgeStyle.Render(s.reviewBadge))
+	}
+
+	var modelSeg string
+	if s.providerInfo != "" {
+		modelSeg = statusProviderStyle.Render(s.providerInfo)
+	}
+	if s.thinkingLevel != "" {
+		if modelSeg != "" {
+			modelSeg += sp
+		}
+		modelSeg += thinkingBadgeStyle.Render("think:" + s.thinkingLevel)
+	}
+
+	var mcpSeg string
+	if s.mcpEnabled && !s.mcpReady {
+		mcpSeg = mcpConnectingStyle.Render("MCP …")
+	} else if s.mcpEnabled && s.mcpReady && s.mcpError != "" {
+		mcpSeg = mcpErrorStyle.Render("MCP ✗ " + s.mcpError)
+	} else if s.mcpEnabled && s.mcpReady {
+		mcpSeg = mcpReadyStyle.Render("MCP ✓")
+	}
+
+	// Assemble left side, respecting availLeft without chopping off critical badges.
+	left := brand
+	for _, seg := range criticalSegs {
+		left += sep + seg
+	}
+
+	// Optional session segment (only included if enough space remains after model + mcp).
+	var sessionSeg string
 	if s.sessionID != "" {
 		title := s.sessionTitle
 		if title == "" {
 			title = "(untitled)"
 		}
-		// Truncate title with rune awareness
-		title = s.truncateTitle(title)
-		// Session ID format: YYYY-MM-DD-HHMMSS-uuid8 — show only the uuid suffix
 		id := s.sessionID
 		if idx := strings.LastIndex(id, "-"); idx >= 0 && idx+1 < len(id) {
 			id = id[idx+1:]
 		}
-		left += " " + sessionInfoStyle.Render(fmt.Sprintf("· %s · #%s", title, id))
+		// Compute how much room is left for session info if model + mcp are shown.
+		reserved := lipgloss.Width(left)
+		if modelSeg != "" {
+			reserved += lipgloss.Width(sep) + lipgloss.Width(modelSeg)
+		}
+		if mcpSeg != "" {
+			reserved += lipgloss.Width(sep) + lipgloss.Width(mcpSeg)
+		}
+		// Budget for " · <title> · #<id>"
+		idPart := " · #" + id
+		budget := availLeft - reserved - len(idPart) - 4
+		if budget >= 8 {
+			maxTitle := min(maxSessionTitleLen, budget)
+			truncTitle := strutil.TruncateFitted(title, maxTitle)
+			sessionSeg = sessionInfoStyle.Render(fmt.Sprintf("· %s%s", truncTitle, idPart))
+		} else if availLeft-reserved >= len(id)+5 {
+			sessionSeg = sessionInfoStyle.Render("#" + id)
+		}
 	}
 
-	left += " | " + s.providerInfo
-	if s.thinkingLevel != "" {
-		left += " " + thinkingBadgeStyle.Render("think:"+s.thinkingLevel)
+	if sessionSeg != "" {
+		left += sp + sessionSeg
 	}
-	if s.mcpEnabled && !s.mcpReady {
-		left += " | " + mcpConnectingStyle.Render("MCP: connecting...")
-	} else if s.mcpEnabled && s.mcpReady && s.mcpError != "" {
-		left += " | " + mcpErrorStyle.Render("MCP: "+s.mcpError)
-	} else if s.mcpEnabled && s.mcpReady {
-		left += " | " + mcpReadyStyle.Render("MCP: ready")
+	if modelSeg != "" {
+		left += sep + modelSeg
 	}
-	if s.pendingCount > 0 {
-		left += " | " + pendingCountStyle.Render(fmt.Sprintf("⏳ %d pending", s.pendingCount))
-	}
-	if s.reviewBadge != "" {
-		left += " | " + reviewBadgeStyle.Render(s.reviewBadge)
-	}
-	if s.compacting {
-		left += " | " + mcpConnectingStyle.Render("compacting...")
-	}
-	if s.copyMode {
-		left += " | " + selectModeStyle.Render("SELECT")
+	if mcpSeg != "" {
+		if s.width <= 0 || lipgloss.Width(left)+lipgloss.Width(sep)+lipgloss.Width(mcpSeg) <= availLeft {
+			left += sep + mcpSeg
+		}
 	}
 
-	var right string
-	if (s.totalUsage != nil && s.totalUsage.LastInputTokens > 0) || s.hasTPS() {
-		right = s.buildUsageRight()
+	// Final safety clamp when terminal is extremely narrow.
+	if s.width > 0 && lipgloss.Width(left) > availLeft {
+		left = statusbarTruncStyle.MaxWidth(availLeft).Render(left)
 	}
 
-	gap := max(s.width-lipgloss.Width(left)-lipgloss.Width(right), 0)
-	// The gap math above keeps the line within the terminal width whenever
-	// left+right fit. When they overflow (long title/provider/badge), lipgloss
-	// .Width() would word-WRAP the line into two rows — it does not truncate —
-	// so truncate the LEFT side instead (MaxWidth) to keep the right side's
-	// usage/cost info visible on a single line.
-	if avail := max(s.width-lipgloss.Width(right), 0); lipgloss.Width(left) > avail {
-		left = statusbarTruncStyle.MaxWidth(avail).Render(left)
-	}
-	return statusBarStyle.Width(s.width).Render(left + strings.Repeat(" ", gap) + right)
+	gap := max(s.width-lipgloss.Width(left)-rightW, 0)
+	filler := statusBarStyle.Render(strings.Repeat(" ", gap))
+	return statusBarStyle.Width(s.width).Render(left + filler + right)
 }
 
 // truncateTitle returns the session title truncated to no more than
-// maxSessionTitleLen runes. Uses rune-aware truncation to safely
-// handle multi-byte characters (e.g. CJK).
+// maxSessionTitleLen display columns.
 func (s StatusBar) truncateTitle(title string) string {
 	return strutil.TruncateFitted(title, maxSessionTitleLen)
 }
 
 func (s StatusBar) buildUsageRight() string {
 	var parts []string
+	sp := statusBarStyle.Render(" ")
 
-	// Live output rate: colored while a generation segment is active; when the
-	// segment ends (tool call boundary, turn end) the last rate stays visible,
-	// dimmed to signal a pause — including while a tool executes (the TUI
-	// state stays streaming, but the live segment is already reset). Rendered
-	// first (leftmost in the right half) so the static context usage sits
-	// flush against the right edge. No label — the "/s" unit and the
-	// rate-tier color carry the meaning.
+	// Live or paused TPS
 	if tps := s.currentTPS(); tps > 0 {
 		parts = append(parts, tpsStyleFor(tps).Render(strutil.FormatTPS(tps)))
 	} else if s.lastTPS > 0 {
 		parts = append(parts, tpsPausedStyle.Render(strutil.FormatTPS(s.lastTPS)))
 	}
 
-	// Context usage: show the most recent per-call input token estimate as a
-	// percentage of the context window only (no n/m breakdown). Unlike
-	// InputTokens (which accumulates across all API calls in the session and
-	// grows monotonically), LastInputTokens reflects the true per-call context
-	// size — the number of tokens sent in the most recent API request,
-	// estimated locally before the call.
+	// Context usage: mini 6-cell progress meter + percentage
 	if s.totalUsage != nil && s.totalUsage.LastInputTokens > 0 && s.contextWindow > 0 {
 		pct := float64(s.totalUsage.LastInputTokens) / float64(s.contextWindow) * 100
-		parts = append(parts, usageColorStyle(pct).Render(formatPercent(pct)))
+		meter := renderContextMeter(pct)
+		parts = append(parts, meter+sp+usageColorStyle(pct).Render(formatPercent(pct)))
 	}
 
-	// Session cost (CNY): rightmost element, flush against the right edge.
-	// Accumulated incrementally by the Model per API call (accumulateUsage),
-	// with per-call price snapshots matching the usage ledger's semantics.
+	// Session cost (CNY)
 	if s.cost > 0 {
 		parts = append(parts, costStyle.Render(fmt.Sprintf("¥%.3f", s.cost)))
 	}
@@ -272,12 +315,31 @@ func (s StatusBar) buildUsageRight() string {
 	if len(parts) == 0 {
 		return ""
 	}
-	return strings.Join(parts, " ") + " "
+	return strings.Join(parts, sp) + sp
 }
 
-// tpsStyleFor returns the status-bar style for a live output rate: red when
-// slow, yellow at a normal pace, green when fast — same palette as the
-// context-usage indicator for a consistent right-half look.
+// renderContextMeter renders a compact 6-cell visual progress bar (e.g. ████░░)
+// colored according to the context usage threshold.
+func renderContextMeter(pct float64) string {
+	clamped := pct
+	if clamped < 0 {
+		clamped = 0
+	}
+	if clamped > 100 {
+		clamped = 100
+	}
+	filled := int((clamped/100)*contextMeterWidth + 0.5)
+	if clamped > 0 && filled == 0 {
+		filled = 1
+	}
+	if filled > contextMeterWidth {
+		filled = contextMeterWidth
+	}
+	empty := contextMeterWidth - filled
+	return usageColorStyle(pct).Render(strings.Repeat("█", filled)) +
+		usageMeterTrackStyle.Render(strings.Repeat("░", empty))
+}
+
 func tpsStyleFor(tps int64) lipgloss.Style {
 	switch {
 	case tps >= tpsFastThreshold:

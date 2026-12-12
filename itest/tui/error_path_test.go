@@ -60,8 +60,8 @@ var _ = ginkgo.Describe("TUI 错误路径", func() {
 			s.Type("hi")
 			s.Enter()
 
-			// 流损坏 → TUI 以 "Error:" 角色消息展示并回到空闲
-			s.Expect("Error:", specTimeout)
+			// 流损坏 → TUI 以 "✗ Error" 错误卡片展示并回到空闲
+			s.Expect("✗ Error", specTimeout)
 			s.WaitIdle(1, specTimeout)
 
 			// 不挂死: 错误后仍可输入, 第二个脚本步骤正常完成

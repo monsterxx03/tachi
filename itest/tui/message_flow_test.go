@@ -168,15 +168,15 @@ func thinkingRoundTrip(p mockllm.Protocol, text string) mockllm.RequireFunc {
 }
 
 var _ = ginkgo.Describe("TUI 启动态", func() {
-	ginkgo.It("启动即显示状态栏 provider 与输入占位提示", func() {
+	ginkgo.It("启动即显示欢迎卡片、状态栏 provider 与输入占位提示", func() {
 		mock, home := startMock(mockllm.ProtocolOpenAI, nil)
 		s := launch(home, mock)
 
-		// 初始帧:状态栏(● 空闲) + provider 信息 + 输入框占位
+		// 初始帧: 欢迎卡片 (◆ tachi) + 状态栏 (● tachi │ provider) + 输入框占位
+		gomega.Eventually(s.Screen, 10*time.Second).Should(gomega.ContainSubstring("◆ tachi"))
 		gomega.Eventually(s.Screen, 10*time.Second).Should(gomega.ContainSubstring("openai (mock-model)"))
 		gomega.Eventually(s.Screen, 10*time.Second).Should(gomega.ContainSubstring("Send a message"))
-		// 空闲点 ● 在重建屏幕上反映当前状态
-		gomega.Eventually(s.Screen, 10*time.Second).Should(gomega.ContainSubstring("● tachi |"))
+		gomega.Eventually(s.Screen, 10*time.Second).Should(gomega.ContainSubstring("● tachi │"))
 
 		// 未发消息 → mock 零请求
 		gomega.Expect(mock.RequestCount()).To(gomega.Equal(0))

@@ -73,7 +73,7 @@ func (m *Model) handleKeySelectingSession(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m *Model) renderSessionSelection() string {
 	var b strings.Builder
-	b.WriteString(dimStyle.Render("Sessions (↑↓ Enter Esc)"))
+	b.WriteString(dimStyle.Render(fmt.Sprintf("  Sessions (%d/%d  ↑↓ Enter Esc)", m.sessionSelIdx+1, len(m.sessionList))))
 	b.WriteString("\n")
 
 	currentID := ""
@@ -99,13 +99,17 @@ func (m *Model) renderSessionSelection() string {
 
 		active := " "
 		if s.ID == currentID {
-			active = "*"
+			active = "●"
+		}
+		cursor := "  "
+		if idx == m.sessionSelIdx {
+			cursor = "▸ "
 		}
 
 		// A session a subsystem owns is marked on the row (design §2.1). Its title came from a
 		// remote prompt, so an unmarked row would read as a conversation the reader had — and
 		// selecting one is refused below rather than silently continued.
-		line := fmt.Sprintf(" %s %s  %-40s  %s%s", active, dateStr, displayTitle, modelInfo, managedRowSuffix(s.Kind))
+		line := fmt.Sprintf(" %s%s %s  %-40s  %s%s", cursor, active, dateStr, displayTitle, modelInfo, managedRowSuffix(s.Kind))
 		if idx == m.sessionSelIdx {
 			b.WriteString(completionSelectedStyle.Width(m.width).Render(line))
 		} else {
@@ -214,6 +218,7 @@ func (m *Model) loadSession(idx int) (tea.Model, tea.Cmd) {
 	// Rebuild provider to match the session's original provider/model.
 	providerInfo, providerRestored := m.restoreSessionProvider(s)
 	m.statusbar.SetProviderInfo(providerInfo)
+	m.chatview.welcome.ProviderInfo = providerInfo
 
 	title := s.Title
 	if title == "" {
