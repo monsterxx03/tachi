@@ -71,17 +71,15 @@ func NewReadTool() *ReadTool {
 
 func (t *ReadTool) Name() string { return ToolNameRead }
 func (t *ReadTool) Description() string {
-	return "Read the contents of a text file. For image files (png, jpg, gif, webp), returns a " +
-		"placeholder and makes the image available to vision-capable models. " +
-		"Use offset (1-based; negative reads from the end, e.g. -100 = last 100 lines) and limit " +
-		"to page through large files — truncated reads include a hint on how to continue. " +
-		"Directories are not readable here; use the glob tool or bash ls instead. Do not use bash cat."
+	return "Read a text file (or load an image file — png, jpg, gif, webp — for vision-capable models). " +
+		"Use offset and limit to page through large files (truncated reads include a continuation hint). " +
+		"Prefer this over " + ToolNameBash + " cat for single-file reads; use " + ToolNameGlob + " or " + ToolNameBash + " ls for directories."
 }
 func (t *ReadTool) Properties() map[string]PropertySchema {
 	return map[string]PropertySchema{
-		"path":   {Type: "string", Description: "The path to the file to read"},
-		"offset": {Type: "integer", Description: "Line number to start reading from (1-indexed, default: 1; negative reads from the end, e.g. -100 = last 100 lines)"},
-		"limit":  {Type: "integer", Description: "Number of lines to read (default: all lines from offset)", Minimum: new(1.0)},
+		"path":   {Type: "string", Description: "Path to the file to read (absolute or relative to the working directory)"},
+		"offset": {Type: "integer", Description: "1-based starting line (negative reads from the end, e.g. -100 = last 100 lines)", Default: 1},
+		"limit":  {Type: "integer", Description: "Maximum number of lines to read (default: all lines from offset)", Minimum: new(1.0)},
 	}
 }
 func (t *ReadTool) Required() []string { return []string{"path"} }

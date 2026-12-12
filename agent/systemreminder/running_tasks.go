@@ -41,6 +41,14 @@ type RunningTasksReminder struct {
 	last map[string]string
 }
 
+// Reset clears the remembered task snapshots so a fresh or compacted session
+// re-injects any still-running background processes on its next turn.
+func (r *RunningTasksReminder) Reset() {
+	r.mu.Lock()
+	r.last = nil
+	r.mu.Unlock()
+}
+
 func (r *RunningTasksReminder) Generate(_ context.Context, rctx Context) []string {
 	if r.Provider == nil {
 		return nil
@@ -77,6 +85,6 @@ func renderRunningTasks(tasks []RunningTask) string {
 	for _, t := range sorted {
 		fmt.Fprintf(&b, "\n- %q: %s", t.Name, t.Command)
 	}
-	b.WriteString("\nUse wait_name to wait for one, stop_name to terminate it; a process that finishes on its own is reported to you automatically.")
+	b.WriteString("\nUse Bash(wait_name=...) to wait for one, Bash(stop_name=...) to terminate it; a process that finishes on its own is reported to you automatically.")
 	return b.String()
 }

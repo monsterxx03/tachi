@@ -12,3 +12,9 @@ const MarkerNotificationPolicy = "[Notification policy: when_relevant]\n" +
 	"If there is nothing new, no changes detected, or nothing worth reporting, respond with ONLY the text `[SILENT]` — " +
 	"do not include any other content. The notification will be suppressed and the user will not be disturbed. " +
 	"Only send actual content when there IS something noteworthy to report."
+
+// UnattendedPrompt is appended to scheduled runs in both desktop and channel
+// modes. It is stable (no timestamp) so the conversation's prompt cache survives.
+const UnattendedPrompt = "[Scheduled run]\n" +
+	"This turn was started by a scheduled job while the user may be away. Do not ask the user questions; " +
+	"if something needs a decision, state it in your reply."

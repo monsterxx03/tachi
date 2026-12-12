@@ -54,43 +54,42 @@ func (t *RemoteTaskTool) Name() string { return ToolNameRemoteTask }
 func (t *RemoteTaskTool) Parallel() bool { return false }
 
 func (t *RemoteTaskTool) Description() string {
-	return `Check on, wait for, answer, cancel or list the tasks THIS conversation delegated to other nodes.
+	return `Check, wait for, answer, cancel, or list tasks this conversation delegated to other nodes.
 
 Actions:
-- get: the last known state of one task (requires: task_id). It asks the node when it can, and says so when it cannot — a cached state is not a live one.
-- wait: wait, bounded, until the task finishes, fails, or asks something (requires: task_id). A wait that runs out does NOT cancel the task: ask again later.
-- reply: answer a question the task is waiting on (requires: task_id, question_id, answer). The question_id comes from the task's result or from the reminder; an answer that does not name the question is refused.
-- cancel: ask the node to stop the task (requires: task_id). This reports what the node resolved to; side effects already performed are not undone.
-- list: the tasks this conversation delegated, newest first. No task_id (optional: node filter). Use this to recover an id you no longer have.`
-
+- get (task_id): fetch live status from the node (falls back to cached state if unreachable).
+- wait (task_id): block up to one wait window (~60s) until the task finishes, fails, or asks a question; timing out does not cancel the task.
+- reply (task_id, question_id, and answer or answers): answer a question the task is waiting on.
+- cancel (task_id): request cancellation on the node (already-performed side effects are not undone).
+- list (optional node): list tasks delegated by this conversation, newest first.`
 }
 
 func (t *RemoteTaskTool) Properties() map[string]PropertySchema {
 	return map[string]PropertySchema{
 		"action": {
 			Type:        "string",
-			Description: "What to do with the task.",
+			Description: "Action to perform on the remote task.",
 			Enum:        []string{RemoteActionGet, RemoteActionWait, RemoteActionReply, RemoteActionCancel, RemoteActionList},
 		},
 		"task_id": {
 			Type:        "string",
-			Description: `The local task id (d_…) from an earlier DelegateTask result or from a list. Required for every action except "list".`,
+			Description: `Local task id (d_…) from DelegateTask or list. Required for all actions except "list".`,
 		},
 		"question_id": {
 			Type:        "string",
-			Description: `For action="reply": the id of the question being answered. It must match the question the task is waiting on.`,
+			Description: `For action="reply": the question_id the task is currently waiting on.`,
 		},
 		"answer": {
 			Type:        "string",
-			Description: `For action="reply": the answer, when the task asked ONE thing.`,
+			Description: `For action="reply": single answer when the task asked one question.`,
 		},
 		"answers": {
 			Type:        "object",
-			Description: `For action="reply": when the task asked SEVERAL things, the answers keyed by the full question text ({"检查照片还是文档？": "照片"}). An answer that cannot be mapped to the questions asked is refused.`,
+			Description: `For action="reply": map of full question text to answer when the task asked multiple questions (e.g. {"Check photos or docs?": "photos"}).`,
 		},
 		"node": {
 			Type:        "string",
-			Description: `For action="list": only this node's tasks.`,
+			Description: `For action="list": filter to one node (accepts node id prefix or display name).`,
 		},
 	}
 }

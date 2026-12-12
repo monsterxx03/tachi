@@ -358,14 +358,13 @@ func extractLastTurn(msgs []session.Message) (completed *compactTurn, pending *c
 	if len(msgs) == 0 {
 		return nil, nil
 	}
-	compactInstr := strings.TrimSpace(commands.BuildCompactInstruction())
 
 	var cur *compactTurn
 	flush := func() {
 		if cur == nil {
 			return
 		}
-		if strings.TrimSpace(cur.User) != "" && strings.TrimSpace(cur.User) != compactInstr && cur.User != compactContinuePrompt && cur.User != compactContinueAfterLastTurnPrompt {
+		if strings.TrimSpace(cur.User) != "" && !commands.IsCompactInstruction(cur.User) && cur.User != compactContinuePrompt && cur.User != compactContinueAfterLastTurnPrompt {
 			if strings.TrimSpace(cur.Assistant) != "" {
 				c := *cur
 				completed = &c
@@ -394,7 +393,7 @@ func extractLastTurn(msgs []session.Message) (completed *compactTurn, pending *c
 
 	if cur != nil {
 		trimmedUser := strings.TrimSpace(cur.User)
-		isSynthetic := trimmedUser == "" || trimmedUser == compactInstr ||
+		isSynthetic := trimmedUser == "" || commands.IsCompactInstruction(trimmedUser) ||
 			cur.User == compactContinuePrompt || cur.User == compactContinueAfterLastTurnPrompt
 		if !isSynthetic {
 			if strings.TrimSpace(cur.Assistant) != "" {

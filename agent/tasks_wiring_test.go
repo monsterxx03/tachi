@@ -111,13 +111,13 @@ func TestSubagentToolIsAsyncOnlyWhereTheEntryCanWake(t *testing.T) {
 
 	a.Config.WakeCapable = false
 	syncTool := a.newSubagentTool(stubSubagentRunner{}, "")
-	if strings.Contains(syncTool.Description(), "BACKGROUND") {
+	if strings.Contains(syncTool.Description(), "background") {
 		t.Error("without WakeCapable the tool must describe the blocking behavior")
 	}
 
 	a.Config.WakeCapable = true
 	asyncTool := a.newSubagentTool(stubSubagentRunner{}, "")
-	if !strings.Contains(asyncTool.Description(), "BACKGROUND") {
+	if !strings.Contains(asyncTool.Description(), "background") {
 		t.Error("with WakeCapable the tool must describe the background behavior")
 	}
 }

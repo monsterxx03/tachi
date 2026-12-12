@@ -133,6 +133,14 @@ type PeersReminder struct {
 	last map[string]string
 }
 
+// Reset clears the remembered peer snapshots so a fresh or compacted session
+// re-injects the peer list on its next turn.
+func (r *PeersReminder) Reset() {
+	r.mu.Lock()
+	r.last = nil
+	r.mu.Unlock()
+}
+
 func (r *PeersReminder) Generate(ctx context.Context, rctx Context) []string {
 	if rctx.Delegator == nil {
 		return nil

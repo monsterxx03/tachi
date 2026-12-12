@@ -47,18 +47,16 @@ func NewNotifyUserTool(sink NotifySink) *NotifyUserTool {
 func (t *NotifyUserTool) Name() string { return ToolNameNotifyUser }
 
 func (t *NotifyUserTool) Description() string {
-	s := "Send the user a direct message on a chat channel (IM), reaching them " +
-		"outside this conversation. Use it when the result has to arrive while " +
-		"nobody is watching this session: a long task finished, a question needs " +
-		"a human decision, a reminder they asked for. It is NOT how you answer " +
-		"the message you are reading — reply normally for that."
+	s := "Send the user a one-way direct message on a chat channel (IM) to reach them outside this conversation. " +
+		"Use when an update needs to reach an away user right now (e.g. a long task finished or something needs their attention). " +
+		"Do not use for normal replies (just reply in text), blocking questions (use " + ToolNameAskUser + "), or future reminders (use " + ToolNameCron + ")."
 
 	// Naming the routes is the difference between a tool the model can reason
 	// about and one it has to probe. The names come from a sorted set, so the
 	// schema is byte-identical between two builds of the same config (tools sit
 	// at the front of the request prefix; see docs/agents/prompt-cache.md).
 	if names := t.channels(); len(names) > 0 {
-		s += " Available channels: " + strings.Join(names, ", ") + "."
+		s += " Available channels (tried automatically): " + strings.Join(names, ", ") + "."
 	}
 	return s
 }

@@ -788,7 +788,7 @@ func handleACPResearch(ctx context.Context, sess *ACPSession, conn *acp.AgentSid
 			progressMu.Unlock()
 		})
 	if errors.Is(err, agent.ErrResearchUsage) {
-		sendTextUpdate(ctx, conn, sessionID, "Usage: `/research <topic> [--depth N] [--breadth N] [--format report|answer]`")
+		sendTextUpdate(ctx, conn, sessionID, "Usage: `/research <topic> [--depth N] [--breadth N]`")
 		return acp.StopReasonEndTurn, nil
 	}
 	if err != nil {

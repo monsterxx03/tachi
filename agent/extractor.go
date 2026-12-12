@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/monsterxx03/tachi/config"
 	"github.com/monsterxx03/tachi/llm"
@@ -12,11 +13,10 @@ import (
 	"github.com/monsterxx03/tachi/pkg/strutil"
 )
 
-const keywordExtractionPrompt = "Extract 3-5 most important search keywords from the user query. " +
-	"Return each keyword TWICE — once in Chinese and once in English — one per line. " +
-	"Output short phrases (1-3 words each, no full sentences). " +
-	"For example: \"数据库连接池\" and \"database connection pool\" should both appear as separate lines. " +
-	"No numbering, bullets, explanations, or any other text."
+const keywordExtractionPrompt = "Extract 3-5 core search keywords from the user query, one per line. " +
+	"For conceptual terms, include both Chinese and English forms on separate lines (e.g. \"数据库连接池\" and \"database connection pool\"). " +
+	"Keep code identifiers, error codes, and proper nouns as-is (do not invent literal translations). " +
+	"Short phrases only (1-3 words, no full sentences). No numbering, bullets, or explanations."
 
 // LLMKeywordExtractor uses an LLM to extract search keywords from a user query.
 // It is injected into TopicBackend to improve text-based recall quality
@@ -104,7 +104,7 @@ func (e *LLMKeywordExtractor) ExtractKeywords(ctx context.Context, query string)
 	}
 
 	resp, err := e.provider.CreateChat(ctx, messages, nil, llm.ChatOptions{
-		MaxTokens: 4096,
+		MaxTokens: 256,
 		Thinking:  new(false),
 	})
 	if err != nil {
@@ -121,20 +121,37 @@ func (e *LLMKeywordExtractor) ExtractKeywords(ctx context.Context, query string)
 	return keywords, nil
 }
 
+// stripListPrefix removes bullet or numbered list prefixes ("- ", "* ", "• ",
+// "1. ", "2) ") without stripping leading digits that belong to the keyword
+// itself (e.g. "404 error", "502 bad gateway", "2FA").
+func stripListPrefix(s string) string {
+	s = strings.TrimSpace(s)
+	// Strip bullet markers followed by optional space.
+	s = strings.TrimLeft(s, "-*•# \t")
+	// Strip numbered list marker: one or more ASCII digits followed by '.' or ')'.
+	i := 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+	}
+	if i > 0 && i < len(s) && (s[i] == '.' || s[i] == ')') {
+		s = s[i+1:]
+	}
+	return strings.TrimSpace(s)
+}
+
 // parseKeywordResponse splits the LLM response into individual keywords.
 // Handles common LLM formatting artifacts: numbered lists, bullet points,
-// explanatory text, and trailing punctuation.
+// and explanatory prose.
 func parseKeywordResponse(content string) []string {
 	var keywords []string
 	for _, line := range strutil.SplitBy(content, "\n") {
-		// Strip common list prefixes: numbers, bullets, dashes, etc.
-		line = strings.TrimLeft(line, "-*•#0123456789. )\t")
-		line = strings.TrimSpace(line)
+		line = stripListPrefix(line)
 		if line == "" {
 			continue
 		}
-		// Reject lines that look like natural-language explanations.
-		if len(line) > 50 {
+		// Reject lines that look like natural-language explanations (rune count,
+		// not bytes, so Chinese phrases up to 40 chars are not dropped at 17 chars).
+		if utf8.RuneCountInString(line) > 40 {
 			continue
 		}
 		// Reject lines that are meta-commentary about keywords.

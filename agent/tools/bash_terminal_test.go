@@ -346,8 +346,12 @@ func TestBashTool_ACPModeWithoutConnFallsBackLocal(t *testing.T) {
 }
 
 func TestBashTool_ACPModeProperties(t *testing.T) {
-	tool := NewBashTool(BashToolConfig{})
-	// local mode keeps the background management params
+	// Without a ProcessManager, background params are not advertised.
+	noPM := NewBashTool(BashToolConfig{})
+	require.NotContains(t, noPM.Properties(), "background")
+
+	tool := NewBashTool(BashToolConfig{ProcessManager: NewProcessManager()})
+	// local mode with ProcessManager keeps the background management params
 	require.Contains(t, tool.Properties(), "background")
 	require.Contains(t, tool.Properties(), "bg_name")
 	require.Contains(t, tool.Properties(), "stop_name")

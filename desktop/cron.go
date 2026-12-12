@@ -44,12 +44,9 @@ const (
 	cronDisplayPromptMaxRune = 120
 )
 
-// cronUnattendedPrompt is appended to every scheduled run's prompt. It is
-// stable (no timestamp), so the job's prefix is byte-identical on every run and
-// the conversation's prompt cache survives.
-const cronUnattendedPrompt = "[Scheduled run]\n" +
-	"This turn was started by a scheduled job while the user may be away. Do not ask the user questions; " +
-	"if something needs a decision, state it in your reply."
+// cronUnattendedPrompt aliases cron.UnattendedPrompt so desktop and channel
+// scheduled runs share one stable instruction.
+const cronUnattendedPrompt = cron.UnattendedPrompt
 
 // CronTurnEvent tells the frontend a scheduled turn just started, so it can put
 // the task's user bubble into the conversation (the backend never types into a

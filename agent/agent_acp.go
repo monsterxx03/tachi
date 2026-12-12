@@ -182,6 +182,7 @@ type acpToolState struct {
 	started  time.Time
 	argsSent bool
 	diffSent bool
+	planOnly bool
 	done     bool
 	result   string
 	isError  bool
@@ -205,13 +206,13 @@ type acpTurn struct {
 	permWG    sync.WaitGroup
 	elicitSeq atomic.Int64
 	text      strings.Builder
-	thought  strings.Builder
-	calls    []*acpToolState
-	byID     map[string]*acpToolState
-	streamed bool
-	title    string
-	used     int64
-	fullText strings.Builder
+	thought   strings.Builder
+	calls     []*acpToolState
+	byID      map[string]*acpToolState
+	streamed  bool
+	title     string
+	used      int64
+	fullText  strings.Builder
 }
 
 // send delivers an event to ch while the turn is open; must be called with t.mu held.
@@ -349,11 +350,10 @@ func (t *acpTurn) onUpdate(_ context.Context, u acp.SessionUpdate) {
 }
 
 func (t *acpTurn) onPlan(p *acp.SessionUpdatePlan) {
-	if len(p.Entries) == 0 || t.rs == nil || t.rs.SkipSessionWrites {
+	if len(p.Entries) == 0 {
 		return
 	}
 	steps := make([]tools.SavePlanStep, 0, len(p.Entries))
-	var md strings.Builder
 	for _, e := range p.Entries {
 		status := "pending"
 		switch e.Status {
@@ -363,7 +363,17 @@ func (t *acpTurn) onPlan(p *acp.SessionUpdatePlan) {
 			status = "completed"
 		}
 		steps = append(steps, tools.SavePlanStep{Content: e.Content, Status: status})
-		md.WriteString("- [" + status + "] " + e.Content + "\n")
+	}
+	t.savePlanSteps(steps)
+}
+
+func (t *acpTurn) savePlanSteps(steps []tools.SavePlanStep) {
+	if len(steps) == 0 || t.rs == nil || t.rs.SkipSessionWrites {
+		return
+	}
+	var md strings.Builder
+	for _, s := range steps {
+		md.WriteString("- [" + s.Status + "] " + s.Content + "\n")
 	}
 	params := tools.SavePlanParams{
 		Title:   "Plan",
@@ -384,13 +394,94 @@ func (t *acpTurn) onPlan(p *acp.SessionUpdatePlan) {
 	}
 }
 
+// isACPPlanTool reports whether an external ACP tool call is a step-checklist
+// update (e.g. "update_steps" or "Run update_steps ...") that should be synced
+// into Tachi's built-in SavePlan panel and hidden from the tool-call stream.
+func isACPPlanTool(name string) bool {
+	n := strings.ToLower(strings.TrimSpace(name))
+	n = strings.TrimPrefix(n, "run ")
+	return n == "update_steps" || strings.HasPrefix(n, "update_steps ")
+}
+
+func (t *acpTurn) savePlanFromRawInput(raw any) {
+	steps := parseACPPlanSteps(raw)
+	if len(steps) > 0 {
+		t.savePlanSteps(steps)
+	}
+}
+
+func parseACPPlanSteps(raw any) []tools.SavePlanStep {
+	if raw == nil {
+		return nil
+	}
+	var data []byte
+	switch v := raw.(type) {
+	case string:
+		data = []byte(v)
+	default:
+		var err error
+		data, err = json.Marshal(v)
+		if err != nil {
+			return nil
+		}
+	}
+	var payload struct {
+		Steps []struct {
+			Title   string `json:"title"`
+			Content string `json:"content"`
+			Status  string `json:"status"`
+		} `json:"steps"`
+	}
+	if err := json.Unmarshal(data, &payload); err != nil || len(payload.Steps) == 0 {
+		return nil
+	}
+	steps := make([]tools.SavePlanStep, 0, len(payload.Steps))
+	for _, s := range payload.Steps {
+		text := strings.TrimSpace(s.Title)
+		if text == "" {
+			text = strings.TrimSpace(s.Content)
+		}
+		if text == "" {
+			continue
+		}
+		status, suffix := normalizeACPPlanStepStatus(s.Status)
+		steps = append(steps, tools.SavePlanStep{Content: text + suffix, Status: status})
+	}
+	return steps
+}
+
+func normalizeACPPlanStepStatus(raw string) (status, suffix string) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "in_progress", "in-progress", "running":
+		return "in_progress", ""
+	case "done", "completed":
+		return "completed", ""
+	case "skipped":
+		return "completed", " (skipped)"
+	case "failed", "error":
+		return "pending", " (failed)"
+	default:
+		return "pending", ""
+	}
+}
+
 func (t *acpTurn) onToolCall(tc *acp.SessionUpdateToolCall) {
 	id := string(tc.ToolCallId)
 	if _, dup := t.byID[id]; dup {
 		return
 	}
+	name := toolDisplayName(tc.Title, string(tc.Kind))
+	if isACPPlanTool(name) {
+		c := &acpToolState{id: id, started: time.Now(), name: name, planOnly: true}
+		if tc.Status == acp.ToolCallStatusCompleted || tc.Status == acp.ToolCallStatusFailed {
+			c.done = true
+		}
+		t.byID[id] = c
+		t.savePlanFromRawInput(tc.RawInput)
+		return
+	}
 	t.flushThought()
-	c := &acpToolState{id: id, started: time.Now(), name: toolDisplayName(tc.Title, string(tc.Kind))}
+	c := &acpToolState{id: id, started: time.Now(), name: name}
 	t.byID[id] = c
 	t.calls = append(t.calls, c)
 	t.absorbContent(c, tc.Content)
@@ -413,6 +504,13 @@ func (t *acpTurn) onToolCall(tc *acp.SessionUpdateToolCall) {
 func (t *acpTurn) onToolUpdate(u *acp.SessionToolCallUpdate) {
 	c, ok := t.byID[string(u.ToolCallId)]
 	if !ok || c.done {
+		return
+	}
+	if c.planOnly {
+		t.savePlanFromRawInput(u.RawInput)
+		if u.Status != nil && (*u.Status == acp.ToolCallStatusCompleted || *u.Status == acp.ToolCallStatusFailed) {
+			c.done = true
+		}
 		return
 	}
 	if u.Title != nil && !c.argsSent && !c.diffSeen {
@@ -688,6 +786,7 @@ func (a *AIAgent) runACPLoop(ctx context.Context, rs *RunState, in *runInput, ch
 		}
 		ctx = wdctx.WithDir(ctx, cwd)
 		ctx = tools.WithSessionID(ctx, cur.ID)
+		ctx = tools.WithLogicalConversation(ctx, cur.LogicalConversationID())
 	}
 	fail := func(reason string, err error, msgs []llm.Message) {
 		ch <- a.terminalError(ctx, rs, reason, err, msgs)

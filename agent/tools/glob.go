@@ -23,16 +23,13 @@ type GlobTool struct{}
 
 func (t GlobTool) Name() string { return ToolNameGlob }
 func (t GlobTool) Description() string {
-	return "Find files matching a glob pattern using ripgrep. " +
-		"Supports glob patterns like \"**/*.js\" or \"src/**/*.ts\". " +
-		"Returns matching file paths sorted by modification time. " +
-		"Use this tool when you need to find files by name patterns."
+	return "Find files by name pattern using ripgrep. Returns up to 100 matching paths sorted by modification time."
 }
 func (t GlobTool) Properties() map[string]PropertySchema {
 	return map[string]PropertySchema{
-		"pattern":         {Type: "string", Description: "The glob pattern to match (e.g., **/*.ts)"},
-		"path":            {Type: "string", Description: "The directory to search in (defaults to current directory)"},
-		"include_ignored": {Type: "boolean", Description: "Include files ignored by .gitignore/.ignore (default false)"},
+		"pattern":         {Type: "string", Description: "Glob pattern to match (e.g. \"**/*.ts\", \"src/**/*.go\")"},
+		"path":            {Type: "string", Description: "Directory to search in (defaults to current working directory)"},
+		"include_ignored": {Type: "boolean", Description: "Also include files excluded by .gitignore/.ignore", Default: false},
 	}
 }
 func (t GlobTool) Required() []string { return []string{"pattern"} }

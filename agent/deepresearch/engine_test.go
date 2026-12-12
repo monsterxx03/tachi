@@ -53,9 +53,14 @@ func (m *mockProvider) CreateChat(_ context.Context, messages []llm.Message, _ [
 		}
 	}
 
-	// Check for exact match
+	// Check for exact match first, then prefix match (findings/URLs may follow).
 	if r, ok := m.responses[lastUserContent]; ok {
 		return &llm.Response{Content: r}, nil
+	}
+	for prefix, r := range m.responses {
+		if strings.HasPrefix(lastUserContent, prefix) {
+			return &llm.Response{Content: r}, nil
+		}
 	}
 
 	// Default: return a simple JSON query list
@@ -375,6 +380,18 @@ func TestReportPath_SetByRun(t *testing.T) {
 	}
 	if _, statErr := os.Stat(p); statErr != nil {
 		t.Fatalf("reported path does not exist on disk: %v", statErr)
+	}
+}
+
+func TestStripMarkdownCodeFence(t *testing.T) {
+	raw := "```html\n<!DOCTYPE html><html><body>ok</body></html>\n```"
+	got := stripMarkdownCodeFence(raw)
+	if got != "<!DOCTYPE html><html><body>ok</body></html>" {
+		t.Fatalf("unexpected stripped HTML: %q", got)
+	}
+	plain := "<!DOCTYPE html><html><body>plain</body></html>"
+	if got := stripMarkdownCodeFence(plain); got != plain {
+		t.Fatalf("plain HTML should stay untouched, got %q", got)
 	}
 }
 

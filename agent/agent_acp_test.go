@@ -674,6 +674,90 @@ func TestRunACPLoop_ZeroOutputErrorAndPlanAndOneOffRouting(t *testing.T) {
 		assert.False(t, sawToolRes)
 	})
 
+	t.Run("update_steps tool call syncs SavePlan and is hidden from tool stream", func(t *testing.T) {
+		srv := newMockExternalACPAgent()
+		srv.onPrompt = func(ctx context.Context, conn *acp.AgentSideConnection, req acp.PromptRequest) (acp.PromptResponse, error) {
+			// Case 1: RawInput arrives right on ToolCall (with "Run update_steps ..." title).
+			_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: req.SessionId,
+				Update: acp.StartToolCall(
+					"call-steps-1",
+					"Run update_steps steps=[map[status:in_progress title:Step 1]]",
+					acp.WithStartRawInput(map[string]any{
+						"steps": []map[string]any{
+							{"title": "Step 1", "status": "done"},
+							{"title": "Step 2", "status": "in_progress"},
+							{"title": "Step 3", "status": "skipped"},
+							{"title": "Step 4", "status": "failed"},
+						},
+					}),
+				),
+			})
+			_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: req.SessionId,
+				Update: acp.UpdateToolCall(
+					"call-steps-1",
+					acp.WithUpdateStatus(acp.ToolCallStatusCompleted),
+					acp.WithUpdateRawOutput("OK"),
+				),
+			})
+			// Case 2: RawInput arrives on ToolCallUpdate instead of ToolCall.
+			_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: req.SessionId,
+				Update:    acp.StartToolCall("call-steps-2", "update_steps"),
+			})
+			_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: req.SessionId,
+				Update: acp.UpdateToolCall(
+					"call-steps-2",
+					acp.WithUpdateRawInput(map[string]any{
+						"steps": []map[string]any{
+							{"title": "Step 1", "status": "done"},
+							{"title": "Step 2", "status": "done"},
+						},
+					}),
+					acp.WithUpdateStatus(acp.ToolCallStatusCompleted),
+				),
+			})
+			return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+		}
+		store, err := session.NewFileStore(t.TempDir())
+		require.NoError(t, err)
+		sm := session.NewManagerWithStore(store, nil)
+		sess, err := sm.New("alpha", t.TempDir())
+		require.NoError(t, err)
+
+		client := newPipeACPClient(t, srv)
+		a := newTestACPAgent(t, client, sm, PermissionModeSkip, nil)
+
+		var planEvents []string
+		var sawToolEvent bool
+		for ev := range a.RunConversationStream(t.Context(), nil, "do the work", "", llm.ChatOptions{}) {
+			switch ev.Type {
+			case AgentEventPlanUpdated:
+				planEvents = append(planEvents, ev.ToolArgs)
+			case AgentEventToolCallStart, AgentEventToolCallArgs, AgentEventToolResult:
+				sawToolEvent = true
+			}
+		}
+
+		require.Len(t, planEvents, 2)
+		assert.False(t, sawToolEvent, "update_steps must be hidden from tool call events")
+		assert.Contains(t, planEvents[0], `"status":"completed"`)
+		assert.Contains(t, planEvents[0], `"status":"in_progress"`)
+		assert.Contains(t, planEvents[0], `Step 3 (skipped)`)
+		assert.Contains(t, planEvents[0], `Step 4 (failed)`)
+		assert.Contains(t, planEvents[1], `"content":"Step 2","status":"completed"`)
+
+		// Session transcript must not record update_steps as a tool call card.
+		msgs, err := store.LoadMessages(sess.ID)
+		require.NoError(t, err)
+		for _, m := range msgs {
+			assert.NotEqual(t, session.MessageTypeToolCall, m.Type)
+			assert.NotEqual(t, session.MessageTypeToolResult, m.Type)
+		}
+	})
+
 	t.Run("one-off with dedicated ACP provider routes to ACP even on non-ACP main agent", func(t *testing.T) {
 		srv := newMockExternalACPAgent()
 		srv.onPrompt = func(ctx context.Context, conn *acp.AgentSideConnection, req acp.PromptRequest) (acp.PromptResponse, error) {

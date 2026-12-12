@@ -143,7 +143,7 @@ func TestWebFetchTool_WithPrompt(t *testing.T) {
 		t.Fatalf("failed to unmarshal result: %v", err)
 	}
 
-	if !strings.Contains(out.Content, "[WebFetch 提取指令: extract key points]") {
+	if !strings.Contains(out.Content, "[WebFetch focus: extract key points]") {
 		t.Errorf("expected prompt marker in content, got: %s", out.Content)
 	}
 }
@@ -357,7 +357,7 @@ func TestWebFetchTool_CacheWithTruncation(t *testing.T) {
 		t.Fatalf("failed to unmarshal: %v", err)
 	}
 	// Should contain the prompt marker AND the truncation marker.
-	if !strings.Contains(out2.Content, "[WebFetch 提取指令: extract key points]") {
+	if !strings.Contains(out2.Content, "[WebFetch focus: extract key points]") {
 		t.Error("second call should include the new prompt")
 	}
 	if !strings.Contains(out2.Content, "[WEBFETCH OUTPUT TOO LARGE]") {

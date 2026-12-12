@@ -6,70 +6,60 @@ import (
 	"strings"
 )
 
+// Shared sections for single-round and multi-round review prompts so rules and
+// context gathering cannot drift between the two paths.
+const (
+	reviewContextSection = `## Context to gather
+
+Run these via Bash in the session's working directory (if a ` + "`## Scope`" + ` section appears below, follow its diff command instead of diffing the whole repository):
+
+- git diff HEAD (or "git diff --cached" for staged-only; if HEAD doesn't exist, use "git diff" + "git status")
+- git status
+- git branch --show-current
+- git log --oneline -5`
+
+	reviewPerspectivesSection = `Analyze each change from these perspectives:
+
+1. **Correctness** — Logic, edge cases, race conditions, nil risks, off-by-one errors, caller/signature mismatches.
+2. **Code Quality** — Readability, structure, error handling, test coverage.
+3. **Efficiency** — Unnecessary allocations, N+1 queries, suboptimal algorithms, missing caching.
+4. **Security** — Injection risks, hardcoded secrets, missing validation, privilege issues.
+5. **Maintainability** — Tight coupling, duplicated logic, unclear boundaries.`
+
+	reviewRulesSection = `### Rules
+
+- Use ReadFile, Glob, and Grep to inspect surrounding code and callers before flagging a bug, so you avoid false positives. Skip trivial style nitpicks.
+- Read-only review: do not modify repository files. Use WriteFile only for the final review report, and ReportFinding only to record findings.
+- Do not run build or test commands unless needed to verify a concrete correctness question (e.g. compilation).
+- Focus on the changes in the diff, not unrelated code. If the diff is empty, state that clearly.
+- Provide specific, actionable feedback with file paths and line numbers.`
+)
+
 // ReviewUserPrompt builds the prompt for a single-round code review of
 // current repo changes. outPath is the orchestrator-allocated report path
 // the LLM must write to (single-round reviews used to let the LLM invent its
 // own filename, which made the artifact unfollowable — the orchestrator now
 // owns the path, same as multi-round). language is config.Language: the report
 // and its findings are written in it (see ReviewLanguageSection).
-// The forked agent will only have Bash, ReadFile, Glob, Grep, and WriteFile tools.
+// The forked agent has Bash, ReadFile, Glob, Grep, WriteFile, and ReportFinding.
 func ReviewUserPrompt(outPath, language string) string {
-	prompt := `## Context to gather (use the Bash tool — do not assume output without running commands)
-
-Run these in the current working directory (Bash's cwd is the process cwd) and use the output as context:
-
-- git diff HEAD (or "git diff --cached" for staged-only; if HEAD doesn't exist, use "git diff" + "git status")
-- git status
-- git branch --show-current
-- git log --oneline -5
+	prompt := reviewContextSection + `
 
 ## Your task
 
-Perform a thorough code review of all changes visible in the diff above. Analyze each change from the following perspectives:
+Perform a thorough code review of all changes visible in the diff above. ` + reviewPerspectivesSection + `
 
-1. **Correctness** — Is the logic sound? Any edge cases, race conditions, nil pointer risks, off-by-one errors, or type mismatches? Do function signatures match their callers?
-
-2. **Code Quality** — Is the code readable, well-structured, and idiomatic? Naming clarity, comment quality, separation of concerns, error handling patterns, test coverage?
-
-3. **Efficiency** — Any performance concerns? Unnecessary allocations, N+1 queries, suboptimal algorithms, excessive copying, missing cache opportunities?
-
-4. **Security** — Any injection vulnerabilities, hardcoded secrets, insufficient input validation, privilege issues?
-
-5. **Maintainability** — Are there hard-to-change coupling, duplicated logic, overly complex functions, missing abstraction boundaries?
-
-### Rules
-
-- You may use **ReadFile** to read specific files for deeper context, **Glob** to discover related files, **Grep** to find usages/references across the codebase, and **Bash** for git commands and basic inspection.
-- Do NOT modify any files — this is a read-only review. The **WriteFile** tool may only be used to write the final review report (see below), and **ReportFinding** only records a finding; it changes nothing.
-- Do NOT run build/test commands unless needed to verify correctness (e.g. compilation check).
-- Focus on the **changes** in the diff, not the entire codebase.
-- If the diff is empty (no changes to review), state that clearly.
-- Provide specific, actionable feedback with line references when possible.
+` + reviewRulesSection + `
 
 ### Output format
 
-Record EVERY finding with the **ReportFinding** tool — one call per finding, no exceptions:
+Record every finding with **ReportFinding** — one call per finding (do not merge multiple issues into one call). Findings that exist only in prose are invisible to the inline review UI, so report findings first, then write the narrative report.
 
-- path and line (1-based, as they appear in the diff); end_line when it spans several lines
-- severity: bug (wrong, or will break) / warn (risky or questionable) / info (suggestion)
-- category: Correctness / Quality / Efficiency / Security / Maintainability
-- text: what is wrong, with the reasoning that makes it checkable
-- suggestion: how to fix or improve it
-
-A finding that exists only in prose is invisible to the UI: it cannot be attached to a line, so
-the reader has to hunt for it. Report first, summarise afterwards. Several problems in one file
-are several calls — do not merge them into one.
-
-Then write the human-readable report (see below): grouped by file, referring to the findings you
-recorded, ending with a brief overall assessment of the change set. Do not repeat every finding
-verbatim — the report is the narrative, the findings are the index.
+Write the human-readable report grouped by file, referencing the findings you recorded and ending with a brief overall assessment. Do not repeat every finding verbatim — the report is the narrative, and the findings are the index.
 
 ### Save the review report
 
-After completing the review, save the full report to a file using **WriteFile**:
-
-1. Ensure the directory of the report path exists (use 'mkdir -p' via Bash if needed).
-2. Write the complete report to this exact path: {outPath}. Do NOT invent your own filename — the orchestrator has already allocated this path.`
+Save the complete report with **WriteFile** to this exact path (directory already exists, no mkdir needed): {outPath}`
 	prompt = strings.ReplaceAll(prompt, "{outPath}", outPath)
 	// The language directive goes last: it is a constraint on the whole output, and the section
 	// reads as the final word after the task and the save instructions.
@@ -77,30 +67,27 @@ After completing the review, save the full report to a file using **WriteFile**:
 }
 
 // InitPromptTemplate is the prompt sent to LLM to generate .tachi.md.
-const InitPromptTemplate = `Create (or improve) a .tachi.md file at the repo root. This file is read by future coding agent instances — write for agents, not humans. Keep it under 200 lines, terse and dense.
+const InitPromptTemplate = `Create or update .tachi.md at the repository root. This file is read by future coding agents — write for agents, not humans. Keep it under 200 lines, terse and high-signal.
 
 What to include:
-1. Build, lint, test commands (including how to run a single test).
-2. Language version info — extract from project config files (e.g. Go version from go.mod, Node.js version from package.json/engines, Python from .python-version/Pipfile/pyproject.toml, Rust from Cargo.toml). Include as a compact note in the Build & Test section or a dedicated table row.
-3. High-level architecture — the "big picture" that requires reading multiple files to discover. Use compact formats (tables, one-liners, signatures) over prose.
+1. Build, lint, and test commands (including how to run a single test).
+2. Language and runtime versions — extracted from project config files (go.mod, package.json, pyproject.toml, Cargo.toml, etc.).
+3. High-level architecture — the big picture and non-obvious design decisions that require reading multiple files to discover. Prefer compact tables, signatures, and one-liners over prose.
 
 Rules:
-- If .tachi.md exists, read it first and improve it in-place.
-- No generic advice ("write tests", "be helpful", "don't hardcode secrets").
-- No listing every file/dir — focus on relationships and non-obvious design decisions.
-- No made-up sections ("Common Tasks", "Tips", "Support").
-- If .cursor/rules/, .cursorrules, or .github/copilot-instructions.md exist, extract their key constraints.
-- If README.md exists, extract its essential info.
-- Use the WriteFile tool to write the result.
+- If .tachi.md already exists, read it first and improve it in-place (use EditFile or WriteFile).
+- Base everything on the current repository files, not assumptions from earlier conversation.
+- Skip generic advice ("write tests", "be helpful", "don't hardcode secrets") and boilerplate sections ("Common Tasks", "Tips").
+- Do not list every file or directory — focus on relationships, invariants, and gotchas.
+- Extract key constraints from README.md, .cursor/rules/, .cursorrules, CLAUDE.md, or .github/copilot-instructions.md if present.
 
-Gather context first:
+Gather context first (via Bash / Glob / ReadFile):
   git status
   git branch --show-current
   git log --oneline -5
-  find . -maxdepth 1 -name 'Makefile' -o -name 'go.mod' -o -name 'package.json' -o -name 'README.md' -o -name '.cursorrules' -o -name 'CLAUDE.md' 2>/dev/null
   ls -la
 
-Then read key files, understand the architecture, and produce the .tachi.md.`
+Then inspect key project files, understand the architecture, and write .tachi.md.`
 
 // ---------------------------------------------------------------------------
 // Adversarial (multi-round) review — shared by TUI and ACP.
@@ -270,11 +257,34 @@ type ScopeRoot struct {
 	Paths []string
 }
 
+// shellQuoteArg quotes a path for bash only when it contains whitespace or
+// shell metacharacters, leaving ordinary paths like "src/main.go" untouched.
+func shellQuoteArg(s string) string {
+	if s == "" {
+		return "''"
+	}
+	if !strings.ContainsAny(s, " \t\n\"'\\$`!*?[](){};&|<>~#") {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func joinShellPaths(paths []string) string {
+	quoted := make([]string, len(paths))
+	for i, p := range paths {
+		quoted[i] = shellQuoteArg(p)
+	}
+	return strings.Join(quoted, " ")
+}
+
 // AppendReviewScope constrains an otherwise repo-wide review prompt to specific files.
 //
 // The desktop's turn-level entry ("评审本轮改动") knows exactly which files the turn
 // touched. Without this the reviewer would run git diff HEAD across the whole tree and
 // report on work that is not under discussion — and pay for the tokens.
+//
+// When the prompt already carries an `## Output language` section at the end, the scope
+// block is inserted immediately before it so the language directive remains the final word.
 //
 // Returns prompt unchanged when the scope names no files (the plain /review path).
 func AppendReviewScope(prompt string, scope ReviewScope) string {
@@ -282,56 +292,63 @@ func AppendReviewScope(prompt string, scope ReviewScope) string {
 		return prompt
 	}
 
-	var b strings.Builder
-	b.WriteString(strings.TrimRight(prompt, "\n"))
-	b.WriteString("\n\n## Scope (only these files)\n\n")
+	var scopeBlock strings.Builder
+	scopeBlock.WriteString("\n\n## Scope (only these files)\n\n")
 	if scope.WholeTree {
-		b.WriteString("Review ONLY the changes in these files — they are EVERY uncommitted change in " +
+		scopeBlock.WriteString("Review ONLY the changes in these files — they are EVERY uncommitted change in " +
 			"the working tree (everything `git diff HEAD` reports), and they need not come from one " +
 			"turn or from one author:\n")
 	} else {
-		b.WriteString("Review ONLY the changes in these files — they are what the latest turn touched:\n")
+		scopeBlock.WriteString("Review ONLY the changes in these files — they are what the latest turn touched:\n")
 	}
 	if len(scope.Roots) > 1 {
 		// Several workspace roots: listing them flat would be ambiguous the moment two roots
 		// hold the same relative path, so each group names its root.
-		b.WriteString("\nThey live in " + strconv.Itoa(len(scope.Roots)) + " working directories of this session, and the " +
+		scopeBlock.WriteString("\nThey live in " + strconv.Itoa(len(scope.Roots)) + " working directories of this session, and the " +
 			"paths below are relative to each one:\n")
 		for _, r := range scope.Roots {
 			label := r.Label
 			if label == "" {
 				label = "(primary)"
 			}
-			b.WriteString("\n" + label + " — " + r.Root + "\n")
+			scopeBlock.WriteString("\n" + label + " — " + r.Root + "\n")
 			for _, p := range r.Paths {
-				b.WriteString("- " + p + "\n")
+				scopeBlock.WriteString("- " + p + "\n")
 			}
 		}
 	} else {
-		b.WriteString("\n")
+		scopeBlock.WriteString("\n")
 		for _, p := range scope.Paths {
-			b.WriteString("- " + p + "\n")
+			scopeBlock.WriteString("- " + p + "\n")
 		}
 	}
 	if scope.DiffCommand != "" {
-		b.WriteString("\nGet their diff with the Bash tool: `" + scope.DiffCommand + "` — it compares the two states of " +
+		scopeBlock.WriteString("\nGet their diff with the Bash tool: `" + scope.DiffCommand + "` — it compares the two states of " +
 			"this turn, so it shows what the turn changed even if those changes were committed or edited since. " +
 			"The files it lists are brand new or deleted as it says; there is no need to look for untracked files.\n")
 	} else {
-		b.WriteString("\nGet their diff with the Bash tool: `git diff HEAD -- " + strings.Join(scope.Paths, " ") + "`, " +
+		joined := joinShellPaths(scope.Paths)
+		scopeBlock.WriteString("\nGet their diff with the Bash tool: `git diff HEAD -- " + joined + "`, " +
 			"and for files that are brand new `git ls-files --others --exclude-standard -- " +
-			strings.Join(scope.Paths, " ") + "`.\n")
+			joined + "`.\n")
 	}
 	if scope.WholeTree {
 		// The list above is the whole answer, so the trailing caveat has to say something
 		// different from the turn-scoped one: there is no "rest of the working tree" to be
 		// outside of, and a file that shows up beyond this list is one git HIDES.
-		b.WriteString("`git diff HEAD` is exactly this list: a file that shows up outside it is one git ignores, " +
+		scopeBlock.WriteString("`git diff HEAD` is exactly this list: a file that shows up outside it is one git ignores, " +
 			"not one this review left out.\n")
 	} else {
-		b.WriteString("If a command happens to show changes to other files, ignore them: they are outside this review.\n")
+		scopeBlock.WriteString("If a command happens to show changes to other files, ignore them: they are outside this review.\n")
 	}
-	return b.String()
+
+	const langHeading = "\n\n## Output language\n"
+	if idx := strings.LastIndex(prompt, langHeading); idx >= 0 {
+		head := strings.TrimRight(prompt[:idx], "\n")
+		tail := prompt[idx:]
+		return head + scopeBlock.String() + tail
+	}
+	return strings.TrimRight(prompt, "\n") + scopeBlock.String()
 }
 
 // BuildReviewPrompt constructs the complete user message for one adversarial
@@ -341,31 +358,22 @@ func AppendReviewScope(prompt string, scope ReviewScope) string {
 // reports (Saved=false entries are flagged as missing and skipped).
 func BuildReviewPrompt(role ReviewRole, round, totalRounds int, outPath string, prev []RoundReport, language string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "你是代码审查的第 %d 轮%s (Round %d/%d — %s)。\n\n",
-		round, RoleName(role), round, totalRounds, RoleEnName(role))
+	fmt.Fprintf(&b, "You are the **%s** for Round %d/%d of an adversarial code review (%s).\n\n",
+		RoleEnName(role), round, totalRounds, RoleName(role))
 
-	// Context gathering — identical to the single-round review prompt. Every
-	// round re-runs it: rounds run in isolated forks with no shared context,
-	// so each round must gather the diff itself.
-	b.WriteString(`## Context to gather (use the Bash tool — do not assume output without running commands)
-
-Run these in the session's working directory (Bash's cwd) and use the output as context:
-
-- git diff HEAD (or "git diff --cached" for staged-only; if HEAD doesn't exist, use "git diff" + "git status")
-- git status
-- git branch --show-current
-- git log --oneline -5
-
-`)
+	// Context gathering — shared with single-round review. Every round runs in
+	// an isolated fork with no shared history, so each round gathers the diff itself.
+	b.WriteString(reviewContextSection)
+	b.WriteString("\n\n")
 
 	// Prior report status — real paths, truthfully reported.
 	if len(prev) > 0 {
-		b.WriteString("## 前序报告\n\n")
+		b.WriteString("## Prior round reports\n\n")
 		for _, r := range prev {
 			if r.Saved {
-				fmt.Fprintf(&b, "  - Round %d: %s — 用 ReadFile 阅读\n", r.Round, r.Path)
+				fmt.Fprintf(&b, "- Round %d: `%s` — read with ReadFile\n", r.Round, r.Path)
 			} else {
-				fmt.Fprintf(&b, "  - Round %d: ⚠️ 该轮未能成功保存报告，跳过\n", r.Round)
+				fmt.Fprintf(&b, "- Round %d: report was not saved, skip\n", r.Round)
 			}
 		}
 		b.WriteString("\n")
@@ -374,92 +382,76 @@ Run these in the session's working directory (Bash's cwd) and use the output as 
 	// Role-specific task.
 	switch role {
 	case RoleReviewer:
-		b.WriteString(`## Your task
-
-Perform a thorough code review of ALL changes visible in the diff above. Analyze each change from the following perspectives:
-
-1. **Correctness** — Is the logic sound? Any edge cases, race conditions, nil pointer risks, off-by-one errors, or type mismatches? Do function signatures match their callers?
-
-2. **Code Quality** — Is the code readable, well-structured, and idiomatic? Naming clarity, comment quality, separation of concerns, error handling patterns, test coverage?
-
-3. **Efficiency** — Any performance concerns? Unnecessary allocations, N+1 queries, suboptimal algorithms, excessive copying, missing cache opportunities?
-
-4. **Security** — Any injection vulnerabilities, hardcoded secrets, insufficient input validation, privilege issues?
-
-5. **Maintainability** — Are there hard-to-change coupling, duplicated logic, overly complex functions, missing abstraction boundaries?
-
-注意：本轮审查范围是**全部变更**。你的报告将被下一轮的挑战者审查，请确保足够详细。
-
-`)
+		b.WriteString("## Your task\n\nPerform a thorough code review of all changes visible in the diff above. ")
+		b.WriteString(reviewPerspectivesSection)
+		b.WriteString("\n\nCover the full change set carefully — the next round's Challenger will scrutinize your findings.\n\n")
 	case RoleChallenger:
 		b.WriteString(`## Your task
 
-你的队友 (Reviewer/Challenger) 已完成前序轮次。请用 ReadFile 阅读上面的前序报告，然后：
+Previous rounds have already reviewed these changes. Read every available prior report above with ReadFile, verify each claim directly against the source code with ReadFile/Grep before taking a position (do not rubber-stamp or invent nitpicks), and then:
 
-1. 阅读所有前序报告
-2. 对每条发现标注立场：
-   - ✅ Agree — 同意并补充理由
-   - ❌ Disagree — 反驳并说明理由
-   - ➕ Addition — 全新的发现
-3. 特别注意前序轮次可能遗漏的 edge case、安全面、性能瓶颈
+1. Mark a position on each prior finding:
+   - **Agree** — confirmed after checking the code, with any supporting evidence
+   - **Disagree** — refute with concrete evidence from the code
+   - **Addition** — genuine issues missed by prior rounds
+2. Pay special attention to edge cases, security risks, concurrency bugs, and performance bottlenecks that earlier rounds missed.
 
 `)
 	case RoleJudge:
-		// Defensive: the judge prompt must never read "前 0 轮" (only reachable
-		// if BuildReviewPrompt is called with round==1, which the callers never
-		// do — single-round /review takes a separate path).
 		preceding := round - 1
 		if preceding <= 0 {
 			b.WriteString(`## Your task
 
-请综合当前变更直接给出裁决，并按严重性排序输出统一的审查报告：
+Review the current changes directly and produce a unified, severity-ordered report:
 
-1. 对每一条发现给出裁决（Confirmed / Disputed / Rejected）
-2. 生成统一的最终报告，按严重性排序
-3. 给出整体评估与建议
+1. Give a clear verdict for each finding (**Confirmed** / **Disputed** / **Rejected**)
+2. Write a unified report ordered by severity
+3. Provide an overall assessment and recommendations
 
 `)
 		} else {
 			fmt.Fprintf(&b, `## Your task
 
-你的队友已完成前 %d 轮审查。请用 ReadFile 阅读上面的所有前序报告，然后：
+Prior teammates completed %d review round(s). Read every available prior report above with ReadFile, verify disputed claims directly against the source code, and then:
 
-1. 对每一条分歧做出最终裁决（Confirmed / Disputed / Rejected）
-2. 生成统一的最终报告，按严重性排序
-3. 给出整体评估与建议
+1. Render a verdict for each finding or disagreement (**Confirmed** / **Disputed** / **Rejected**)
+2. Produce a unified final report ordered by severity
+3. Provide an overall assessment and actionable recommendations
 
 `, preceding)
 		}
+	default:
+		b.WriteString("## Your task\n\nPerform a thorough code review of all changes visible in the diff above. ")
+		b.WriteString(reviewPerspectivesSection)
+		b.WriteString("\n\n")
 	}
 
-	// Shared output format.
-	b.WriteString(`### 输出格式
+	// Shared output format — aligned with single-round ReportFinding contract.
+	b.WriteString("### Output format\n\n")
+	switch {
+	case role == RoleJudge && round == totalRounds:
+		b.WriteString("Record every **Confirmed** finding with **ReportFinding** (one call per finding, no merging). Report findings first, then write the unified narrative report.\n\n")
+	case role == RoleChallenger:
+		b.WriteString("Record any new **Addition** findings with **ReportFinding** (one call per finding), and cover all Agree/Disagree/Addition items in your narrative report.\n\n")
+	default:
+		b.WriteString("Record every finding with **ReportFinding** (one call per finding, no merging). Report findings first, then write the narrative report.\n\n")
+	}
 
-每个发现标注：
-- **File** 和行号
-- **Severity**: 🐛 Bug / ⚠️ Warning / 💡 Suggestion
-- **Category**: Correctness / Quality / Efficiency / Security / Maintainability
-- 具体的理由和修复建议
+	b.WriteString(reviewRulesSection)
+	b.WriteString("\n\n")
 
-### Rules
-
-- You may use **ReadFile** to read specific files for deeper context, **Glob** to discover related files, **Grep** to find usages/references across the codebase, and **Bash** for git commands and basic inspection.
-- Do NOT modify any files — this is a read-only review. The **WriteFile** tool may only be used to write the final review report (see below).
-- Focus on the **changes** in the diff, not the entire codebase.
-- If the diff is empty (no changes to review), state that clearly.
-- Provide specific, actionable feedback with line references when possible.
-
-`)
-
-	// Round focus: intermediate vs final.
-	if round == totalRounds {
-		b.WriteString("这是**最终轮**，你需要做出最终裁决并生成完整的执行摘要。\n")
-	} else {
-		b.WriteString("这是中间裁决，请标记仍有争议的区域供后续轮次聚焦。\n")
+	// Round focus: tailored to actual role and position in the chain.
+	switch {
+	case round == totalRounds:
+		b.WriteString("This is the **final round**: deliver final verdicts and a complete executive summary.\n")
+	case role == RoleJudge:
+		b.WriteString("This is an **intermediate adjudication**: highlight still-disputed areas for subsequent rounds to focus on.\n")
+	default:
+		b.WriteString("This is an **intermediate round**: note any uncertain or high-risk areas clearly so subsequent rounds can verify them.\n")
 	}
 
 	// Save instruction — orchestrator-owned path, written verbatim.
-	fmt.Fprintf(&b, "\n### 保存报告\n\n完成后用 WriteFile 保存报告到：%s（编排器给出的确切路径，目录已创建，无需 mkdir）\n", outPath)
+	fmt.Fprintf(&b, "\n### Save the review report\n\nSave the complete report with **WriteFile** to this exact path (directory already exists, no mkdir needed): %s\n", outPath)
 
 	// Same language rule as the single-round prompt (see ReviewLanguageSection): last, so it
 	// constrains the whole output rather than one part of it.

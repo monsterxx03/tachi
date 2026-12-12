@@ -85,18 +85,9 @@ func (t *CronTool) Name() string   { return ToolNameCron }
 func (t *CronTool) Parallel() bool { return false } // mutations should be sequential
 
 func (t *CronTool) Description() string {
-	return `Manage scheduled cron jobs. Jobs automatically trigger at the specified schedule and send the prompt to the target conversation.
+	return `Manage scheduled cron jobs for this conversation. Jobs trigger on schedule and run their prompt automatically.
 
-By default, jobs are oneshot — they fire ONCE then auto-delete. Only set type to "recurring" when the user explicitly asks for a repeating task (daily, weekly, every N hours, etc.).
-
-Actions:
-- list: List the cron jobs belonging to this conversation
-- create: Create a new cron job (requires: name, schedule, prompt)
-- get: Get details of a specific job (requires: id)
-- update: Update an existing job (requires: id, plus fields to change)
-- delete: Delete a job (requires: id)
-- pause: Pause a job (requires: id)
-- resume: Resume a paused job (requires: id)`
+Actions: list | create (requires: name, schedule, prompt) | get / delete / pause / resume (requires: id) | update (requires: id + fields to change).`
 }
 
 func (t *CronTool) Properties() map[string]PropertySchema {
@@ -108,7 +99,7 @@ func (t *CronTool) Properties() map[string]PropertySchema {
 		},
 		"id": {
 			Type:        "string",
-			Description: "Job ID (required for get/update/delete/pause/resume)",
+			Description: "Job ID (required for get, update, delete, pause, resume)",
 		},
 		"name": {
 			Type:        "string",
@@ -116,33 +107,33 @@ func (t *CronTool) Properties() map[string]PropertySchema {
 		},
 		"schedule": {
 			Type:        "string",
-			Description: `Cron expression. Standard 5-field (minute hour day month weekday) or predefined: @yearly, @monthly, @weekly, @daily, @hourly, @every <duration>. Examples: "0 9 * * 1-5" (weekdays 9am), "*/30 * * * *" (every 30min), "@every 2h"`,
+			Description: `Schedule expression (required for create). 5-field cron (min hour day month weekday) or @yearly/@monthly/@weekly/@daily/@hourly/@every <duration>. Examples: "@every 20m" (in 20 min), "0 9 * * 1-5" (weekdays 9am), "*/30 * * * *" (every 30 min).`,
 		},
 		"prompt": {
 			Type:        "string",
-			Description: "The prompt to send to the LLM when the job triggers (required for create)",
+			Description: "Prompt to execute when the job triggers (required for create)",
 		},
 		"type": {
 			Type:        "string",
-			Description: "Job type. Default is oneshot (fire once, auto-delete). Only set to \"recurring\" when the user explicitly asks for a repeating task like daily/weekly/every N hours.",
+			Description: `"oneshot" (default) fires once and auto-deletes. Only use "recurring" when the user explicitly asks for a repeating schedule (daily, weekly, every N hours, etc.).`,
 			Enum:        []string{"oneshot", "recurring"},
 			Default:     "oneshot",
 		},
 		"notify": {
 			Type:        "string",
-			Description: `Notification policy. "always" (default) sends every result to the user. "when_relevant" suppresses notification when nothing meaningful is found (e.g. no changes, no updates). Use "when_relevant" when the user is monitoring something that changes infrequently (blog updates, CI status, dependency changes).`,
+			Description: `"always" (default) sends every run's result. "when_relevant" suppresses delivery when nothing meaningful changed — use for infrequent monitoring (blogs, CI, dependencies).`,
 			Enum:        []string{"always", "when_relevant"},
 			Default:     "always",
 		},
 		"timezone": {
 			Type:        "string",
-			Description: "IANA timezone for schedule evaluation (default: system local). Example: Asia/Shanghai, UTC",
+			Description: "IANA timezone for schedule evaluation (default: system local, e.g. Asia/Shanghai, UTC)",
 		},
 	}
 	if t.target.SupportsNewSession {
 		props["target"] = PropertySchema{
 			Type:        "string",
-			Description: `Where the result is written. "session" (default) = this conversation, inheriting its context. "new" = a dedicated conversation created on the first run; later runs all continue in it. Use "new" for independent monitoring tasks that should not mix with this conversation.`,
+			Description: `Result destination (create only). "session" (default) runs in this conversation; "new" creates a dedicated conversation on first run for independent monitoring tasks.`,
 			Enum:        []string{"session", "new"},
 			Default:     "session",
 		}

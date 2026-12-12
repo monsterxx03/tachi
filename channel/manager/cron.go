@@ -3,6 +3,7 @@ package manager
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/monsterxx03/tachi/agent"
@@ -167,7 +168,14 @@ func (m *Manager) OnCronTrigger(ctx context.Context, job *cron.Job) error {
 			sid = s.ID
 		}
 	}
-	eventCh := aiAgent.RunConversationStream(ctx, priorHistory, m.buildCronPrompt(job), agent.BuildSystemPrompt(m.cfg.Language, workDir, sid, m.cfg.ExtraSystemPrompt), llm.ChatOptions{
+	includeWhisper := false
+	if ta, ok := m.threads.turn(job.TargetThreadID); ok {
+		ta.mu.Lock()
+		includeWhisper = ta.groupChat && m.cfg.Channel.Whisper.WhisperEnabled()
+		ta.mu.Unlock()
+	}
+	systemPrompt := m.buildThreadSystemPrompt(job.TargetThreadID, workDir, sid, includeWhisper)
+	eventCh := aiAgent.RunConversationStream(ctx, priorHistory, m.buildCronPrompt(job), systemPrompt, llm.ChatOptions{
 		MaxTokens: resolved.MaxTokens,
 	}, agent.WithExtraTools(cronTool))
 
@@ -274,11 +282,19 @@ const (
 // judgment failing once, re-reads the prompt prefix from that point on the next
 // cron run of that thread — a one-off cost per thread, not a recurring miss.
 func (m *Manager) buildCronPrompt(job *cron.Job) string {
-	if job.EffectiveNotify() != cron.NotifyWhenRelevant {
-		return job.Prompt
+	prompt := job.Prompt
+	if job.EffectiveNotify() == cron.NotifyWhenRelevant {
+		if m.notifyGate != nil && !m.notifyGate.degraded.Load() {
+			prompt += "\n\n" + gateNotificationPolicy
+		} else {
+			prompt += "\n\n" + markerNotificationPolicy
+		}
 	}
-	if m.notifyGate != nil && !m.notifyGate.degraded.Load() {
-		return job.Prompt + "\n\n" + gateNotificationPolicy
+	// Synthetic task-wake jobs (ID "task-<thread>") carry completed async task
+	// results rather than a scheduled run; only real cron jobs append the
+	// unattended scheduled-run guard.
+	if !strings.HasPrefix(job.ID, "task-") {
+		prompt += "\n\n" + cron.UnattendedPrompt
 	}
-	return job.Prompt + "\n\n" + markerNotificationPolicy
+	return prompt
 }

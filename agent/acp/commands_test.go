@@ -444,7 +444,7 @@ func TestRunAdversarialReviewRounds_MissingReportFlaggedInNextPrompt(t *testing.
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !strings.Contains(round2Prompt, "该轮未能成功保存报告，跳过") {
+	if !strings.Contains(round2Prompt, "report was not saved, skip") {
 		t.Error("round 2 prompt must flag round 1's missing report")
 	}
 	if strings.Contains(round2Prompt, "round-1-review-model-a.md") {

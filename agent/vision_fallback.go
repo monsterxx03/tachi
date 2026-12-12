@@ -22,9 +22,9 @@ const visionFallbackMaxTokens = 4096
 // text-only model can tell it apart from original message text.
 const imageDescriptionLabel = "[Image description]\n"
 
-// visionDescribeTemplate instructs the vision delegate to produce a factual,
-// self-contained description usable by a model that cannot see images.
-const visionDescribeTemplate = `You are an image description assistant. Describe the image below in detail so another AI model that cannot see images can fully understand it: include all visible text, objects, people, scenes, layout, colors, numbers and any other information. Be factual and precise. Respond in %s. Do not ask questions.`
+// visionDescribeSystemTemplate instructs the vision delegate to produce a
+// factual, self-contained description usable by a text-only model.
+const visionDescribeSystemTemplate = `You are an image description assistant helping a text-only AI model understand an image. Be factual, concise, and precise: transcribe visible text, error messages, numbers, labels, UI states, and key visual layout. When message context is provided, prioritize details relevant to what the user is asking while still noting other important elements. Respond in %s. Do not ask questions.`
 
 // describeImagesIfNeeded converts image content parts in the run's message
 // history into text descriptions when the current model cannot see images,
@@ -167,13 +167,19 @@ func (a *AIAgent) describeOneImage(ctx context.Context, delegate llm.Provider, p
 	if opts != nil {
 		sessionID = opts.SessionID
 	}
-	resp, err := delegate.CreateChat(descCtx, []llm.Message{{
-		Role: "user",
-		ContentParts: []llm.ContentPart{
-			{Type: llm.ContentPartText, Text: a.visionDescribePrompt(msgText)},
-			part,
+	resp, err := delegate.CreateChat(descCtx, []llm.Message{
+		{
+			Role:    "system",
+			Content: fmt.Sprintf(visionDescribeSystemTemplate, a.replyLanguage()),
 		},
-	}}, nil, llm.ChatOptions{
+		{
+			Role: "user",
+			ContentParts: []llm.ContentPart{
+				{Type: llm.ContentPartText, Text: a.visionDescribePrompt(msgText)},
+				part,
+			},
+		},
+	}, nil, llm.ChatOptions{
 		MaxTokens: visionFallbackMaxTokens,
 		Thinking:  &thinkingOff,
 		SessionID: sessionID,
@@ -194,15 +200,14 @@ func (a *AIAgent) describeOneImage(ctx context.Context, delegate llm.Provider, p
 	return desc
 }
 
-// visionDescribePrompt builds the description request for the vision
-// delegate. The message's own text (the user's question or tool context) is
-// attached so the describer focuses on what the text-only model needs.
+// visionDescribePrompt builds the user-side request for the vision delegate.
+// The message's own text (the user's question or tool context) is attached so
+// the describer focuses on what the text-only model needs.
 func (a *AIAgent) visionDescribePrompt(msgText string) string {
-	prompt := fmt.Sprintf(visionDescribeTemplate, a.replyLanguage())
 	if text := strings.TrimSpace(msgText); text != "" {
-		prompt += "\n\n消息上下文:\n" + strutil.Truncate(text, 1000)
+		return "Describe this image in the context of the message below.\n\nMessage context:\n" + strutil.Truncate(text, 1000)
 	}
-	return prompt
+	return "Describe this image."
 }
 
 // replyLanguage returns the language the agent replies in (used for the

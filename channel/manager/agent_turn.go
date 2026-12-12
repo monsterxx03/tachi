@@ -604,23 +604,13 @@ func (m *Manager) runAgentTurn(ctx context.Context, msg channel.IncomingMessage,
 		scope.ropts = append(scope.ropts, agent.WithPendingImages(userImages))
 	}
 
-	// Build system prompt — append whisper instructions for group chat threads.
+	// Build system prompt — shared across directed, cron, and ambient turns
+	// so the thread's prompt cache prefix stays consistent.
 	sessionID := ""
 	if sm != nil && sm.Current() != nil {
 		sessionID = sm.Current().ID
 	}
-	systemPrompt := agent.BuildSystemPrompt(m.cfg.Language, workDir, sessionID, m.cfg.ExtraSystemPrompt)
-	if ta.groupChat && m.cfg.Channel.Whisper.WhisperEnabled() {
-		systemPrompt += "\n" + whisperPromptSuffix
-	}
-
-	// Append channel-specific system prompt suffix (e.g., interactive
-	// channels telling the LLM to use AskUserQuestion proactively).
-	if s, ok := m.channelForThread(msg.ThreadID).(channel.SystemPromptSuffixer); ok {
-		if suffix := s.SystemPromptSuffix(msg.ThreadID); suffix != "" {
-			systemPrompt += "\n" + suffix
-		}
-	}
+	systemPrompt := m.buildThreadSystemPrompt(msg.ThreadID, workDir, sessionID, ta.groupChat && m.cfg.Channel.Whisper.WhisperEnabled())
 
 	// Store thread context for AskUser support — drainEvents uses these
 	// to send questions to the user and wait for a reply.

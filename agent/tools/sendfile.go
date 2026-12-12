@@ -50,8 +50,7 @@ func (t *SendFileTool) SetCallback(cb SendFileCallback) {
 
 func (t *SendFileTool) Name() string { return ToolNameSendFile }
 func (t *SendFileTool) Description() string {
-	return "Send a file to the user. " +
-		"Use when the user asks for a file (report, screenshot, document, etc.)."
+	return "Deliver an existing file (report, screenshot, document, etc.) to the user."
 }
 func (t *SendFileTool) Properties() map[string]PropertySchema {
 	return map[string]PropertySchema{

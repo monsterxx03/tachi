@@ -29,12 +29,14 @@ func (t *WriteTool) SetACPMode(v bool) { t.acpMode = v }
 // NewWriteTool creates a WriteTool.
 func NewWriteTool() *WriteTool { return &WriteTool{} }
 
-func (t *WriteTool) Name() string        { return ToolNameWrite }
-func (t *WriteTool) Description() string { return "Writes a file to the local filesystem." }
+func (t *WriteTool) Name() string { return ToolNameWrite }
+func (t *WriteTool) Description() string {
+	return "Create a new file or completely overwrite an existing file (parent directories are created automatically). Prefer " + ToolNameEdit + " for incremental changes to existing files."
+}
 func (t *WriteTool) Properties() map[string]PropertySchema {
 	return map[string]PropertySchema{
-		"path":    {Type: "string", Description: "The path to write to"},
-		"content": {Type: "string", Description: "The content to write"},
+		"path":    {Type: "string", Description: "Path to write to (absolute or relative to the working directory)"},
+		"content": {Type: "string", Description: "Full file content to write"},
 	}
 }
 func (t *WriteTool) Required() []string { return []string{"path", "content"} }

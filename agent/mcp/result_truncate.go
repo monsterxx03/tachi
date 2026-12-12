@@ -49,7 +49,7 @@ func (m *Manager) truncateToolOutput(ctx context.Context, result string, maxChar
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "[OUTPUT TOO LARGE] Full output (%d chars) exceeds limit (%d chars).\n",
 		utf8.RuneCountInString(result), maxChars)
-	fmt.Fprintf(&sb, "Use ReadFile to read the full output from:\n  %s",
+	fmt.Fprintf(&sb, "Use ReadFile with limit=500 (and offset to page) to read the full output from:\n  %s",
 		filepath)
 	return sb.String()
 }

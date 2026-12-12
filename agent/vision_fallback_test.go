@@ -34,12 +34,17 @@ func (p *visionMockProvider) CreateChat(_ context.Context, messages []llm.Messag
 	if p.err != nil {
 		return nil, p.err
 	}
-	for _, part := range messages[0].ContentParts {
-		if part.Type == llm.ContentPartImage {
-			cp := part
-			p.lastImg = &cp
-		} else {
-			p.lastText = part.Text
+	for _, msg := range messages {
+		if msg.Role != "user" {
+			continue
+		}
+		for _, part := range msg.ContentParts {
+			if part.Type == llm.ContentPartImage {
+				cp := part
+				p.lastImg = &cp
+			} else {
+				p.lastText = part.Text
+			}
 		}
 	}
 	return &llm.Response{Content: p.desc}, nil

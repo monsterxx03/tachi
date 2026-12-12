@@ -945,7 +945,7 @@ func TestHandleLengthFinish_ContinuationPrompt(t *testing.T) {
 			defer close(ch)
 
 			acc := tc.buildAcc()
-			outcome := a.handleLengthFinish(t.Context(), acc, rs, ch)
+			outcome := a.handleLengthFinish(t.Context(), acc, rs, nil, ch)
 
 			assert.Equal(t, outcomeContinue, outcome)
 			assert.Equal(t, 1, rs.LengthRetries)
@@ -978,7 +978,7 @@ func TestHandleLengthFinish_DropsTruncatedToolCalls(t *testing.T) {
 		{ID: "call-1", Type: "function", Function: llm.ToolCallFunction{Name: "Bash", Arguments: `{"command":"ls"}`}},
 	}
 
-	outcome := a.handleLengthFinish(t.Context(), acc, rs, ch)
+	outcome := a.handleLengthFinish(t.Context(), acc, rs, nil, ch)
 	assert.Equal(t, outcomeContinue, outcome)
 
 	// First appended message is the assistant turn — tool calls stripped.
@@ -1005,7 +1005,7 @@ func TestHandleLengthFinish_EmptyAfterStrippingCalls(t *testing.T) {
 		{ID: "call-1", Type: "function", Function: llm.ToolCallFunction{Name: "Bash", Arguments: `{"command":"ls"}`}},
 	}
 
-	outcome := a.handleLengthFinish(t.Context(), acc, rs, ch)
+	outcome := a.handleLengthFinish(t.Context(), acc, rs, nil, ch)
 	assert.Equal(t, outcomeContinue, outcome)
 
 	for _, m := range rs.Messages {
@@ -1029,7 +1029,7 @@ func TestHandleLengthFinish_Exhausted(t *testing.T) {
 	acc := &streamAccumulator{finishReason: "max_tokens"}
 	acc.text.WriteString("final chunk")
 
-	outcome := a.handleLengthFinish(t.Context(), acc, rs, ch)
+	outcome := a.handleLengthFinish(t.Context(), acc, rs, nil, ch)
 	assert.Equal(t, outcomeStop, outcome)
 
 	// A TurnComplete event with length_exhausted must have been emitted.

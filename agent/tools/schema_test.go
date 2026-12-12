@@ -59,7 +59,11 @@ func TestSkillToolSchemaConstraints(t *testing.T) {
 	src, ok := p["source"]
 	require.True(t, ok, "source property missing")
 	assert.Equal(t, []string{"project", "global"}, src.Enum)
-	assert.Equal(t, "project", src.Default)
+	assert.Nil(t, src.Default, "source must not advertise a default so update/delete auto-locate global skills")
+
+	tags, ok := p["tags"]
+	require.True(t, ok, "tags property missing")
+	require.NotNil(t, tags.Items, "array schema must declare items")
 }
 
 func TestReadToolSchemaTypes(t *testing.T) {

@@ -37,37 +37,32 @@ func (t *DelegateTaskTool) Name() string { return ToolNameDelegateTask }
 func (t *DelegateTaskTool) Parallel() bool { return false }
 
 func (t *DelegateTaskTool) Description() string {
-	return `Delegate a task to another Tachi node and get its result back. The node runs a real turn on ITS machine: its own workspace, its own tools, its own model. Use it when the work belongs somewhere else — files that live on that machine, or a long job you do not want to block on.
+	return `Delegate a task to another Tachi node (use SubAgent for local tasks). The remote node runs on its own machine with its own workspace, tools, and model, and cannot see this conversation.
 
-How to choose (never guess from "the last conversation"):
-- New independent work: give "node" — the node id the reminder prints beside the name (a unique prefix of one is enough). That opens a NEW conversation on that node. A NAME is not accepted: a name is what its owner says it is, so it would decide where work goes by whoever claimed it.
-- A follow-up to work you already delegated: give "continue_from" with the task_id from a previous result. That continues the SAME remote conversation; do not repeat the context the earlier task established.
-- Exactly one of "node" and "continue_from" is required.
+Provide exactly one of:
+- "node": node id (or unique prefix from the peers reminder — display names are not accepted) to start a new remote conversation.
+- "continue_from": a prior task_id to continue that remote conversation without repeating earlier context.
 
-A reply may come back in one of three shapes: the task finished (with its result), the task is still running (you get the id and its state — ask again later with RemoteTask, do not submit it again), or the node asked a question and the task is waiting (answer it with RemoteTask action="reply", naming the question_id).
-
-The prompt is the whole request: the other machine cannot see this conversation. Write what it needs — paths on THAT machine, what to do, what not to do — and state any read-only or "do not modify" intent explicitly. A tool allowlist on the receiving side is what actually limits what it may touch, not the wording of the prompt.
-
-If the result says the outcome is unknown (a connection problem), the task may still have been accepted: query it with the same id instead of delegating again.`
+Replies return finished (with result), still running (check later with RemoteTask; do not resubmit), or waiting on a question (answer via RemoteTask action="reply" with question_id). If a connection error reports an unknown outcome, query the task_id via RemoteTask instead of delegating again.`
 }
 
 func (t *DelegateTaskTool) Properties() map[string]PropertySchema {
 	return map[string]PropertySchema{
 		"node": {
 			Type:        "string",
-			Description: `Which node to delegate to, by its node id (a unique prefix of one is enough) — the value the peers reminder prints in parentheses after the name. Required unless "continue_from" is given.`,
+			Description: `Target node id (or unique prefix, shown in parentheses in the peers reminder). Required unless "continue_from" is set.`,
 		},
 		"continue_from": {
 			Type:        "string",
-			Description: `A task_id from an earlier DelegateTask result, to continue THAT remote conversation. Required unless "node" is given.`,
+			Description: `Prior DelegateTask task_id to continue that remote conversation. Required unless "node" is set.`,
 		},
 		"prompt": {
 			Type:        "string",
-			Description: "The request, written for a machine that cannot see this conversation: what to do, where, and what not to do.",
+			Description: "Self-contained instructions for the remote machine: paths on that machine, what to do, and any read-only or do-not-modify constraints.",
 		},
 		"title": {
 			Type:        "string",
-			Description: "Optional short label for this work (it is what later turns will show). Omit to use the first line of the prompt.",
+			Description: "Optional short label shown in later turns (defaults to the first line of prompt).",
 		},
 	}
 }

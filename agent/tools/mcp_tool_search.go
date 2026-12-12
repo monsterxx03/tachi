@@ -127,8 +127,8 @@ func NormalizeMCPServer(s string) string {
 const (
 	KeywordSearchAdvice = "Search with keywords that appear in the tool names and descriptions (English)."
 	ProseSearchAdvice   = "Describe what you are trying to do in a sentence — in any language, the request you would have made to a person."
-	// ExactNameAdvice is true of every searcher: a name is a lookup, not a search.
-	ExactNameAdvice = "To load a tool you already know, pass its name (or \"select:name1,name2\" for several, or \"mcp__server\" for every tool of a server) — a name is resolved exactly and skips the search."
+	// ExactNameAdvice is true of every searcher: exact prefixes skip search.
+	ExactNameAdvice = "To load known tools directly, pass the full tool name (\"mcp__server__tool\"), \"select:name1,name2\" (full or bare names), or \"mcp__server\" for every tool on a server."
 )
 
 // MCPSearchAdvice is an optional MCPSearcher method: how THIS searcher wants to
@@ -192,10 +192,10 @@ func (t *MCPSearchToolsTool) Name() string { return ToolNameMCPSearchTools }
 // to call at all, and a description that omits it is how the keyword path gets
 // asked a question it cannot answer.
 func (t *MCPSearchToolsTool) Description() string {
-	return "Search for and load MCP tools. " +
-		"MCP tools provide access to external services and are not loaded by default. " +
+	return "Search for and load MCP tools (external service integrations not loaded by default). " +
 		t.advice() + " " +
 		ExactNameAdvice + " " +
+		ScoreAdvice + " " +
 		"Once loaded, a tool can be called like any built-in tool."
 }
 
@@ -214,9 +214,9 @@ func (t *MCPSearchToolsTool) Properties() map[string]PropertySchema {
 		},
 		"server": {
 			Type: "string",
-			Description: "Optional. Search only this server's tools, named exactly as the deferred-tools " +
-				"block lists them (the \"mcp__\" prefix is optional). A tool you NAME " +
-				"is still resolved against every server.",
+			Description: "Optional. Restrict search to one server, using its name from the deferred-tools " +
+				"block (\"mcp__\" prefix optional). Exact lookups (\"mcp__...\" / \"select:...\") " +
+				"still resolve across all servers.",
 		},
 		"max_results": {
 			Type:        "integer",
@@ -357,7 +357,7 @@ func (t *MCPSearchToolsTool) checkServer(server, asWritten string) error {
 		}
 	}
 	if len(known) == 0 {
-		return fmt.Errorf("unknown MCP server %q: no MCP server is connected yet, so there is nothing to search; call this tool again without the server parameter", asWritten)
+		return fmt.Errorf("unknown MCP server %q: no MCP server is connected", asWritten)
 	}
 	return fmt.Errorf("unknown MCP server %q; the connected MCP servers are: %s",
 		asWritten, strings.Join(known, ", "))

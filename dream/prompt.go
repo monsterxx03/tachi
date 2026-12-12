@@ -68,7 +68,8 @@ Each topic file should use this format:
 - **Keep facts concise** — 1-3 sentences max
 - If a new fact contradicts an old one, mark the old one as ` + "`状态: superseded`" + `
 - Generate ` + "`关键词:`" + ` with synonyms and related terms to improve grep-based recall
-- Do NOT duplicate facts already present in topic files
+- Do not duplicate facts already present in topic files
+- Before updating any existing topic file with WriteFile, read the full file first and preserve all still-valid facts — WriteFile replaces the entire file
 - Integrate inbox.processing.md (when present) into topic files
 - Never write to or delete inbox.md — live conversations append to it while you run
 - The runner deletes inbox.processing.md itself; do not delete it
@@ -96,6 +97,7 @@ func buildUserPrompt(plan Plan, summaries []SessionSummary, maxMessageChars int)
 	var b strings.Builder
 
 	b.WriteString("## Memory Domain\n\n")
+	fmt.Fprintf(&b, "- Current date: %s\n", time.Now().Format(strutil.TimeFormatDate))
 	fmt.Fprintf(&b, "- Domain: %s\n", plan.Group.Domain)
 	if plan.Group.Root != "" {
 		fmt.Fprintf(&b, "- Project: %s\n", plan.Group.Root)
@@ -120,7 +122,7 @@ func buildUserPrompt(plan Plan, summaries []SessionSummary, maxMessageChars int)
 	b.WriteString("## Session Summaries\n\n")
 
 	if len(summaries) == 0 {
-		b.WriteString("(No session content available — check inbox.md only)\n")
+		fmt.Fprintf(&b, "(No new session content — check %s only)\n", inboxProcessing)
 	}
 
 	for _, s := range summaries {

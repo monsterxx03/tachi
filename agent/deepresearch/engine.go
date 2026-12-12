@@ -365,9 +365,17 @@ func (dr *DeepResearch) generateQueries(
 		"{language}", dr.cfg.Language(),
 	).Replace(promptTmpl) + timeContext
 
+	// Keep untrusted scraped learnings in the user role when the template does
+	// not inline {learnings} (the built-in default keeps instructions in system
+	// and data in user; custom YAML templates with placeholders still work).
+	userContent := fmt.Sprintf("Generate %d search queries for: %s", num, query)
+	if !strings.Contains(promptTmpl, "{learnings}") && learningsText != "" {
+		userContent += "\n\nExisting learnings (do not duplicate these):\n" + learningsText
+	}
+
 	messages := []llm.Message{
 		{Role: "system", Content: systemPrompt},
-		{Role: "user", Content: fmt.Sprintf("Generate %d search queries for: %s", num, query)},
+		{Role: "user", Content: userContent},
 	}
 
 	disabled := false
@@ -474,14 +482,26 @@ func (dr *DeepResearch) generateReportHTML(
 		return "", fmt.Errorf("get provider for report writing: %w", err)
 	}
 
+	promptTmpl := dr.cfg.ReportWriterPrompt()
 	prompt := dr.buildReportWriterPrompt(topic, learnings, urls, "")
+
+	// Keep untrusted scraped findings/URLs in the user role when the template
+	// does not inline them (built-in default); custom templates with placeholders
+	// continue to receive them via buildReportWriterPrompt.
+	userContent := fmt.Sprintf("Write the research report for: %s", topic)
+	if !strings.Contains(promptTmpl, "{learnings}") {
+		userContent += "\n\nFindings:\n" + strings.Join(learnings, "\n\n---\n\n")
+	}
+	if !strings.Contains(promptTmpl, "{urls}") && len(urls) > 0 {
+		userContent += "\n\nSource URLs:\n" + strings.Join(urls, "\n")
+	}
 
 	disabled := false
 	// Usage billing: tag the call kind (see generateQueries for anchoring).
 	ctx = llm.WithUsageKind(ctx, llm.UsageKindResearchReport)
 	resp, err := provider.CreateChat(ctx, []llm.Message{
 		{Role: "system", Content: prompt},
-		{Role: "user", Content: fmt.Sprintf("Write the research report for: %s", topic)},
+		{Role: "user", Content: userContent},
 	}, nil, llm.ChatOptions{
 		MaxTokens: dr.reportMaxTokens,
 		Thinking:  &disabled,
@@ -490,11 +510,29 @@ func (dr *DeepResearch) generateReportHTML(
 		return "", fmt.Errorf("LLM report generation failed: %w", err)
 	}
 
-	html := strings.TrimSpace(resp.Content)
+	html := stripMarkdownCodeFence(resp.Content)
 	if html == "" {
 		return "", fmt.Errorf("LLM returned empty report")
 	}
 	return html, nil
+}
+
+// stripMarkdownCodeFence removes an outer ```html ... ``` or ``` ... ``` fence
+// if the model wrapped its raw HTML output despite the instruction.
+func stripMarkdownCodeFence(s string) string {
+	s = strings.TrimSpace(s)
+	if !strings.HasPrefix(s, "```") {
+		return s
+	}
+	nl := strings.IndexByte(s, '\n')
+	if nl < 0 {
+		return s
+	}
+	body := s[nl+1:]
+	if end := strings.LastIndex(body, "```"); end >= 0 {
+		body = body[:end]
+	}
+	return strings.TrimSpace(body)
 }
 
 // buildReportSummary returns a concise summary of the completed research

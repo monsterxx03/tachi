@@ -212,9 +212,9 @@ func TestFallbackIfEmpty(t *testing.T) {
 }
 
 func TestSystemPrompt_ContainsRules(t *testing.T) {
-	assert.Contains(t, SystemPrompt, "DO NOT ask the user questions")
-	assert.Contains(t, SystemPrompt, "DO NOT attempt to delegate to sub-agents")
-	assert.Contains(t, SystemPrompt, "Your output goes directly back to the main agent")
+	assert.Contains(t, SystemPrompt, "cannot talk to the user or spawn further sub-agents")
+	assert.Contains(t, SystemPrompt, "Tool output")
+	assert.Contains(t, SystemPrompt, "Output goes directly to the main agent")
 }
 
 func TestWorktreePromptFmt_HasPlaceholder(t *testing.T) {

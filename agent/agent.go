@@ -125,6 +125,8 @@ type AIAgent struct {
 	activeSkills         map[string]bool
 	deferredToolReminder *systemreminder.DeferredToolReminder
 	skillListReminder    *systemreminder.SkillListReminder
+	peersReminder        *systemreminder.PeersReminder
+	runningTasksReminder *systemreminder.RunningTasksReminder
 	lastOneoffPath       atomic.Pointer[string] // 由 run goroutine 写、前端并发读（oneoff 侧车路径）
 	mcpInitErrors        []error
 	mcpOwned             bool       // Configure 前由 Config.MCPManager==nil 设定；Close 据此决定是否销毁
@@ -856,6 +858,12 @@ func (a *AIAgent) resetRemindersForNewSession() {
 	}
 	if a.deferredToolReminder != nil {
 		a.deferredToolReminder.MarkDirty()
+	}
+	if a.peersReminder != nil {
+		a.peersReminder.Reset()
+	}
+	if a.runningTasksReminder != nil {
+		a.runningTasksReminder.Reset()
 	}
 }
 

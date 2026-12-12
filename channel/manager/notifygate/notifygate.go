@@ -60,6 +60,14 @@ import (
 	"strings"
 
 	"github.com/monsterxx03/tachi/pkg/jev"
+	"github.com/monsterxx03/tachi/pkg/strutil"
+)
+
+// Rune caps for PromptState fields so unusually large cron reports cannot blow
+// past Jev's state+question token budget and degrade the gate.
+const (
+	maxStatePromptRunes = 2000
+	maxStateReportRunes = 6000
 )
 
 // The two outcomes a cron firing can have, as they are written into the state.
@@ -195,12 +203,12 @@ func PromptState(run Run) string {
 	var b strings.Builder
 	writeField(&b, "任务", run.Job)
 	writeField(&b, "计划", run.Schedule)
-	writeField(&b, "任务原话", run.Prompt)
+	writeField(&b, "任务原话", strutil.Truncate(run.Prompt, maxStatePromptRunes))
 	writeOutcome(&b, run)
 	b.WriteString("报告:")
 	if report := strings.TrimSpace(run.Report); report != "" {
 		b.WriteByte('\n')
-		b.WriteString(report)
+		b.WriteString(strutil.Truncate(report, maxStateReportRunes))
 	}
 	return strings.TrimRight(b.String(), " \n")
 }

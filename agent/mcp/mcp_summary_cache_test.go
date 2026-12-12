@@ -212,7 +212,7 @@ func TestSummaryPromptShape(t *testing.T) {
 	assert.Contains(t, prompt, "mcp__srv__query")
 	assert.Contains(t, prompt, "does something useful")
 	assert.Contains(t, prompt, "N = 2")
-	assert.Contains(t, summarySystemPrompt, "Do NOT enumerate")
+	assert.Contains(t, summarySystemPrompt, "Do not enumerate")
 }
 
 // A generation that answers nothing usable must not be cached as a summary.

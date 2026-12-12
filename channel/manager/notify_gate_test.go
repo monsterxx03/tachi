@@ -154,7 +154,11 @@ func TestBuildCronPromptLeavesOtherPoliciesAlone(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			job := testJob(cron.NotifyAlways)
-			assert.Equal(t, job.Prompt, m.buildCronPrompt(job))
+			got := m.buildCronPrompt(job)
+			assert.Contains(t, got, job.Prompt)
+			assert.Contains(t, got, cron.UnattendedPrompt)
+			assert.NotContains(t, got, gateNotificationPolicy)
+			assert.NotContains(t, got, markerNotificationPolicy)
 		})
 	}
 }

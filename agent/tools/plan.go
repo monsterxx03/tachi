@@ -38,22 +38,20 @@ func (t SavePlanTool) Properties() map[string]PropertySchema {
 		},
 		"steps": {
 			Type:        "array",
-			Description: "Structured task list with status tracking",
+			Description: "Structured task list with status tracking (at least one step)",
 			Items: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"content": map[string]any{"type": "string", "description": "What needs to be done (imperative form)"},
-					"status":  map[string]any{"type": "string", "description": "pending | in_progress | completed"},
+					"status":  map[string]any{"type": "string", "description": "Step progress status", "enum": []string{"pending", "in_progress", "completed"}},
 				},
 				"required": []string{"content", "status"},
 			},
 		},
 		"plan_id": {
 			Type: "string",
-			Description: "Stable identity for THIS plan. On the first save of a plan, invent a short id " +
-				"(e.g. \"plan-1\") and pass the SAME value on every later update — including when the " +
-				"title changes — so the plan is updated in place instead of leaving a stale copy behind. " +
-				"Only use a new id for a genuinely different plan.",
+			Description: "Stable identifier for this plan. Invent a short id on first save (e.g. \"plan-1\") " +
+				"and reuse it on every subsequent update — even if the title changes — so the plan updates in place.",
 		},
 	}
 }

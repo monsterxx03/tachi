@@ -66,27 +66,24 @@ type AskUserTool struct{}
 func (t AskUserTool) Name() string { return ToolNameAskUser }
 
 func (t AskUserTool) Description() string {
-	return "Ask the user questions during execution. " +
-		"Use to gather preferences, clarify ambiguous instructions, " +
-		"or get decisions on implementation choices. " +
-		"When you have specific options, provide them in the options array (2-4 items). " +
-		"For open-ended input, omit the options field for a free-text box."
+	return "Pause the turn and ask the user 1-4 structured questions to clarify requirements, preferences, or implementation decisions. " +
+		"Provide 2-4 items in options for selectable choices, or omit options for a free-text input box."
 }
 
 func (t AskUserTool) Properties() map[string]PropertySchema {
 	return map[string]PropertySchema{
 		"questions": {
 			Type:        "array",
-			Description: "Questions to ask the user (1-4 questions). When options are provided, each option becomes a selectable choice. When options is empty or omitted, the user gets a free-text input box instead.",
+			Description: "Questions to ask the user (1-4 items).",
 			Items: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"question":    map[string]any{"type": "string", "description": "The question to ask the user"},
 					"header":      map[string]any{"type": "string", "description": "Short label displayed as a chip/tag"},
-					"multiSelect": map[string]any{"type": "boolean", "description": "Whether to allow multiple selections"},
+					"multiSelect": map[string]any{"type": "boolean", "description": "Allow multiple selections (only used when options are provided; default false)"},
 					"options": map[string]any{
 						"type":        "array",
-						"description": "Pre-defined choices (omit this field entirely for a free-text input box instead)",
+						"description": "Selectable choices (2-4 items); omit for free-text input",
 						"items": map[string]any{
 							"type": "object",
 							"properties": map[string]any{
@@ -97,7 +94,7 @@ func (t AskUserTool) Properties() map[string]PropertySchema {
 						},
 					},
 				},
-				"required": []string{"question", "header", "multiSelect"},
+				"required": []string{"question", "header"},
 			},
 		},
 	}

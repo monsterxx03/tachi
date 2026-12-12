@@ -428,6 +428,11 @@ func (p *runningTaskProvider) RunningTasks(conversation string) []systemreminder
 func (a *AIAgent) buildReminderCollectorFrom(sysCfg SystemReminderConfig) {
 	var reminders []systemreminder.Reminder
 
+	a.runningTasksReminder = &systemreminder.RunningTasksReminder{
+		Provider: &runningTaskProvider{pm: a.Config.ProcessManager},
+	}
+	a.peersReminder = &systemreminder.PeersReminder{}
+
 	// Always-on reminders.
 	reminders = append(reminders,
 		systemreminder.DateReminder{},
@@ -435,15 +440,13 @@ func (a *AIAgent) buildReminderCollectorFrom(sysCfg SystemReminderConfig) {
 		&systemreminder.BackgroundTaskReminder{
 			Queue: a.Config.TaskQueue,
 		},
-		&systemreminder.RunningTasksReminder{
-			Provider: &runningTaskProvider{pm: a.Config.ProcessManager},
-		},
+		a.runningTasksReminder,
 		// Delegation's two reminders. Registered unconditionally because they read the RUN's
 		// delegator and stay silent without one: a turn that was not given a sending side must
 		// not be told which nodes exist or what is outstanding elsewhere (§10.2.1), and that gate
 		// is the run's, not the collector's. Registered BY POINTER where they keep state (the
 		// peers reminder remembers what each conversation was already told).
-		&systemreminder.PeersReminder{},
+		a.peersReminder,
 		systemreminder.RemoteTasksReminder{},
 	)
 

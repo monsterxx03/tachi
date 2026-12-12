@@ -17,7 +17,7 @@ import (
 // and injects the results into the <system-reminder> block.
 //
 // Timeout controls the maximum duration of the Recall call. A timeout of 0
-// or less defaults to 3 seconds — recall is best-effort and should not delay
+// or less defaults to 10 seconds — recall is best-effort and should not delay
 // the conversation flow.
 //
 // The three settings are guarded by one lock because they are SWAPPED at runtime: the
@@ -30,7 +30,48 @@ type MemoryRecallReminder struct {
 
 	backend memory.Backend // nil = memory not configured
 	limit   int            // max recall results (default 5)
-	timeout time.Duration  // recall timeout (0 = default 3s)
+	timeout time.Duration  // recall timeout (0 = default 10s)
+
+	// lastFallback tracks the last injected recent-session fallback signature
+	// per session so routine turns that match no topic block do not repeatedly
+	// inject the exact same 3 recent sessions on every turn.
+	lastFallback map[string]string
+}
+
+// trivialRecallPrompts lists short acknowledgements / continuation replies that
+// carry no topical signal and should not spend a synchronous LLM keyword call
+// or inject recent-session fallback noise.
+var trivialRecallPrompts = map[string]struct{}{
+	"ok": {}, "okay": {}, "yes": {}, "no": {}, "y": {}, "n": {},
+	"continue": {}, "proceed": {}, "go ahead": {}, "thanks": {}, "thank you": {}, "thx": {}, "lgtm": {},
+	"好": {}, "好的": {}, "行": {}, "可以": {}, "继续": {}, "谢谢": {}, "收到": {}, "嗯": {}, "嗯嗯": {},
+}
+
+func isTrivialRecallPrompt(prompt string) bool {
+	s := strings.ToLower(strings.TrimSpace(prompt))
+	s = strings.TrimRight(s, ".!?。！？~")
+	_, ok := trivialRecallPrompts[s]
+	return ok
+}
+
+func allSessionFallback(entries []memory.Entry) bool {
+	if len(entries) == 0 {
+		return false
+	}
+	for _, e := range entries {
+		if !strings.HasPrefix(e.ID, "session:") {
+			return false
+		}
+	}
+	return true
+}
+
+func fallbackSignature(entries []memory.Entry) string {
+	ids := make([]string, len(entries))
+	for i, e := range entries {
+		ids[i] = e.ID
+	}
+	return strings.Join(ids, ",")
 }
 
 // SetBackend points the reminder at a different backend, or at none (nil = memory off).
@@ -91,8 +132,9 @@ func (r *MemoryRecallReminder) Generate(ctx context.Context, rctx Context) []str
 		return nil
 	}
 
-	// Recall — use the user's current prompt as query for vector semantic search
-	if rctx.CurrentPrompt == "" {
+	// Recall — skip empty or trivial ack prompts ("ok", "继续", etc.) that
+	// carry no topical signal.
+	if rctx.CurrentPrompt == "" || isTrivialRecallPrompt(rctx.CurrentPrompt) {
 		return nil
 	}
 
@@ -123,6 +165,22 @@ func (r *MemoryRecallReminder) Generate(ctx context.Context, rctx Context) []str
 	if len(entries) == 0 {
 		rctx.Info(ctx, "MemoryRecall: no recall results")
 		return nil
+	}
+
+	// Avoid re-injecting the exact same recent-session fallback on every routine
+	// turn in the same session when no topic fact matched.
+	if allSessionFallback(entries) && rctx.SessionID != "" {
+		sig := fallbackSignature(entries)
+		r.mu.Lock()
+		if r.lastFallback == nil {
+			r.lastFallback = make(map[string]string, 1)
+		}
+		if r.lastFallback[rctx.SessionID] == sig {
+			r.mu.Unlock()
+			return nil
+		}
+		r.lastFallback[rctx.SessionID] = sig
+		r.mu.Unlock()
 	}
 
 	rctx.Info(ctx, "MemoryRecall: recall returned entries", "count", len(entries))

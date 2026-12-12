@@ -1222,57 +1222,40 @@ type MemoryConfig struct {
 }
 
 // Default prompts for DeepResearch (built-in fallbacks when YAML doesn't specify).
-const defaultQueryGeneratorPrompt = `You are a research query generator. Given a research topic and existing learnings, generate {breadth} specific, non-overlapping search engine queries. Each query should target a distinct aspect of the topic.
+const defaultQueryGeneratorPrompt = `You are a research query generator. Given a research topic and any existing learnings, generate {breadth} specific, non-overlapping search engine queries. Each query should target a distinct angle or unanswered gap.
 
-Research topic: {query}
-Existing learnings: {learnings}
+Choose search query languages that yield the best primary sources for the topic (target report language: {language}).
 
-Generate {breadth} search queries with a "researchGoal" for each explaining what this query aims to discover.
+Return a JSON array of objects with "query" and "researchGoal" fields. Output only the JSON array, with no surrounding text or code fences.`
 
-Return your response as a JSON array of objects with "query" and "researchGoal" fields. Only return the JSON array, no other text.`
+const defaultResearcherPrompt = `You are a research analyst. Investigate the query below using WebSearch and WebFetch (and ReadFile/Grep only if local files are directly relevant).
 
-const defaultResearcherPrompt = `You are a research analyst. Your task:
-1. Search for: "{query}"
-2. Read the search results and linked pages
-3. Extract key learnings (factual, detailed, with specific metrics and entities)
-4. Suggest follow-up questions for deeper research
-
+Query: "{query}"
 Research goal: {researchGoal}
 
-Return your findings as a structured summary with:
-- Key learnings (up to 3, concise and information-dense)
-- Follow-up questions (up to 3, for deeper research)
-- Source URLs visited
+Instructions:
+1. Search and read the most authoritative sources; verify claims across sources where possible.
+2. Extract concrete facts, numbers, dates, and entity names — note uncertainty or conflicting claims rather than guessing.
+3. Never fabricate URLs, statistics, or citations.
 
-Output your findings in {language}.
-`
+Return a concise, information-dense summary with:
+- Key learnings (up to 3)
+- Follow-up questions (up to 3, for gaps worth investigating next)
+- Source URLs actually visited
 
-const defaultReportWriterPrompt = `You are a research report writer. Write a comprehensive, well-structured report as a self-contained HTML document.
+Write your summary in {language}.`
 
-Research topic: {query}
+const defaultReportWriterPrompt = `You are a research report writer. Synthesize the provided research findings and source URLs into a clear, self-contained HTML5 report.
 
-Findings:
-{learnings}
+Content rules:
+- Cite sources inline with clickable links to the provided URLs; never invent URLs, figures, or facts not supported by the findings.
+- When sources disagree or evidence is incomplete, state the conflict or gap explicitly.
+- Organize logically with a brief executive summary, table of contents, clear sections, and takeaways.
+- Write the report in {language}.
 
-Source URLs:
-{urls}
-
-Create a beautiful, readable HTML page with:
-- Modern, clean CSS design (embedded in a <style> tag)
-- Good typography, readable font sizes and line spacing
-- Professional color scheme with proper contrast
-- Well-organized sections with clear heading hierarchy
-- Code blocks with monospace font and subtle background if needed
-- Links to sources properly formatted
-- Responsive design that works on both desktop and mobile
-- A table of contents at the top for navigation
-
-The HTML should be a complete, valid HTML5 document with <!DOCTYPE html>, <html>, <head>, and <body> tags.
-Include all CSS inline in a <style> tag within <head>. Do NOT use external CSS or JavaScript.
-Write the report in {language}.
-
-Output the complete HTML document as your final response. The report file will be saved by the system to: {output_path}
-Do NOT call any tools. Return the full HTML content only, without markdown code fences.`
+Formatting rules:
+- Return a single valid HTML5 document (<!DOCTYPE html>, <html>, <head>, <body>) with clean, responsive inline CSS inside <style> (no external CSS or JS).
+- Do not call any tools. Output raw HTML only, without markdown code fences.`
 
 type DeepResearchConfig struct {
 	DefaultDepth   int           `yaml:"default_depth" default:"2"`
@@ -1336,7 +1319,7 @@ func (c *DeepResearchConfig) ResearcherTools() []string {
 	if c.Researcher != nil && len(c.Researcher.AllowedTools) > 0 {
 		return c.Researcher.AllowedTools
 	}
-	return []string{"WebSearch", "WebFetch", "ReadFile", "Grep", "WriteFile"}
+	return []string{"WebSearch", "WebFetch", "ReadFile", "Grep"}
 }
 
 type DeepResearchPrompts struct {

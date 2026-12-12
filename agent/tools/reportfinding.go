@@ -43,41 +43,42 @@ var reportFindingSeverities = []string{"bug", "warn", "info"}
 
 func (t ReportFindingTool) Name() string { return ToolNameReportFinding }
 func (t ReportFindingTool) Description() string {
-	return "Record ONE review finding: a specific problem you found in the reviewed changes, " +
-		"located by file and line. Call it once per finding (a review usually reports several). " +
-		"Recording a finding does not change any code."
+	return "Record one review finding for a specific problem in the reviewed changes, located by file and line. " +
+		"Call once per finding (do not merge multiple issues). Recording a finding does not modify any code."
 }
 func (t ReportFindingTool) Properties() map[string]PropertySchema {
 	return map[string]PropertySchema{
 		"path": {
 			Type:        "string",
-			Description: "File the finding is about (the path as it appears in the diff)",
+			Description: "File path as it appears in the diff",
 		},
 		"line": {
 			Type:        "integer",
-			Description: "1-based line in that file — the line the finding is about",
+			Description: "1-based line number the finding refers to",
+			Minimum:     new(1.0),
 		},
 		"end_line": {
 			Type:        "integer",
-			Description: "Last line of the range, when the finding spans several lines",
+			Description: "Optional 1-based closing line when the finding spans multiple lines",
+			Minimum:     new(1.0),
 		},
 		"severity": {
 			Type:        "string",
-			Description: "bug = it is wrong or will break; warn = risky or questionable; info = suggestion",
+			Description: "bug = wrong or will break; warn = risky or questionable; info = suggestion",
 			Enum:        reportFindingSeverities,
 		},
 		"category": {
 			Type:        "string",
-			Description: "Correctness | Quality | Efficiency | Security | Maintainability",
+			Description: "Review dimension this finding belongs to",
 			Enum:        []string{"Correctness", "Quality", "Efficiency", "Security", "Maintainability"},
 		},
 		"text": {
 			Type:        "string",
-			Description: "What is wrong, with the reasoning that makes it checkable",
+			Description: "What is wrong, with concrete, verifiable reasoning",
 		},
 		"suggestion": {
 			Type:        "string",
-			Description: "How to fix or improve it (optional)",
+			Description: "Optional concrete fix or improvement",
 		},
 	}
 }

@@ -58,26 +58,25 @@ func (t *EditTool) SetACPMode(v bool) { t.acpMode = v }
 
 func (t *EditTool) Name() string { return ToolNameEdit }
 func (t *EditTool) Description() string {
-	return "Performs exact string replacements in files. Use for incremental edits — " +
-		"do not use bash sed or the write tool for small changes. Read the file first so old_string " +
-		"matches its current content; a failed match usually means the file changed — re-read before retrying. " +
-		"Use replace_all to replace all occurrences, or pass edits for multiple ordered atomic replacements in one file. " +
-		"To create a new file, use an empty old_string."
+	return "Perform exact string replacements in a file. Prefer this over " + ToolNameBash + " sed or " + ToolNameWrite + " for incremental edits. " +
+		"Read the file with " + ToolNameRead + " first so old_string matches its current content; a failed match usually means the file changed — re-read before retrying. " +
+		"old_string must match uniquely unless replace_all=true; pass edits for multiple ordered atomic replacements in one file. " +
+		"An empty old_string creates a new file only if it does not already exist (use " + ToolNameWrite + " to overwrite)."
 }
 func (t *EditTool) Properties() map[string]PropertySchema {
 	return map[string]PropertySchema{
-		"path":        {Type: "string", Description: "The absolute path to the file to modify"},
-		"old_string":  {Type: "string", Description: "The text to replace (omit when using edits)"},
-		"new_string":  {Type: "string", Description: "The text to replace it with (omit when using edits)"},
-		"replace_all": {Type: "boolean", Description: "Replace all occurrences of old_string (default false)"},
+		"path":        {Type: "string", Description: "Path to the file to modify (absolute or relative to the working directory)"},
+		"old_string":  {Type: "string", Description: "Exact text to replace (omit when using edits)"},
+		"new_string":  {Type: "string", Description: "Replacement text (omit when using edits)"},
+		"replace_all": {Type: "boolean", Description: "Replace all occurrences of old_string", Default: false},
 		"edits": {
 			Type:        "array",
-			Description: "Optional list of ordered replacements applied atomically to the same file (alternative to old_string/new_string)",
+			Description: "Optional ordered replacements applied atomically to the same file (alternative to old_string/new_string)",
 			Items: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"old_string":  map[string]any{"type": "string", "description": "The text to replace"},
-					"new_string":  map[string]any{"type": "string", "description": "The text to replace it with"},
+					"old_string":  map[string]any{"type": "string", "description": "Exact text to replace"},
+					"new_string":  map[string]any{"type": "string", "description": "Replacement text"},
 					"replace_all": map[string]any{"type": "boolean", "description": "Replace all occurrences (default false)"},
 				},
 				"required": []string{"old_string", "new_string"},

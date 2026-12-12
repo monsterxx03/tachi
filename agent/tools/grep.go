@@ -17,7 +17,8 @@ const (
 	// maxGrepMaxResults caps max_results both in the schema and at runtime.
 	// The schema constraint is a hint to the model; ExecuteContext clamps to
 	// this value so out-of-range inputs can never inflate the context window.
-	maxGrepMaxResults = 1000
+	defaultGrepMaxResults = 200
+	maxGrepMaxResults     = 1000
 )
 
 type grepArgs struct {
@@ -50,12 +51,12 @@ func (t GrepTool) Properties() map[string]PropertySchema {
 		"path":             {Type: "string", Description: "File or directory to search in (defaults to current directory)"},
 		"glob":             {Type: "string", Description: "Glob pattern to filter files (e.g. \"*.js\", \"*.{ts,tsx}\")"},
 		"type":             {Type: "string", Description: "File type filter using ripgrep's --type (e.g. \"go\", \"py\", \"js\")"},
-		"output_mode":      {Type: "string", Description: "Output mode: \"files_with_matches\" (default), \"content\", or \"count\"", Enum: []string{"files_with_matches", "content", "count"}, Default: "files_with_matches"},
+		"output_mode":      {Type: "string", Description: "\"files_with_matches\" returns file paths, \"content\" returns matching lines, \"count\" returns match counts per file", Enum: []string{"files_with_matches", "content", "count"}, Default: "files_with_matches"},
 		"case_insensitive": {Type: "boolean", Description: "Case insensitive search"},
 		"fixed_string":     {Type: "boolean", Description: "Treat pattern as a literal string, not regex (use when the pattern contains . * [ ( etc.)"},
 		"multiline":        {Type: "boolean", Description: "Enable multiline mode where . matches newlines"},
-		"context_lines":    {Type: "integer", Description: "Number of context lines to show before and after each match (content mode only)"},
-		"max_results":      {Type: "integer", Description: "Maximum number of results to return (content lines or files; default 200)", Minimum: new(1.0), Maximum: new(float64(maxGrepMaxResults))},
+		"context_lines":    {Type: "integer", Description: "Number of context lines to show before and after each match (content mode only)", Minimum: new(0.0)},
+		"max_results":      {Type: "integer", Description: "Maximum number of results to return (content lines or files; default 200)", Minimum: new(1.0), Maximum: new(float64(maxGrepMaxResults)), Default: defaultGrepMaxResults},
 		"include_ignored":  {Type: "boolean", Description: "Also search files excluded by .gitignore/.ignore/.rgignore (e.g. node_modules, build output)"},
 	}
 }

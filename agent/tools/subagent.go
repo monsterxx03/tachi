@@ -91,12 +91,12 @@ type SubagentArgs struct {
 // tool names: allowed_tools carries them as an items.enum, and prose that
 // repeats an enum is a fact stated twice (this description used to end with the
 // runner's names spelled out).
-const subagentBaseDescription = `Delegate a self-contained, multi-step task to an isolated sub-agent with its own context window and tool set; it returns one summary. Give it a detailed prompt — file paths, patterns, specific questions — and restrict allowed_tools to what the task needs. Calls submitted together run in parallel, so split independent work into separate calls. Not for a single tool call, nor for anything needing the user.`
+const subagentBaseDescription = `Delegate a self-contained, multi-step local task to an isolated sub-agent (cannot see this conversation; returns one summary). Restrict allowed_tools to what the task needs, and submit independent tasks in parallel. Not for a single tool call or anything requiring user input.`
 
 // subagentBackgroundDescription is the same task, told to a model that can walk
 // away from it. The last two sentences are the whole point of the async mode:
 // without them the model keeps polling, which is exactly what this replaced.
-const subagentBackgroundDescription = subagentBaseDescription + ` It runs in the BACKGROUND: this call returns a task id immediately, and you will be told when it finishes (a system notification carrying its result). Continue with other work or end your turn — do not poll for it. Set wait=true ONLY when your next step needs its result and there is nothing else you can do meanwhile: that call blocks until it finishes instead (and a user Stop cancels it with the turn).`
+const subagentBackgroundDescription = subagentBaseDescription + ` Runs in the background by default: returns a task id immediately and notifies you automatically when done (do not poll — continue other work or end your turn). Set wait=true only when your next step depends on its result and nothing else can proceed.`
 
 // SubagentTool delegates tasks to isolated sub-agents.
 type SubagentTool struct {
@@ -187,10 +187,9 @@ func (t *SubagentTool) Properties() map[string]PropertySchema {
 	// anyway, a `wait` field would describe a decision the model does not have.
 	if t.async {
 		props["wait"] = PropertySchema{
-			Type: "boolean",
-			Description: "Set true only when your next step needs this result and you cannot do " +
-				"anything useful while it runs: the call then blocks until the sub-agent finishes. " +
-				"Default false: it runs in the background and you are told when it is done.",
+			Type:        "boolean",
+			Description: "Block until the sub-agent finishes (cancels if the user stops the turn). Leave false to run in the background and receive a completion notification.",
+			Default:     false,
 		}
 	}
 	return props

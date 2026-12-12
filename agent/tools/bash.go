@@ -146,21 +146,13 @@ func (t BashTool) waitStepOrDefault() time.Duration {
 
 func (t *BashTool) Description() string {
 	desc := "Executes a shell command and returns its output. " +
-		"Each command starts in the workspace directory (cd does not persist across separate calls). " +
-		"Use for running build commands, tests, git operations, and other shell tasks. " +
-		// Only the rule that is Bash's own; WHY ReadFile is better (paging,
-		// images) is stated once, in ReadFile's own description.
-		"To read a file, prefer " + ToolNameRead + " — reach for a shell reader only when the " +
-		"content has to be transformed in a pipeline, or when many files are read at once. "
+		"Each call starts in the workspace directory (cd does not persist across calls). " +
+		"Use for builds, tests, git, and shell tasks; prefer " + ToolNameRead + " for reading files unless transforming content in a pipeline or reading many files at once."
 	if t.processManager != nil && !t.acpMode {
-		desc += "Commands still running after the foreground window (~15s, or the timeout value if shorter) " +
-			"are automatically moved to the background. **A background process that ends on its own is " +
-			"reported to you automatically when it finishes — continue with other work or end your turn " +
-			"instead of polling; pass `wait_name` only when you cannot do anything else until that result " +
-			"arrives.** To manage them, call this tool again with the `list_bg` parameter set to true " +
-			"(lists running background processes) or the `stop_name` parameter set to the process name " +
-			"(stops one). `list_bg` and `stop_name` are JSON parameters of this tool — not shell commands. " +
-			"Never wait with a shell `sleep`, which is itself a foreground command and gets backgrounded too."
+		desc += " Commands still running after the foreground window (~15s, or timeout if shorter) move to the background automatically. " +
+			"A background process that exits on its own is reported to you automatically — continue other work or end your turn instead of polling; use wait_name only when you cannot proceed until it finishes. " +
+			"Use the JSON parameters list_bg, wait_name, and stop_name (not shell commands) to inspect, wait on, or stop background processes. " +
+			"Never wait with shell sleep (it gets backgrounded too)."
 	}
 	return desc
 }
@@ -170,24 +162,27 @@ func (t *BashTool) Properties() map[string]PropertySchema {
 	// hard kill deadline and may WIDEN the default window, so long-running
 	// commands (builds/tests) must set it explicitly. Background management
 	// params are dropped entirely.
-	timeoutDesc := "Hard kill deadline in milliseconds — the command is killed after this duration (default 15000, max 600000). Set it explicitly for long-running builds/tests."
+	timeoutMax := float64(maxWindowMs)
+	timeoutDesc := "Hard kill deadline in milliseconds — the command is killed after this duration (default 15000, max 600000). Set explicitly for long-running builds/tests."
 	if !t.acpMode {
-		timeoutDesc = fmt.Sprintf("Foreground window in milliseconds — commands still running after it are moved to the background (default %d, max %d). With wait_name it bounds ONE wait step instead (default %d, and only a SMALLER value shortens it): waiting is done in steps, so a wait that ends while the process is still running returns its output and you can wait again.",
-			defaultForegroundWindow.Milliseconds(), maxWindowMs, defaultWaitStep.Milliseconds())
-		if t.processManager == nil {
-			timeoutDesc = fmt.Sprintf("Optional timeout in milliseconds before the command is killed (max %d)", maxWindowMs)
+		if t.processManager != nil {
+			timeoutMax = float64(defaultForegroundWindow.Milliseconds())
+			timeoutDesc = fmt.Sprintf("Optional shorter foreground window in milliseconds before auto-backgrounding (default and max %d). With wait_name, shortens one wait step (default and max %d).",
+				defaultForegroundWindow.Milliseconds(), defaultWaitStep.Milliseconds())
+		} else {
+			timeoutDesc = fmt.Sprintf("Optional timeout in milliseconds before the command is killed (max %d).", maxWindowMs)
 		}
 	}
 	props := map[string]PropertySchema{
 		"command": {Type: "string", Description: "The bash command to execute"},
-		"timeout": {Type: "integer", Description: timeoutDesc, Minimum: new(1.0), Maximum: new(float64(maxWindowMs)), Default: int(defaultForegroundWindow.Milliseconds())},
+		"timeout": {Type: "integer", Description: timeoutDesc, Minimum: new(1.0), Maximum: new(timeoutMax), Default: int(defaultForegroundWindow.Milliseconds())},
 	}
-	if !t.acpMode {
-		props["background"] = PropertySchema{Type: "boolean", Description: "Set true to run this command in the background. Requires bg_name."}
-		props["bg_name"] = PropertySchema{Type: "string", Description: "A unique name for this background process. Required when background=true. Reference this name later via the stop_name parameter."}
-		props["stop_name"] = PropertySchema{Type: "string", Description: "When set, stops the background process with this bg_name instead of executing a command. This is a JSON parameter of this tool, not a shell command."}
-		props["list_bg"] = PropertySchema{Type: "boolean", Description: "When set to true, lists all running background processes instead of executing a command. This is a JSON parameter of this tool, not a shell command."}
-		props["wait_name"] = PropertySchema{Type: "string", Description: fmt.Sprintf("When set, waits for the background process with this bg_name for at most one step (%dms) and returns its status and recent output. When the process is still running at the end of the step the result carries stillRunning — call wait_name again to keep waiting. Do NOT wait with a shell `sleep`: it is a foreground command of its own and gets backgrounded too.", defaultWaitStep.Milliseconds())}
+	if !t.acpMode && t.processManager != nil {
+		props["background"] = PropertySchema{Type: "boolean", Description: "Run the command in the background immediately (requires bg_name)."}
+		props["bg_name"] = PropertySchema{Type: "string", Description: "Unique name for a background process (required when background=true; used later with wait_name or stop_name)."}
+		props["stop_name"] = PropertySchema{Type: "string", Description: "Stop the named background process instead of running a command."}
+		props["list_bg"] = PropertySchema{Type: "boolean", Description: "List all running background processes instead of running a command."}
+		props["wait_name"] = PropertySchema{Type: "string", Description: fmt.Sprintf("Wait up to one step (%dms) for the named background process and return its status and recent output; if stillRunning is true, call wait_name again.", defaultWaitStep.Milliseconds())}
 	}
 	return props
 }

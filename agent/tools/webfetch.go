@@ -156,15 +156,14 @@ func (t *WebFetchTool) Name() string   { return ToolNameWebFetch }
 func (t *WebFetchTool) Parallel() bool { return true }
 
 func (t *WebFetchTool) Description() string {
-	return "Fetches content from a URL and converts HTML to markdown. " +
-		"Takes a URL and an optional prompt describing what to extract. " +
-		"Results are cached for 15 minutes."
+	return "Fetches content from a URL and converts HTML to markdown. Results are cached for 15 minutes. " +
+		"Returns the page content (or saves oversized pages to a file for ReadFile); it does not run an LLM summary."
 }
 
 func (t *WebFetchTool) Properties() map[string]PropertySchema {
 	return map[string]PropertySchema{
-		"url":    {Type: "string", Description: "The URL to fetch content from"},
-		"prompt": {Type: "string", Description: "Optional: describe what information you want to extract from the page"},
+		"url":    {Type: "string", Format: "uri", Description: "The URL to fetch content from"},
+		"prompt": {Type: "string", Description: "Optional focus note echoed above the returned markdown to remind yourself what to look for (does not filter or narrow the fetched page)"},
 	}
 }
 
@@ -762,9 +761,9 @@ func (t *WebFetchTool) shapeOutput(ctx context.Context, u string, e webFetchCach
 	// Apply file-based truncation if content exceeds the limit.
 	content := t.truncateWebFetchOutput(ctx, e.content, u)
 
-	// Prepend prompt if given.
+	// Prepend focus note if given.
 	if prompt != "" {
-		content = fmt.Sprintf("[WebFetch 提取指令: %s]\n\n--- 以下为网页内容 ---\n\n%s", prompt, content)
+		content = fmt.Sprintf("[WebFetch focus: %s]\n\n--- Page Content ---\n\n%s", prompt, content)
 	}
 
 	out := buildWebFetchOutput(u, webFetchCacheEntry{
@@ -812,7 +811,7 @@ func (t *WebFetchTool) truncateWebFetchOutput(ctx context.Context, content strin
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "[WEBFETCH OUTPUT TOO LARGE] Full output (%d chars) exceeds limit (%d chars).\n",
 		utf8.RuneCountInString(content), maxChars)
-	fmt.Fprintf(&sb, "Use ReadFile to read the full output from:\n  %s",
+	fmt.Fprintf(&sb, "Use ReadFile with limit=500 (and offset to page) to read the full output from:\n  %s",
 		filepath)
 	return sb.String()
 }
@@ -825,7 +824,7 @@ func hardTruncateWebFetch(content string, maxChars int) string {
 	truncatedRunes := utf8.RuneCountInString(content) - utf8.RuneCountInString(truncated)
 	return fmt.Sprintf(
 		"[WEBFETCH OUTPUT TRUNCATED at %d chars]\n%s\n...\n[... %d chars truncated. "+
-			"Use a more specific URL or prompt to narrow the response.]",
+			"Fetch a more specific URL to narrow the response.]",
 		maxChars, truncated, truncatedRunes,
 	)
 }

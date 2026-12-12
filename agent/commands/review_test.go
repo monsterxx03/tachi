@@ -787,17 +787,21 @@ func TestRoundReportFrom(t *testing.T) {
 func TestBuildReviewPrompt_ReviewerRound(t *testing.T) {
 	p := BuildReviewPrompt(RoleReviewer, 1, 3, "/reviews/round-1-review-m.md", nil, "")
 	for _, want := range []string{
-		"第 1 轮审查者", "Round 1/3 — Reviewer",
-		"全部变更", "Correctness", "Security", "Maintainability",
-		"中间裁决", // round 1 of 3 is not final
+		"Reviewer", "Round 1/3", "审查者",
+		"Correctness", "Security", "Maintainability",
+		"ReportFinding",
+		"intermediate round", // round 1 of 3 is not final and not an adjudication
 		"/reviews/round-1-review-m.md",
 	} {
 		if !strings.Contains(p, want) {
 			t.Errorf("reviewer prompt missing %q", want)
 		}
 	}
-	if strings.Contains(p, "最终轮") {
+	if strings.Contains(p, "final round") {
 		t.Error("round 1/3 should not be marked as final round")
+	}
+	if strings.Contains(p, "intermediate adjudication") {
+		t.Error("reviewer round should not be labeled as adjudication")
 	}
 }
 
@@ -808,10 +812,11 @@ func TestBuildReviewPrompt_ChallengerListsPriorReports(t *testing.T) {
 	}
 	p := BuildReviewPrompt(RoleJudge, 3, 3, "/reviews/round-3-judge-m3.md", prev, "")
 	for _, want := range []string{
-		"第 3 轮裁决者", "Round 3/3 — Judge",
+		"Judge", "Round 3/3", "裁决者",
 		"/reviews/round-1-review-m1.md", // saved → path listed
-		"该轮未能成功保存报告，跳过",                 // missing → flagged, path NOT listed
-		"最终轮", // final round
+		"report was not saved, skip",    // missing → flagged, path NOT listed
+		"final round",                   // final round
+		"ReportFinding",
 	} {
 		if !strings.Contains(p, want) {
 			t.Errorf("judge prompt missing %q", want)
@@ -860,7 +865,7 @@ func TestBuildReviewPrompt_UnknownRoleDoesNotPanic(t *testing.T) {
 		t.Error("prompt must not be empty")
 	}
 	// The unknown role degrades to the Reviewer fallback in both zh and en.
-	for _, want := range []string{"第 1 轮审查者", "Round 1/3 — Reviewer"} {
+	for _, want := range []string{"Reviewer", "Round 1/3", "审查者"} {
 		if !strings.Contains(p, want) {
 			t.Errorf("unknown role prompt missing fallback naming %q", want)
 		}
@@ -1133,5 +1138,19 @@ func TestReviewLanguageEmptyFallsBack(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("%s: empty language must fall back to %q:\n%s", name, DefaultReplyLanguage, got)
 		}
+	}
+}
+
+func TestAppendReviewScope_KeepsOutputLanguageLastAndQuotesSpaces(t *testing.T) {
+	base := ReviewUserPrompt("/r.md", "zh")
+	got := AppendReviewScope(base, ReviewScope{Paths: []string{"docs/my file.md", "src/main.go"}})
+
+	scopeIdx := strings.Index(got, "## Scope (only these files)")
+	langIdx := strings.Index(got, "## Output language")
+	if scopeIdx < 0 || langIdx < 0 || scopeIdx >= langIdx {
+		t.Fatalf("expected ## Scope before ## Output language (scope=%d, lang=%d)", scopeIdx, langIdx)
+	}
+	if !strings.Contains(got, "'docs/my file.md' src/main.go") {
+		t.Errorf("expected path with space to be shell-quoted:\n%s", got)
 	}
 }

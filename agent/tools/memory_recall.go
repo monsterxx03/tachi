@@ -33,20 +33,21 @@ func NewMemoryRecallTool(backend memory.Backend) *MemoryRecallTool {
 func (t *MemoryRecallTool) Name() string { return ToolNameMemoryRecall }
 
 func (t *MemoryRecallTool) Description() string {
-	return "Search persistent memory for relevant past information. " +
-		"Use for explicit deeper searches when automatic recall doesn't " +
-		"surface enough context. Think about what exact query would find the memory you need."
+	return "Search persistent project and global memory for past facts, preferences, or decisions when automatic recall doesn't surface enough context."
 }
 
 func (t *MemoryRecallTool) Properties() map[string]PropertySchema {
 	return map[string]PropertySchema{
 		"query": {
 			Type:        "string",
-			Description: "Required. The search query to find relevant memories. Be specific and use keywords that would appear in the memory you're looking for (e.g. \"user prefers dark theme\", \"database connection config\", \"project build instructions\").",
+			Description: "Specific keywords or short phrase likely to appear in the target memory (e.g. \"database connection config\", \"build instructions\").",
 		},
 		"limit": {
 			Type:        "integer",
-			Description: "Optional. Maximum number of memories to return (default: 5, max: 20).",
+			Description: "Maximum number of memories to return (default 5, max 20).",
+			Minimum:     new(1.0),
+			Maximum:     new(20.0),
+			Default:     5,
 		},
 	}
 }

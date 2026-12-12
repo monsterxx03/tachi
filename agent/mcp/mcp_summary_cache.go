@@ -188,15 +188,14 @@ func (g *SummaryGenerator) markFailed(server, key string) {
 	g.failed[server+"\x00"+key] = true
 }
 
-const summarySystemPrompt = `You describe one MCP server to another agent that cannot see its tools. That agent will search this server by describing what it needs, so your text is what makes it think of this server at all.
+const summarySystemPrompt = `You describe one MCP server to another agent that cannot see its tools. That agent will search this server by describing what it needs, so your summary helps it recognize when this server is relevant.
 
-Write about the DOMAINS and SCENARIOS the server covers, and the kind of data or actions it offers.
+Describe the domains, scenarios, and kinds of data or actions this server provides.
 
 Rules:
-- 1 to 2 sentences. No markdown, no preamble, no lists.
-- Do NOT enumerate the tools or copy their names; name at most one or two if that is the clearest way to say what the server is for.
-- End with exactly: （共 <N> 个工具）
-- Write in the language most of the tool descriptions are in; keep proper nouns in their original form.`
+- 1 to 2 sentences. No markdown, no preamble, no lists, and no tool count (the caller formats the tool count itself).
+- Do not enumerate tools or copy their names; name at most one or two only if that is the clearest way to explain the server.
+- Write in the language most of the tool descriptions use; keep proper nouns in their original form.`
 
 // summaryPrompt lists the tools the model has to summarize. The names are here
 // — the model has to know what it is describing — while the OUTPUT is asked not

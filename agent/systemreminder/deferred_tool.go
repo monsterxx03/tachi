@@ -117,7 +117,7 @@ func (r *DeferredToolReminder) summaryLines(all, undiscovered []DeferredToolReco
 			s.Server, total[s.Server], left, text))
 		sources = append(sources, s.Server+"="+s.Source)
 	}
-	if len(lines) == 0 {
+	if len(lines) <= 1 {
 		return nil
 	}
 	r.summarySources = strings.Join(sources, ",")

@@ -12,11 +12,11 @@ import (
 // session title the agent loop asks for, and a channel conversation's title
 // (a Wave topic, via channel.TitleGeneratorChannel). Callers differ only in
 // the source text they hand over.
-const titleSystemPrompt = "Generate a short, concise title (max 10 characters) for a conversation that starts with this user message. Output ONLY the title, no quotes, no explanation, no preamble."
+const titleSystemPrompt = "Generate a concise title for a conversation starting with this user message, matching the message's language (up to 10 CJK characters, or up to 5 words in English/other languages). Output only the title — no quotes, trailing punctuation, or explanation."
 
 // titleMaxTokens bounds the title call. A title is a handful of characters;
 // the cap only keeps a chatty model from streaming an essay back.
-const titleMaxTokens = 4096
+const titleMaxTokens = 64
 
 // GenerateTitle asks p to name the conversation that starts with source, and
 // returns the answer trimmed and capped like any session title.

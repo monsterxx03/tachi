@@ -1148,7 +1148,7 @@ func (a *AIAgent) handleFinishReason(
 		// Truncated: tool_use deltas may be incomplete (arguments cut off),
 		// so never execute them — handleLengthFinish drops them and asks
 		// the model to retry.
-		return a.handleLengthFinish(ctx, acc, rs, ch)
+		return a.handleLengthFinish(ctx, acc, rs, params, ch)
 	default:
 		if len(acc.toolCalls) > 0 {
 			// Some providers/models report "stop" (or leave it blank) on a
@@ -1185,7 +1185,7 @@ func (a *AIAgent) handleToolCallFinish(
 		return outcomeStop
 	}
 
-	a.injectLoopReminders(ctx, acc, rs)
+	a.injectLoopReminders(ctx, acc, rs, params)
 	return outcomeContinue
 }
 
@@ -1304,13 +1304,16 @@ func (a *AIAgent) applySteer(ctx context.Context, rs *RunState, params *runParam
 
 // injectLoopReminders refreshes the token estimate and appends any active
 // system reminders as a user message, so the next LLM call sees them.
-func (a *AIAgent) injectLoopReminders(ctx context.Context, acc *streamAccumulator, rs *RunState) {
+func (a *AIAgent) injectLoopReminders(ctx context.Context, acc *streamAccumulator, rs *RunState, params *runParams) {
 	a.EstimateAndUpdateTokens(rs, rs.Messages)
 	rctx := a.buildReminderContext(false, true)
 	// Same scope the turn-start collection uses: without it, mid-turn reminders
 	// that describe THIS conversation (remote tasks, running processes) read the
 	// sessionless scope and stay silent.
 	rctx.LogicalConversation = a.logicalConversation()
+	if params != nil {
+		rctx.Delegator = params.delegatorForRun()
+	}
 	// Populate tool names so reminders can filter by tool.
 	rctx.ToolNames = make([]string, 0, len(acc.toolCalls))
 	for _, tc := range acc.toolCalls {
@@ -1343,6 +1346,7 @@ func (a *AIAgent) handleLengthFinish(
 	ctx context.Context,
 	acc *streamAccumulator,
 	rs *RunState,
+	params *runParams,
 	ch chan<- AgentEvent,
 ) loopOutcome {
 	rs.LengthRetries++
@@ -1369,7 +1373,7 @@ func (a *AIAgent) handleLengthFinish(
 	if rs.LengthRetries >= maxLengthContinueRetries {
 		return a.lengthExhausted(ctx, acc, rs, ch)
 	}
-	a.appendLengthContinuation(ctx, acc, rs)
+	a.appendLengthContinuation(ctx, acc, rs, params)
 	return outcomeContinue
 }
 
@@ -1417,14 +1421,20 @@ func (a *AIAgent) lengthExhausted(
 }
 
 // appendLengthContinuation records a context-aware continuation prompt and
-// appends it (reminder-wrapped) so the next iteration resumes the response.
-func (a *AIAgent) appendLengthContinuation(ctx context.Context, acc *streamAccumulator, rs *RunState) {
+// appends it (with only fresh mid-turn reminders, never firing DateReminder or
+// synchronous MemoryRecall on the synthetic continuation text).
+func (a *AIAgent) appendLengthContinuation(ctx context.Context, acc *streamAccumulator, rs *RunState, params *runParams) {
 	continuationText := continuationPrompt(acc)
 
-	// Wrap the continuation message with reminders
-	rctx := a.buildReminderContext(false, false)
-	rctx.CurrentPrompt = continuationText
-	reminderBlock := a.collectReminders(ctx, rctx)
+	// Mid-turn continuation: skip DateReminder, MemoryRecall, and unchanged
+	// reminders; only surface newly completed background/remote tasks.
+	rctx := a.buildReminderContext(false, true)
+	rctx.SkipRecall = true
+	rctx.LogicalConversation = a.logicalConversation()
+	if params != nil {
+		rctx.Delegator = params.delegatorForRun()
+	}
+	reminderBlock := systemreminder.RenderPieces(rs.freshReminders(a.collectReminderPieces(ctx, rctx)))
 	// Record reminder before user message so session file order matches LLM
 	// input. Both feed the NEXT API call, so they carry the upcoming
 	// request's iteration/seq (the loop increments them before that call).
