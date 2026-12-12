@@ -10,7 +10,7 @@
 #   make run      → macOS: build then `open -n bin/tachi-desktop.app`；Linux: build then 直接跑
 #   make dev      → wails3 dev (hot reload)
 #   make appicon  → 由 build/appicon-source.jpg 重新生成应用图标（appicon.png + Icon Composer 资源，macOS 专用）
-#   make frontend → npm run build in frontend/
+#   make frontend → pnpm run build in frontend/
 #   make bar-widget → 装 omarchy bar 控件到 ~/.config/omarchy/plugins/（见 omarchy/README.md）
 #   make tidy     → go mod tidy
 #   make clean    → remove bin/ and frontend/dist
@@ -20,7 +20,7 @@
 
 GO        ?= go
 WAILS     ?= wails3
-NPM       ?= npm
+PNPM      ?= pnpm
 APPDIR     = bin/tachi-desktop.app
 
 # 平台分支用得到的两个：uname 选分支；Linux 的产物名要和 .desktop / nfpm 包一致
@@ -166,7 +166,7 @@ appicon:
 	swift build/make-appicon.swift
 
 frontend:
-	cd frontend && $(NPM) run build
+	cd frontend && $(PNPM) run build
 
 # bar-widget 把 omarchy bar 控件（omarchy/）装到用户配置里。
 #

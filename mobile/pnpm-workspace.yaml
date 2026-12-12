@@ -1,0 +1,7 @@
+# pnpm 11 runs no dependency install scripts unless the package is named here.
+# @parcel/watcher and unrs-resolver build native bits; fsevents is macOS-only and
+# is what makes the file watchers work on this machine.
+allowBuilds:
+  '@parcel/watcher': true
+  fsevents: true
+  unrs-resolver: true

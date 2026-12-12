@@ -7,20 +7,26 @@ description: >-
 runs:
   using: composite
   steps:
+    - name: Setup pnpm
+      uses: pnpm/action-setup@v4
+      with:
+        version: "11.24.0"
+
     - name: Setup Node.js
       uses: actions/setup-node@v4
       with:
-        # vite 5 requires ^18.0.0 || >=20.0.0 (package-lock.json engines).
-        node-version: "20"
-        cache: npm
-        cache-dependency-path: web/frontend/package-lock.json
+        # pnpm 11 requires node >= 22.13; the version is pinned per project in
+        # package.json (packageManager).
+        node-version: "22"
+        cache: pnpm
+        cache-dependency-path: web/frontend/pnpm-lock.yaml
 
     - name: Install dependencies
       shell: bash
       working-directory: web/frontend
-      run: npm ci
+      run: pnpm install --frozen-lockfile
 
     - name: Build
       shell: bash
       working-directory: web/frontend
-      run: npm run build
+      run: pnpm run build

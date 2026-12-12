@@ -5,7 +5,7 @@ VERSION := $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev
 # Release build: -s -w strips symbol table + DWARF (~30% smaller binary),
 # -trimpath keeps build reproducible. For Delve debugging use `make build-debug`.
 LDFLAGS := -s -w -X main.Version=$(VERSION) -X github.com/monsterxx03/tachi/llm.Version=$(VERSION)
-NPM := npm --prefix web/frontend
+PNPM := pnpm -C web/frontend
 
 # CLI_OUT is where `make build` writes the CLI/TUI binary. It is a variable because
 # the DESKTOP package ships that same binary (see desktop/Makefile's `cli`) and
@@ -26,16 +26,16 @@ build: web-check
 	go build -trimpath $(TAGS) -ldflags="$(LDFLAGS)" -o $(CLI_OUT) .
 
 # Build the frontend into web/frontend/dist so it's embedded into the Go binary.
-# `npm ci`, not `install`: it installs strictly from package-lock.json, so it can
-# never rewrite a tracked file. `install` does — under node 20's npm it drops the
-# `libc` fields a newer npm wrote into the lock, dirtying the tree. CI's
+# `pnpm install --frozen-lockfile`, not a bare `install`: it refuses to run when
+# pnpm-lock.yaml disagrees with package.json, so a build can never rewrite a tracked
+# file (the lock is the source of truth, exactly as npm's `ci` was). CI's
 # .github/actions/web-build does the same.
 web-build:
-	$(NPM) ci && $(NPM) run build
+	$(PNPM) install --frozen-lockfile && $(PNPM) run build
 
 # The module embeds web/frontend/dist (web/frontend/embed.go), so any Go
 # compile needs it to exist first. Check instead of unconditionally building:
-# dist is only missing on a fresh checkout, and npm build is expensive.
+# dist is only missing on a fresh checkout, and the frontend build is expensive.
 web-check:
 	@if [ ! -f web/frontend/dist/index.html ]; then \
 		echo "web/frontend/dist is missing — building the frontend first"; \
@@ -113,7 +113,7 @@ test-cover-html: web-check
 web-lint:
 	@if [ -d web/frontend/node_modules ]; then \
 		echo "=== Running eslint (web/frontend) ==="; \
-		cd web/frontend && npm run lint; \
+		cd web/frontend && pnpm run lint; \
 	else \
 		echo "=== web/frontend 没有 node_modules：跳过 eslint（先 make web-build 装一次） ==="; \
 	fi

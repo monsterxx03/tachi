@@ -17,7 +17,7 @@ vars:
   # itest/desktop/sandbox_*.go (defaultAppPath) — nothing enforces the three agreeing.
   APP_NAME: "tachi-desktop"
   BIN_DIR: "bin"
-  PACKAGE_MANAGER: '{{.PACKAGE_MANAGER | default "npm"}}'
+  PACKAGE_MANAGER: '{{.PACKAGE_MANAGER | default "pnpm"}}'
   VITE_PORT: '{{.WAILS_VITE_PORT | default 9245}}'
   # Target OS for build/package/run; it picks which platform Taskfile the tasks below dispatch to.
   # Defaults to the host OS, and that is the only value that works: there are exactly two targets

@@ -115,25 +115,31 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: "11.24.0"
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
-          cache: npm
-          cache-dependency-path: desktop/frontend/package-lock.json
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: desktop/frontend/pnpm-lock.yaml
 
       - name: Install dependencies
         working-directory: desktop/frontend
-        run: npm ci
+        run: pnpm install --frozen-lockfile
 
       # tsc, then the production bundle — the same command `make -C desktop frontend` runs.
       - name: Type-check and build
         working-directory: desktop/frontend
-        run: npm run build
+        run: pnpm run build
 
-  # 手机那半边：它的单测（jest，15 个套件）和它的 TypeScript。**Node 22，不是上面那些 job 用的 20** ——
-  # React Native 0.88 的 engines 是 ^22.13 || ^24.3 || >=26，20 会在装依赖时以 EBADENGINE 起步，
-  # 而且报错的位置跟真正的原因毫不相干（docs/agents/mobile.md）。
+  # 手机那半边：它的单测（jest，16 个套件）和它的 TypeScript。三个前端 job 现在都是 **Node 22**：
+  # pnpm 11 要求 >= 22.13（各项目的版本钉在 package.json 的 packageManager 里），而 RN 0.88 的
+  # engines 是 ^22.13 || ^24.3 || >=26 —— 20 会以 EBADENGINE 起步，报错位置跟真正的原因毫不相干
+  # （docs/agents/mobile.md）。
   mobile:
     runs-on: ubuntu-latest
     # 那两个套件（`time.test.ts` / `cronSchedule.test.ts`）的时间断言是按 +08:00 写的：它们验的是
@@ -145,24 +151,29 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: "11.24.0"
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: npm
-          cache-dependency-path: mobile/package-lock.json
+          cache: pnpm
+          cache-dependency-path: mobile/pnpm-lock.yaml
 
       - name: Install dependencies
         working-directory: mobile
-        run: npm ci
+        run: pnpm install --frozen-lockfile
 
       - name: Type-check
         working-directory: mobile
-        run: npx tsc --noEmit
+        run: pnpm exec tsc --noEmit
 
       - name: Unit tests
         working-directory: mobile
-        run: npx jest --ci
+        run: pnpm exec jest --ci
 
   # Integration tests (docs/2026-07-31-tui-integration-test.md): `make itest`
   # runs the five suites in parallel (-j5) — mockllm contract tests, itest/run

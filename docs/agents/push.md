@@ -83,4 +83,4 @@ push:
 - **发送器**：`pkg/push` 的单测用 httptest 钉住请求的形状——Bark 的 `/push` 与一次带全部 keys、ntfy 的 JSON 发布与 Bearer、失败不影响另一个渠道、深链的转义。
 - **判断**：`desktop/push_test.go` 钉住 `shouldPush` 的六种组合，以及 `senderFor` 只把「地址和它需要的那一半都填了」的 block 变成渠道。
 - **端到端只能手验**（要真的发 HTTP 到第三方，冒烟套件不碰网络）：配好之后 `curl` 两个渠道确认手机真的响；然后开一段对话、把手机切到后台跑一轮。**"不推"的四种情况也要各做一次**——关全局、关这一段、桌面窗口前台显示这一段、手机停在对话里。
-- 手机端能自动验的是解析那一层：`npx tsc --noEmit` + `npm test`（`src/api/link.test.ts` 钉住深链的解析）。
+- 手机端能自动验的是解析那一层：`pnpm exec tsc --noEmit` + `pnpm exec jest`（`src/api/link.test.ts` 钉住深链的解析）。

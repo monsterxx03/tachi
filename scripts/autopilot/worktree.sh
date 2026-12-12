@@ -7,13 +7,14 @@
 #   scripts/autopilot/worktree.sh gc [--dry-run] [--max-age <天>]
 #   scripts/autopilot/worktree.sh list
 #
-# `new` 干两件事，第二件是省钱：
+# `new` 干两件事，第二件是把区备好：
 #   1. git worktree add --no-track -b auto/<slug> <root>/<slug> origin/main
-#   2. 把两个前端目录的 node_modules **符号链接**到主工作树，再在本 worktree 里各跑一次
-#      build。npm ci 是每轮最贵的一步（两个前端加起来近 500MB），而依赖与源码无关：lock
-#      一致时它和主仓那份完全相同，共享即可。build 必须在本 worktree 做 —— 产物要反映这
-#      一分支的前端源码，复制主仓的 dist 会让门禁看不见前端改动。
-#   lock 不一致时不链接，让 `make` 自己 npm ci：共享一份对不上 lock 的依赖比慢更糟。
+#   2. 在本 worktree 里给两个前端各跑一次 `pnpm install --frozen-lockfile`，再各 build 一次。
+#      依赖文件在 pnpm 的共享仓库里，这里的 install 只是建链接（几秒、几乎不占盘），所以
+#      每个区各装各的。npm 时代这里是把主仓的 node_modules **符号链接**进来，前提是 lock
+#      完全一致——那套共享在 lock 一变时就退化成一次完整安装，换 pnpm 之后不再需要。
+#      build 必须在本 worktree 做 —— 产物要反映这一分支的前端源码，复制主仓的 dist 会让
+#      门禁看不见前端改动。
 #
 # `gc` 回收 `new` 开的区。判据只有一条：**没有 open PR，且最后一次提交早于 --max-age 天**。
 # 有未提交/未跟踪改动的一律跳过 —— 不能因为「看起来像残留」就吞掉别人的活。
@@ -33,52 +34,22 @@ DRY=0
 
 die() { echo "$*" >&2; exit 1; }
 
-# ensure_exclude —— 让共享进来的 node_modules 不被当成未跟踪文件。
-# 仓库的 .gitignore 写的是 `node_modules/`（带斜杠，只匹配目录），而这里放的是**符号链接**，
-# 对 git 来说它是个文件，匹配不上 —— 不管的话 gc 会以为每个区都有未提交改动。
-# 写在 info/exclude 里而不是 .gitignore：这是这台机器上「谁链接了依赖」的局部事实，
-# info/exclude 在公共 .git 目录下，所有 worktree 共享，且不进仓库历史。
-ensure_exclude() {
-  local f="$COMMON_DIR/info/exclude" need=0 line
-  mkdir -p "$COMMON_DIR/info"
-  touch "$f"
-  for line in web/frontend/node_modules desktop/frontend/node_modules; do
-    grep -qxF "$line" "$f" || need=1
-  done
-  [[ $need -eq 1 ]] || return 0
-  {
-    echo ""
-    echo "# autopilot: 前端依赖用符号链接共享（见 scripts/autopilot/worktree.sh）"
-    echo "web/frontend/node_modules"
-    echo "desktop/frontend/node_modules"
-  } >> "$f"
-}
-
-# link_modules <worktree> <relpath> —— 把主仓的 node_modules 链接进来，前提是 lock 完全一致。
-link_modules() {
-  local wt="$1" rel="$2" src dst
-  src="$MAIN_WT/$rel/node_modules"
-  dst="$wt/$rel/node_modules"
-  [[ -d "$src" ]] || { echo "    $rel: 主仓没有 node_modules，跳过（留给 npm ci）"; return 0; }
-  if ! cmp -s "$MAIN_WT/$rel/package-lock.json" "$wt/$rel/package-lock.json"; then
-    echo "    $rel: package-lock 与主仓不同，不共享依赖（让 make 自己 npm ci）"
-    return 0
-  fi
-  rm -rf "$dst"
-  ln -s "$src" "$dst"
-  echo "    $rel: node_modules → 主仓（只读共享）"
-}
-
-# build_frontend <worktree> <relpath> —— 用共享依赖在本 worktree 里生成 dist。
-build_frontend() {
+# 前端依赖：每个区各跑一次 `pnpm install --frozen-lockfile`。
+# npm 时代这里有两段（ensure_exclude + link_modules）把主仓的 node_modules 符号链接进来，
+# 因为 npm ci 是每轮最贵的一步。pnpm 的共享仓库让 install 只建链接（几秒、几乎不占盘），
+# 共享链接那套——以及它依赖的「lock 必须完全一致」——就不需要了。
+prepare_frontend() {
   local wt="$1" rel="$2"
+  [[ -d "$wt/$rel" ]] || { echo "    $rel: 不存在，跳过"; return 0; }
+  echo "    $rel: 装依赖（pnpm 共享仓库）"
+  ( cd "$wt/$rel" && pnpm install --frozen-lockfile >/dev/null 2>&1 ) \
+    || echo "    $rel: pnpm install 失败 —— 交还给 make 去报错"
   if [[ -f "$wt/$rel/dist/index.html" ]]; then
     echo "    $rel: dist 已在"
     return 0
   fi
-  [[ -d "$wt/$rel/node_modules" ]] || { echo "    $rel: 没有依赖，跳过 build（留给 web-check）"; return 0; }
   echo "    $rel: 构建 dist"
-  ( cd "$wt/$rel" && npm run build >/dev/null 2>&1 ) \
+  ( cd "$wt/$rel" && pnpm run build >/dev/null 2>&1 ) \
     || echo "    $rel: build 失败 —— 交还给 make 去报错"
 }
 
@@ -138,13 +109,12 @@ cmd_new() {
   git -C "$MAIN_WT" worktree add --no-track -b "$branch" "$path" origin/main >/dev/null \
     || die "worktree 创建失败"
 
-  echo "== 复用依赖"
-  ensure_exclude
+  echo "== 准备前端"
+  command -v pnpm >/dev/null \
+    || die "找不到 pnpm：三个前端都用 pnpm 装依赖（版本钉在各 package.json 的 packageManager）"
   prepare_bot_identity "$path"
-  link_modules "$path" web/frontend
-  link_modules "$path" desktop/frontend
-  build_frontend "$path" web/frontend
-  build_frontend "$path" desktop/frontend
+  prepare_frontend "$path" web/frontend
+  prepare_frontend "$path" desktop/frontend
 
   echo ""
   echo "$path"
@@ -168,7 +138,6 @@ cmd_gc() {
   fi
 
   [[ -d "$WT_ROOT" ]] || { echo "没有需要回收的工作区（$WT_ROOT 不存在）"; return 0; }
-  ensure_exclude
 
   # 一次问到所有 open PR 的分支名，避免每个目录一次 gh 调用。
   local open_branches
@@ -201,9 +170,8 @@ cmd_gc() {
     fi
 
     echo "  remove ${branch}（${age_days}天，无 open PR）"
-    # 先摘掉依赖链接：它们指向主仓，删目录时留着没有意义。用 -rf 是因为这里既可能是
-    # 符号链接（共享来的，只摘链接本身），也可能是 npm ci 装出来的真目录（一并删掉）。
-    rm -rf "$path/web/frontend/node_modules" "$path/desktop/frontend/node_modules"
+    # 不需要先删 node_modules：它是被 .gitignore 忽略的目录，git worktree remove 不管它，
+    # 而它落到这里时多半是一堆指向共享仓库的链接（删链接不碰仓库本体）。
     if ! git -C "$MAIN_WT" worktree remove "$path" >/dev/null 2>&1; then
       echo "    worktree remove 失败，跳过"; kept=$((kept+1)); continue
     fi
@@ -251,12 +219,11 @@ cmd_resume() {
     fi
   fi
 
-  ensure_exclude
+  command -v pnpm >/dev/null \
+    || die "找不到 pnpm：三个前端都用 pnpm 装依赖（版本钉在各 package.json 的 packageManager）"
   prepare_bot_identity "$path"
-  link_modules "$path" web/frontend
-  link_modules "$path" desktop/frontend
-  build_frontend "$path" web/frontend
-  build_frontend "$path" desktop/frontend
+  prepare_frontend "$path" web/frontend
+  prepare_frontend "$path" desktop/frontend
 
   echo ""
   echo "$path"
@@ -267,5 +234,5 @@ case "${1:-}" in
   resume) shift; cmd_resume "$@" ;;
   gc)     shift; cmd_gc "$@" ;;
   list)   cmd_list ;;
-  *)      sed -n '3,11p' "${BASH_SOURCE[0]}"; exit 1 ;;
+  *)      sed -n '3,8p' "${BASH_SOURCE[0]}"; exit 1 ;;
 esac

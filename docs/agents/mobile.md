@@ -26,7 +26,7 @@
 ```sh
 # 1. 工具链：JDK 17、Node ≥26、Android SDK（组件清单见下）、一个 AVD
 # 2. 装依赖
-cd mobile && npm install
+cd mobile && pnpm install
 
 # 3. 生成原生工程（生成物，不入库）
 npx expo prebuild --platform android --no-install
@@ -42,13 +42,13 @@ npx expo start                         # 另开：adb reverse tcp:8081 tcp:8081
 go run ./mockapi -token dev-token      # 它会把「局域网地址 + 令牌」打出来
 ```
 
-打开 App，在配对页填/扫那个地址和令牌，就能看到会话列表。验证：`npm test`（纯逻辑）、`bash e2e/run.sh`（端到端）。
+打开 App，在配对页填/扫那个地址和令牌，就能看到会话列表。验证：`pnpm exec jest`（纯逻辑）、`bash e2e/run.sh`（端到端）。
 
 **连一台无头宿主时，扫它启动时打出的那张终端二维码**（下面跟着这台机器的每条地址和一行令牌），见 [desktop.md](desktop.md) 的「无头宿主」：那台机器上没有设置页可以点。二维码只在它的 stdout 是终端时出现（systemd 下只有文字），内容与手机扫码解析的是同一个 payload。令牌存在那台机器的 `~/.tachi/mobile.json`（`0600`，首次启动生成）；把日志贴出去之前先删掉那行。配置里的 `mobile.listen` 必须是 `0.0.0.0:8787` 一类可被局域网访问的地址 —— 绑在 `127.0.0.1` 上时日志会警告，因为那种情况下手机永远连不上。
 
 工具链：**JDK 17**（Temurin）、**Node 26**、**Android SDK**（`~/Library/Android/sdk`）。构建 `android/` 那一步还要 `ANDROID_HOME`，少了它 Gradle 以「SDK location not found」失败。
 
-- **`babel.config.js` 必须在**（`presets: ['babel-preset-expo']`）。reanimated 4 的 worklet 全靠 babel 插件编译：`babel-preset-expo` 见到 `react-native-worklets` 会自动加上那个插件，而**没有这份配置就没人跑 babel**——App 起得来，却在加载阶段崩在 `Cannot read property 'bytecode' of undefined`（`installUnpackers` 读的就是 worklet 函数的 `__initData`）。`babel-preset-expo` 本身也必须在顶层 `node_modules`，光是嵌在 `expo/node_modules` 里不够（`presets: ['babel-preset-expo']` 从项目根解析）。**它写在 `package.json` 里不等于装上了**：拉了新提交却没跑 `npm install` 时，打包会在 babel 这一步失败，而 `xcodebuild` 只吐一句 `Cannot read properties of undefined (reading 'transformFile')`——真正的理由是它前一行的 `Failed to construct transformer: Cannot find module 'babel-preset-expo'`，直接跑 `npx expo export --platform ios` 才看得见。同理，`react-native-gesture-handler` / `react-native-reanimated` 从 `node_modules` 里消失时 `tsc` 会先报一串 `Cannot find module`，而**原生模块是编在 APK 里的**——补装完 JS 包之后必须重新编译一次 APK，否则 Metro 能加载 JS，运行时仍报 `RNGestureHandlerModule could not be found`。
+- **`babel.config.js` 必须在**（`presets: ['babel-preset-expo']`）。reanimated 4 的 worklet 全靠 babel 插件编译：`babel-preset-expo` 见到 `react-native-worklets` 会自动加上那个插件，而**没有这份配置就没人跑 babel**——App 起得来，却在加载阶段崩在 `Cannot read property 'bytecode' of undefined`（`installUnpackers` 读的就是 worklet 函数的 `__initData`）。`babel-preset-expo` 本身也必须在顶层 `node_modules`，光是嵌在 `expo/node_modules` 里不够（`presets: ['babel-preset-expo']` 从项目根解析）。**它写在 `package.json` 里不等于装上了**：拉了新提交却没跑 `pnpm install` 时，打包会在 babel 这一步失败，而 `xcodebuild` 只吐一句 `Cannot read properties of undefined (reading 'transformFile')`——真正的理由是它前一行的 `Failed to construct transformer: Cannot find module 'babel-preset-expo'`，直接跑 `npx expo export --platform ios` 才看得见。同理，`react-native-gesture-handler` / `react-native-reanimated` 从 `node_modules` 里消失时 `tsc` 会先报一串 `Cannot find module`，而**原生模块是编在 APK 里的**——补装完 JS 包之后必须重新编译一次 APK，否则 Metro 能加载 JS，运行时仍报 `RNGestureHandlerModule could not be found`。
 
 - **JDK 必须是 17。** 这台机器上可能还装着更老的（`java -version` 报 1.8 是常见的），所以一律显式指定 `JAVA_HOME=$(/usr/libexec/java_home -v 17)`。macOS 只认 `~/Library/Java/JavaVirtualMachines/<名>.jdk/Contents/Home` 这个布局，tar.gz 解压出来要按它摆——而且**摆的是整棵 `Contents/`**（`Info.plist` 在内）：只拷 `Home/` 的话 `java -version` 照样能跑，但 `/usr/libexec/java_home -v 17` 看不见它，只会回落到 1.8。
 - **Node 不能是 20。** React Native 0.88 的 engines 是 `^22.13 || ^24.3 || >=26`；用 20 会在装依赖时以 `EBADENGINE` 起步，出问题的位置和 Node 毫无关系。本机 homebrew 的 26 就够用。
@@ -95,7 +95,7 @@ SDK 里放什么，分两类：
 
 | 什么 | 走哪 | 配在哪 |
 | --- | --- | --- |
-| npm 包 | `registry.npmmirror.com` | `mobile/.npmrc`（**项目级**，不动用户的全局配置） |
+| npm 包 | `registry.npmmirror.com` | `mobile/.npmrc`（**项目级**，不动用户的全局配置；pnpm 也读它） |
 | Gradle 构建的 maven 依赖 | 阿里云 `public` + `google` | `~/.gradle/init.gradle`——**必须在仓库外**：`android/` 是生成物，写进去会被 prebuild 冲掉 |
 | Gradle 发行版（wrapper 拉的 zip） | 腾讯 `mirrors.cloud.tencent.com/gradle/` | `mobile/scripts/prepare-android.sh`（同上，每次 prebuild 后重跑） |
 | Android SDK 各组件 | 腾讯 `mirrors.cloud.tencent.com/AndroidSDK/` | 手动下 + 解压 |
@@ -106,14 +106,14 @@ SDK 里放什么，分两类：
 - **Gradle 用的镜像一定要验 sha256**。腾讯镜像是 `dl.google.com/android/repository` 的投影，目录层级一致（系统镜像在 `sys-img/google_apis/` 下），文件名要从 `repository2-3.xml` / `sys-img*/sys-img2-3.xml` 里取；**每个包在索引里有 Linux / macOS / Windows 好几份 zip，取第一个会拿到 Linux 的**（按 `host-os=macosx`、`host-arch=aarch64` 过滤）。下载完拿索引里的 sha1 核对一遍，包对不上会以完全无关的方式炸。
 - **压缩包内的目录名 ≠ 安装目录名**：platform 包里是 `android-36/`、build-tools 包里是 `android-16/`（Android 16 = API 36），要分别落成 `platforms/android-36/`、`build-tools/36.0.0/`。
 - Gradle 发行版的缓存目录名是 **distributionUrl 的 MD5 的 base36**。想跳过 wrapper 自己下载（速度差一个量级），算好这个名字把 zip 直接放进去即可。
-- **`mobile/.npmrc` 把 npm 指到了淘宝镜像**。那台机器如果直通海外、走镜像反而慢，删掉这个文件就用官方源——它只影响这个项目，不碰全局配置。
+- **`mobile/.npmrc` 把 npm 包源指到了淘宝镜像**。那台机器如果直通海外、走镜像反而慢，删掉这个文件就用官方源——它只影响这个项目，不碰全局配置。
 - **这台机器上另有一份 `~/.gradle/init.gradle`**（仓库里的模板是 `mobile/scripts/gradle-init.gradle`）：它把官方仓库换成阿里云镜像。新机器上不是必需的，想要镜像就 `cp mobile/scripts/gradle-init.gradle ~/.gradle/init.gradle`。
 
 ## 构建与运行
 
 ```sh
 cd mobile
-npm install                        # 走 .npmrc 里的淘宝镜像
+pnpm install                       # 走 .npmrc 里的淘宝镜像（pnpm 11 的共享仓库：同机第二个检出只建链接）
 npx expo prebuild --platform android --no-install
 bash scripts/prepare-android.sh    # 必须：android/ 是生成物，见下
 cd android && ./gradlew assembleDebug
@@ -241,7 +241,7 @@ xcrun devicectl device process launch --device <devicectl-id> dev.tachi.mobile
 - **上传不走 `fetch` + `FormData` 的文件 part**：RN 的 FormData 只认字符串和 `{uri, name, type}`，而带 uri 的那种在新架构的 iOS 上会以 `Network request failed` 收场 —— 请求**根本没发出去**（服务端访问日志里什么都没有，同一台手机 POST /messages 却是通的）。这是 RN 那条已知的 multipart 缺陷的形状（`facebook/react-native#56404`）。所以文件走 `expo-file-system` 的 `UploadTask`（`UploadType.MULTIPART`，原生侧拼包，字节不经过 JS）；web 仍然用 FormData，因为那边选择器直接给 `File`。
 - **上传失败的话要把底层原因带上**：`messageOfError` 对非 `ApiError` 只会说「连不上电脑」，而网络层真正的那句话（`Network request failed`、`AbortError`……）才是线索 —— 少了它，一次上传失败在界面上和「电脑没开」长得一模一样。
 - **回形针的三个入口要等菜单收完再开系统选择器**：那层浮出的菜单是 RN 的 `Modal`，而相册、文件都是 UIKit 的 modal controller —— 上一个还在 dismiss 时去 present 下一个，iOS 会**静默失败**（没有报错、没有日志，就是「点了没反应」）。拍照那条路因为前面先 `await` 了一次相机权限，恰好躲过了那一帧，于是症状长得像「只有照片和文件不工作」。做法是 `onDismiss` 里再开（Android 的选择器是另一个 Activity，直接开）。**选择器的失败也别 `.catch(() => null)`**：取消是读者的选择，打不开是真的错了，后者要在 chip 上说一句。
-- **拉了新提交先 `npm install` 再 `expo prebuild`**：`ios/` 是生成物，Pods 与 `Info.plist` 都跟着 `package.json` 走。给 `app.json` 加了插件配置（比如相册权限文案）、或者 `package.json` 多了原生模块之后没重新 prebuild，编出来的包就**没有那个模块、也没有那条权限说明**——表现为某个入口点了没反应，而在模拟器/JS 侧一切正常。
+- **拉了新提交先 `pnpm install` 再 `expo prebuild`**：`ios/` 是生成物，Pods 与 `Info.plist` 都跟着 `package.json` 走。给 `app.json` 加了插件配置（比如相册权限文案）、或者 `package.json` 多了原生模块之后没重新 prebuild，编出来的包就**没有那个模块、也没有那条权限说明**——表现为某个入口点了没反应，而在模拟器/JS 侧一切正常。
 - **切后台回来要重建 WebSocket**（`MobileSocket.forceReconnect`）：锁屏期间定时器被挂起、连接可能半开，而 `readyState` 仍报 OPEN——只调 `ensureConnected` 的表现为「回来一直显示连不上，杀掉重进才好」。
 - **进后台要退订当前会话**（`state/mobile.ts` 的 `background`，`App.tsx` 的 AppState 监听里调）：宿主用「有没有手机订阅着这段对话」来判断人是不是正在看，据此决定推不推。留着订阅等于说「我还在看」，于是回合结束时手机不响——而那正是手机揣进口袋的时刻。回前台的 `reloadCurrent` 会重新订阅，所以 openId 不清。
 - **点开一条推送 = 打开 `tachi://session/<会话 id>?device=<机器 id>`**（`api/link.ts` 解析，`state/mobile.ts` 的 `handleLink` 执行；冷启动走 `Linking.getInitialURL`，热启动走事件）。**先切电脑、再开会话**：会话 id 只在一台机器上有意义，而切设备会重建 socket，立刻打开会订阅到旧那一条上。所以目标先记进 `pendingOpen`，等配对真的换过去之后由 effect 打开。那台机器不在这台手机的记忆里时说一句「这条通知来自一台还没配对的电脑」，别静默。**scheme 在 `app.json` 的 `scheme` 里**，改完要重新 `expo prebuild` + 重编，否则系统不认识这个链接。
@@ -258,10 +258,10 @@ xcrun devicectl device process launch --device <devicectl-id> dev.tachi.mobile
 | 层 | 怎么验 | 谁验 |
 | --- | --- | --- |
 | 协议与桌面那半边 | Go 测试（`httptest` 打接口）+ 冒烟场景 `mobile-api`（真进程上打 HTTP/WebSocket，`make desktop-smoke ARGS="-run mobile-api -v"`） | 全自动 |
-| 手机上传 / 发送带附件 | `desktop/mobile_upload_test.go`（端点是真 HTTP，multipart）、`mobile/src/state/attach.test.ts`（气泡那一行）；手验：`npm run web` + `go run ./mockapi -token dev-token` | 全自动 |
+| 手机上传 / 发送带附件 | `desktop/mobile_upload_test.go`（端点是真 HTTP，multipart）、`mobile/src/state/attach.test.ts`（气泡那一行）；手验：`pnpm run web` + `go run ./mockapi -token dev-token` | 全自动 |
 | 无头宿主（没有窗口的那条路） | `make itest-headless`：编 `-tags headless` 的真二进制、起进程、HTTP 建会话、WS 收一轮、重订阅核对记录，外加锁与鉴权 | 全自动（不需要 GUI，CI 能跑） |
-| 手机端纯逻辑 | `npx tsc --noEmit` + `npm test`（jest-expo；`src/state/chat.test.ts` 钉的是事件归并和错误文案那层纯函数，`src/api/addresses.test.ts` 钉的是「并发试地址、谁先应答用谁」） | 全自动：CI 的 `mobile` job 跑这两条（**Node 22**，不是别处那个 20） |
-| 手机端界面 | **web 目标**：`npm run web`，浏览器里自己点、截图、看 console 与网络 | 全自动（agent 用浏览器工具） |
+| 手机端纯逻辑 | `pnpm exec tsc --noEmit` + `pnpm exec jest`（jest-expo；`src/state/chat.test.ts` 钉的是事件归并和错误文案那层纯函数，`src/api/addresses.test.ts` 钉的是「并发试地址、谁先应答用谁」） | 全自动：CI 的 `mobile` job 跑这两条（**Node 22**，三个前端 job 都是） |
+| 手机端界面 | **web 目标**：`pnpm run web`，浏览器里自己点、截图、看 console 与网络 | 全自动（agent 用浏览器工具） |
 | 模拟器上的真界面 | `adb exec-out screencap -p > x.png` 看一眼；改代码后 Metro 会热重载，不用重装 | 全自动 |
 | 触摸交互、扫码、手感、锁屏重连 | Maestro 驱动点击（`~/.local/maestro/bin/maestro`，装在仓库外） | 半自动 |
 | 真机验收 | 只能人看 | 人 |

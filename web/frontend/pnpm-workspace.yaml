@@ -1,0 +1,5 @@
+# pnpm 11 runs no dependency install scripts unless the package is named here.
+# esbuild's postinstall fetches its native binary — without it `vite build` dies
+# with an error that names nothing useful.
+allowBuilds:
+  esbuild: true
