@@ -12,8 +12,9 @@ import (
 // RunCommitOneOff starts a one-off /commit run on a clean context (no
 // conversation history). Thinking is always disabled — the commit task is
 // simple and avoiding thinking saves tokens/latency. The dedicated commit
-// provider is used when configured, and the prompt's co-author trailer
-// follows the model that actually runs (not the main provider's).
+// provider is used for execution when configured, while the co-author trailer
+// keeps the main session's model name (falling back to the commit provider's
+// model only if the main model is empty).
 //
 // userPrompt overrides the default CommitUserPrompt when non-empty (tachi -c
 // appends -p / stdin content to the base prompt). maxTokens <= 0 falls back
@@ -22,8 +23,7 @@ import (
 func (a *AIAgent) RunCommitOneOff(ctx context.Context, systemPrompt, sessionID string, maxTokens int, userPrompt string) <-chan AgentEvent {
 	commitProvider := a.CommitProvider()
 	model := a.Model()
-	if commitProvider != nil {
-		// The co-author trailer must reflect the model that actually runs.
+	if model == "" && commitProvider != nil {
 		model = commitProvider.Model()
 	}
 	if maxTokens <= 0 {
