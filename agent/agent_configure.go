@@ -440,6 +440,9 @@ func (a *AIAgent) buildReminderCollectorFrom(sysCfg SystemReminderConfig) {
 		&systemreminder.BackgroundTaskReminder{
 			Queue: a.Config.TaskQueue,
 		},
+		// News from outside the conversation that concerns it — a one-off /commit is the one
+		// producer today. Registered unconditionally: with nothing in the box it says nothing.
+		systemreminder.NoticeReminder{Box: &a.notices},
 		a.runningTasksReminder,
 		// Delegation's two reminders. Registered unconditionally because they read the RUN's
 		// delegator and stay silent without one: a turn that was not given a sending side must

@@ -2,11 +2,14 @@ package agent
 
 import (
 	"context"
+	"fmt"
 
 	cmds "github.com/monsterxx03/tachi/agent/commands"
 	"github.com/monsterxx03/tachi/agent/tools"
+	"github.com/monsterxx03/tachi/agent/wdctx"
 	"github.com/monsterxx03/tachi/config"
 	"github.com/monsterxx03/tachi/llm"
+	"github.com/monsterxx03/tachi/pkg/shutil"
 )
 
 // RunCommitOneOff starts a one-off /commit run on a clean context (no
@@ -20,6 +23,9 @@ import (
 // appends -p / stdin content to the base prompt). maxTokens <= 0 falls back
 // to config.DefaultMaxTokens. Callers drain the returned event stream and
 // deliver the output per frontend.
+//
+// The run never enters the conversation, so the conversation would otherwise never learn what it
+// did to git; it leaves a note for the next turn instead (see commitNotice).
 func (a *AIAgent) RunCommitOneOff(ctx context.Context, systemPrompt, sessionID string, maxTokens int, userPrompt string) <-chan AgentEvent {
 	commitProvider := a.CommitProvider()
 	model := a.Model()
@@ -38,7 +44,67 @@ func (a *AIAgent) RunCommitOneOff(ctx context.Context, systemPrompt, sessionID s
 	if userPrompt != "" {
 		prompt = userPrompt
 	}
-	return a.RunOneOffStream(ctx, commitProvider, systemPrompt, prompt, opts,
+	// HEAD before the run, read now rather than inside the run: the comparison is what tells
+	// "committed" from "ended without committing", and a run that fails early would never reach
+	// its own first write.
+	dir := wdctx.Dir(ctx)
+	before, _, tracked := shutil.GitHead(ctx, dir)
+
+	stream := a.RunOneOffStream(ctx, commitProvider, systemPrompt, prompt, opts,
 		WithToolSet(tools.ToolNameBash),
 		WithOneOffMeta(&OneOffMeta{Kind: llm.UsageKindCommit, SessionID: sessionID}))
+	return a.announceCommit(ctx, dir, before, tracked, stream)
+}
+
+// announceCommit relays a commit run's events unchanged and, once the run is over, leaves the
+// conversation a note about what it did to git.
+//
+// The note is left before the channel closes, so a caller that reacts to the end of the run by
+// starting the next turn cannot miss it.
+func (a *AIAgent) announceCommit(ctx context.Context, dir, before string, tracked bool, stream <-chan AgentEvent) <-chan AgentEvent {
+	out := make(chan AgentEvent, cap(stream))
+	go func() {
+		defer close(out)
+		stopped := false
+		for ev := range stream {
+			if ev.Type == AgentEventError && ev.Result != nil &&
+				(ev.Result.ExitReason == ExitReasonInterrupted || ev.Result.ExitReason == ExitReasonCancelled) {
+				stopped = true
+			}
+			out <- ev
+		}
+		if note := commitNotice(ctx, dir, before, tracked, stopped); note != "" {
+			a.notices.Add(a.logicalConversation(), note)
+		}
+	}()
+	return out
+}
+
+// commitNotice is what the conversation is told about a finished commit run, or "" when there is
+// nothing worth a turn's tokens.
+//
+// It reads git, not the event stream, for whether a commit happened: an exit status says the run
+// ended, while "HEAD moved" says a commit exists — and the hash plus subject is the one thing the
+// agent needs to name it in a later turn. A run the user stopped on purpose stays silent unless
+// it did commit: the stop was their own action, and there is nothing to report (the same rule the
+// background-task queue follows).
+func commitNotice(ctx context.Context, dir, before string, tracked, stopped bool) string {
+	if !tracked {
+		return "" // not a repository (or git missing): there is no commit story to tell
+	}
+	head, subject, ok := shutil.GitHead(ctx, dir)
+	switch {
+	case !ok:
+		return ""
+	case head != before:
+		if subject != "" {
+			head += ` "` + subject + `"`
+		}
+		return fmt.Sprintf(
+			"The user ran /commit — a one-off task outside this conversation — and it committed the working tree as %s. Git state you read earlier in this conversation is stale; read `git show --stat HEAD` if you need the contents.",
+			head)
+	case stopped:
+		return ""
+	}
+	return "The user ran /commit — a one-off task outside this conversation — and it ended without a new commit (nothing to commit, or it failed). Read `git status` and `git log -1` before assuming anything was committed."
 }

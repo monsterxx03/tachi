@@ -13,6 +13,13 @@
 
 `Restore()` 只在「取走了但没能交付」时用（会话忙、入口不会开轮），放回队首。`Post` 和 `Restore` 都会敲一下 `Signals()`，消费方因此不用轮询。
 
+## 更轻的旁支：一次性通知（`systemreminder.NoticeBox`）
+
+「来自对话之外、但关于这个对话」的新闻不是任务结束，走的是另一只盒子：今天是 `/commit`——它作为一次旁路 run 跑完（`agent/commit.go`），会话本身从没参与，所以 run 结束时由 `commitNotice` 写一条进 agent 的 `notices`，`NoticeReminder` 在**下一轮**取走。同一条取走式契约（取走即删除），所以恰好说一次。两个门禁：
+
+- **旁路 run 自己不取**（`Context.IsOneOff`，由 `withOneOff` 标在 run 的 ctx 上，跟 tool view 同一个位置）：那条 run 的提示词是命令自己的模板、记录落在侧车里，新闻写在那儿没人再读，还会被白白花掉。
+- **判据是 git，不是退出码**：`shutil.GitHead` 前后对比——HEAD 动了才算「提交了」，并顺带给出 hash + subject；没动且是用户自己按停的就不说（和后台任务同一条规则：用户要的就是停）。
+
 ## 生产者：只有自然退出才算新闻
 
 `tools.ProcessManager` 在进程**自己结束**时投递事件，然后把它从跟踪表里删掉——事件就是快照（名字、状态、退出码、输出尾部），finished 的进程留在表里会让 `list_bg` 越积越多。

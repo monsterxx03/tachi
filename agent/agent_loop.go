@@ -361,6 +361,11 @@ func (a *AIAgent) RunOneOffStream(
 		// no-op: one value, set twice from the same params.
 		ctx = withToolView(ctx, buildToolView(params))
 
+		// The same context, marked once, is how every reminder generated during this run knows it
+		// is not part of the conversation (see withOneOff): news meant for the conversation must
+		// stay quiet in a run nobody will reread.
+		ctx = withOneOff(ctx)
+
 		if provider == nil {
 			provider = a.Provider()
 		}
@@ -695,7 +700,7 @@ func (a *AIAgent) prepareTurnMessages(
 	// historyHasReminder prevents duplication on subsequent turns.
 	reminderIsFirst := isFirstMessage || (len(history) > 0 && !historyHasReminder(history))
 
-	rctx := a.buildReminderContext(reminderIsFirst, false)
+	rctx := a.buildReminderContext(ctx, reminderIsFirst, false)
 	rctx.CurrentPrompt = userMessage
 	// Which conversation this run is in, and whether it may delegate at all: both come from the
 	// RUN, so a reminder that describes delegated work is silent on a turn that was not given a
@@ -1306,7 +1311,7 @@ func (a *AIAgent) applySteer(ctx context.Context, rs *RunState, params *runParam
 // system reminders as a user message, so the next LLM call sees them.
 func (a *AIAgent) injectLoopReminders(ctx context.Context, acc *streamAccumulator, rs *RunState, params *runParams) {
 	a.EstimateAndUpdateTokens(rs, rs.Messages)
-	rctx := a.buildReminderContext(false, true)
+	rctx := a.buildReminderContext(ctx, false, true)
 	// Same scope the turn-start collection uses: without it, mid-turn reminders
 	// that describe THIS conversation (remote tasks, running processes) read the
 	// sessionless scope and stay silent.
@@ -1428,7 +1433,7 @@ func (a *AIAgent) appendLengthContinuation(ctx context.Context, acc *streamAccum
 
 	// Mid-turn continuation: skip DateReminder, MemoryRecall, and unchanged
 	// reminders; only surface newly completed background/remote tasks.
-	rctx := a.buildReminderContext(false, true)
+	rctx := a.buildReminderContext(ctx, false, true)
 	rctx.SkipRecall = true
 	rctx.LogicalConversation = a.logicalConversation()
 	if params != nil {
@@ -1628,9 +1633,13 @@ func buildLLMTools(toolSchemas []tools.Schema) []llm.Tool {
 
 // buildReminderContext constructs the systemreminder.Context used when
 // generating reminders for a user message (or loop injection).
-func (a *AIAgent) buildReminderContext(isFirstMessage bool, isToolResult bool) systemreminder.Context {
+//
+// ctx is the running turn's context, and only two facts are read from it: whether the run is a
+// one-off (see withOneOff) — news meant for the conversation is silent there.
+func (a *AIAgent) buildReminderContext(ctx context.Context, isFirstMessage bool, isToolResult bool) systemreminder.Context {
 	return systemreminder.Context{
 		IsFirstMessage:  isFirstMessage,
+		IsOneOff:        isOneOff(ctx),
 		Now:             time.Now(),
 		LastMessageDate: a.conv.messageDate(),
 		IsToolResult:    isToolResult,

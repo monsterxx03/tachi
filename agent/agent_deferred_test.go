@@ -37,7 +37,7 @@ func TestDeferredReminderAttachedWithEmptyPoolStillFires(t *testing.T) {
 		Description: "Query the PostgreSQL database",
 	})
 
-	block := a.collectReminders(t.Context(), a.buildReminderContext(true, false))
+	block := a.collectReminders(t.Context(), a.buildReminderContext(t.Context(), true, false))
 	if !strings.Contains(block, "mcp__pg__query") {
 		t.Fatalf("a reminder attached against an empty pool must still announce later tools, got %q", block)
 	}
@@ -59,7 +59,7 @@ func TestDeferredReminderAnnouncesToolsAddedAfterItFired(t *testing.T) {
 	})
 
 	// First message: the hint fires and the once-per-session guard closes.
-	if block := a.collectReminders(t.Context(), a.buildReminderContext(true, false)); !strings.Contains(block, "mcp__pg__query") {
+	if block := a.collectReminders(t.Context(), a.buildReminderContext(t.Context(), true, false)); !strings.Contains(block, "mcp__pg__query") {
 		t.Fatalf("fixture: the first message should carry the hint, got %q", block)
 	}
 
@@ -71,7 +71,7 @@ func TestDeferredReminderAnnouncesToolsAddedAfterItFired(t *testing.T) {
 	})
 	a.NotifyDeferredToolsAdded()
 
-	block := a.collectReminders(t.Context(), a.buildReminderContext(false, false))
+	block := a.collectReminders(t.Context(), a.buildReminderContext(t.Context(), false, false))
 	if !strings.Contains(block, "mcp__gh__pr") {
 		t.Fatalf("the newly enabled tool must be announced, got %q", block)
 	}
@@ -95,7 +95,7 @@ func TestNotifyDeferredToolsAddedIsIdempotentAsRegistration(t *testing.T) {
 		a.NotifyDeferredToolsAdded()
 	}
 
-	block := a.collectReminders(t.Context(), a.buildReminderContext(true, false))
+	block := a.collectReminders(t.Context(), a.buildReminderContext(t.Context(), true, false))
 	if n := strings.Count(block, "mcp__pg__query"); n != 1 {
 		t.Errorf("expected the tool announced exactly once, got %d occurrences in %q", n, block)
 	}

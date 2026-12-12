@@ -1,0 +1,120 @@
+package agent
+
+import (
+	"context"
+	"fmt"
+	"os/exec"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/monsterxx03/tachi/agent/wdctx"
+	"github.com/monsterxx03/tachi/llm"
+	"github.com/monsterxx03/tachi/pkg/logger"
+)
+
+// commitRunProvider plays the model's part in a /commit run. It can make the commit itself,
+// which is what the note is supposed to notice — the run's events say only that it ended.
+type commitRunProvider struct {
+	dir       string
+	committed bool
+	subject   string
+}
+
+func (p *commitRunProvider) Name() string         { return "test" }
+func (p *commitRunProvider) Model() string        { return "test-model" }
+func (p *commitRunProvider) ProviderName() string { return "test" }
+
+func (p *commitRunProvider) CreateChat(context.Context, []llm.Message, []llm.Tool, llm.ChatOptions) (*llm.Response, error) {
+	return nil, fmt.Errorf("not implemented")
+}
+
+func (p *commitRunProvider) CreateChatStream(_ context.Context, _ []llm.Message, _ []llm.Tool, _ llm.ChatOptions) (<-chan llm.StreamEvent, error) {
+	if p.committed {
+		// The commit git makes for the fake model's Bash call.
+		args := []string{"-C", p.dir, "-c", "user.email=test@example.invalid", "-c", "user.name=test",
+			"commit", "--allow-empty", "-m", p.subject}
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			panic(fmt.Sprintf("fake commit: %v (%s)", err, out))
+		}
+	}
+	ch := make(chan llm.StreamEvent, 2)
+	ch <- llm.StreamEvent{Type: llm.StreamEventTextDelta, TextDelta: "done"}
+	ch <- llm.StreamEvent{Type: llm.StreamEventDone, FinishReason: "stop"}
+	close(ch)
+	return ch, nil
+}
+
+func commitTestAgent(t *testing.T, provider llm.Provider) *AIAgent {
+	t.Helper()
+	a, _, err := NewAIAgentWithConfig(t.Context(), AgentConfig{
+		Resolved:       &llm.ResolvedProvider{Name: "test", Provider: provider},
+		CommitProvider: provider,
+		PermissionMode: PermissionModeSkip,
+		SkipConfigure:  true,
+		Logger:         logger.New("test"),
+		UsageRecorder:  llm.NewUsageRecorder(t.TempDir()),
+	})
+	require.NoError(t, err)
+	t.Cleanup(a.Close)
+	return a
+}
+
+// newCommitRepo makes dir a repository with one commit, or skips when git is unavailable.
+func newCommitRepo(t *testing.T) string {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	dir := filepath.Join(t.TempDir(), "repo")
+	require.NoError(t, exec.Command("git", "init", "-q", dir).Run())
+	args := []string{"-C", dir, "-c", "user.email=test@example.invalid", "-c", "user.name=test",
+		"commit", "--quiet", "--allow-empty", "-m", "initial"}
+	if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+		t.Skipf("git commit: %v (%s)", err, out)
+	}
+	return dir
+}
+
+// A /commit run is outside the conversation, so the conversation's only way to learn about it is
+// the note the run leaves for the next turn — and the proof a commit happened is git, not the
+// run's exit status.
+func TestRunCommitOneOff_LeavesTheConversationANote(t *testing.T) {
+	dir := newCommitRepo(t)
+	provider := &commitRunProvider{dir: dir, committed: true, subject: "feat(fake): made a commit"}
+	a := commitTestAgent(t, provider)
+
+	for range a.RunCommitOneOff(wdctx.WithDir(t.Context(), dir), "sys", "", 0, "") {
+	}
+
+	notes := a.notices.Take("")
+	require.Len(t, notes, 1, "a finished commit run must leave exactly one note")
+	assert.Contains(t, notes[0], "committed the working tree as")
+	assert.Contains(t, notes[0], "feat(fake): made a commit")
+}
+
+func TestRunCommitOneOff_ReportsARunThatCommittedNothing(t *testing.T) {
+	dir := newCommitRepo(t)
+	a := commitTestAgent(t, &commitRunProvider{dir: dir})
+
+	for range a.RunCommitOneOff(wdctx.WithDir(t.Context(), dir), "sys", "", 0, "") {
+	}
+
+	notes := a.notices.Take("")
+	require.Len(t, notes, 1)
+	assert.Contains(t, notes[0], "ended without a new commit")
+}
+
+// Not a repository: there is no commit story to tell, so the run adds nothing to the box.
+func TestRunCommitOneOff_OutsideARepoLeavesNoNote(t *testing.T) {
+	dir := t.TempDir()
+	a := commitTestAgent(t, &commitRunProvider{dir: dir})
+	a.notices.Add("", "news from before the run")
+
+	for range a.RunCommitOneOff(wdctx.WithDir(t.Context(), dir), "sys", "", 0, "") {
+	}
+
+	require.Equal(t, []string{"news from before the run"}, a.notices.Take(""))
+}

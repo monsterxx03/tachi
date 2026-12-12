@@ -1659,8 +1659,13 @@ export function Composer({ api, running, cronRunning, onStop, onPageTurn }: { ap
                 }
                 if (!ime && editor && handleChipKeyDown(e, editor, syncFromEditor)) return
                 if (e.key === 'Escape') {
-                  e.preventDefault()
-                  if (inspected) { setInspected(null); return }
+                  if (ime) return
+                  if (inspected) { e.preventDefault(); setInspected(null); return }
+                  // When the box has a draft, claim Escape so leaving the input does not also
+                  // dismiss an open side panel behind it. When the box is empty (e.g. right after
+                  // running /commit or /review), leave focus without calling preventDefault so
+                  // OneOffPanel can close on the very first Esc press.
+                  if (!isEmpty) e.preventDefault()
                   focusTranscript()
                   return
                 }

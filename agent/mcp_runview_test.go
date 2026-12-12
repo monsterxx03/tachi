@@ -103,11 +103,11 @@ func TestDeferredReminderStaysSilentOnARunThatCannotUseMCP(t *testing.T) {
 	// A /commit-shaped run: Bash and nothing else.
 	commit := withToolView(context.Background(), buildToolView(applyRunOptions(
 		[]RunOption{WithToolSet(tools.ToolNameBash)})))
-	if block := a.collectReminders(commit, a.buildReminderContext(true, false)); block != "" {
+	if block := a.collectReminders(commit, a.buildReminderContext(commit, true, false)); block != "" {
 		t.Fatalf("a run that cannot load MCP tools was told about the pool:\n%s", block)
 	}
 
 	// The ordinary conversation is still told: the silenced run did not spend the fire.
-	block := a.collectReminders(context.Background(), a.buildReminderContext(true, false))
+	block := a.collectReminders(context.Background(), a.buildReminderContext(context.Background(), true, false))
 	require.Contains(t, block, "mcp__pg__query")
 }

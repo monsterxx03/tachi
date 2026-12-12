@@ -482,19 +482,34 @@
     return el ? (el.className ? '.' + String(el.className).split(' ')[0] : el.tagName) : '(无)'
   }
 
-  // (1) The composer has the focus — where /review left it.
+  // (1) The composer has the focus — where /commit and /review leave it.
+  //   · empty composer → first Esc leaves the input AND closes the panel in one press;
+  //   · non-empty draft in composer → first Esc only leaves the input (panel stays), second closes.
   const composerInput = smoke.q('.composer-input')
   smoke.check('下方输入框在（下面这条要用它）', !!composerInput, '')
   if (composerInput) {
     composerInput.focus()
-    pressEsc(composerInput) // a real key event on the field: React's handler runs, then the panel's
+    pressEsc(composerInput) // empty box: leaves input without claiming the key, so panel closes
+    const closedEmpty = await smoke.waitFor(() => !panelOpen(), '空输入框里按一次 Esc 直接关掉面板', 3000)
+    smoke.check('空输入框里按一次 Esc 直接关掉旁路面板并离开输入框',
+      !!closedEmpty && document.activeElement !== composerInput,
+      `open=${panelOpen()} active=${activeLabel()}`)
+    if (!smoke.click('.oneoff-toggle')) return smoke.fail('重新打开面板', '按钮找不到')
+    if (!(await smoke.waitFor('.oneoff-panel', '重新打开面板（测有草稿场景）', 3000))) return smoke.finish()
+
+    // With draft text, the first Esc stays protective: only blurs the box; second closes.
+    smoke.type('.composer-input', '半截草稿')
+    await smoke.sleep(40)
+    pressEsc(composerInput)
     await smoke.sleep(80)
-    smoke.check('焦点在下方输入框，第一次 Esc 只离开输入框（面板不关）',
+    smoke.check('输入框有草稿时，第一次 Esc 只离开输入框（面板不关）',
       panelOpen() && document.activeElement !== composerInput,
       `open=${panelOpen()} active=${activeLabel()}`)
-    pressEsc() // the focus is on the message area now
-    const closed = await smoke.waitFor(() => !panelOpen(), '第二次 Esc 关掉面板', 3000)
-    smoke.check('焦点让出这个键之后，一次 Esc 就关掉面板（× 的提示是真的）', !!closed, '')
+    pressEsc()
+    const closedAfterDraft = await smoke.waitFor(() => !panelOpen(), '第二次 Esc 关掉面板', 3000)
+    smoke.check('焦点让出这个键之后，一次 Esc 就关掉面板（× 的提示是真的）', !!closedAfterDraft, '')
+    // Clear draft so subsequent steps stay clean.
+    smoke.type('.composer-input', '')
     if (!smoke.click('.oneoff-toggle')) return smoke.fail('重新打开面板', '按钮找不到')
     if (!(await smoke.waitFor('.oneoff-panel', '重新打开面板（下面那条要用它）', 3000))) return smoke.finish()
   }

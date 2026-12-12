@@ -54,6 +54,12 @@ type Context struct {
 	// DateReminder) can skip when this is set.
 	IsToolResult bool
 
+	// IsOneOff is true when the block is being built for a one-off run: a command's own
+	// prompt (/commit, /review, dream, titling) whose transcript is a sidecar file rather
+	// than the conversation. A reminder that carries news FOR the conversation must stay
+	// silent here — the note would be read by nobody and, being one-shot, spent.
+	IsOneOff bool
+
 	// CurrentPrompt is the current user input. Set by WrapUserMessage before
 	// calling Collect so MemoryRecallReminder can use it as a search query.
 	CurrentPrompt string

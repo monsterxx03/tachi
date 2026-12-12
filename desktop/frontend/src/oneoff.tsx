@@ -11,7 +11,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AgentService, type FilePreviewVO, type OneOffDetailVO, type OneOffVO, type TurnDiffVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import type { OneOffRun } from './agentEvents'
-import { buildTurns, copyText, fmtTime, panelRoom as panelRoomFor, clampPanelWidth as clampSharedWidth } from './lib'
+import { buildTurns, copyText, fmtTime, imeActive, panelRoom as panelRoomFor, clampPanelWidth as clampSharedWidth } from './lib'
 import { TurnPart } from './parts'
 import { DiffFindingsPane } from './diff'
 import { MarkdownBlock } from './markdown'
@@ -509,7 +509,7 @@ export function OneOffPanel({ api, workDir, busy, width, onResizeCommit, onSend,
   // that shares the screen with the composer, unlike a modal.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented) return
+      if (e.key !== 'Escape' || e.defaultPrevented || imeActive(e)) return
       const el = document.activeElement
       if (el instanceof HTMLElement && panelRef.current?.contains(el) &&
         (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || el.isContentEditable)) {

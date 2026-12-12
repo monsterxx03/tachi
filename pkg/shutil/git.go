@@ -30,6 +30,25 @@ func GitBranch(ctx context.Context, dir string) (name string, detached bool, ok 
 	return "", false, false
 }
 
+// GitHead reports the commit HEAD points at — the short hash and the subject line — so a caller can
+// tell one commit from another and name it. ok is false when dir is not inside a work tree, git is
+// not installed, or the repository has no commit yet.
+//
+// Its one caller compares the answer before and after a run: "the hash moved" is the only proof that
+// a commit actually happened (an exit status says the run ended, not that it committed).
+func GitHead(ctx context.Context, dir string) (commit, subject string, ok bool) {
+	if dir == "" {
+		return "", "", false
+	}
+	// One call for both halves: a short hash is never empty, and the subject may contain spaces.
+	out, err := Output(ctx, dir, "git", "log", "-1", "--format=%h %s")
+	if err != nil || out == "" {
+		return "", "", false
+	}
+	commit, subject, _ = strings.Cut(out, " ")
+	return commit, strings.TrimSpace(subject), true
+}
+
 // GitRepoRoot returns the absolute path of the work tree that contains dir. ok is false when dir
 // is not inside one, or git is not installed.
 func GitRepoRoot(ctx context.Context, dir string) (string, bool) {

@@ -109,7 +109,7 @@ func (a *AIAgent) completeCompact(ctx context.Context, sm SessionManager, system
 			if _, hasDir := wdctx.MaybeDir(remCtx); !hasDir && newSess != nil && newSess.WorkingDir != "" {
 				remCtx = wdctx.WithDir(remCtx, newSess.WorkingDir)
 			}
-			rctx := a.buildReminderContext(true, false)
+			rctx := a.buildReminderContext(remCtx, true, false)
 			rctx.SkipRecall = true
 			if newSess != nil {
 				rctx.SessionID = newSess.ID

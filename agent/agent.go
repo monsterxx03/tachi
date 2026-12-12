@@ -142,6 +142,11 @@ type AIAgent struct {
 	currentRun *RunState    // 当前运行的实时状态（loop 写，外部并发读）
 	mu         sync.RWMutex // 保护 currentRun
 
+	// notices 是留给「下一轮」的一次性消息（见 systemreminder.NoticeBox）：来自对话之外、
+	// 但关于这个对话的新闻（/commit 提交了什么）。零值可用；按逻辑对话分桶，因为一个 agent
+	// 可能跨多个会话（TUI）。
+	notices systemreminder.NoticeBox
+
 	// ckpt 是当前会话的检查点管理器（见 agent_checkpoint.go）。它按「会话 +
 	// 根集合」惰性构建、变更时重建；ckptMu 只保护这次替换，快照本身由管理器
 	// 自己的锁串行化。

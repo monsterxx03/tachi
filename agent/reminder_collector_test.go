@@ -48,11 +48,11 @@ func TestConfigure_DisableSystemReminders(t *testing.T) {
 	require.NoError(t, err)
 	defer a.Close()
 
-	block := a.collectReminders(context.Background(), a.buildReminderContext(true, false))
+	block := a.collectReminders(context.Background(), a.buildReminderContext(t.Context(), true, false))
 	assert.Empty(t, block)
 	assert.NotNil(t, a.Config.ReminderCollector)
 
 	// Tool-result boundary must also stay silent.
-	block = a.collectReminders(context.Background(), a.buildReminderContext(false, true))
+	block = a.collectReminders(context.Background(), a.buildReminderContext(t.Context(), false, true))
 	assert.Empty(t, block)
 }

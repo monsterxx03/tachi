@@ -71,6 +71,6 @@ func TestConfigure_DisableSkills_WithFullReminders(t *testing.T) {
 
 	// First-message context fires DateReminder / GitReminder /
 	// ProjectContextReminder — must not panic with skillListReminder nil.
-	block := a.collectReminders(context.Background(), a.buildReminderContext(true, false))
+	block := a.collectReminders(context.Background(), a.buildReminderContext(context.Background(), true, false))
 	assert.NotEmpty(t, block)
 }
