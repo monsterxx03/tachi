@@ -9,7 +9,7 @@
 //
 // Design: docs/2026-10-13-desktop-file-tree-design.md §4.
 
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { FileDiff, FoldVertical, Link2, RefreshCw, X } from 'lucide-react'
 import { AgentService, type FileNodeVO, type GitStatusVO, type SessionRootsVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import { Caret } from './components'
@@ -379,7 +379,7 @@ export function FileTreePanel({ api, roots, width, onResizeCommit, onOpenFile, o
 		})
 	}, [setCursor])
 
-	const visible = rows.filter((r) => !r.note || r.isDir)
+	const visible = useMemo(() => rows.filter((r) => !r.note || r.isDir), [rows])
 	const moveCursor = useCallback((delta: number) => {
 		const list = visible
 		if (!list.length) return
@@ -390,14 +390,14 @@ export function FileTreePanel({ api, roots, width, onResizeCommit, onOpenFile, o
 		focusRow(list[next])
 	}, [visible, cursor, focusRow])
 
-	const openRow = (row: TreeRow) => {
+	const openRow = useCallback((row: TreeRow) => {
 		if (row.note && !row.isDir) return
 		if (row.isDir) { toggleRow(row.path); return }
 		// In the change list a file is a DIFF: the reader turned the column into a change list to
 		// review what is uncommitted, so the content column follows the row they clicked. The file
 		// view still offers the switch back to the file itself.
 		onOpenFile({ path: row.path, name: row.name, root: row.root, label: row.label, mode: changesOnly ? 'diff' : 'preview' })
-	}
+	}, [toggleRow, onOpenFile, changesOnly])
 
 	const onTreeKey = useCallback((e: React.KeyboardEvent) => {
 		const row = rows.find((r) => r.key === cursor)
@@ -417,7 +417,7 @@ export function FileTreePanel({ api, roots, width, onResizeCommit, onOpenFile, o
 			const parent = row.path.replace(/\/[^/]+$/, '')
 			focusRow(rows.find((r) => r.path === parent))
 		}
-	}, [rows, cursor, isOpen, toggleRow, moveCursor, focusRow])
+	}, [rows, cursor, isOpen, toggleRow, openRow, moveCursor, focusRow])
 
 	// The reveal request: the ancestors are already expanded by the hook, so this looks for the row
 	// and — once the layer it lives in has arrived — selects it. A path that is not in the tree (a file
@@ -469,9 +469,30 @@ export function FileTreePanel({ api, roots, width, onResizeCommit, onOpenFile, o
 	const [dragging, setDragging] = useState(false)
 	const panelRef = useRef<HTMLElement | null>(null)
 	const dragPxRef = useRef<number | null>(null)
+	useLayoutEffect(() => {
+		if (dragPxRef.current !== null && panelRef.current) {
+			panelRef.current.style.width = `${dragPxRef.current}px`
+		}
+	})
 	const dragRef = useRef<{ x: number; w: number } | null>(null)
 	const detachRef = useRef<(() => void) | null>(null)
 	useEffect(() => () => detachRef.current?.(), [])
+
+	const onActivateRow = useCallback((row: TreeRow) => {
+		setCursor(row.key)
+		openRow(row)
+	}, [setCursor, openRow])
+	const onToggleRow = useCallback((row: TreeRow) => {
+		setCursor(row.key)
+		toggleRow(row.path)
+	}, [setCursor, toggleRow])
+	const onReloadRow = useCallback((row: TreeRow) => {
+		reload(row.path)
+	}, [reload])
+	const onMenuRow = useCallback((row: TreeRow, x: number, y: number) => {
+		setCursor(row.key)
+		setMenu({ x, y, row })
+	}, [setCursor])
 
 	const startDrag = (e: React.PointerEvent<HTMLDivElement>) => {
 		e.preventDefault()
@@ -482,11 +503,28 @@ export function FileTreePanel({ api, roots, width, onResizeCommit, onOpenFile, o
 			const d = dragRef.current
 			return d ? clampPanelWidth(d.w + (d.x - clientX), room, FILE_TREE_MIN_WIDTH) : null
 		}
-		const move = (ev: PointerEvent) => {
-			const px = widthAt(ev.clientX)
-			if (px === null) return
+		let raf = 0
+		let pendingX: number | null = null
+		const applyAt = (clientX: number) => {
+			const px = widthAt(clientX)
+			if (px === null || px === dragPxRef.current) return
 			dragPxRef.current = px
 			if (panelRef.current) panelRef.current.style.width = `${px}px`
+		}
+		const move = (ev: PointerEvent) => {
+			if (!raf) {
+				applyAt(ev.clientX)
+				raf = window.requestAnimationFrame(() => {
+					raf = 0
+					if (pendingX !== null) {
+						const x = pendingX
+						pendingX = null
+						applyAt(x)
+					}
+				})
+			} else {
+				pendingX = ev.clientX
+			}
 		}
 		const finish = (ev: PointerEvent) => {
 			const px = widthAt(ev.clientX)
@@ -497,6 +535,8 @@ export function FileTreePanel({ api, roots, width, onResizeCommit, onOpenFile, o
 			if (px !== null) onResizeCommit(px)
 		}
 		const detach = () => {
+			if (raf) { window.cancelAnimationFrame(raf); raf = 0 }
+			pendingX = null
 			window.removeEventListener('pointermove', move)
 			window.removeEventListener('pointerup', finish)
 			window.removeEventListener('pointercancel', finish)
@@ -602,10 +642,10 @@ export function FileTreePanel({ api, roots, width, onResizeCommit, onOpenFile, o
 							dirty={dirty.has(row.path)}
 							git={row.isDir ? undefined : gitStatus[row.path]}
 							dirGit={hidden ? dirChangeTitle(hidden) : undefined}
-							onActivate={() => { setCursor(row.key); openRow(row) }}
-							onToggle={() => { setCursor(row.key); toggleRow(row.path) }}
-							onReload={() => reload(row.path)}
-							onMenu={(x, y) => { setCursor(row.key); setMenu({ x, y, row }) }}
+							onActivate={onActivateRow}
+							onToggle={onToggleRow}
+							onReload={onReloadRow}
+							onMenu={onMenuRow}
 						/>
 					)
 				})}
@@ -654,10 +694,10 @@ const TreeLine = memo(function TreeLine({ row, id, open, selected, cursor, dirty
 	// What a FOLDED directory hides, already worded (see dirChanges): a folded row is the only thing on
 	// screen about its subtree, so it has to say that there is something in it.
 	dirGit?: string
-	onActivate: () => void
-	onToggle: () => void
-	onReload: () => void
-	onMenu: (x: number, y: number) => void
+	onActivate: (row: TreeRow) => void
+	onToggle: (row: TreeRow) => void
+	onReload: (row: TreeRow) => void
+	onMenu: (row: TreeRow, x: number, y: number) => void
 }) {
 	// A NOTE row (「另有 N 项未显示」, or why a layer could not be read) cannot be opened, selected or
 	// acted on: it is the list telling the reader something about itself.
@@ -683,10 +723,10 @@ const TreeLine = memo(function TreeLine({ row, id, open, selected, cursor, dirty
 				`${dirty ? ' is-dirty' : ''}${isNote ? ' is-note' : ''}`}
 			style={{ paddingLeft: 6 + row.depth * 12 }}
 			title={title || undefined}
-			onClick={isNote ? undefined : onActivate}
-			onContextMenu={isNote ? undefined : (e) => { e.preventDefault(); onMenu(e.clientX, e.clientY) }}>
+			onClick={isNote ? undefined : () => onActivate(row)}
+			onContextMenu={isNote ? undefined : (e) => { e.preventDefault(); onMenu(row, e.clientX, e.clientY) }}>
 			{row.isDir ? (
-				<span className="filetree-caret" onClick={(e) => { e.stopPropagation(); onToggle() }}>
+				<span className="filetree-caret" onClick={(e) => { e.stopPropagation(); onToggle(row) }}>
 					<Caret open={open} />
 				</span>
 			) : <span className="filetree-caret is-none" />}
@@ -717,7 +757,7 @@ const TreeLine = memo(function TreeLine({ row, id, open, selected, cursor, dirty
 			{!row.isDir && row.size > 0 ? <span className="filetree-size">{fmtBytes(row.size)}</span> : null}
 			{dirty ? (
 				<button type="button" className="filetree-dirty" title="这个目录刚有变化，点一下重新读取"
-					onClick={(e) => { e.stopPropagation(); onReload() }}>●</button>
+					onClick={(e) => { e.stopPropagation(); onReload(row) }}>●</button>
 			) : null}
 		</div>
 	)

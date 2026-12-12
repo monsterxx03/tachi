@@ -8,7 +8,7 @@
 //
 // Design: docs/2026-09-12-desktop-oneoff-panel-design.md §5
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AgentService, type FilePreviewVO, type OneOffDetailVO, type OneOffVO, type TurnDiffVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import type { OneOffRun } from './agentEvents'
 import { buildTurns, copyText, fmtTime, imeActive, panelRoom as panelRoomFor, clampPanelWidth as clampSharedWidth } from './lib'
@@ -447,6 +447,20 @@ export function OneOffPanel({ api, workDir, busy, width, onResizeCommit, onSend,
     ...(detail?.header.report ? [{ key: 'report' as const, label: '报告' }] : []),
   ]
   const shown = tabs.some((t) => t.key === tab) ? tab : 'flow'
+  const header = detail?.header
+  const headerPaths = header?.paths
+  const headerReviewedMsg = header?.reviewedMsg
+  const headerWholeTree = !!header?.wholeTree
+  const onRerunCurrent = useMemo(() => (
+    hasScope && onRerun && header
+      ? () => onRerun(runTurn, headerPaths || [], headerReviewedMsg || '', headerWholeTree)
+      : undefined
+  ), [hasScope, onRerun, header, runTurn, headerPaths, headerReviewedMsg, headerWholeTree])
+  const onCopyReport = useCallback(() => {
+    if (reportText === null) return
+    copyText(reportText)
+    setCopiedReport(true)
+  }, [reportText])
 
   // ── Resizing ──────────────────────────────────────────────────────────────
   // A drag listens on the WINDOW, not on the handle: a pointer that leaves the 6px handle
@@ -542,13 +556,30 @@ export function OneOffPanel({ api, workDir, busy, width, onResizeCommit, onSend,
       const d = dragRef.current
       return d ? clampPanelWidth(d.w + (d.x - clientX), room) : null
     }
-    const move = (ev: PointerEvent) => {
-      const px = widthAt(ev.clientX)
-      if (px === null) return
+    let raf = 0
+    let pendingX: number | null = null
+    const applyAt = (clientX: number) => {
+      const px = widthAt(clientX)
+      if (px === null || px === dragPxRef.current) return
       dragPxRef.current = px
       // The only thing this needs to change IS a width, so change it here rather than through a
       // re-render — see the note on `dragging` above.
       if (panelRef.current) panelRef.current.style.width = `${px}px`
+    }
+    const move = (ev: PointerEvent) => {
+      if (!raf) {
+        applyAt(ev.clientX)
+        raf = window.requestAnimationFrame(() => {
+          raf = 0
+          if (pendingX !== null) {
+            const x = pendingX
+            pendingX = null
+            applyAt(x)
+          }
+        })
+      } else {
+        pendingX = ev.clientX
+      }
     }
     const finish = (ev: PointerEvent) => {
       const px = widthAt(ev.clientX)
@@ -561,6 +592,8 @@ export function OneOffPanel({ api, workDir, busy, width, onResizeCommit, onSend,
       if (px !== null) onResizeCommit(px)
     }
     const detach = () => {
+      if (raf) { window.cancelAnimationFrame(raf); raf = 0 }
+      pendingX = null
       window.removeEventListener('pointermove', move)
       window.removeEventListener('pointerup', finish)
       window.removeEventListener('pointercancel', finish)
@@ -631,87 +664,119 @@ export function OneOffPanel({ api, workDir, busy, width, onResizeCommit, onSend,
         {!error && detail?.notice ? <div className="oneoff-empty">{detail.notice}</div> : null}
 
         {detail && !detail.notice ? (
-          <>
-            <div className="oneoff-meta">
-              {live ? <span className="oneoff-live" title="这个运行还在进行中，面板每秒重读它的记录">● 运行中</span> : null}
-              <span>{oneOffKindLabel(detail.header.kind)}</span>
-              {detail.header.provider || detail.header.model
-                ? <span>{[detail.header.provider, detail.header.model].filter(Boolean).join(' / ')}</span> : null}
-              {detail.header.startedAt ? <span>开始 {fmtTime(detail.header.startedAt)}</span> : null}
-              {detail.header.findings ? <span>{detail.header.findings} 条意见</span> : null}
-            </div>
-
-            {shown === 'flow' ? (
-              <>
-                {turns.map((m) =>
-                  m.role === 'user'
-                    ? <UserBubble key={m.id}>{m.text}</UserBubble>
-                    : (
-                      <div className="msg msg-assistant oneoff-turn" key={m.id}>
-                        <div className="msg-content">
-                          <div className="turn-parts">
-                            {(m.parts || []).map((p, i) => <TurnPart key={i} part={p} workDir={workDir} />)}
-                          </div>
-                        </div>
-                      </div>
-                    )
-                )}
-              </>
-            ) : null}
-
-            {/* The findings of THIS run against the diff they came from. The diff only exists
-                when the caller knew the reviewed files (a review's own chip does); a run opened
-                from the switcher says so instead of showing an empty box. */}
-            {shown === 'findings' ? (
-              <DiffFindingsPane diff={diff} loading={diffLoading} findings={findings} runKey={api.runKey}
-                diffError={api.diffError}
-                note={detail.header.findings ? undefined
-                  : detail.header.report ? '评审写了报告，但没有记录结构化意见 —— 意见只在报告正文里'
-                    : '这次评审没有报告问题'}
-                report={detail.header.report} hasPaths={hasScope}
-                onSend={onSend} onOpenReport={openReport}
-                /* Only a run that recorded its scope can be re-run over "the same files": a
-                   typed /review covers the whole tree and has nothing to name. The TURN travels
-                   with it so the re-run asks the same question — the same two trees — and not
-                   the working tree, which is what it would fall back to. A WORKING-TREE run
-                   travels with its flag instead, and is re-run as exactly that. */
-                onRerun={hasScope && onRerun
-                  ? () => onRerun(runTurn, detail.header.paths || [], detail.header.reviewedMsg || '', !!detail.header.wholeTree)
-                  : undefined} />
-            ) : null}
-
-            {/* The report, in place: the narrative behind the findings, rendered with the app's
-                own markdown pipeline rather than in another overlay. Three outcomes, three
-                sentences — what was read, why nothing was, and that a read is still in flight.
-                An empty pane cannot tell a reader which of the two failures they are looking
-                at, and neither can a bare 「报告是空的」 over a file that has not been written
-                yet. A note outranks the loading line: the live follow re-reads the file every
-                second, and a pane that blinked back to 读取报告… would read as a stuck pane. */}
-            {shown === 'report' ? (
-              reportText !== null ? (
-                <>
-                  <div className="oneoff-meta">
-                    <span title={detail.header.report}>{(detail.header.report || '').split('/').pop()}</span>
-                    <button type="button" className="oneoff-open-report" title="复制完整报告内容"
-                      onClick={() => { copyText(reportText); setCopiedReport(true) }}>
-                      {copiedReport ? '已复制' : '复制'}
-                    </button>
-                    <button type="button" className="oneoff-open-report" title="用系统默认应用打开"
-                      onClick={() => { if (detail.header.report) AgentService.OpenPath(detail.header.report).catch(() => {}) }}>
-                      打开
-                    </button>
-                  </div>
-                  <MarkdownBlock text={reportText} workDir={workDir} />
-                </>
-              ) : reportNote !== null ? (
-                <div className="oneoff-empty">{reportNote}</div>
-              ) : (
-                <div className="oneoff-empty">读取报告…</div>
-              )
-            ) : null}
-          </>
+          <OneOffDetailBody
+            detail={detail}
+            shown={shown}
+            live={!!live}
+            turns={turns}
+            workDir={workDir}
+            diff={diff}
+            diffLoading={diffLoading}
+            diffError={api.diffError ?? undefined}
+            findings={findings}
+            runKey={api.runKey}
+            hasScope={hasScope}
+            reportText={reportText}
+            reportNote={reportNote}
+            copiedReport={copiedReport}
+            onCopyReport={onCopyReport}
+            onOpenReport={openReport}
+            onSend={onSend}
+            onRerun={onRerunCurrent}
+          />
         ) : null}
       </div>
     </aside>
   )
 }
+
+const OneOffDetailBody = memo(function OneOffDetailBody({ detail, shown, live, turns, workDir, diff, diffLoading, diffError, findings, runKey, hasScope, reportText, reportNote, copiedReport, onCopyReport, onOpenReport, onSend, onRerun }: {
+  detail: OneOffDetailVO
+  shown: 'flow' | 'findings' | 'report'
+  live: boolean
+  turns: ReturnType<typeof buildTurns>
+  workDir: string
+  diff: TurnDiffVO | null
+  diffLoading: boolean
+  diffError?: string
+  findings: NonNullable<OneOffDetailVO['findings']>
+  runKey: string
+  hasScope: boolean
+  reportText: string | null
+  reportNote: string | null
+  copiedReport: boolean
+  onCopyReport: () => void
+  onOpenReport: () => void
+  onSend?: (text: string) => void
+  onRerun?: () => void
+}) {
+  return (
+    <>
+      <div className="oneoff-meta">
+        {live ? <span className="oneoff-live" title="这个运行还在进行中，面板每秒重读它的记录">● 运行中</span> : null}
+        <span>{oneOffKindLabel(detail.header.kind)}</span>
+        {detail.header.provider || detail.header.model
+          ? <span>{[detail.header.provider, detail.header.model].filter(Boolean).join(' / ')}</span> : null}
+        {detail.header.startedAt ? <span>开始 {fmtTime(detail.header.startedAt)}</span> : null}
+        {detail.header.findings ? <span>{detail.header.findings} 条意见</span> : null}
+      </div>
+
+      {shown === 'flow' ? (
+        <>
+          {turns.map((m) =>
+            m.role === 'user'
+              ? <UserBubble key={m.id}>{m.text}</UserBubble>
+              : (
+                <div className="msg msg-assistant oneoff-turn" key={m.id}>
+                  <div className="msg-content">
+                    <div className="turn-parts">
+                      {(m.parts || []).map((p, i) => <TurnPart key={i} part={p} workDir={workDir} />)}
+                    </div>
+                  </div>
+                </div>
+              )
+          )}
+        </>
+      ) : null}
+
+      {/* The findings of THIS run against the diff they came from. The diff only exists
+          when the caller knew the reviewed files (a review's own chip does); a run opened
+          from the switcher says so instead of showing an empty box. */}
+      {shown === 'findings' ? (
+        <DiffFindingsPane diff={diff} loading={diffLoading} findings={findings} runKey={runKey}
+          diffError={diffError}
+          note={detail.header.findings ? undefined
+            : detail.header.report ? '评审写了报告，但没有记录结构化意见 —— 意见只在报告正文里'
+              : '这次评审没有报告问题'}
+          report={detail.header.report} hasPaths={hasScope}
+          onSend={onSend} onOpenReport={onOpenReport}
+          onRerun={onRerun} />
+      ) : null}
+
+      {/* The report, in place: the narrative behind the findings, rendered with the app's
+          own markdown pipeline rather than in another overlay. */}
+      {shown === 'report' ? (
+        reportText !== null ? (
+          <>
+            <div className="oneoff-meta">
+              <span title={detail.header.report}>{(detail.header.report || '').split('/').pop()}</span>
+              <button type="button" className="oneoff-open-report" title="复制完整报告内容"
+                onClick={onCopyReport}>
+                {copiedReport ? '已复制' : '复制'}
+              </button>
+              <button type="button" className="oneoff-open-report" title="用系统默认应用打开"
+                onClick={() => { if (detail.header.report) AgentService.OpenPath(detail.header.report).catch(() => {}) }}>
+                打开
+              </button>
+            </div>
+            <MarkdownBlock text={reportText} workDir={workDir} />
+          </>
+        ) : reportNote !== null ? (
+          <div className="oneoff-empty">{reportNote}</div>
+        ) : (
+          <div className="oneoff-empty">读取报告…</div>
+        )
+      ) : null}
+    </>
+  )
+})

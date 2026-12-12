@@ -21,7 +21,7 @@
      scroll-position restore after loading older messages must not animate
      (and a smooth animation would keep drifting after the user scrolls up). */
   scroll-behavior: auto;
-  contain: paint;
+  contain: strict;
 }
 
 /* The transcript's content box. It carries the message rhythm (the scrollport above it does
@@ -40,7 +40,11 @@
   display: flex;
   flex-direction: column;
 }
-.chat-content > .msg { margin-top: 24px; }
+.chat-content > .msg {
+  margin-top: 24px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 120px;
+}
 .chat-content > .msg:first-child { margin-top: 0; }
 .chat-content > .msg-user + .msg-assistant { margin-top: 14px; }
 
@@ -565,6 +569,7 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   word-break: break-word;
+  contain: layout style;
 }
 .composer-input::placeholder { color: var(--text-faint); }
 .composer-input.is-empty::before {
@@ -770,7 +775,19 @@
 .composer-resizer:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--accent-ring); border-radius: var(--radius-sm); }
 /* While a drag is in flight the pointer is over text: no selection, and the resize cursor stays
    even where the strip is not under the pointer. Mirrors body.is-resizing for the side panel. */
-body.is-resizing-y { cursor: row-resize; user-select: none; }
+body.is-resizing-y { cursor: row-resize; user-select: none; -webkit-user-select: none; }
+body.is-resizing-y .chat-wrap,
+body.is-resizing-y .composer-row { pointer-events: none !important; }
+body.is-resizing-y .composer::before { display: none !important; }
+body.is-resizing-y .composer-box {
+  transition: none !important;
+  box-shadow: 0 0 0 1px var(--border-2) !important;
+}
+body.is-resizing-y .composer-resizer::after {
+  transition: none !important;
+  opacity: 1;
+  background: var(--accent-2);
+}
 /* Round stop button: a spinning ring around a square — reads as "generating,
    click to stop" (like iOS/claude desktop). The ring rotates on ::before so
    the center glyph stays upright. It is a flex item of .composer-actions now

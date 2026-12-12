@@ -135,21 +135,6 @@ function pendingDisplay(q: QueuedMsg): string {
   return q.attachments.map((n) => '📎 ' + n).join('  ')
 }
 
-// useElapsed ticks once a second while a remote turn is running. The strip's number answers
-// "is it working or stuck"; without it a long tool call looks the same as a hung one.
-function useElapsed(ts: string | undefined, running: boolean): number {
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    if (!running) return
-    setNow(Date.now())
-    const id = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(id)
-  }, [running])
-  if (!running || !ts) return 0
-  const start = Date.parse(ts)
-  return Number.isNaN(start) ? 0 : Math.max(0, now - start)
-}
-
 // ── The other machine's three panels ──────────────────────────────────────────
 // MCP and Agents are read-only lists of their own rather than the native panels: the protocol
 // hands over COUNTS for MCP (connected, how many of a server's tools this conversation loaded)
@@ -326,7 +311,6 @@ function RemoteTurn({ m, workDir, running, perm, questions, attachments, onDownl
     permissionToolCallId: perm?.toolId,
     pendingAsk: !!(questions && questions.length > 0),
   })
-  const elapsedMs = useElapsed(m.ts, !!running)
   // The fold changes the height of a bottom-pinned transcript, so the pin has to be re-applied
   // in the SAME layout pass (never with rAF: an occluded window stops delivering frames).
   const settled = useRef(false)
@@ -392,7 +376,7 @@ function RemoteTurn({ m, workDir, running, perm, questions, attachments, onDownl
           {view.folded.length > 0 || running ? (
             <div className="process-block">
               <ProcessStrip summary={view.summary} open={open} onToggle={() => setOpen((v) => !v)}
-                foldable={view.folded.length > 0} running={running} elapsedMs={elapsedMs}
+                foldable={view.folded.length > 0} running={running} startedAt={m.ts}
                 status={running ? processLiveText(view.live, view.phase, view.unfinished) : undefined} />
               {open && view.folded.length > 0 ? (
                 <div className="process-timeline">

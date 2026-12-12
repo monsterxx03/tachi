@@ -1221,10 +1221,17 @@ export function useComposer(deps: ComposerDeps) {
 
   // ── Height (the contenteditable box hugs its content; the reader drags the top edge to overrule it) ──
   const [inputHeight, setInputHeight] = useState<number | null>(null)
-  const [heightDragging, setHeightDragging] = useState(false)
+  const dragHeightRef = useRef<number | null>(null)
   const heightDragRef = useRef<{ y: number; h: number } | null>(null)
   const heightDetachRef = useRef<(() => void) | null>(null)
   useEffect(() => () => heightDetachRef.current?.(), [])
+  useLayoutEffect(() => {
+    const h = dragHeightRef.current
+    if (h !== null && composerRef.current) {
+      composerRef.current.style.height = `${h}px`
+      composerRef.current.style.maxHeight = `${h}px`
+    }
+  })
   useEffect(() => {
     const onResize = () => {
       setInputHeight((h) => (h === null ? h : Math.min(h, composerInputMaxH())))
@@ -1233,29 +1240,59 @@ export function useComposer(deps: ComposerDeps) {
     return () => window.removeEventListener('resize', onResize)
   }, [])
 
+  const applyComposerHeight = (h: number | null) => {
+    const el = composerRef.current
+    if (!el) return
+    el.style.height = h ? `${h}px` : ''
+    el.style.maxHeight = h ? `${h}px` : ''
+  }
+
   const startHeightDrag = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault()
+    e.stopPropagation()
     const startH = inputHeight ?? composerRef.current?.offsetHeight ?? COMPOSER_INPUT_MIN_H
+    const maxH = composerInputMaxH()
     heightDragRef.current = { y: e.clientY, h: startH }
-    setInputHeight(startH)
-    setHeightDragging(true)
+    dragHeightRef.current = startH
+    applyComposerHeight(startH)
     const heightAt = (clientY: number) => {
       const d = heightDragRef.current
       if (!d) return null
-      return Math.max(COMPOSER_INPUT_MIN_H, Math.min(composerInputMaxH(), Math.round(d.h + (d.y - clientY))))
+      return Math.max(COMPOSER_INPUT_MIN_H, Math.min(maxH, Math.round(d.h + (d.y - clientY))))
+    }
+    let raf = 0
+    let pendingY: number | null = null
+    const applyAt = (clientY: number) => {
+      const h = heightAt(clientY)
+      if (h === null || h === dragHeightRef.current) return
+      dragHeightRef.current = h
+      applyComposerHeight(h)
     }
     const move = (ev: PointerEvent) => {
-      const h = heightAt(ev.clientY)
-      if (h !== null) setInputHeight(h)
+      pendingY = ev.clientY
+      if (!raf) {
+        raf = window.requestAnimationFrame(() => {
+          raf = 0
+          if (pendingY !== null) {
+            const y = pendingY
+            pendingY = null
+            applyAt(y)
+          }
+        })
+      }
     }
     const finish = (ev: PointerEvent) => {
       const h = heightAt(ev.clientY)
+      const committed = h !== null && h > COMPOSER_INPUT_MIN_H ? h : null
       heightDragRef.current = null
+      dragHeightRef.current = null
       detach()
-      setHeightDragging(false)
-      setInputHeight(h !== null && h > COMPOSER_INPUT_MIN_H ? h : null)
+      applyComposerHeight(committed)
+      setInputHeight(committed)
     }
     const detach = () => {
+      if (raf) { window.cancelAnimationFrame(raf); raf = 0 }
+      pendingY = null
       window.removeEventListener('pointermove', move)
       window.removeEventListener('pointerup', finish)
       window.removeEventListener('pointercancel', finish)
@@ -1337,7 +1374,7 @@ export function useComposer(deps: ComposerDeps) {
     // quote chips
     insertQuote, inspected, setInspected, removeInspectedQuote,
     // input box height (drag / arrow keys; never persisted)
-    inputStyle, startHeightDrag, onHeightKey, heightDragging, nudgeHeight,
+    inputStyle, startHeightDrag, onHeightKey, nudgeHeight,
     // @-picker + "/" palette
     at, setAt, acceptAt, cmdOpen, cmdMatches, cmdIdx, setCmdIdx, cmdQuery, setCmdDismissed, acceptCommand,
     // queue
@@ -1520,7 +1557,7 @@ export function ComposerControls({ running, canSend, sendingNow, onSend, onStop,
 // value — so what is rendered and what is sent can never disagree. The <footer> around it
 // (and the status row that shares that footer) belongs to the caller.
 export function Composer({ api, running, cronRunning, onStop, onPageTurn }: { api: ComposerApi; running: boolean; cronRunning?: boolean; onStop: () => void; onPageTurn: (delta: number) => void }) {
-  const { isEmpty, canSend, composerRef, composingRef, syncFromEditor, saveCurrentRange, syncAtRef, closeAt, at, setAt, acceptAt, cmdOpen, cmdMatches, cmdIdx, setCmdIdx, setCmdDismissed, cmdQuery, acceptCommand, pending, dropPending, editPending, clearPending, sendPendingNow, sendingNow, send, focusTranscript, inputStyle, startHeightDrag, onHeightKey, heightDragging, nudgeHeight, onPaste, pasteError, attachments, removeAttachment, voiceState, voiceAvailable, voiceNotice, toggleVoice, inspected, setInspected, removeInspectedQuote } = api
+  const { isEmpty, canSend, composerRef, composingRef, syncFromEditor, saveCurrentRange, syncAtRef, closeAt, at, setAt, acceptAt, cmdOpen, cmdMatches, cmdIdx, setCmdIdx, setCmdDismissed, cmdQuery, acceptCommand, pending, dropPending, editPending, clearPending, sendPendingNow, sendingNow, send, focusTranscript, inputStyle, startHeightDrag, onHeightKey, nudgeHeight, onPaste, pasteError, attachments, removeAttachment, voiceState, voiceAvailable, voiceNotice, toggleVoice, inspected, setInspected, removeInspectedQuote } = api
   const [composing, setComposing] = useState(false)
 
   // ONE line above the box, because a paste failure and a recording's complaint can never both be
@@ -1539,7 +1576,7 @@ export function Composer({ api, running, cronRunning, onStop, onPageTurn }: { ap
             INSIDE the box — as an overlay on its top padding, so it costs the box no height — and
             it must not swallow the box's own focus (a click on it never focuses the field:
             that is what preventDefault is for). */}
-        <div className={`composer-resizer${heightDragging ? ' is-dragging' : ''}`} role="separator"
+        <div className="composer-resizer" role="separator"
           aria-orientation="horizontal" aria-label="调整输入框高度" tabIndex={0}
           title="向上拖动加高输入框（↑ ↓ 也可以）"
           onPointerDown={startHeightDrag} onKeyDown={onHeightKey} />

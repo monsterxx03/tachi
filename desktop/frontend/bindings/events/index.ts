@@ -19,6 +19,11 @@ export const AgentAsk = "agent:ask";
 export const AgentAskAnswered = "agent:ask_answered";
 
 /**
+ * Name of the custom event "agent:btw".
+ */
+export const AgentBtw = "agent:btw";
+
+/**
  * Name of the custom event "agent:cron_changed".
  */
 export const AgentCronChanged = "agent:cron_changed";

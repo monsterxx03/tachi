@@ -46,12 +46,16 @@ function tsDate(ts?: string): Date | null {
   return isNaN(d.getTime()) ? null : d
 }
 
+function pad2(n: number): string {
+  return n < 10 ? `0${n}` : `${n}`
+}
+
 function clockOf(d: Date): string {
-  return d.toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' })
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`
 }
 
 function dayOf(d: Date): string {
-  return d.toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })
+  return `${pad2(d.getMonth() + 1)}/${pad2(d.getDate())}`
 }
 
 export function fmtTime(ts?: string): string {

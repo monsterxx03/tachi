@@ -11,7 +11,7 @@ import {
   type SessionItem,
 } from './types'
 import { buildTurns, copyText, cronMarkLabel, fmtCredit, fmtDur, fmtRowWhen, fmtTime, imeActive, tpsTier, actOnKey, sessionGroups, sessionGroupKey, rewindTargetForMessage, latestSessionOf, newestOf, looseMembers, nextSessionAfter, LOOSE_LABEL, LOOSE_GROUP_KEY, managedLabel, managedChip, managedReadOnlyNote, type SessionRow, type SessionGroup } from './lib'
-import { lastRunningAssistantIndex, lastAssistantIndex, turnView, answerTextOf, processLiveText, type IndexedPart } from './transcript'
+import { lastAssistantIndex, turnView, answerTextOf, processLiveText, type IndexedPart } from './transcript'
 import {
   ContextMeter, CacheRing, ProcessStrip, UserBubble, TurnMenu, MCPPanel, AgentsPanel, AskForm, PermissionForm,
   ProviderPicker, ApprovalSelect,
@@ -100,26 +100,6 @@ function trimFreed(chars: number, imageBytes: number): string {
 // into is decided in parts.tsx, shared with the side-channel panel so a replayed run
 // and a live turn render identically.
 
-// useElapsedMs ticks once a second while a turn is running and reports how long it has
-// been going. The number is the difference between "working" and "stuck": a strip whose
-// step count has not moved is indistinguishable from a hung one without it. One ticker
-// per running turn, and the turn's strip is its only reader.
-function useElapsedMs(ts: string | undefined, running: boolean): number {
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    if (!running) return
-    // Align the clock on the edge, not a second later: `now` was last written by the previous
-    // turn (or by mount), so the first frame would report an elapsed time derived from a stale
-    // reading.
-    setNow(Date.now())
-    const id = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(id)
-  }, [running])
-  if (!running || !ts) return 0
-  const start = Date.parse(ts)
-  return Number.isNaN(start) ? 0 : Math.max(0, now - start)
-}
-
 // BtwNote is a /btw side question's answer — a note beside the conversation, not a turn in it.
 //
 // It has no footer of its own (no cost, no rewind, no review, no fork) because none of those
@@ -145,13 +125,13 @@ const BtwNote = memo(function BtwNote({ m, workDir }: { m: Message; workDir: str
   )
 })
 
-const AssistantBubble = memo(function AssistantBubble({ m, sessionId, workDir, elapsedMs, onFoldToggle, ask, onAnswer, perms, onPermAnswer, onToggleDiff, onToggleAllDiffs, onOpenDiffPanel, onReviewChanges, onReviewAll, onOpenOneOff, onFork, reviewPending, reviewDone, reviewNotice, allReviewPending, allReviewDone, allReviewNotice, allReviewFiles, sessionBusy }: {
+const AssistantBubble = memo(function AssistantBubble({ m, sessionId, workDir, onFoldToggle, ask, onAnswer, perms, onPermAnswer, onToggleDiff, onToggleAllDiffs, onOpenDiffPanel, onReviewChanges, onReviewAll, onOpenOneOff, onFork, reviewPending, reviewDone, reviewNotice, allReviewPending, allReviewDone, allReviewNotice, allReviewFiles, sessionBusy }: {
   m: Message
   sessionId: string
   workDir: string
   // Diff interaction: one card at a time, or the whole turn from the footer chip.
-  onToggleDiff?: (partIndex: number) => void
-  onToggleAllDiffs?: (value: boolean) => void
+  onToggleDiff?: (msgId: string, partIndex: number) => void
+  onToggleAllDiffs?: (msgId: string, value: boolean) => void
   // Opens the working-tree diff panel for this turn's files (git-backed, real line
   // numbers) — the authoritative view behind the fragment diffs.
   onOpenDiffPanel?: (turn: number, paths: string[]) => void
@@ -174,7 +154,7 @@ const AssistantBubble = memo(function AssistantBubble({ m, sessionId, workDir, e
   // Opens the side-channel panel — where a review's process, findings and report live.
   onOpenOneOff?: () => void
   // Forks the conversation right AFTER this reply into a new session (leaves the source untouched).
-  onFork?: () => void
+  onFork?: (recordIndex?: number) => void
   reviewPending?: boolean
   // The finished review's chip text ("已评审 3 条 · 查看"). Passed as a primitive so this
   // memoized bubble keeps a stable props shape; undefined means "no review yet".
@@ -182,8 +162,6 @@ const AssistantBubble = memo(function AssistantBubble({ m, sessionId, workDir, e
   reviewNotice?: string
   // The session is mid-turn, so a review has to wait its turn.
   sessionBusy?: boolean
-  // How long this turn has been running, for the strip's live row (0 = not running).
-  elapsedMs?: number
   // Called AFTER a fold toggle's layout lands (see the layout effect below and
   // repinAfterFoldToggle): lets the owner keep a bottom-following reader pinned across the
   // layout change the toggle caused.
@@ -317,6 +295,10 @@ const AssistantBubble = memo(function AssistantBubble({ m, sessionId, workDir, e
   const menuLabel = (reviewPending || allReviewPending) ? '评审中…'
     : (reviewDone || allReviewDone) ? '已评审' : ''
 
+  const handleTogglePartDiff = useCallback((partIndex: number) => {
+    onToggleDiff?.(m.id, partIndex)
+  }, [onToggleDiff, m.id])
+  const toggleProcessOpen = useCallback(() => setProcessOpen((v) => !v), [])
   let askShown = false
   const shownPermIds = new Set<string>()
   // One part → one piece of the transcript, with the two substitutions that put a blocking
@@ -340,7 +322,7 @@ const AssistantBubble = memo(function AssistantBubble({ m, sessionId, workDir, e
     }
     // onToggleDiff carries the part's ORIGINAL index: the footer chip opens every diff of
     // the turn, folded ones included.
-    return <TurnPart key={key} part={p} workDir={workDir} onToggleDiff={onToggleDiff ? () => onToggleDiff(it.index) : undefined} />
+    return <TurnPart key={key} part={p} workDir={workDir} partIndex={it.index} onToggleDiff={onToggleDiff ? handleTogglePartDiff : undefined} />
   }
   // The turn's process is folded into one strip (see turnView): the row says how much
   // happened and whether anything failed, the conclusion stays visible, and the parts that
@@ -374,11 +356,11 @@ const AssistantBubble = memo(function AssistantBubble({ m, sessionId, workDir, e
           {view.folded.length > 0 || m.running ? (
             <div className="process-block">
               <ProcessStrip summary={view.summary} open={processOpen}
-                onToggle={() => setProcessOpen((v) => !v)}
+                onToggle={toggleProcessOpen}
                 foldable={view.folded.length > 0}
                 running={!!m.running}
                 status={processLiveText(view.live, view.phase, view.unfinished)}
-                elapsedMs={elapsedMs} />
+                startedAt={m.ts} />
               {processOpen && view.folded.length > 0
                 ? <div className="process-timeline">{view.folded.map((it) => renderPart(it, `f${it.index}`))}</div>
                 : null}
@@ -451,7 +433,7 @@ const AssistantBubble = memo(function AssistantBubble({ m, sessionId, workDir, e
                 disabled={sessionBusy}
                 title={sessionBusy ? '对话正在运行，请先停止这一轮再分支' : '从这里分支：复制截至这条回答的对话为新会话'}
                 aria-label="从这里分支"
-                onClick={onFork}
+                onClick={() => onFork(m.recordIndex)}
               >
                 <Icon as={GitFork} size={ICON_XS} />
               </button>
@@ -474,7 +456,7 @@ const AssistantBubble = memo(function AssistantBubble({ m, sessionId, workDir, e
                   // The diffs live inside their tool cards, and those cards sit in the fold:
                   // opening every diff without opening the fold would look like a dead click.
                   if (!allDiffsOpen) setProcessOpen(true)
-                  onToggleAllDiffs?.(!allDiffsOpen)
+                  onToggleAllDiffs?.(m.id, !allDiffsOpen)
                 }}>
                 <Icon as={FileDiff} size={ICON_XS} />
                 <span>{chip.files} files</span>
@@ -513,6 +495,128 @@ const AssistantBubble = memo(function AssistantBubble({ m, sessionId, workDir, e
         ) : null}
       </div>
     </div>
+  )
+})
+
+type ReviewSlot = { msgId: string; whole: boolean }
+
+function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRun }) | null, runs: OneOffVO[]): string | undefined {
+  if (result && result.msgId === slot.msgId && result.whole === slot.whole) return oneOffRunLabel(result.run)
+  return runs.some((it) => it.reviewedMsg === slot.msgId && !!it.wholeTree === slot.whole && !it.running)
+    ? '已评审 · 查看' : undefined
+}
+
+const EMPTY_PERMS: { req: PermissionRequest; busy?: boolean; err?: string }[] = []
+
+const UserMessageRow = memo(function UserMessageRow({ m, sessionId, onRewind, onShowReminder }: {
+  m: Message
+  sessionId: string
+  onRewind: (e: React.MouseEvent, m: Message, sid: string) => Promise<void>
+  onShowReminder: (text: string) => void
+}) {
+  return (
+    <UserBubble onContextMenu={(e) => { void onRewind(e, m, sessionId) }}>
+      {renderUserMessageText(m.text)}
+      <UserImageStrip paths={m.images} />
+      <span className="user-meta">
+        {m.reminder ? <button className="reminder-head" title="系统提醒" onClick={() => onShowReminder(m.reminder || '')}><span className="reminder-ico">!</span></button> : null}
+        {m.ts ? <span className="msg-ts">{fmtTime(m.ts)}</span> : null}
+      </span>
+    </UserBubble>
+  )
+})
+
+const TranscriptList = memo(function TranscriptList({
+  messages,
+  currentId,
+  workDir,
+  latestTurnMsgId,
+  wholeTreeFiles,
+  sessionBusy,
+  ask,
+  onAnswer,
+  perms,
+  onPermAnswer,
+  repinAfterFoldToggle,
+  onToggleDiff,
+  onToggleAllDiffs,
+  onOpenDiffPanel,
+  onReviewChanges,
+  onReviewAll,
+  onOpenOneOff,
+  onFork,
+  onRewind,
+  onShowReminder,
+  reviewPending,
+  reviewResult,
+  reviewNotice,
+  oneoffItems,
+}: {
+  messages: Message[]
+  currentId: string
+  workDir: string
+  latestTurnMsgId: string
+  wholeTreeFiles: number
+  sessionBusy: boolean
+  ask: Question[] | null
+  onAnswer: (answers: Record<string, string> | null) => void
+  perms: { req: PermissionRequest; busy?: boolean; err?: string }[]
+  onPermAnswer: (toolId: string, decision: PermissionDecision) => void
+  repinAfterFoldToggle: () => void
+  onToggleDiff: (msgId: string, partIndex: number) => void
+  onToggleAllDiffs: (msgId: string, value: boolean) => void
+  onOpenDiffPanel: (turn: number, paths: string[]) => void
+  onReviewChanges: (turn: number, paths: string[], msgId?: string) => void
+  onReviewAll: (msgId: string) => void
+  onOpenOneOff: () => void
+  onFork: (recordIndex?: number) => void
+  onRewind: (e: React.MouseEvent, m: Message, sid: string) => Promise<void>
+  onShowReminder: (text: string) => void
+  reviewPending: ReviewSlot | null
+  reviewResult: (ReviewSlot & { run: OneOffRun }) | null
+  reviewNotice: (ReviewSlot & { text: string }) | null
+  oneoffItems: OneOffVO[]
+}) {
+  return (
+    <>
+      {messages.map((m) => {
+        if (m.role === 'btw') {
+          return <BtwNote key={m.id} m={m} workDir={workDir} />
+        }
+        if (m.role === 'user') {
+          return <UserMessageRow key={m.id} m={m} sessionId={currentId} onRewind={onRewind} onShowReminder={onShowReminder} />
+        }
+        const isLatest = m.id === latestTurnMsgId
+        return (
+          <AssistantBubble
+            key={m.id}
+            m={m}
+            sessionId={currentId}
+            workDir={workDir}
+            onFoldToggle={repinAfterFoldToggle}
+            ask={m.running ? ask : null}
+            onAnswer={m.running ? onAnswer : undefined}
+            perms={m.running ? perms : undefined}
+            onPermAnswer={m.running ? onPermAnswer : undefined}
+            onToggleDiff={onToggleDiff}
+            onToggleAllDiffs={onToggleAllDiffs}
+            onOpenDiffPanel={onOpenDiffPanel}
+            onReviewChanges={onReviewChanges}
+            onReviewAll={isLatest ? onReviewAll : undefined}
+            allReviewFiles={isLatest ? wholeTreeFiles : undefined}
+            onOpenOneOff={onOpenOneOff}
+            onFork={(m.recordIndex != null || isLatest) ? onFork : undefined}
+            reviewPending={reviewPending?.msgId === m.id && !reviewPending.whole}
+            reviewDone={reviewDoneLabel({ msgId: m.id, whole: false }, reviewResult, oneoffItems)}
+            reviewNotice={reviewNotice?.msgId === m.id && !reviewNotice.whole ? reviewNotice.text : undefined}
+            allReviewPending={isLatest && reviewPending?.msgId === m.id && reviewPending.whole}
+            allReviewDone={isLatest ? reviewDoneLabel({ msgId: m.id, whole: true }, reviewResult, oneoffItems) : undefined}
+            allReviewNotice={isLatest && reviewNotice?.msgId === m.id && reviewNotice.whole ? reviewNotice.text : undefined}
+            sessionBusy={sessionBusy}
+          />
+        )
+      })}
+    </>
   )
 })
 
@@ -613,6 +717,7 @@ function App() {
   // the visible content where it was) and scrollHeight moves with it. handleScroll needs both
   // numbers to tell that from a reader's hand (see there).
   const lastHeightRef = useRef(0)
+  const lastClientHRef = useRef(0)
   const [showJump, setShowJump] = useState(false)
 
   // pinBottom puts the newest message in view — and RECORDS where that landed, so the scroll event
@@ -623,6 +728,7 @@ function App() {
     el.scrollTop = el.scrollHeight
     lastTopRef.current = el.scrollTop
     lastHeightRef.current = el.scrollHeight
+    lastClientHRef.current = el.clientHeight
   }, [])
 
   const scrollToBottom = useCallback((force = false) => {
@@ -1143,9 +1249,12 @@ function App() {
     // 回到最新消息 showing, and nothing the reader did had caused it.
     const top = el.scrollTop
     const height = el.scrollHeight
+    const ch = el.clientHeight
     const grew = height > lastHeightRef.current + 1
+    const taller = ch > lastClientHRef.current + 1
     lastHeightRef.current = height
-    const movedUp = top < lastTopRef.current - 1 && !grew
+    lastClientHRef.current = ch
+    const movedUp = top < lastTopRef.current - 1 && !grew && !taller && !document.body.classList.contains('is-resizing-y')
     lastTopRef.current = top
     if (followBottomRef.current) {
       if (movedUp) {
@@ -1215,16 +1324,18 @@ function App() {
     pinBottom()
   }, [pinBottom])
 
-  // How long the turn on screen has been running: the strip's live row reports it, so the reader
-  // can tell "working" from "stuck". One ticker, and the wording lives in the strip itself.
-  const runningIdx = isCurrentRunning ? lastRunningAssistantIndex(messages) : -1
-  const runningMsg = runningIdx >= 0 ? messages[runningIdx] : undefined
-  const runningElapsedMs = useElapsedMs(runningMsg?.ts, !!runningMsg)
-
   // Which turn is "the latest" — the one footer that carries 「评审所有改动」 (see the message list),
   // and the id the run records so its chip can report back after a restart.
   const latestIdx = lastAssistantIndex(messages)
   const latestTurnMsgId = latestIdx >= 0 ? messages[latestIdx].id : ''
+
+  const toggleTurnPartDiff = useCallback((msgId: string, partIndex: number) => {
+    patchMessage(msgId, (msg) => togglePartDiff(msg, partIndex))
+  }, [patchMessage])
+  const toggleTurnAllDiffs = useCallback((msgId: string, value: boolean) => {
+    patchMessage(msgId, (msg) => setPartDiffs(msg, value))
+  }, [patchMessage])
+  const openOneOffPanel = useCallback(() => setOneOffOpen(true), [setOneOffOpen])
 
   // The composer: the input box, the @-picker and "/" palette, the queue of messages typed
   // while a turn runs, and the answer form for a parked question. It routes what the user
@@ -1718,37 +1829,6 @@ function App() {
       .catch(() => { if (alive) setWholeTreeFiles(0) })
     return () => { alive = false }
   }, [currentId, isCurrentRunning, oneoffRun.result])
-
-  // ReviewSlot identifies one review entry on one turn's footer: WHICH turn asked (its message id,
-// unique across sessions) and WHICH of the two scopes that turn offers. Both halves are needed —
-// a turn has one entry of each, and every piece of per-entry state (pending, the finished run, the
-// refusal reason) is keyed by the pair.
-type ReviewSlot = { msgId: string; whole: boolean }
-
-// reviewDoneLabel is the footer chip's 已评审 state for a turn, from two sources:
-//
-//   - the run that just finished in THIS window (its count is exact — the backend tallied the
-//     findings as they were called); and
-//   - the records on disk, which is what survives a restart: each review records the turn it
-//     was started for (agent.OneOffKeyReviewedMsg), so the pairing comes back with the session.
-//     Those runs have no loaded count (counting means reading the whole record), so the chip
-//     says 已评审 and the panel — which loads the run's detail when selected — shows how many.
-//
-// The slot carries WHICH entry is being asked about (its turn's own changes, or the whole working
-// tree): a turn has one of each, and a matcher that ignored that would have yesterday's
-// whole-tree run answer for today's turn-scoped chip.
-//
-// Returns undefined when this slot has never been reviewed, which is what leaves the chip as
-// 「评审本轮改动」/「评审所有改动」.
-function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRun }) | null, runs: OneOffVO[]): string | undefined {
-  if (result && result.msgId === slot.msgId && result.whole === slot.whole) return oneOffRunLabel(result.run)
-  // A run that is STILL GOING does not count as done, even though its record is already on disk
-  // with this turn's id in it: that is what made the chip claim 已评审 while the review was
-  // still working. The record's own running flag is an mtime heuristic, so this is the same
-  // "still writing" notion the panel uses.
-  return runs.some((it) => it.reviewedMsg === slot.msgId && !!it.wholeTree === slot.whole && !it.running)
-    ? '已评审 · 查看' : undefined
-}
 
 // ── The conversation's one line about a side-channel run ─────────────────────
   // A review's process no longer streams into the transcript, so what is left here is the
@@ -2247,6 +2327,10 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
     const created = list.find((s) => s.id === res.session!.id) || res.session
     await clickSession(res.session.id, created)
   }, [updateSession, clickSession])
+
+  const forkAtTurn = useCallback((recordIndex?: number) => {
+    void forkAt(currentId, recordIndex != null ? recordIndex + 1 : -1)
+  }, [forkAt, currentId])
 
   // restoreFromProject puts the session back on what its project points at NOW. It is a plain
   // directory change (the project owns nothing here), which is also why it is safe: no file moves.
@@ -3518,7 +3602,7 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
               attribute on the column would make the file view itself inert, and an inert subtree is
               skipped by hit testing, i.e. a scroller inside it cannot be scrolled by the reader. */}
           <div className="chat-column">
-          <div className="chat-covered" ref={chatCoveredRef}>
+          <div className={`chat-covered${view === 'file' ? ' is-covered' : ''}`} ref={chatCoveredRef}>
           {/* A read-only banner at the top of the transcript: the row in the sidebar marks the
               session, but a reader who came straight to the window never saw that row. The composer
               below is replaced by the same reason, so the two say one thing.
@@ -3576,65 +3660,32 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
                     </div>
                   </div>
                 )}
-                {messages.map((m) => {
-                  if (m.role === 'btw') {
-                    return <BtwNote key={m.id} m={m} workDir={workDir} />
-                  }
-                  if (m.role === 'user') {
-                    return (
-                      <Fragment key={m.id}>
-                        <UserBubble onContextMenu={(e) => { void openRewindMenu(e, m, currentId) }}>
-                          {renderUserMessageText(m.text)}
-                          <UserImageStrip paths={m.images} />
-                          <span className="user-meta">
-                            {m.reminder ? <button className="reminder-head" title="系统提醒" onClick={() => setReminderModal(m.reminder || '')}><span className="reminder-ico">!</span></button> : null}
-                            {m.ts ? <span className="msg-ts">{fmtTime(m.ts)}</span> : null}
-                          </span>
-                        </UserBubble>
-                      </Fragment>
-                    )
-                  }
-                  // 「评审所有改动」 is offered on the LATEST turn ONLY (isLatest): its subject is the
-                  // working tree as it is now, so it belongs to the turn the reader has just watched
-                  // rather than to every turn in the transcript. The turn-scoped entry is the
-                  // opposite and stays on every turn that has one — its subject is frozen in that
-                  // turn's checkpoints and does not move.
-                  //
-                  // The number passed with it is the working tree's uncommitted file count, which is
-                  // also what makes a turn that changed NOTHING of its own carry the entry: the
-                  // changes it reviews came from earlier turns, and this footer is the only place in
-                  // the transcript that can say so.
-                  const isLatest = m.id === latestTurnMsgId
-                  return (
-                    <AssistantBubble
-                      key={m.id}
-                      m={m}
-                      sessionId={currentId}
-                      workDir={workDir}
-                      elapsedMs={m.running ? runningElapsedMs : undefined}
-                      onFoldToggle={repinAfterFoldToggle}
-                      ask={m.running ? (composer.ask?.questions || null) : null}
-                      onAnswer={composer.answerCurrent}
-                      perms={m.running ? composer.perms : undefined}
-                      onPermAnswer={composer.answerPerm}
-                      onToggleDiff={(i) => patchMessage(m.id, (msg) => togglePartDiff(msg, i))}
-                      onToggleAllDiffs={(v) => patchMessage(m.id, (msg) => setPartDiffs(msg, v))}
-                      onOpenDiffPanel={openDiffPanel}
-                      onReviewChanges={startReview}
-                      onReviewAll={isLatest ? startReviewAll : undefined}
-                      allReviewFiles={isLatest ? wholeTreeFiles : undefined}
-                      onOpenOneOff={() => setOneOffOpen(true)}
-                      onFork={(m.recordIndex != null || isLatest) ? () => void forkAt(currentId, m.recordIndex != null ? m.recordIndex + 1 : -1) : undefined}
-                      reviewPending={reviewPending?.msgId === m.id && !reviewPending.whole}
-                      reviewDone={reviewDoneLabel({ msgId: m.id, whole: false }, reviewResult, oneoff.items)}
-                      reviewNotice={reviewNotice?.msgId === m.id && !reviewNotice.whole ? reviewNotice.text : undefined}
-                      allReviewPending={isLatest && reviewPending?.msgId === m.id && reviewPending.whole}
-                      allReviewDone={isLatest ? reviewDoneLabel({ msgId: m.id, whole: true }, reviewResult, oneoff.items) : undefined}
-                      allReviewNotice={isLatest && reviewNotice?.msgId === m.id && reviewNotice.whole ? reviewNotice.text : undefined}
-                      sessionBusy={sessionBusy}
-                    />
-                  )
-                })}
+                <TranscriptList
+                  messages={messages}
+                  currentId={currentId}
+                  workDir={workDir}
+                  latestTurnMsgId={latestTurnMsgId}
+                  wholeTreeFiles={wholeTreeFiles}
+                  sessionBusy={sessionBusy}
+                  ask={isCurrentRunning ? (composer.ask?.questions || null) : null}
+                  onAnswer={composer.answerCurrent}
+                  perms={isCurrentRunning ? composer.perms : EMPTY_PERMS}
+                  onPermAnswer={composer.answerPerm}
+                  repinAfterFoldToggle={repinAfterFoldToggle}
+                  onToggleDiff={toggleTurnPartDiff}
+                  onToggleAllDiffs={toggleTurnAllDiffs}
+                  onOpenDiffPanel={openDiffPanel}
+                  onReviewChanges={startReview}
+                  onReviewAll={startReviewAll}
+                  onOpenOneOff={openOneOffPanel}
+                  onFork={forkAtTurn}
+                  onRewind={openRewindMenu}
+                  onShowReminder={setReminderModal}
+                  reviewPending={reviewPending}
+                  reviewResult={reviewResult}
+                  reviewNotice={reviewNotice}
+                  oneoffItems={oneoff.items}
+                />
               </>
             )}
             </div>

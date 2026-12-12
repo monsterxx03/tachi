@@ -10,20 +10,24 @@
 // message being written, so every already-rendered part — and its parsed markdown — is
 // skipped on each frame.
 
-import { memo } from 'react'
+import { memo, useCallback } from 'react'
 import type { Part } from './types'
 import { fileFromSendFileArgs } from './lib'
 import { MarkdownBlock } from './markdown'
 import { FileCard } from './filepreview'
 import { NoticePart, ThinkingPart, ToolCard } from './components'
 
-export const TurnPart = memo(function TurnPart({ part, workDir, onToggleDiff }: {
+export const TurnPart = memo(function TurnPart({ part, workDir, partIndex, onToggleDiff }: {
   part: Part
   workDir: string
+  partIndex?: number
   // Present only where the caller owns the open/closed state of the turn's diffs (the
   // transcript's footer chip does); a replay leaves it undefined and each card folds itself.
-  onToggleDiff?: () => void
+  onToggleDiff?: (partIndex: number) => void
 }) {
+  const handleToggleDiff = useCallback(() => {
+    if (onToggleDiff && partIndex !== undefined) onToggleDiff(partIndex)
+  }, [onToggleDiff, partIndex])
   if (part.type === 'thinking') return <ThinkingPart text={part.text || ''} />
   if (part.type === 'notice') return <NoticePart part={part} />
   if (part.type === 'tool') {
@@ -36,7 +40,7 @@ export const TurnPart = memo(function TurnPart({ part, workDir, onToggleDiff }: 
     }
     return <ToolCard name={part.name || ''} title={part.title} args={part.args} summary={part.summary || ''} ok={!!part.ok}
       done={part.done} change={part.change} diffOpen={part.diffOpen} durationMs={part.durationMs}
-      defaultExpanded={part.expand} onToggleDiff={onToggleDiff} />
+      defaultExpanded={part.expand} onToggleDiff={onToggleDiff && partIndex !== undefined ? handleToggleDiff : undefined} />
   }
   return <MarkdownBlock text={part.text || ''} workDir={workDir} />
 })

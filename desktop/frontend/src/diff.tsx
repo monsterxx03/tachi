@@ -778,10 +778,11 @@ export function DiffFindingsPane({ diff, loading, findings, note, report, hasPat
     // resize does NOT (the boxes' clientWidth is the pane's), which is what the observer below is for.
     const measure = () => {
       const max = hboxes().reduce((m, el) => Math.max(m, el.scrollWidth - el.clientWidth), 0)
-      setHmax(max)
+      setHmax((prev) => (prev === max ? prev : max))
       // Re-apply where the bar already is: a fold or a layout switch rebuilds the boxes at 0, and a
       // reader who had scrolled away should not be snapped back to the left edge.
-      hdrag(hbar.current?.scrollLeft || 0)
+      const left = hbar.current?.scrollLeft || 0
+      if (left > 0) hdrag(left)
     }
     measure()
     const ro = new ResizeObserver(measure)

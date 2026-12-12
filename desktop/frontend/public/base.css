@@ -411,7 +411,6 @@ body {
   background: var(--bg);
   color: var(--text);
   -webkit-font-smoothing: antialiased;
-  text-rendering: optimizeLegibility;
   font-synthesis: none;
   overflow: hidden;
   /* Frameless: allow resizing from all edges */

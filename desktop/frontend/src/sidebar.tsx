@@ -122,14 +122,34 @@ export function useSidebarWidth(collapsed: boolean): SidebarWidth {
     // width lagging the pointer is exactly what the drag must not do. Cleared on release, where the
     // class (and the CSS) take over again.
     el.style.transition = 'none'
-    const move = (ev: PointerEvent) => {
+    let raf = 0
+    let pendingX: number | null = null
+    const applyAt = (clientX: number) => {
       // Dragging RIGHT widens the sidebar (it is the first column).
-      const next = clampSidebarWidth(Math.round(startW + (ev.clientX - startX)), room)
+      const next = clampSidebarWidth(Math.round(startW + (clientX - startX)), room)
+      if (next === dragPxRef.current) return
       dragPxRef.current = next
       el.style.width = `${next}px`
       el.style.minWidth = `${next}px`
     }
+    const move = (ev: PointerEvent) => {
+      if (!raf) {
+        applyAt(ev.clientX)
+        raf = window.requestAnimationFrame(() => {
+          raf = 0
+          if (pendingX !== null) {
+            const x = pendingX
+            pendingX = null
+            applyAt(x)
+          }
+        })
+      } else {
+        pendingX = ev.clientX
+      }
+    }
     const up = () => {
+      if (raf) { window.cancelAnimationFrame(raf); raf = 0 }
+      pendingX = null
       window.removeEventListener('pointermove', move)
       window.removeEventListener('pointerup', up)
       window.removeEventListener('pointercancel', up)

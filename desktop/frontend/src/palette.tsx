@@ -312,6 +312,12 @@ export function SessionPalette({ sessions, projects, activeId, waitingOf, runnin
 }) {
   const { committed: query, composingRef, inputProps } = useFilterInput()
 
+  const projectById = useMemo(() => {
+    const m = new Map<string, ProjectVO>()
+    for (const p of projects) m.set(p.id, p)
+    return m
+  }, [projects])
+
   const projectNameById = useMemo(() => {
     const m = new Map<string, string>()
     for (const p of projects) m.set(p.id, p.name.toLowerCase())
@@ -333,9 +339,14 @@ export function SessionPalette({ sessions, projects, activeId, waitingOf, runnin
   // only picks a row once, on mount (see ProjectPalette for the whole story: a one-shot query
   // would otherwise leave the list with no highlight at all and Enter would do nothing).
   const [value, setValue] = useState(() => rows[0]?.id ?? '')
+  const [renderLimit, setRenderLimit] = useState(80)
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   useKeepSelectionInView(listRef, value)
+
+  useEffect(() => {
+    setRenderLimit(80)
+  }, [query])
 
   // Layout, not passive — the array has to carry a highlight before the paint (see ProjectPalette).
   useLayoutEffect(() => {
@@ -356,7 +367,7 @@ export function SessionPalette({ sessions, projects, activeId, waitingOf, runnin
   // nothing renders. A conversation with no project gets plain text and NO chrome: the tag is what
   // says 「belongs to a project」, so its absence is the distinction (see overlays.css).
   const projectTag = (s: SessionItem) => {
-    const p = projects.find((x) => x.id === s.projectId)
+    const p = s.projectId ? projectById.get(s.projectId) : undefined
     return p
       ? <span className="palette-proj" title={`项目：${p.name}`}>{p.name}</span>
       : <span className="palette-loose" title="不属于任何项目：它用自己的工作区快照">{LOOSE_LABEL}</span>
@@ -366,6 +377,16 @@ export function SessionPalette({ sessions, projects, activeId, waitingOf, runnin
   // paletteKeys'. Enter opens the row this list has selected — see there for why cmdk is not the
   // one resolving it.
   const keys = useMemo(() => rows.map((s) => s.id), [rows])
+  const selectedIndex = useMemo(() => rows.findIndex((s) => s.id === value), [rows, value])
+  const visibleCount = Math.min(rows.length, Math.max(renderLimit, selectedIndex >= 0 ? selectedIndex + 15 : renderLimit))
+  const visibleRows = useMemo(() => rows.slice(0, visibleCount), [rows, visibleCount])
+  const onListScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    if (renderLimit >= rows.length) return
+    const el = e.currentTarget
+    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 160) {
+      setRenderLimit((n) => Math.min(rows.length, Math.max(n, visibleCount) + 60))
+    }
+  }
   const onKeyDown = paletteKeys({
     keys, value, setValue, onClose, composingRef,
     onEnter: (key) => {
@@ -384,13 +405,13 @@ export function SessionPalette({ sessions, projects, activeId, waitingOf, runnin
           value={value} onValueChange={setValue} onKeyDown={onKeyDown}>
           <input ref={inputRef} className="palette-input" {...inputProps}
             placeholder="搜索会话标题、项目名或分支" />
-          <Command.List ref={listRef} className="palette-list" aria-label="会话">
+          <Command.List ref={listRef} className="palette-list" aria-label="会话" onScroll={onListScroll}>
             {rows.length === 0 ? (
               // The empty state names the OTHER search: a reader who typed a project (or a word from
               // the conversation rather than from its title) is one keystroke away from ⌘P, and
               // "no match" alone would leave them retyping into the same box.
               <div className="palette-empty">没有匹配的会话（{MOD_KEY}P 搜的是项目）</div>
-            ) : rows.map((s) => (
+            ) : visibleRows.map((s) => (
               <Command.Item key={s.id} value={s.id} className="palette-row"
                 onSelect={() => { onPick(s); onClose() }}>
                 <div className="palette-main">

@@ -530,7 +530,21 @@ function RollingLine({ text, className }: { text: string; className?: string }) 
 // It renders ONLY the row; the timeline belongs to the caller, which owns the open state
 // (per turn, presentational) and the part renderer. Failure is not hidden: the count turns
 // the row red, and the failed cards themselves stay outside the fold (see turnView).
-function ProcessStrip({ summary, open, onToggle, foldable, running, status, elapsedMs }: {
+function ElapsedClock({ ts, running }: { ts?: string; running: boolean }) {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!running) return
+    setNow(Date.now())
+    const id = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(id)
+  }, [running])
+  if (!running || !ts) return null
+  const start = Date.parse(ts)
+  const elapsedMs = Number.isNaN(start) ? 0 : Math.max(0, now - start)
+  return elapsedMs > 0 ? <span className="process-elapsed">· {fmtDur(elapsedMs)}</span> : null
+}
+
+function ProcessStrip({ summary, open, onToggle, foldable, running, status, startedAt }: {
   summary: ProcessSummary
   open: boolean
   onToggle: () => void
@@ -543,7 +557,7 @@ function ProcessStrip({ summary, open, onToggle, foldable, running, status, elap
   running?: boolean
   // status: the live line — what the turn is doing right now (transcript.ts's processLiveText).
   status?: string
-  elapsedMs?: number
+  startedAt?: string
 }) {
   const steps = processStepLabel(summary)
   const line = processSummaryLine(summary)
@@ -562,7 +576,7 @@ function ProcessStrip({ summary, open, onToggle, foldable, running, status, elap
       {running ? (
         <>
           <RollingLine className="process-now" text={status || ''} />
-          {elapsedMs ? <span className="process-elapsed">· {fmtDur(elapsedMs)}</span> : null}
+          <ElapsedClock ts={startedAt} running={true} />
           {failed ? <span className="process-failed">⚠ {summary.failed} 步失败</span> : null}
         </>
       ) : (

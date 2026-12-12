@@ -383,7 +383,7 @@ export function useFileTree({ sessionId, roots, open, fileVisible }: {
 		let alive = true
 		let inFlight = false
 		const tick = async () => {
-			if (inFlight) return // a slow answer must not stack up behind the next tick
+			if (document.hidden || inFlight) return // pause background polling while hidden; a slow answer must not stack up behind the next tick
 			// The rows' git marks ride on the same tick but not on the same question: they are
 			// asked only while the COLUMN is on screen, because that is the only place they show.
 			void loadGitStatus()
@@ -414,8 +414,10 @@ export function useFileTree({ sessionId, roots, open, fileVisible }: {
 			setStates((prev) => (sameStates(prev, next) ? prev : next))
 		}
 		void tick()
+		const onVis = () => { if (!document.hidden) void tick() }
+		document.addEventListener('visibilitychange', onVis)
 		const timer = window.setInterval(() => void tick(), FILE_TREE_POLL_MS)
-		return () => { alive = false; window.clearInterval(timer) }
+		return () => { alive = false; window.clearInterval(timer); document.removeEventListener('visibilitychange', onVis) }
 	}, [open, fileVisible, sessionId, expanded, selected?.path, load, markDirty, loadGitStatus])
 
 	const toggle = useCallback((dir: string) => {
