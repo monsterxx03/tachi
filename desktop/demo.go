@@ -331,8 +331,12 @@ func demoScript(msg string) string {
 			if (ta || attempts > 40) {
 				clearInterval(timer);
 				if (!ta) return;
-				var setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
-				setter.call(ta, %s);
+				if (ta.isContentEditable) {
+					ta.value = %s;
+				} else {
+					var setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+					setter.call(ta, %s);
+				}
 				ta.dispatchEvent(new Event('input', { bubbles: true }));
 				setTimeout(function(){
 					var btn = document.querySelector('.send-btn');
@@ -341,5 +345,5 @@ func demoScript(msg string) string {
 			}
 			attempts++;
 		}, 100);
-	})();`, quoted)
+	})();`, quoted, quoted)
 }

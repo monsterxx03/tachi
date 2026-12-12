@@ -417,3 +417,45 @@ func TestNothingToReviewDetectsCommittedChanges(t *testing.T) {
 		t.Errorf("a brand-new file must be reviewable, got %q", notice)
 	}
 }
+
+func TestGetTurnGitStat(t *testing.T) {
+	repo := gitRepo(t)
+	_, svc, sid := newRootsApp(t, repo)
+
+	if got := svc.GetTurnGitStat(sid, nil); got != nil {
+		t.Fatalf("empty paths = %+v, want nil", got)
+	}
+
+	tracked := filepath.Join(repo, "src/main.go")
+	if got := svc.GetTurnGitStat(sid, []string{tracked}); got != nil {
+		t.Fatalf("clean repo = %+v, want nil", got)
+	}
+
+	// Modify 1 line in tracked file and create 1 untracked 2-line file.
+	writeRepoFile(t, repo, "src/main.go", "package main\n\nfunc main() {\n\tnewOne()\n\tnewTwo()\n}\n")
+	untracked := filepath.Join(repo, "src/new.go")
+	writeRepoFile(t, repo, "src/new.go", "package main\n\nfunc extra() {}\n")
+
+	got := svc.GetTurnGitStat(sid, []string{tracked, untracked})
+	if got == nil {
+		t.Fatal("expected non-nil git stat")
+	}
+	if got.Source != changeSourceGit {
+		t.Errorf("Source = %q, want %q", got.Source, changeSourceGit)
+	}
+	if got.Files != 2 {
+		t.Errorf("Files = %d, want 2", got.Files)
+	}
+	if got.Added != 5 || got.Removed != 1 {
+		t.Errorf("Added/Removed = +%d -%d, want +5 -1", got.Added, got.Removed)
+	}
+
+	// Outside any git repository returns nil rather than fabricating numbers.
+	plainDir := t.TempDir()
+	_, plainSvc, plainSid := newRootsApp(t, plainDir)
+	plainFile := filepath.Join(plainDir, "a.txt")
+	writeRepoFile(t, plainDir, "a.txt", "hello\n")
+	if got := plainSvc.GetTurnGitStat(plainSid, []string{plainFile}); got != nil {
+		t.Errorf("non-git dir = %+v, want nil", got)
+	}
+}

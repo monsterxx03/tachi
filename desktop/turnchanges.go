@@ -28,6 +28,9 @@ const (
 	changeSourceCheckpoint = "checkpoint"
 	// changeSourceTools is what the tool calls declared. Narrower by construction.
 	changeSourceTools = "tools"
+	// changeSourceGit is real `git diff --numstat` (+ untracked line counts) for the paths a
+	// turn touched, used as the footer's fallback when no checkpoint pair exists.
+	changeSourceGit = "git"
 )
 
 // TurnChangesVO is the footer chip's data for one turn.

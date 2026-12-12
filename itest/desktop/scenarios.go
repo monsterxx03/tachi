@@ -2251,19 +2251,9 @@ func scenarios() []scenario {
 			},
 		},
 		//
-		// 选中一段文字问当前会话：菜单浮出来的三个宿主各走一遍（附件卡片展开的预览、文件视图、
-		// 会话全文），而 Go 这一半断言的是**模型到底收到什么** —— UI 上看起来都对、发出去的却
-		// 少了来源行或拼错了地方，是这个场景存在的理由。
-		//
-		// 提问先收进「待提问」队列（回车入队，发送才出去），所以「批」这件事只能在这里断言：
-		// 同一份文件只写一次来源，同一句问题只写一次（几段的原文并列在它下面），而删掉的那一段
-		// 一个字节都不该出现 —— 分几条发出去在 requestHasText 眼里和拼成一条一模一样。
-		//
-		// 三条出路各覆盖一次：回车/「加入待提问」把段落攒进队列（卡片那一半），会话全文那一半
-		// 走 Shift+回车那条捷径（真的当场发），文件视图那一半把四段收进队列、改掉一组的问题、
-		// 删掉一段，再点发送 —— 而「发送」只是把拼好的那条消息**放进输入框**，所以这里还要按
-		// 一次真的发送，会话里才会有那条用户消息（拼错、或者没进框，就卡在这一步）。问答本身
-		// 还覆盖「清空」、「关掉预览只带走它那份来源的项」、以及「会话里攒的不会被打开一个文件毁掉」。
+		// 选中一段文字引用到输入框：三个宿主各走一遍（附件卡片展开的预览、文件视图、
+		// 会话全文），而 Go 这一半断言的是**模型到底收到什么** —— UI 里只显示缩略块，
+		// 发出去时才展开成完整原文与绝对路径，且块之间插入的文字、删掉的块都要严格对上。
 		{
 			name: "selection-ask",
 			files: map[string]string{
@@ -2274,65 +2264,44 @@ func scenarios() []scenario {
 				{Reply: sendFileStream("NOTE.md", "call_send")},
 				// 这一条回答里带着会话全文那一半要选的两句：它得在司机去选之前就已经在屏幕上。
 				{Reply: textStream("已经把 NOTE.md 发给你了。\n\n"+selectionAskChatLine1+"\n\n"+selectionAskChatLine2, 900)},
-				{Reply: textStream("对话里那一段的回答。", 900)},
 				{Reply: textStream("一起问的那几条的回答。", 900)},
 				{Reply: textStream("两句一起问的回答。", 900)},
 			},
 			after: func(c *checkCtx) {
 				c.check("mock 脚本跑完且没有多余/缺失的请求", c.mockErr == nil, errText(c.mockErr))
-				// 五个请求：第一条用户消息、它的工具续轮、一次直接发送、两次整队列（落进输入框后再发出去）。
-				c.check("五次调用（送文件 + 一次直发 + 两次批量）", len(c.requests) == 5, requestCount(c.requests))
-				if len(c.requests) < 5 {
+				// 四个请求：送文件、它的工具续轮、文件视图攒 3 块+块间插字发出、会话全文攒 2 块发出。
+				c.check("四次调用（送文件 + 文件批 + 对话批）", len(c.requests) == 4, requestCount(c.requests))
+				if len(c.requests) < 4 {
 					return
 				}
-				shortcut, batch := lastUserText(c.requests[2]), lastUserText(c.requests[3])
-				chatBatch := lastUserText(c.requests[4])
-				source := "文件：" + filepath.Join(c.work, "NOTE.md")
-				c.check("Shift+回车那一条带着原文和读者写的问题，且不带文件来源",
-					strings.Contains(shortcut, "“"+selectionAskChatLine1+"”") &&
-						strings.Contains(shortcut, selectionAskChatAsk) &&
-						!strings.Contains(shortcut, "文件："), strutil.Truncate(shortcut, 140))
-				c.check("队列拼成的是同一条消息（三段的原文都在最后这一条里）",
-					strings.Contains(batch, selectionAskLineA) && strings.Contains(batch, selectionAskLineB) &&
-						strings.Contains(batch, selectionAskLineC), strutil.Truncate(batch, 240))
-				c.check("同一份文件的来源只写了一次",
-					strings.Count(batch, source) == 1, strconv.Itoa(strings.Count(batch, source))+" 次")
-				c.check("同一句默认问题只写了一次（两段原文共用它）",
-					strings.Count(batch, selectionAskDefaultAsk) == 1,
-					strconv.Itoa(strings.Count(batch, selectionAskDefaultAsk))+" 次")
-				c.check("原文被引号引起来（哪段是文件里的、哪句是读者问的分得开）",
+				batch := lastUserText(c.requests[2])
+				chatBatch := lastUserText(c.requests[3])
+				source := filepath.Join(c.work, "NOTE.md")
+				c.check("保留的三段原文都在发出去的消息里",
 					strings.Contains(batch, "“"+selectionAskLineA+"”") &&
-						strings.Contains(batch, "“"+selectionAskLineB+"”"), strutil.Truncate(batch, 240))
-				c.check("改过的问题算数（发出去的是改后的那句）",
-					strings.Contains(batch, selectionAskAskC2) && !strings.Contains(batch, selectionAskAskC),
+						strings.Contains(batch, "“"+selectionAskLineB+"”") &&
+						strings.Contains(batch, "“"+selectionAskLineC+"”"), strutil.Truncate(batch, 240))
+				c.check("发给模型时带有文件绝对路径",
+					strings.Contains(batch, source), strutil.Truncate(batch, 240))
+				c.check("块之间插的话和结尾问题按顺序落在对应位置",
+					strings.Index(batch, selectionAskLineA) < strings.Index(batch, "对比一下") &&
+						strings.Index(batch, "对比一下") < strings.Index(batch, selectionAskLineB) &&
+						strings.Index(batch, selectionAskLineC) < strings.Index(batch, "请重点看第三段"),
 					strutil.Truncate(batch, 240))
-				c.check("删掉的那一段一个字节都没发出去",
+				c.check("删掉的第 4 块一个字节都没发出去",
 					!strings.Contains(batch, selectionAskLineD), strutil.Truncate(batch, 240))
-				// 从对话里选中的那两段：没有文件可指，所以不该凭空多出一行来源。
 				c.check("对话里选的两段都在同一条消息里",
 					strings.Contains(chatBatch, "“"+selectionAskChatLine1+"”") &&
 						strings.Contains(chatBatch, "“"+selectionAskChatLine2+"”"), strutil.Truncate(chatBatch, 160))
-				c.check("对话里选的两段共用同一句默认问题",
-					strings.Count(chatBatch, selectionAskDefaultAsk) == 1,
-					strconv.Itoa(strings.Count(chatBatch, selectionAskDefaultAsk))+" 次")
-				c.check("从对话里选的那一条没有文件来源那一行",
-					!strings.Contains(chatBatch, "文件："), strutil.Truncate(chatBatch, 160))
+				c.check("没打字时兜底默认问题",
+					strings.Contains(chatBatch, selectionAskDefaultAsk), strutil.Truncate(chatBatch, 160))
+				c.check("从对话里选的那一条没有文件路径",
+					!strings.Contains(chatBatch, "引用文件"), strutil.Truncate(chatBatch, 160))
 			},
 		},
 		// The preview overlay is the fourth host of the select-text menu: a document opened
 		// full-screen is just as readable as one in the card, so selecting a paragraph there must
-		// offer the same 复制 / 提问.
-		//
-		// Three things are asserted, each of which can be "done" and still broken: the menu must
-		// actually be PAINTED above the overlay (it portals to body, so it exists either way — but
-		// its old z-index of 62 sat under the viewer's 90); Esc must close the MENU and leave the
-		// overlay up (this is the one that fails without the defaultPrevented handshake — the
-		// overlay's capture listener registers first and would close everything); and the ask
-		// queue panel has to be above the overlay too, or "added to the queue" is invisible.
-		//
-		// The Go half reads the file's absolute path out of the prompt: the menu's source is what
-		// the model uses to read the whole document, and a preview-selected paragraph must carry
-		// it exactly as the card's preview does.
+		// offer 复制 / 引用 and keep the overlay open while inserting a quote chip.
 		{
 			name: "preview-selection-ask",
 			files: map[string]string{
@@ -2341,8 +2310,6 @@ func scenarios() []scenario {
 			steps: []mockllm.Step{
 				{Reply: sendFileStream("PREVIEW.md", "call_preview")},
 				{Reply: textStream("已经发给你了。", 700)},
-				// The ask lands in the composer first (the panel's 发送 only drafts it); the
-				// driver then presses send itself, and that ends this turn.
 				{Reply: textStream("这份文档是 smoke 场景的样例。", 700)},
 			},
 			after: func(c *checkCtx) {
@@ -2356,7 +2323,7 @@ func scenarios() []scenario {
 				c.check("浮层里选的那一段进了发出去的消息",
 					strings.Contains(ask, "“"+previewAskLine+"”"), strutil.Truncate(ask, 200))
 				c.check("它带着文件的绝对路径（模型据此去读整份文件）",
-					strings.Contains(ask, "文件："+filepath.Join(c.work, "PREVIEW.md")), strutil.Truncate(ask, 200))
+					strings.Contains(ask, filepath.Join(c.work, "PREVIEW.md")), strutil.Truncate(ask, 200))
 				c.check("读者写的问题也在里面", strings.Contains(ask, previewAskQuestion), strutil.Truncate(ask, 200))
 			},
 		},

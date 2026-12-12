@@ -8,7 +8,8 @@
 // feeds is what stops the two from drifting apart; the queue is also the state that has to
 // follow its own conversation (keyed by session, moved on auto-compaction).
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { createPortal, flushSync } from 'react-dom'
 import { Events } from '@wailsio/runtime'
 import { AgentService } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import type { Question } from '../bindings/github.com/monsterxx03/tachi/agent/tools'
@@ -34,15 +35,37 @@ import {
   countAtRefs,
   hashNamespace,
   imeActive,
-  insertRefText,
   listNav,
-  replaceRefText,
   toLocalAsset,
 } from './lib'
 import { isMod } from './platform'
 import { finishNotice } from './transcript'
 import { AtFilePicker, CommandPicker } from './components'
 import { oneOffDoneLabel } from './oneoff'
+import {
+  type ChipCallbacks,
+  type DraftSegment,
+  type QuoteBlock,
+  baseName,
+  buildDraftDisplayText,
+  buildDraftModelText,
+  getTextRunAtCaret,
+  getTrailingTextRun,
+  handleChipKeyDown,
+  hasDraftContent,
+  insertNewlineAtCaret,
+  insertQuoteAtSavedRange,
+  insertTextAtCaretInEditor,
+  isCaretInsideEditor,
+  parseEditorDom,
+  plainTextFromSegments,
+  quoteSourceLabel,
+  removeChipEl,
+  renderSegmentsIntoEditor,
+  replaceTextInCurrentRun,
+  segmentsHaveQuotes,
+  setCaretAtEnd,
+} from './drafteditor'
 
 // The input box's height.
 //
@@ -61,7 +84,6 @@ import { oneOffDoneLabel } from './oneoff'
 // is a layout choice the reader makes once. The box's height is about the message being written
 // now; what the box does on its own is about the same message.
 const COMPOSER_INPUT_MIN_H = 24
-const COMPOSER_INPUT_MAX_H = 200
 const COMPOSER_INPUT_MAX_FRACTION = 0.6
 const COMPOSER_INPUT_KEY_STEP = 24
 
@@ -84,31 +106,41 @@ export type DraftAttachment = { ref: string; path: string; name: string }
 // differ only when the message carried attachments: exactly the split the phone's uploads make
 // (mobileMessageWithFiles), so both screens keep showing the words the reader typed rather than a
 // path, and the record keeps both halves.
-type Outgoing = { text: string; display: string; images: string[]; draftText?: string; attachments?: DraftAttachment[] }
+type Outgoing = {
+  text: string
+  display: string
+  images: string[]
+  draftText?: string
+  segments?: DraftSegment[]
+  attachments?: DraftAttachment[]
+}
 
-// composeMessage folds a draft and its attachments into what gets sent. An attachment-only
-// message still needs a NON-EMPTY display: a record keeps DisplayContent only when it says
-// something (see recordUserTurn), and without one a reloaded transcript falls back to Content —
-// the references themselves, which is the path this whole change is about.
-function composeMessage(text: string, attachments: DraftAttachment[]): Outgoing {
-  const typed = text.trim()
-  if (attachments.length === 0) return { text: typed, display: typed, images: [], draftText: typed }
+// composeMessage folds draft segments (text + quote chips) and image attachments into what gets sent.
+function composeMessage(segments: readonly DraftSegment[], attachments: DraftAttachment[]): Outgoing {
+  const modelText = buildDraftModelText(segments)
+  const displayText = buildDraftDisplayText(segments)
+  const cloned = segments.map((s) => (s.type === 'quote' ? { type: 'quote' as const, quote: { ...s.quote } } : { ...s }))
+  if (attachments.length === 0) {
+    return {
+      text: modelText,
+      display: displayText || modelText,
+      images: [],
+      draftText: displayText,
+      segments: cloned,
+    }
+  }
   const refs = attachments.map((a) => a.ref).join(' ')
   return {
-    text: typed ? typed + '\n\n' + refs : refs,
-    display: typed || `📎 图片${attachments.length > 1 ? ` ×${attachments.length}` : ''}`,
+    text: modelText ? modelText + '\n\n' + refs : refs,
+    display: displayText || `📎 图片${attachments.length > 1 ? ` ×${attachments.length}` : ''}`,
     images: attachments.map((a) => a.path),
-    draftText: typed,
+    draftText: displayText,
+    segments: cloned,
     attachments: [...attachments],
   }
 }
 
-// baseName is the file's own name — for a strip tooltip, and nothing else: the reference, not this,
-// is how the message names the file.
-function baseName(path: string): string {
-  const i = path.lastIndexOf('/')
-  return i >= 0 ? path.slice(i + 1) : path
-}
+// baseName is imported from ./drafteditor.
 
 // sessionAtMatch maps a backend session match into a popup row. The TITLE is what
 // the row reads and the REFERENCE is what gets inserted; both are the backend's
@@ -201,12 +233,14 @@ export function useComposer(deps: ComposerDeps) {
   const { updateSession, applyToSession, injectSteerVisual, retractSteerVisual, sealRunningSegment, markRunning, refreshRunning,
     holdLocal, releaseLocal } = transcript
 
-  const [input, setInput] = useState('')
+  const [segments, setSegments] = useState<DraftSegment[]>([])
+  const input = plainTextFromSegments(segments)
+  const [inspected, setInspected] = useState<{ quote: QuoteBlock; chipEl: HTMLElement; left: number; top: number } | null>(null)
   // The pictures this draft carries, in the order they were pasted or dropped. They live BESIDE the
   // text rather than in it: the reference that attaches one is folded in at send time
   // (composeMessage), so the box shows a thumbnail strip instead of an absolute path.
   //
-  // Like `input`, this is one draft for the window rather than one per session — switching
+  // Like `segments`, this is one draft for the window rather than one per session — switching
   // conversations keeps what you were writing, and an attachment is an absolute reference, so it
   // still resolves from the next conversation.
   const [attachments, setAttachments] = useState<DraftAttachment[]>([])
@@ -228,7 +262,10 @@ export function useComposer(deps: ComposerDeps) {
   // that commits the candidate, so the ref is cleared on the next macrotask — that keeps the
   // guard active for the committing Enter without swallowing a later, genuine Enter-to-send.
   const composingRef = useRef(false)
-  const composerRef = useRef<HTMLTextAreaElement>(null)
+  const composerRef = useRef<HTMLDivElement>(null)
+  const quotesByIdRef = useRef<Map<string, QuoteBlock>>(new Map())
+  const nextQuoteIdRef = useRef(1)
+  const savedRangeRef = useRef<Range | null>(null)
   // The assistant bubble the last slash command opened, waiting to be closed: a side-channel
   // command's output goes to the panel, so this is what its one-line anchor is written into.
   const commandRef = useRef<{ sid: string; id: string } | null>(null)
@@ -252,33 +289,16 @@ export function useComposer(deps: ComposerDeps) {
   const atQueryRef = useRef<string | null>(null)
   const atSeqRef = useRef(0) // stale-response guard
   const atTimerRef = useRef<number | null>(null)
-  // Per-session draft store: switching conversations saves the current text + attachments
+  // Per-session draft store: switching conversations saves the current segments + attachments
   // under the outgoing session id and restores the target session's draft, so a half-written
   // prompt never leaks into another conversation.
-  const draftsRef = useRef<Record<string, { text: string; attachments: DraftAttachment[] }>>({})
+  const draftsRef = useRef<Record<string, { segments: DraftSegment[]; attachments: DraftAttachment[] }>>({})
   const prevSidRef = useRef<string>(currentId)
-  // inputRef / attachmentsRef mirror the live draft for event listeners and session-switch saves.
-  const inputRef = useRef(input)
-  useEffect(() => { inputRef.current = input }, [input])
+  // segmentsRef / attachmentsRef mirror the live draft for event listeners and session-switch saves.
+  const segmentsRef = useRef<DraftSegment[]>(segments)
+  useEffect(() => { segmentsRef.current = segments }, [segments])
   const attachmentsRef = useRef(attachments)
   useEffect(() => { attachmentsRef.current = attachments }, [attachments])
-  useLayoutEffect(() => {
-    const prev = prevSidRef.current
-    if (prev && prev !== currentId) {
-      if (inputRef.current || attachmentsRef.current.length > 0) {
-        draftsRef.current[prev] = { text: inputRef.current, attachments: attachmentsRef.current }
-      } else {
-        delete draftsRef.current[prev]
-      }
-      const next = draftsRef.current[currentId] || { text: '', attachments: [] }
-      setInput(next.text)
-      setAttachments(next.attachments)
-      setAt(null)
-      setCmdDismissed(null)
-      setPasteError('')
-    }
-    prevSidRef.current = currentId
-  }, [currentId])
   // atStateRef mirrors the picker state for the same reason (see the file-drop listener: a
   // drop with the picker open must replace the reference being typed, not append after it).
   const atStateRef = useRef<AtPickerState | null>(null)
@@ -333,25 +353,22 @@ export function useComposer(deps: ComposerDeps) {
     }, AT_SEARCH_DEBOUNCE_MS)
   }, [currentId])
 
-  // syncAtRef recomputes the picker from the composer's value + caret. Called on every
-  // text/selection change, which is also how it closes: no reference under the caret means
-  // no picker.
-  const syncAtRef = useCallback((value: string, caret: number) => {
-    const ref = atRefAt(value, caret)
+  // syncAtRef recomputes the picker from the current text run + caret inside the contenteditable
+  // editor (each quote chip acts as a boundary so @-queries stay local to the text between chips).
+  const syncAtRef = useCallback((allowEndFallback = false) => {
+    const editor = composerRef.current
+    if (!editor) { closeAt(); return }
+    const run = getTextRunAtCaret(editor) ?? (allowEndFallback ? getTrailingTextRun(editor) : null)
+    if (!run) { closeAt(); return }
+    const ref = atRefAt(run.text, run.caret)
     if (!ref) {
       closeAt()
       return
     }
-    // A '#' that opens no namespace is ordinary text ("#include", "#123"): no picker over it, so
-    // typing a heading or an issue number is not interrupted by a popup that could only come back
-    // empty.
     if (ref.mark === HASH_REF_MARK && hashNamespace(ref.query).ns === 'none') {
       closeAt()
       return
     }
-    // Typing '#' is the moment to start asking the nodes: the answer costs a round trip per node,
-    // and the typing that follows is what the reader spends it on. It is fire-and-forget — the rows
-    // that come back later carry whatever the probe found by then.
     if (ref.mark === HASH_REF_MARK) {
       try {
         void Promise.resolve(AgentService.WarmAgents()).catch(() => {})
@@ -359,66 +376,223 @@ export function useComposer(deps: ComposerDeps) {
         /* the picker still works: reachability just stays "检查中…" */
       }
     }
-    const count = countAtRefs(value)
+    const count = countAtRefs(plainTextFromSegments(segmentsRef.current))
     setAt((prev) => (prev && prev.start === ref.start && prev.mark === ref.mark && prev.query === ref.query
       ? { ...prev, count }
       : { start: ref.start, mark: ref.mark, query: ref.query, items: [], idx: 0, loading: true, count }))
     if (atQueryRef.current !== ref.query) scheduleAtSearch(ref.mark, ref.query)
   }, [closeAt, scheduleAtSearch])
 
+  const saveCurrentRange = useCallback(() => {
+    const editor = composerRef.current
+    if (!editor) return
+    const sel = window.getSelection()
+    if (!sel || sel.rangeCount === 0) return
+    const r = sel.getRangeAt(0)
+    if (editor.contains(r.startContainer)) {
+      savedRangeRef.current = r.cloneRange()
+    }
+  }, [])
+
+  const syncFromEditor = useCallback(() => {
+    const editor = composerRef.current
+    if (!editor) return
+    const next = parseEditorDom(editor, quotesByIdRef.current)
+    segmentsRef.current = next
+    setSegments(next)
+    saveCurrentRange()
+    syncAtRef(true)
+  }, [saveCurrentRange, syncAtRef])
+
+  const chipCallbacksRef = useRef<ChipCallbacks>({ onRemove: () => {}, onInspect: () => {} })
+  const chipCallbacks = useMemo<ChipCallbacks>(() => ({
+    onRemove: (id, chipEl) => chipCallbacksRef.current.onRemove(id, chipEl),
+    onInspect: (quote, chipEl) => chipCallbacksRef.current.onInspect(quote, chipEl),
+  }), [])
+
+  chipCallbacksRef.current = {
+    onRemove: (id, chipEl) => {
+      const editor = composerRef.current
+      if (!editor || !editor.contains(chipEl)) return
+      const keepCaret = document.activeElement === editor
+      removeChipEl(editor, chipEl, keepCaret)
+      setInspected((cur) => (cur && cur.quote.id === id ? null : cur))
+      syncFromEditor()
+    },
+    onInspect: (quote, chipEl) => {
+      setInspected((cur) => {
+        if (cur && cur.quote.id === quote.id) return null
+        const r = chipEl.getBoundingClientRect()
+        return { quote, chipEl, left: r.left, top: r.top }
+      })
+    },
+  }
+
+  const applySegments = useCallback((next: DraftSegment[], focusAndEnd = false) => {
+    segmentsRef.current = next
+    setSegments(next)
+    savedRangeRef.current = null
+    setInspected(null)
+    const editor = composerRef.current
+    if (!editor) return
+    renderSegmentsIntoEditor(editor, next, quotesByIdRef.current, chipCallbacks)
+    if (focusAndEnd) {
+      requestAnimationFrame(() => {
+        const node = composerRef.current
+        if (!node) return
+        node.focus()
+        setCaretAtEnd(node)
+        saveCurrentRange()
+      })
+    }
+  }, [chipCallbacks, saveCurrentRange])
+
+  useLayoutEffect(() => {
+    const prev = prevSidRef.current
+    if (prev && prev !== currentId) {
+      if (segmentsRef.current.length > 0 || attachmentsRef.current.length > 0) {
+        draftsRef.current[prev] = {
+          segments: segmentsRef.current.map((s) => (s.type === 'quote' ? { type: 'quote', quote: { ...s.quote } } : { ...s })),
+          attachments: attachmentsRef.current,
+        }
+      } else {
+        delete draftsRef.current[prev]
+      }
+      const next = draftsRef.current[currentId] || { segments: [], attachments: [] }
+      applySegments(next.segments, false)
+      setAttachments(next.attachments)
+      setAt(null)
+      setCmdDismissed(null)
+      setPasteError('')
+    }
+    prevSidRef.current = currentId
+  }, [currentId, applySegments])
+
+  // Expose `.value` on the contenteditable div so smoke drivers & demo.go keep working.
+  useLayoutEffect(() => {
+    const el = composerRef.current
+    if (!el) return
+    Object.defineProperty(el, 'value', {
+      configurable: true,
+      get() {
+        const segs = segmentsRef.current
+        return segmentsHaveQuotes(segs) ? buildDraftDisplayText(segs) : plainTextFromSegments(segs)
+      },
+      set(v: string) {
+        const str = v == null ? '' : String(v)
+        const next: DraftSegment[] = str ? [{ type: 'text', text: str }] : []
+        segmentsRef.current = next
+        savedRangeRef.current = null
+        setInspected(null)
+        renderSegmentsIntoEditor(el, next, quotesByIdRef.current, chipCallbacks)
+        if (document.activeElement === el) setCaretAtEnd(el)
+        if (el.lastChild instanceof Text) {
+          const r = document.createRange()
+          r.setStart(el.lastChild, el.lastChild.data.length)
+          r.collapse(true)
+          savedRangeRef.current = r
+        }
+        flushSync(() => setSegments(next))
+      },
+    })
+  }, [chipCallbacks])
+
+  // Close the quote inspect popover on outside click or Escape.
+  useEffect(() => {
+    if (!inspected) return
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null
+      if (target?.closest('.composer-quote-popover')) return
+      if (inspected.chipEl.contains(target)) return
+      setInspected(null)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setInspected(null)
+    }
+    window.addEventListener('mousedown', onDown, true)
+    window.addEventListener('keydown', onKey, true)
+    return () => {
+      window.removeEventListener('mousedown', onDown, true)
+      window.removeEventListener('keydown', onKey, true)
+    }
+  }, [inspected])
+
   // insertAtCaret splices text into the composer at the caret, keeping the focus and the
   // caret after the inserted text.
   const insertAtCaret = useCallback((text: string, trailingSpace: boolean, resync: boolean) => {
-    const caret = composerRef.current?.selectionStart ?? inputRef.current.length
-    const ins = insertRefText(inputRef.current, caret, text, trailingSpace)
-    setInput(ins.value)
-    requestAnimationFrame(() => {
-      const node = composerRef.current
-      if (!node) return
-      node.focus()
-      node.setSelectionRange(ins.caret, ins.caret)
-      if (resync) syncAtRef(ins.value, ins.caret)
-    })
-  }, [syncAtRef])
+    const editor = composerRef.current
+    if (!editor) return
+    const hadCaret = isCaretInsideEditor(editor)
+    editor.focus()
+    if (!hadCaret) {
+      if (savedRangeRef.current && editor.contains(savedRangeRef.current.startContainer)) {
+        const sel = window.getSelection()
+        sel?.removeAllRanges()
+        sel?.addRange(savedRangeRef.current.cloneRange())
+      } else {
+        setCaretAtEnd(editor)
+      }
+    }
+    const run = getTextRunAtCaret(editor)
+    const chBefore = run && run.caret > 0 ? run.text[run.caret - 1] : ''
+    const lead = chBefore && !/\s/.test(chBefore) ? ' ' : ''
+    const insert = lead + text + (trailingSpace ? ' ' : '')
+    insertTextAtCaretInEditor(editor, insert, true)
+    const next = parseEditorDom(editor, quotesByIdRef.current)
+    segmentsRef.current = next
+    setSegments(next)
+    saveCurrentRange()
+    if (resync) syncAtRef()
+  }, [saveCurrentRange, syncAtRef])
 
   // A pasted image is BYTES with no path, so the backend stores it first (under the session's own
   // directory) and answers with what is needed to keep it in the draft: the @-reference that
   // attaches it (folded into the text at send, the same route a dropped FILE takes — and the route
-  // an image already travels to the model) and the stored path the strip draws it from. Pasting
-  // TEXT is left alone: this only claims the gesture when the clipboard actually carries an image,
-  // so nothing about ordinary paste changes.
-  const onPaste = useCallback((e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+  // an image already travels to the model) and the stored path the strip draws it from.
+  // Plain text paste strips HTML formatting so rich text never leaks into the contenteditable box.
+  const onPaste = useCallback((e: React.ClipboardEvent<HTMLDivElement>) => {
     const items = e.clipboardData?.items
-    if (!items || items.length === 0) return
     const images: File[] = []
-    for (let i = 0; i < items.length; i++) {
-      const item = items[i]
-      if (item.kind !== 'file' || !item.type.startsWith('image/')) continue
-      const f = item.getAsFile()
-      if (f) images.push(f)
-    }
-    if (images.length === 0) return
-    // Claimed: otherwise the browser would also paste the image's textual form (a file name, or
-    // nothing at all) into the draft.
-    e.preventDefault()
-    void (async () => {
-      for (const f of images) {
-        try {
-          const url = await readAsDataURL(f)
-          const res = await AgentService.SavePastedImage(currentId, f.type, url.slice(url.indexOf(',') + 1))
-          const ref = res?.ref
-          const path = res?.path
-          if (ref && path) {
-            setAttachments((prev) => [...prev, { ref, path, name: baseName(path) }])
-            continue
-          }
-          setPasteError(res?.error || '粘贴的图片没有存下来')
-        } catch {
-          setPasteError('粘贴的图片没有存下来')
-        }
+    if (items) {
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i]
+        if (item.kind !== 'file' || !item.type.startsWith('image/')) continue
+        const f = item.getAsFile()
+        if (f) images.push(f)
       }
-    })()
-  }, [currentId])
+    }
+    if (images.length > 0) {
+      e.preventDefault()
+      void (async () => {
+        for (const f of images) {
+          try {
+            const url = await readAsDataURL(f)
+            const res = await AgentService.SavePastedImage(currentId, f.type, url.slice(url.indexOf(',') + 1))
+            const ref = res?.ref
+            const path = res?.path
+            if (ref && path) {
+              setAttachments((prev) => [...prev, { ref, path, name: baseName(path) }])
+              continue
+            }
+            setPasteError(res?.error || '粘贴的图片没有存下来')
+          } catch {
+            setPasteError('粘贴的图片没有存下来')
+          }
+        }
+      })()
+      return
+    }
+    const plain = e.clipboardData?.getData('text/plain')
+    if (plain != null) {
+      e.preventDefault()
+      const editor = composerRef.current
+      if (!editor) return
+      if (!document.execCommand?.('insertText', false, plain)) {
+        insertTextAtCaretInEditor(editor, plain, true)
+      }
+      syncFromEditor()
+    }
+  }, [currentId, syncFromEditor])
 
   // removeAttachment drops one picture from the draft. The stored file stays: it is the reference
   // the reader may re-paste into a later message, and a deleted screenshot is not something they
@@ -435,34 +609,34 @@ export function useComposer(deps: ComposerDeps) {
     return () => window.clearTimeout(t)
   }, [pasteError])
 
-  // acceptAt REPLACES the reference being typed with the picked row's own reference
-  // — it must not splice at the caret, or the "#query" the user was typing survives
-  // and the text ends up with a stray "#" (counted as a second reference). A
-  // directory keeps the picker open on the new prefix so the user can drill in; a namespace row
-  // ("#a:") does the same thing one level up — it OPENS a namespace and the popup moves into it. A
-  // session or node row is a leaf (its reference is the whole thing, and what it expands to
-  // is the backend's business).
+  // acceptAt REPLACES the reference being typed with the picked row's own reference.
   const acceptAt = useCallback((match?: AtMatch) => {
     if (!match || !at) return
+    const editor = composerRef.current
+    if (!editor) return
     const dir = !!match.isDir
     const opens = dir || match.kind === 'prefix'
-    // The backend decides the reference form (relative under the primary root,
-    // absolute under an additional one, "#a:<node id>" for a node, "#s:<id>" for a conversation);
-    // Path is only what the row displays. A row that OPENS a namespace gets no trailing space: the
-    // reference is not finished, and a space would end it on the spot.
     const text = (match.ref || '@' + match.path) + (dir ? '/' : opens ? '' : ' ')
-    const ins = replaceRefText(inputRef.current, at.start, text)
-    atQueryRef.current = null // whatever follows is a fresh query
+    atQueryRef.current = null
     setAt(null)
-    setInput(ins.value)
-    requestAnimationFrame(() => {
-      const node = composerRef.current
-      if (!node) return
-      node.focus()
-      node.setSelectionRange(ins.caret, ins.caret)
-      if (opens) syncAtRef(ins.value, ins.caret)
-    })
-  }, [at, syncAtRef])
+    const hadCaret = isCaretInsideEditor(editor)
+    editor.focus()
+    if (!hadCaret) {
+      if (savedRangeRef.current && editor.contains(savedRangeRef.current.startContainer)) {
+        const sel = window.getSelection()
+        sel?.removeAllRanges()
+        sel?.addRange(savedRangeRef.current.cloneRange())
+      } else {
+        setCaretAtEnd(editor)
+      }
+    }
+    replaceTextInCurrentRun(editor, at.start, at.start + 1 + at.query.length, text)
+    const next = parseEditorDom(editor, quotesByIdRef.current)
+    segmentsRef.current = next
+    setSegments(next)
+    saveCurrentRange()
+    if (opens) syncAtRef()
+  }, [at, saveCurrentRange, syncAtRef])
 
   // ── AskUserQuestion ───────────────────────────────────────────────────────
   // The agent parks the turn and waits for answers; the questions arrive as an event and are
@@ -588,19 +762,18 @@ export function useComposer(deps: ComposerDeps) {
     const next = { ...pendingRef.current, [sid]: list.filter((_, i) => i !== idx) }
     pendingRef.current = next
     setPending(next)
-    const piece = item.draftText ?? item.display
-    setInput((cur) => (cur.trim() ? (piece ? `${piece}\n${cur}` : cur) : piece))
+    const pieceSegments: DraftSegment[] = item.segments?.length
+      ? item.segments.map((s) => (s.type === 'quote' ? { type: 'quote', quote: { ...s.quote } } : { ...s }))
+      : (item.draftText ?? item.display) ? [{ type: 'text', text: item.draftText ?? item.display }] : []
+    const cur = segmentsRef.current
+    const combined: DraftSegment[] = hasDraftContent(cur) && pieceSegments.length
+      ? [...pieceSegments, { type: 'text', text: '\n' }, ...cur]
+      : pieceSegments.length ? pieceSegments : cur
+    applySegments(combined, true)
     if (item.attachments?.length) {
-      setAttachments((cur) => [...item.attachments!, ...cur])
+      setAttachments((c) => [...item.attachments!, ...c])
     }
-    window.setTimeout(() => {
-      const el = composerRef.current
-      if (!el) return
-      el.focus()
-      const end = el.value.length
-      el.setSelectionRange(end, end)
-    }, 0)
-  }, [])
+  }, [applySegments])
   const clearPending = useCallback((sid: string) => {
     if (!(pendingRef.current[sid] || []).length) return
     const next = { ...pendingRef.current, [sid]: [] }
@@ -828,15 +1001,17 @@ export function useComposer(deps: ComposerDeps) {
   // (nothing is dropped silently) while the command runs on its own. Folding them in would have
   // appended the references as the command's arguments.
   const send = useCallback(() => {
-    const typed = input.trim()
-    const carried = typed.startsWith('/') ? [] : attachments
-    const out = composeMessage(typed, carried)
+    const segs = segmentsRef.current
+    const plain = plainTextFromSegments(segs).trim()
+    const isCmd = !segmentsHaveQuotes(segs) && plain.startsWith('/')
+    const carried = isCmd ? [] : attachments
+    const out = composeMessage(segs, carried)
     if (!out.text) return
     closeAt()
-    setInput('')
+    applySegments([])
     if (carried.length) setAttachments([])
     route(out)
-  }, [input, attachments, closeAt, route])
+  }, [attachments, closeAt, applySegments, route])
 
   // acceptCommand completes the palette's highlighted name into the input, leaving a trailing
   // space so arguments follow naturally. Completing rather than sending is deliberate:
@@ -844,9 +1019,8 @@ export function useComposer(deps: ComposerDeps) {
   const acceptCommand = useCallback((cmd?: CommandVO) => {
     if (!cmd) return
     setCmdIdx(0)
-    setInput('/' + cmd.name + ' ')
-    requestAnimationFrame(() => composerRef.current?.focus())
-  }, [])
+    applySegments([{ type: 'text', text: '/' + cmd.name + ' ' }], true)
+  }, [applySegments])
 
   // sendPendingNow is the queue's "[立即发送]": interrupt the running turn and send the queued
   // text as the next one.
@@ -961,13 +1135,12 @@ export function useComposer(deps: ComposerDeps) {
           closeAt()
           if (open) {
             // Drop while the picker is open: replace the "@query" being typed.
-            const ins = replaceRefText(inputRef.current, open.start, batch + ' ')
-            setInput(ins.value)
-            requestAnimationFrame(() => {
-              const node = composerRef.current
-              node?.focus()
-              node?.setSelectionRange(ins.caret, ins.caret)
-            })
+            const editor = composerRef.current
+            if (editor) {
+              editor.focus()
+              replaceTextInCurrentRun(editor, open.start, open.start + 1 + open.query.length, batch + ' ')
+              syncFromEditor()
+            }
             return
           }
           insertAtCaret(batch, true, false)
@@ -975,7 +1148,7 @@ export function useComposer(deps: ComposerDeps) {
       })()
     })
     return () => off?.()
-  }, [currentId, closeAt, insertAtCaret])
+  }, [currentId, closeAt, insertAtCaret, syncFromEditor])
 
   // Questions arrive while the turn is parked; the form renders in the transcript (see
   // AssistantBubble), so pull the view down to it.
@@ -1046,57 +1219,22 @@ export function useComposer(deps: ComposerDeps) {
     return () => off?.()
   }, [sendText, takePending, clearAsk, clearPerm, releaseLocal])
 
-  // ── Height (the box hugs its text; the reader drags the top edge to overrule it) ──────
-  // inputHeight: the reader's own box height (drag / arrow keys), null while they have not asked
-  // for one. measuredH: what the draft itself needs. One number serves both the height and the
-  // ceiling in the reader's case: the stylesheet's max-height exists to stop the DEFAULT from
-  // eating the transcript, and a reader who deliberately asks for a taller box has already
-  // answered that question.
+  // ── Height (the contenteditable box hugs its content; the reader drags the top edge to overrule it) ──
   const [inputHeight, setInputHeight] = useState<number | null>(null)
-  const [measuredH, setMeasuredH] = useState<number | null>(null)
   const [heightDragging, setHeightDragging] = useState(false)
   const heightDragRef = useRef<{ y: number; h: number } | null>(null)
   const heightDetachRef = useRef<(() => void) | null>(null)
-  // measureInput: how tall the draft itself needs to be, right now — read from the element with
-  // the height it is about to be given taken OFF (otherwise the box's own height answers instead
-  // of the text's), and put back afterwards so React keeps owning that property (see inputStyle).
-  const measureInput = useCallback(() => {
-    const el = composerRef.current
-    if (!el) return
-    const prev = el.style.height
-    el.style.height = ''
-    const need = el.scrollHeight
-    el.style.height = prev
-    setMeasuredH(need > COMPOSER_INPUT_MIN_H ? Math.min(need, COMPOSER_INPUT_MAX_H) : null)
-  }, [])
-  // The composer can be unmounted mid-drag (a session switch re-renders the footer); then
-  // nothing would ever remove the window listeners.
   useEffect(() => () => heightDetachRef.current?.(), [])
-  // A shrunken window must not leave a box taller than its share of the screen — and the box's
-  // own WIDTH moved with it, so the measurement has to be redone too (a draft that wraps onto two
-  // lines at the old width may fit in one at the new one).
   useEffect(() => {
     const onResize = () => {
       setInputHeight((h) => (h === null ? h : Math.min(h, composerInputMaxH())))
-      measureInput()
     }
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
-  }, [measureInput])
-  // Measure the draft. A textarea never sizes itself, so without this a long message would type
-  // itself out inside a one-line window; with it, the box is as tall as what it holds and there
-  // is no dead space under a short one. Layout effect, so the frame that paints the new text
-  // already has the box that fits it. The reader's height wins while they have one (a drag is a
-  // decision, and it comes back here the moment they drag back to the floor).
-  useLayoutEffect(() => {
-    if (inputHeight !== null) return
-    measureInput()
-  }, [input, inputHeight, measureInput])
+  }, [])
 
   const startHeightDrag = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault()
-    // The baseline comes from the DOM, not from a constant: on the first drag the box is whatever
-    // the stylesheet made it, and that is the honest starting point.
     const startH = inputHeight ?? composerRef.current?.offsetHeight ?? COMPOSER_INPUT_MIN_H
     heightDragRef.current = { y: e.clientY, h: startH }
     setInputHeight(startH)
@@ -1104,7 +1242,6 @@ export function useComposer(deps: ComposerDeps) {
     const heightAt = (clientY: number) => {
       const d = heightDragRef.current
       if (!d) return null
-      // Up is taller: the handle sits on the TOP edge, so the box grows away from the pointer.
       return Math.max(COMPOSER_INPUT_MIN_H, Math.min(composerInputMaxH(), Math.round(d.h + (d.y - clientY))))
     }
     const move = (ev: PointerEvent) => {
@@ -1116,7 +1253,6 @@ export function useComposer(deps: ComposerDeps) {
       heightDragRef.current = null
       detach()
       setHeightDragging(false)
-      // Dragged back down to the floor = "not resized", so the default stays a single value in CSS.
       setInputHeight(h !== null && h > COMPOSER_INPUT_MIN_H ? h : null)
     }
     const detach = () => {
@@ -1126,47 +1262,32 @@ export function useComposer(deps: ComposerDeps) {
       document.body.classList.remove('is-resizing-y')
       heightDetachRef.current = null
     }
-    // Attached synchronously, like the side panel's resizer: React commits the state
-    // asynchronously, and a fast drag delivers its first moves before an effect could attach.
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', finish)
     window.addEventListener('pointercancel', finish)
     document.body.classList.add('is-resizing-y')
     heightDetachRef.current = detach
   }
-  // One step of keyboard height, shared by the handle's ↑↓ and by ⌘⇧↑/↓ inside the field: same step,
-  // same floor and ceiling, so the two ways in cannot drift apart. Back at the floor the value returns
-  // to null — "not resized" stays ONE value, and that value is the stylesheet's.
   const nudgeHeight = (dir: number) => {
     const from = inputHeight ?? composerRef.current?.offsetHeight ?? COMPOSER_INPUT_MIN_H
     const next = Math.max(COMPOSER_INPUT_MIN_H, Math.min(composerInputMaxH(), from + dir * COMPOSER_INPUT_KEY_STEP))
     setInputHeight(next > COMPOSER_INPUT_MIN_H ? next : null)
   }
-  // Arrow keys resize too: the handle is a real focusable separator, not a decoration.
   const onHeightKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
     const dir = e.key === 'ArrowUp' ? 1 : e.key === 'ArrowDown' ? -1 : 0
     if (!dir) return
     e.preventDefault()
     nudgeHeight(dir)
   }
-  // Height and max-height together for the reader's number, and only once they have resized;
-  // otherwise the measured height (which the stylesheet's own max-height already caps).
   const inputStyle = inputHeight
     ? { height: inputHeight, maxHeight: inputHeight }
-    : measuredH
-      ? { height: measuredH }
-      : undefined
+    : undefined
 
-  // ── Focus ─────────────────────────────────────────────────────────────────  // The two halves of the UI hand focus to each other (Esc leaves the composer, a new
-  // session enters it), and those callers sit in dependency lists — so both get a stable
-  // identity instead of a fresh closure per render, which would make every caller churn.
+  // ── Focus ─────────────────────────────────────────────────────────────────
   const focusInput = useCallback(() => composerRef.current?.focus(), [])
   const focusTranscript = useCallback(() => chatRef.current?.focus(), [chatRef])
 
-  // insertRef puts a reference into the draft at the caret and focuses the box — the way the FILE TREE
-  // pastes a file (its context menu's 插入 @ 引用) and the same path a native drop takes. The
-  // reference itself is the backend's spelling (atfile.RefForPath, through ResolveDroppedPaths), so
-  // what lands here is exactly what a drop would have inserted.
+  // insertRef puts a reference into the draft at the caret and focuses the box.
   const insertRef = useCallback((text: string) => {
     if (!text) return
     closeAt()
@@ -1174,40 +1295,47 @@ export function useComposer(deps: ComposerDeps) {
     composerRef.current?.focus()
   }, [closeAt, insertAtCaret])
 
-  // insertDraft puts a whole message into the box instead of sending it — the ask panel's 发送, and
-  // the same reason the microphone's text lands here (see the voice input effect): a message composed
-  // somewhere else is worth one look before it becomes a turn, and a sent turn cannot be taken back.
-  //
-  // It APPENDS rather than riding the caret (unlike insertRef): this is a whole block with its own
-  // 「文件：…」 head and its own question, and a reader who had left the caret in the middle of a
-  // sentence would get it spliced in there. A blank line separates it from what was already typed —
-  // run together, the two read as one message. Focus and the caret land after it.
-  const insertDraft = useCallback((text: string) => {
+  // insertQuote 把选中的文字以缩略引用块放入输入框（在记忆的光标处或末尾），不抢当前焦点。
+  const insertQuote = useCallback((source: string, text: string) => {
     const body = text.trim()
     if (!body) return
-    closeAt()
-    const before = inputRef.current.trimEnd()
-    const value = before ? before + '\n\n' + body : body
-    setInput(value)
-    requestAnimationFrame(() => {
-      const node = composerRef.current
-      if (!node) return
-      node.focus()
-      node.setSelectionRange(value.length, value.length)
-    })
-  }, [closeAt, setInput])
+    const editor = composerRef.current
+    const quote: QuoteBlock = { id: `q-${nextQuoteIdRef.current++}`, source, text: body }
+    if (!editor) {
+      const next: DraftSegment[] = [...segmentsRef.current, { type: 'quote', quote }]
+      segmentsRef.current = next
+      setSegments(next)
+      return
+    }
+    savedRangeRef.current = insertQuoteAtSavedRange(editor, quote, savedRangeRef.current, quotesByIdRef.current, chipCallbacks)
+    const next = parseEditorDom(editor, quotesByIdRef.current)
+    segmentsRef.current = next
+    setSegments(next)
+  }, [chipCallbacks])
 
-  // The "/" palette is DERIVED from the input rather than stored, so it can never disagree
-  // with what would actually be dispatched: it is open while the input is a bare command name
-  // still being typed (a space means arguments follow, an exact name means it is complete),
-  // and Esc dismisses it for the current query only, so typing on reopens it.
-  const cmdQuery = input.startsWith('/') && !/\s/.test(input.slice(1)) ? input.slice(1) : null
+  const hasQuotes = segmentsHaveQuotes(segments)
+  const isEmpty = !hasDraftContent(segments)
+  const canSend = !isEmpty || attachments.length > 0
+
+  // The "/" palette is DERIVED from the plain text when there are no quote chips.
+  const cmdQuery = !hasQuotes && input.startsWith('/') && !/\s/.test(input.slice(1)) ? input.slice(1) : null
   const cmdMatches = cmdQuery === null ? [] : cmdList.filter((c) => c.name.startsWith(cmdQuery.toLowerCase()))
   const cmdOpen = cmdQuery !== null && cmdDismissed !== cmdQuery && !cmdList.some((c) => c.name === cmdQuery)
 
+  const removeInspectedQuote = useCallback(() => {
+    if (!inspected) return
+    chipCallbacks.onRemove(inspected.quote.id, inspected.chipEl)
+  }, [inspected, chipCallbacks])
+
+  const setInput = useCallback((v: string) => {
+    applySegments(v ? [{ type: 'text', text: v }] : [], false)
+  }, [applySegments])
+
   return {
     // input box
-    input, setInput, composerRef, composingRef, syncAtRef, closeAt, focusInput, focusTranscript, insertRef,
+    input, setInput, segments, isEmpty, canSend, composerRef, composingRef, syncFromEditor, saveCurrentRange, syncAtRef, closeAt, focusInput, focusTranscript, insertRef,
+    // quote chips
+    insertQuote, inspected, setInspected, removeInspectedQuote,
     // input box height (drag / arrow keys; never persisted)
     inputStyle, startHeightDrag, onHeightKey, heightDragging, nudgeHeight,
     // @-picker + "/" palette
@@ -1221,7 +1349,7 @@ export function useComposer(deps: ComposerDeps) {
     // bash permission (a policy `ask` rule parked the turn on the user)
     perms: perms[currentId] || [], answerPerm: answerPermCurrent, clearPerm,
     // sending
-    send, submit, insertDraft, answerSteer, noticeCommandResult,
+    send, submit, answerSteer, noticeCommandResult,
     // pasted/dropped images (the strip above the box; folded into the text at send)
     onPaste, pasteError, attachments, removeAttachment,
     // voice input (the microphone button; the backend owns the state, this reads it)
@@ -1392,12 +1520,14 @@ export function ComposerControls({ running, canSend, sendingNow, onSend, onStop,
 // value — so what is rendered and what is sent can never disagree. The <footer> around it
 // (and the status row that shares that footer) belongs to the caller.
 export function Composer({ api, running, cronRunning, onStop, onPageTurn }: { api: ComposerApi; running: boolean; cronRunning?: boolean; onStop: () => void; onPageTurn: (delta: number) => void }) {
-  const { input, setInput, composerRef, composingRef, syncAtRef, closeAt, at, setAt, acceptAt, cmdOpen, cmdMatches, cmdIdx, setCmdIdx, setCmdDismissed, cmdQuery, acceptCommand, pending, dropPending, editPending, clearPending, sendPendingNow, sendingNow, send, focusTranscript, inputStyle, startHeightDrag, onHeightKey, heightDragging, nudgeHeight, onPaste, pasteError, attachments, removeAttachment, voiceState, voiceAvailable, voiceNotice, toggleVoice } = api
+  const { isEmpty, canSend, composerRef, composingRef, syncFromEditor, saveCurrentRange, syncAtRef, closeAt, at, setAt, acceptAt, cmdOpen, cmdMatches, cmdIdx, setCmdIdx, setCmdDismissed, cmdQuery, acceptCommand, pending, dropPending, editPending, clearPending, sendPendingNow, sendingNow, send, focusTranscript, inputStyle, startHeightDrag, onHeightKey, heightDragging, nudgeHeight, onPaste, pasteError, attachments, removeAttachment, voiceState, voiceAvailable, voiceNotice, toggleVoice, inspected, setInspected, removeInspectedQuote } = api
+  const [composing, setComposing] = useState(false)
 
   // ONE line above the box, because a paste failure and a recording's complaint can never both be
   // news at the same moment — and two stacked notices would push the conversation up twice.
   const notice = pasteError ? `⚠ ${pasteError}` : voiceNotice
   const voiceLabel = voiceButtonLabel(voiceState)
+  const placeholder = running ? '正在运行…Enter 加入待发送' : '发送消息给 Tachi…（@ 文件，# 会话/节点）'
 
   return (
     <>
@@ -1407,7 +1537,7 @@ export function Composer({ api, running, cronRunning, onStop, onPageTurn }: { ap
         {/* The grab strip along the box's top edge: a real focusable separator, and the only way
             the reader says "I need more room to write this than the text itself asks for". It sits
             INSIDE the box — as an overlay on its top padding, so it costs the box no height — and
-            it must not swallow the box's own focus (a click on it never focuses the textarea:
+            it must not swallow the box's own focus (a click on it never focuses the field:
             that is what preventDefault is for). */}
         <div className={`composer-resizer${heightDragging ? ' is-dragging' : ''}`} role="separator"
           aria-orientation="horizontal" aria-label="调整输入框高度" tabIndex={0}
@@ -1438,37 +1568,57 @@ export function Composer({ api, running, cronRunning, onStop, onPageTurn }: { ap
             reader wants to SEE before sending, and the reference that attaches it is folded into the
             text only at send time (composeMessage) — that is what keeps a path out of the box. */}
         <DraftAttachments items={attachments} onRemove={removeAttachment} />
-        {/* One row: the text, and the controls beside it (bottom-aligned). The buttons used to get
-            a row of their own under the text — height charged to every message, and the blank it
-            left under a one-line draft was the taller half of the box. */}
+        {/* One row: the text + inline quote chips, and the controls beside it (bottom-aligned). */}
         <div className="composer-row">
           <div className="composer-input-wrap">
-            <textarea className="composer-input" ref={composerRef} rows={1} value={input} style={inputStyle}
-              onChange={(e) => { setInput(e.target.value); syncAtRef(e.target.value, e.target.selectionStart ?? e.target.value.length) }}
-              onSelect={(e) => { const el = e.currentTarget; syncAtRef(el.value, el.selectionStart ?? el.value.length) }}
-              onBlur={() => closeAt()}
-              onCompositionStart={() => { composingRef.current = true }}
-              onCompositionEnd={() => { window.setTimeout(() => { composingRef.current = false }, 0) }}
+            <div
+              className={`composer-input${isEmpty && !composing ? ' is-empty' : ''}`}
+              ref={composerRef}
+              contentEditable
+              suppressContentEditableWarning
+              role="textbox"
+              aria-multiline="true"
+              aria-label="发送消息给 Tachi"
+              data-placeholder={placeholder}
+              style={inputStyle}
+              onInput={() => {
+                if (composingRef.current) return
+                syncFromEditor()
+              }}
+              onKeyUp={() => {
+                if (composingRef.current) return
+                saveCurrentRange()
+                syncAtRef()
+              }}
+              onMouseUp={() => {
+                saveCurrentRange()
+                syncAtRef()
+              }}
+              onBlur={() => {
+                saveCurrentRange()
+                closeAt()
+              }}
+              onCompositionStart={() => {
+                composingRef.current = true
+                setComposing(true)
+              }}
+              onCompositionEnd={() => {
+                window.setTimeout(() => {
+                  composingRef.current = false
+                  setComposing(false)
+                  syncFromEditor()
+                }, 0)
+              }}
               onKeyDown={(e) => {
                 const ime = composingRef.current || imeActive(e)
-                // ⌃U / ⌃D page the transcript, and they work HERE too — the caret is usually in this
-                // box when someone wants to look back up at what was just said. The message area's own
-                // handler cannot do it for us: it refuses keys targeted at a field, by design, and a
-                // keydown born here never passes through it anyway. So the composer claims the pair and
-                // hands it to the same half-page scroll the badge's gesture uses. That takes the two
-                // away from WebKit's own text handling in this field (macOS gives ⌃D a caret meaning —
-                // delete forward): a key that means different things depending on where the focus is is
-                // the worse deal, and paging the conversation is what the pair means everywhere else.
+                const editor = composerRef.current
+                // ⌃U / ⌃D page the transcript.
                 if (!ime && e.ctrlKey && (e.key === 'u' || e.key === 'd')) {
                   e.preventDefault()
                   onPageTurn(e.key === 'd' ? 1 : -1)
                   return
                 }
-                // ⌘⇧↑/⌘⇧↓ resize the box from INSIDE the field — the handle's own ↑↓ and the drag stay
-                // as they are. Deliberately not a window-level binding: ⌥↑/⌥↓ already walks the diff
-                // pane's findings, and a global handler would have to out-guess which pane is focused.
-                // Plain ⌘↑/⌘↓ keep the text system's caret gestures (and still select, with ⇧, to the
-                // ends of the box).
+                // ⌘⇧↑/⌘⇧↓ resize the box from INSIDE the field.
                 if (!ime && isMod(e) && e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
                   e.preventDefault()
                   nudgeHeight(e.key === 'ArrowUp' ? 1 : -1)
@@ -1477,7 +1627,6 @@ export function Composer({ api, running, cronRunning, onStop, onPageTurn }: { ap
                 // While the @-picker is open it owns the navigation keys; an IME composing
                 // (candidate selection) owns them first.
                 if (!ime && at) {
-                  // ↑↓ / Ctrl+N·P move the highlight (see listNav); the picker clamps at the ends.
                   const delta = listNav(e)
                   if (delta) {
                     e.preventDefault()
@@ -1487,15 +1636,12 @@ export function Composer({ api, running, cronRunning, onStop, onPageTurn }: { ap
                     return
                   }
                   if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
-                    // Tab/Enter accept the highlighted match; with no match, Enter still sends
-                    // (Tab just dismisses the picker).
                     if (at.items.length > 0) { e.preventDefault(); acceptAt(at.items[at.idx]); return }
                     if (e.key === 'Tab') { e.preventDefault(); closeAt(); return }
                   }
                   if (e.key === 'Escape') { e.preventDefault(); closeAt(); return }
                 }
-                // The "/" palette owns the navigation keys while it is open (the @-picker cannot
-                // be open at the same time: one is triggered by "@", the other by a leading "/").
+                // The "/" palette owns the navigation keys while it is open.
                 if (!ime && cmdOpen) {
                   const delta = listNav(e)
                   if (delta) {
@@ -1505,32 +1651,36 @@ export function Composer({ api, running, cronRunning, onStop, onPageTurn }: { ap
                   }
                   if (e.key === 'Tab') { e.preventDefault(); acceptCommand(cmdMatches[Math.min(cmdIdx, cmdMatches.length - 1)]); return }
                   if (e.key === 'Escape') { e.preventDefault(); setCmdDismissed(cmdQuery); return }
-                  // Enter completes rather than sends while the name is still partial:
-                  // "/rev" + Enter must not run the wrong command.
                   if (e.key === 'Enter' && !e.shiftKey && cmdMatches.length > 0) {
                     e.preventDefault()
                     acceptCommand(cmdMatches[Math.min(cmdIdx, cmdMatches.length - 1)])
                     return
                   }
                 }
-                // Esc hands the focus to the message area (the Vim-like keys live there). Not
-                // listed in the shortcut sheet on purpose: it is a focus affordance, not a
-                // feature shortcut.
-                if (e.key === 'Escape') { e.preventDefault(); focusTranscript(); return }
-                if (e.key !== 'Enter' || e.shiftKey) return
-                // Enter while an IME is composing confirms the candidate (选词), it must not send
-                // the message.
+                if (!ime && editor && handleChipKeyDown(e, editor, syncFromEditor)) return
+                if (e.key === 'Escape') {
+                  e.preventDefault()
+                  if (inspected) { setInspected(null); return }
+                  focusTranscript()
+                  return
+                }
+                if (e.key === 'Enter' && e.shiftKey) {
+                  if (ime || !editor) return
+                  e.preventDefault()
+                  insertNewlineAtCaret(editor)
+                  syncFromEditor()
+                  return
+                }
+                if (e.key !== 'Enter') return
                 if (ime) return
                 e.preventDefault()
                 send()
               }}
               onPaste={onPaste}
-              placeholder={running ? '正在运行…Enter 加入待发送' : '发送消息给 Tachi…（@ 文件，# 会话/节点）'} />
+            />
           </div>
-          <ComposerControls running={running} canSend={!!input.trim() || attachments.length > 0} sendingNow={sendingNow}
+          <ComposerControls running={running} canSend={canSend} sendingNow={sendingNow}
             onSend={send} onStop={onStop}>
-            {/* 语音输入：只在能转写的机器上出现（macOS 26 之前转写那半不存在）。它和发送键并排，
-                因为它产出的东西就落在旁边那个输入框里——两件事是同一个动作的两半。 */}
             {voiceAvailable && (
               <button
                 className={`mic-btn${voiceState === 'recording' ? ' is-recording' : ''}`}
@@ -1543,6 +1693,26 @@ export function Composer({ api, running, cronRunning, onStop, onPageTurn }: { ap
           </ComposerControls>
         </div>
       </div>
+      {inspected && createPortal(
+        <div
+          className="composer-quote-popover"
+          role="dialog"
+          aria-label="引用全文"
+          style={{
+            left: Math.min(Math.max(12, inspected.left), Math.max(12, window.innerWidth - 360)),
+            bottom: Math.max(12, window.innerHeight - inspected.top + 8),
+          }}
+        >
+          <div className="composer-quote-popover-head">
+            <span className="composer-quote-popover-src" title={inspected.quote.source || '来自对话'}>
+              {inspected.quote.source ? `${quoteSourceLabel(inspected.quote.source)} · ${inspected.quote.source}` : '来自对话消息'}
+            </span>
+            <button type="button" className="composer-quote-popover-del" onClick={removeInspectedQuote}>删除</button>
+          </div>
+          <div className="composer-quote-popover-body">{inspected.quote.text}</div>
+        </div>,
+        document.body,
+      )}
     </>
   )
 }

@@ -22,11 +22,13 @@ package main
 // Design: docs/2026-09-11-desktop-diff-review-design.md §12.2
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -100,21 +102,9 @@ type FileDiffVO struct {
 // with its own git. Each file carries the root it came from (FileDiffVO.Root/RootLabel), which
 // is what lets the panel resolve it to the right absolute path instead of assuming the primary
 // root and silently opening a same-named file there.
-func (s *AgentService) GetTurnDiff(sessionID string, paths []string) TurnDiffVO {
-	primary, additional := s.desk.sessionRoots(sessionID)
-	if primary == "" {
-		return TurnDiffVO{Note: "尚未选择工作目录，只能看到片段 diff"}
-	}
-	vo := TurnDiffVO{Root: primary}
-	labels := rootLabels(primary, additional)
-
-	roots := append([]string{primary}, additional...)
-	// WHICH root a requested path belongs to is decided ONCE, for all of them. Deciding it per
-	// root (each root calling the others' paths "outside") reported every additional-root path
-	// as belonging nowhere, which is both the wrong sentence and, before this, the reason such
-	// a path was silently dropped.
-	owned := make([][]string, len(roots))
-	unclaimed := 0
+func assignPathsToRoots(primary string, additional, paths []string) (roots []string, owned [][]string, unclaimed int) {
+	roots = append([]string{primary}, additional...)
+	owned = make([][]string, len(roots))
 	for _, p := range paths {
 		abs := resolveUnder(primary, p)
 		if abs == "" {
@@ -133,6 +123,19 @@ func (s *AgentService) GetTurnDiff(sessionID string, paths []string) TurnDiffVO 
 		}
 		owned[owner] = append(owned[owner], abs)
 	}
+	return roots, owned, unclaimed
+}
+
+func (s *AgentService) GetTurnDiff(sessionID string, paths []string) TurnDiffVO {
+	primary, additional := s.desk.sessionRoots(sessionID)
+	if primary == "" {
+		return TurnDiffVO{Note: "尚未选择工作目录，只能看到片段 diff"}
+	}
+	vo := TurnDiffVO{Root: primary}
+	labels := rootLabels(primary, additional)
+
+	// WHICH root a requested path belongs to is decided ONCE, for all of them.
+	roots, owned, unclaimed := assignPathsToRoots(primary, additional, paths)
 
 	repos := 0
 	var ignored []string
@@ -247,6 +250,118 @@ func (s *AgentService) CountWorkingTreeChanges(sessionID string) int {
 		}
 	}
 	return count
+}
+
+// GetTurnGitStat computes real git diff line counts (`git diff --numstat` plus untracked text
+// line counts) for the paths a turn declared. Returns nil when paths is empty, no root is a git
+// repository, or git reports zero changes for those paths — so callers never fall back to
+// misleading fragment counts.
+func (s *AgentService) GetTurnGitStat(sessionID string, paths []string) *TurnChangesVO {
+	if len(paths) == 0 {
+		return nil
+	}
+	primary, additional := s.desk.sessionRoots(sessionID)
+	if primary == "" {
+		return nil
+	}
+	roots, owned, _ := assignPathsToRoots(primary, additional, paths)
+
+	totalFiles := 0
+	totalAdded := 0
+	totalRemoved := 0
+	for i, root := range roots {
+		if len(owned[i]) == 0 || !fileutil.IsDir(root) {
+			continue
+		}
+		if out, err := gitOutput(root, "rev-parse", "--is-inside-work-tree"); err != nil || strings.TrimSpace(out) != "true" {
+			continue
+		}
+		seen := make(map[string]struct{})
+		addNumstat := func(out string) {
+			for _, e := range parseNumstatZ(out) {
+				seen[e.path] = struct{}{}
+				totalAdded += e.added
+				totalRemoved += e.removed
+			}
+		}
+		if _, err := gitOutput(root, "rev-parse", "--verify", "HEAD"); err == nil {
+			if out, err := gitOutput(root, gitArgs([]string{"diff", "--numstat", "-z", "--no-renames", "HEAD", "--"}, owned[i])...); err == nil {
+				addNumstat(out)
+			}
+		} else {
+			if out, err := gitOutput(root, gitArgs([]string{"diff", "--numstat", "-z", "--no-renames", "--cached", "--"}, owned[i])...); err == nil {
+				addNumstat(out)
+			}
+			if out, err := gitOutput(root, gitArgs([]string{"diff", "--numstat", "-z", "--no-renames", "--"}, owned[i])...); err == nil {
+				addNumstat(out)
+			}
+		}
+		if listing, err := gitOutput(root, gitArgs([]string{"ls-files", "-z", "--others", "--exclude-standard", "--"}, owned[i])...); err == nil {
+			for _, rel := range strings.Split(listing, "\x00") {
+				if rel == "" {
+					continue
+				}
+				if _, ok := seen[rel]; ok {
+					continue
+				}
+				seen[rel] = struct{}{}
+				totalAdded += countTextFileLines(filepath.Join(root, filepath.FromSlash(rel)))
+			}
+		}
+		totalFiles += len(seen)
+	}
+	if totalFiles == 0 {
+		return nil
+	}
+	return &TurnChangesVO{
+		Files:   totalFiles,
+		Added:   totalAdded,
+		Removed: totalRemoved,
+		Source:  changeSourceGit,
+	}
+}
+
+type numstatEntry struct {
+	path    string
+	added   int
+	removed int
+}
+
+// parseNumstatZ parses `git diff --numstat -z --no-renames` output (`added\tremoved\tpath\0`).
+func parseNumstatZ(out string) []numstatEntry {
+	if out == "" {
+		return nil
+	}
+	var entries []numstatEntry
+	for _, rec := range strings.Split(out, "\x00") {
+		if rec == "" {
+			continue
+		}
+		parts := strings.SplitN(rec, "\t", 3)
+		if len(parts) != 3 || parts[2] == "" {
+			continue
+		}
+		added, _ := strconv.Atoi(parts[0])
+		removed, _ := strconv.Atoi(parts[1])
+		entries = append(entries, numstatEntry{path: parts[2], added: added, removed: removed})
+	}
+	return entries
+}
+
+func countTextFileLines(abs string) int {
+	looksText, err := fileutil.LooksLikeText(abs)
+	if err != nil || !looksText {
+		return 0
+	}
+	data, err := os.ReadFile(abs)
+	if err != nil || len(data) == 0 {
+		return 0
+	}
+	n := bytes.Count(data, []byte{'\n'})
+	if data[len(data)-1] != '\n' {
+		n++
+	}
+	return n
 }
 
 // rootChanges is one root's share of a working-tree diff.

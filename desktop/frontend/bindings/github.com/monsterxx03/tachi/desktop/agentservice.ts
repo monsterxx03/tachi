@@ -416,18 +416,18 @@ export function GetTurnChanges(sessionID: string, turn: number, paths: string[] 
     return $Call.ByID(2115146208, sessionID, turn, paths);
 }
 
-/**
- * GetTurnDiff returns the working-tree diff of paths (the files a turn touched) under the
- * session's workspace. An empty paths list means the whole tree.
- * 
- * EVERY root is diffed, not just the primary one: a session can carry additional roots, and a
- * path under one of them is not "outside the repository" — it is in a DIFFERENT repository,
- * with its own git. Each file carries the root it came from (FileDiffVO.Root/RootLabel), which
- * is what lets the panel resolve it to the right absolute path instead of assuming the primary
- * root and silently opening a same-named file there.
- */
 export function GetTurnDiff(sessionID: string, paths: string[] | null): $CancellablePromise<$models.TurnDiffVO> {
     return $Call.ByID(2623298140, sessionID, paths);
+}
+
+/**
+ * GetTurnGitStat computes real git diff line counts (`git diff --numstat` plus untracked text
+ * line counts) for the paths a turn declared. Returns nil when paths is empty, no root is a git
+ * repository, or git reports zero changes for those paths — so callers never fall back to
+ * misleading fragment counts.
+ */
+export function GetTurnGitStat(sessionID: string, paths: string[] | null): $CancellablePromise<$models.TurnChangesVO | null> {
+    return $Call.ByID(2894955887, sessionID, paths);
 }
 
 export function GetUIState(): $CancellablePromise<$models.UIStateVO> {

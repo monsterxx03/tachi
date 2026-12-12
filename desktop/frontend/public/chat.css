@@ -182,6 +182,35 @@
   background: var(--user-code-bg);
   color: var(--user-code-ink);
 }
+.msg-quote {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 260px;
+  padding: 1px 7px;
+  margin: 1px 2px;
+  border-radius: var(--radius-sm);
+  background: var(--user-code-bg);
+  color: var(--user-ink);
+  font-size: var(--fs-meta);
+  line-height: 1.45;
+  vertical-align: baseline;
+}
+.msg-quote-src {
+  font-weight: 500;
+  color: var(--user-ink-dim);
+  flex-shrink: 0;
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.msg-quote-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
 /* Pictures the message carried, under the words (UserImageStrip). The bubble is plain text, so
    these are the one thing in it that is not text: kept small — a screenshot taken at full size
    would be the whole bubble — and clicked to open at full size, like any other image here. */
@@ -524,25 +553,143 @@
   border: none;
   outline: none;
   resize: none;
-  /* A flex item of .composer-row now, and it HUGS what it holds: composer.tsx grows it to the
-     text's own height (up to max-height, where the text starts to scroll), so the resting box is
-     ONE line tall and there is no dead space under a short draft. Width must still be explicit —
-     a textarea's UA default (~185px) is narrower than the box it sits in. */
   width: 100%;
   color: var(--text);
   font-size: var(--fs-body);
   line-height: 1.55;
   font-family: inherit;
-  /* One line. The floor mirrors COMPOSER_INPUT_MIN_H in composer.tsx, so "dragged back down" and
-     "never dragged" are the same look; `rows={1}` on the element and a padding of zero are what
-     make the UA's own textarea box agree with that floor (a bare textarea is two rows tall with
-     its own 2px inset, which is exactly the dead space that used to sit under a short draft). */
   min-height: 24px;
   max-height: 200px;
   padding: 0;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .composer-input::placeholder { color: var(--text-faint); }
+.composer-input.is-empty::before {
+  content: attr(data-placeholder);
+  color: var(--text-faint);
+  pointer-events: none;
+}
 .composer-input-wrap { flex: 1 1 auto; min-width: 0; }
+
+/* 行内缩略引用块：跟周围文字混排，能整块删除、点开看全文，也可以在块之间插话。 */
+.composer-quote {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 240px;
+  vertical-align: baseline;
+  padding: 1px 4px 1px 7px;
+  margin: 1px 2px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-ring);
+  color: var(--text);
+  font-size: var(--fs-meta);
+  line-height: 1.4;
+  user-select: none;
+  cursor: pointer;
+  transition: background 0.12s var(--ease), border-color 0.12s var(--ease);
+}
+.composer-quote:hover {
+  background: var(--accent-ring);
+}
+.composer-quote-src {
+  color: var(--accent-2);
+  font-weight: 500;
+  flex-shrink: 0;
+  max-width: 90px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.composer-quote-sep {
+  color: var(--text-faint);
+  flex-shrink: 0;
+}
+.composer-quote-text {
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.composer-quote-del {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border: none;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 13px;
+  line-height: 1;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 0.12s var(--ease), background 0.12s var(--ease);
+}
+.composer-quote-del:hover {
+  color: var(--red);
+  background: var(--red-wash);
+}
+.composer-quote-popover {
+  position: fixed;
+  z-index: var(--z-selection);
+  width: 340px;
+  max-width: calc(100vw - 24px);
+  background: var(--panel-solid);
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-2);
+  padding: 8px 10px;
+  animation: panel-in 0.14s var(--ease) both;
+}
+.composer-quote-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 6px;
+}
+.composer-quote-popover-src {
+  font-size: var(--fs-micro);
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.composer-quote-popover-del {
+  border: none;
+  background: transparent;
+  color: var(--red);
+  font-family: inherit;
+  font-size: var(--fs-micro);
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.composer-quote-popover-del:hover {
+  background: var(--red-wash);
+}
+.composer-quote-popover-body {
+  font-size: var(--fs-meta);
+  line-height: 1.5;
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 180px;
+  overflow-y: auto;
+  user-select: text;
+}
 /* ── Pictures the draft carries ───────────────────────────────────────────── */
 /* A pasted or dropped image sits here instead of an @-path in the text: 54px of thumbnail says
    "this picture is attached" at a glance, where a path names a file the reader never asked to

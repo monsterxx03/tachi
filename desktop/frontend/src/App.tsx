@@ -29,12 +29,13 @@ import { TasksPanel, taskKey } from './tasks'
 import { OneOffPanel, useOneOffs, oneOffRunLabel, ONE_OFF_PANEL_DEFAULT_WIDTH } from './oneoff'
 import { FileTreePanel, FILE_TREE_DEFAULT_WIDTH } from './filetree'
 import { FileView } from './fileview'
-import { onAskSelection, SelectionAsk, AskQueuePanel } from './selask'
+import { onQuoteSelection, SelectionAsk } from './selask'
+import { parseDisplayTokens } from './drafteditor'
 import { useFileTree, type OpenFile } from './useFileTree'
 import { RewindChainOverlay } from './rewindchain'
 import { ProjectPalette, SessionPalette, FilePalette, type ProjectChoice } from './palette'
 import type { OneOffRun } from './agentEvents'
-import type { BackgroundTaskVO, OneOffVO, PeerBoardVO, ProjectVO, RewindPreviewVO, RewindTurnVO, CronJobVO, CronTargetVO, FileMatchVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
+import type { BackgroundTaskVO, OneOffVO, PeerBoardVO, ProjectVO, RewindPreviewVO, RewindTurnVO, CronJobVO, CronTargetVO, FileMatchVO, TurnChangesVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import { PlanChip, PlanPanel } from './plan'
 import { SettingsPage } from './settings'
 import { RemotePage } from './remote'
@@ -119,8 +120,9 @@ function useElapsedMs(ts: string | undefined, running: boolean): number {
   return Number.isNaN(start) ? 0 : Math.max(0, now - start)
 }
 
-const AssistantBubble = memo(function AssistantBubble({ m, workDir, elapsedMs, onFoldToggle, ask, onAnswer, perms, onPermAnswer, onToggleDiff, onToggleAllDiffs, onOpenDiffPanel, onReviewChanges, onReviewAll, onOpenOneOff, onFork, reviewPending, reviewDone, reviewNotice, allReviewPending, allReviewDone, allReviewNotice, allReviewFiles, sessionBusy }: {
+const AssistantBubble = memo(function AssistantBubble({ m, sessionId, workDir, elapsedMs, onFoldToggle, ask, onAnswer, perms, onPermAnswer, onToggleDiff, onToggleAllDiffs, onOpenDiffPanel, onReviewChanges, onReviewAll, onOpenOneOff, onFork, reviewPending, reviewDone, reviewNotice, allReviewPending, allReviewDone, allReviewNotice, allReviewFiles, sessionBusy }: {
   m: Message
+  sessionId: string
   workDir: string
   // Diff interaction: one card at a time, or the whole turn from the footer chip.
   onToggleDiff?: (partIndex: number) => void
@@ -188,17 +190,32 @@ const AssistantBubble = memo(function AssistantBubble({ m, workDir, elapsedMs, o
   // that live in it (完整 diff / 评审本轮改动) — for a turn whose changes the tool calls DID
   // declare. So the numbers decide the source, and the note rides along to say why.
   const cp = m.changes && !m.changes.note ? m.changes : null
+  const [gitStat, setGitStat] = useState<TurnChangesVO | null>(null)
+  const pathsKey = diffStat.paths.join('\n')
+  useEffect(() => {
+    if (cp || m.running || !sessionId || !pathsKey) {
+      setGitStat(null)
+      return
+    }
+    let dead = false
+    AgentService.GetTurnGitStat(sessionId, diffStat.paths)
+      .then((res) => { if (!dead) setGitStat(res || null) })
+      .catch(() => { if (!dead) setGitStat(null) })
+    return () => { dead = true }
+  }, [cp, m.running, sessionId, pathsKey])
+
   const chip = cp
     ? { files: cp.files, added: cp.added, removed: cp.removed, source: 'checkpoint' as const, note: '' }
-    : { files: diffStat.files, added: diffStat.added, removed: diffStat.removed, source: 'tools' as const, note: m.changes?.note || '' }
+    : gitStat && gitStat.files > 0
+      ? { files: gitStat.files, added: gitStat.added, removed: gitStat.removed, source: 'git' as const, note: m.changes?.note || '' }
+      : { files: diffStat.files, added: 0, removed: 0, source: 'tools' as const, note: m.changes?.note || '' }
   const diffParts = (m.parts || []).filter((p) => p.type === 'tool' && p.change && p.done && p.ok)
   const allDiffsOpen = diffParts.length > 0 && diffParts.every((p) => p.diffOpen)
-  // The chip's tooltip: where the numbers came from, and what clicking does. The second half
-  // matters because the two can differ — a turn whose changes came from a SHELL command has no
-  // fragment diffs to unfold, and its numbers are exactly the ones no fragment ever counted.
   const chipTitle = (chip.source === 'checkpoint'
     ? '与这一轮开始时对比（含 shell 改动）'
-    : `来自工具调用的片段行数，不是 git numstat${chip.note ? `；检查点没有这一轮的数字（${chip.note}）` : ''}${diffStat.shell ? '；不含 shell 改动' : ''}`)
+    : chip.source === 'git'
+      ? `对照 git HEAD 的真实改动行数${chip.note ? `（未生成快照：${chip.note}）` : ''}${diffStat.shell ? '；不含未声明的 shell 改动' : ''}`
+      : `${m.running ? '本轮进行中，暂只统计涉及文件数' : chip.note ? `未生成快照（${chip.note}），暂只统计涉及文件数` : '暂无可统计的 git diff，暂只统计涉及文件数'}${diffStat.shell ? '；不含 shell 改动' : ''}`)
     + (diffParts.length === 0 ? '；点击打开完整 diff' : '；点击展开本轮所有片段 diff')
 
   // Whether this footer carries the 「评审所有改动」 entry. onReviewAll is passed only for the LATEST
@@ -438,8 +455,8 @@ const AssistantBubble = memo(function AssistantBubble({ m, workDir, elapsedMs, o
                 <span>{chip.files} files</span>
                 {chip.added > 0 ? <span className="diff-count is-add">+{chip.added}</span> : null}
                 {chip.removed > 0 ? <span className="diff-count is-del">−{chip.removed}</span> : null}
-                {chip.source === 'tools' && diffStat.shell ? <span className="diff-chip-shell">· 含 shell</span> : null}
-                {chip.source === 'tools' ? <span className="diff-chip-shell">· 来自工具调用</span> : null}
+                {chip.source !== 'checkpoint' && diffStat.shell ? <span className="diff-chip-shell">· 含 shell</span> : null}
+                {chip.source === 'git' ? <span className="diff-chip-shell">· 对照 git HEAD</span> : null}
               </button>
             ) : null}
             {/* The entries about the turn's work: the full diff, the two review scopes, and the
@@ -1226,21 +1243,7 @@ function App() {
     openTreeFile({ path: f.absPath, name: f.path.split('/').pop() || f.absPath, root: f.rootPath, label: f.root, mode })
   }, [openTreeFile])
 
-  // 选中一段文字就能「问当前会话」：菜单浮出来的地方有两个（文件视图、附件卡片展开的预览，
-  // 见 selask.tsx），而把那条消息交给会话的只有这里 —— 所以「发给谁」由 App 说了算（屏幕上这个
-  // 会话）。
-  //
-  // 两种落地方式（`AskDelivery`）：Shift+回车是当场发，走 composer.submit（不是直连绑定：一轮还在
-  // 跑时它会排队等下一个插话点，而 sendMessage 会被当场拒掉 —— 跟评审面板的「发给 agent」是同一条
-  // 路、同一个理由）；面板上的「发送」则是**放进输入框**（composer.insertDraft），由读的人看一眼、
-  // 改完自己发 —— 一起攒的几段拼出来常常值得顺一遍，而发出去就撤不回来了。
-  //
-  // 两种都把人带回会话：回答流（或那几句话）在会话全文里，站在文件上看不见它。
-  useEffect(() => onAskSelection((text, how) => {
-    if (how === 'draft') composer.insertDraft(text)
-    else composer.submit(text)
-    setView('chat')
-  }), [composer.submit, composer.insertDraft])
+  // (selection-ask handler lives below once managedSession and flashAction are in scope)
 
   // 插入 @ 引用: the tree hands over a path, the backend spells the reference (atfile.RefForPath,
   // through the same binding a dropped file uses), and the composer puts it at the caret. Nothing here
@@ -3145,6 +3148,21 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
   // boundary; this is the courtesy that keeps a reader from walking into it.
   const managedSession = currentSessionItem?.kind ? currentSessionItem : null
 
+  // 选区菜单点「引用」之后，把内容以缩略引用块放入输入框，人留在原地继续读、继续选。
+  // 只在普通会话里启用（受管只读会话没有输入框）。若当前在文件视图或全屏预览浮层里，
+  // 输入框被盖在下面，顺手弹一条轻提示确认已经放进去。
+  const viewRef = useRef(view)
+  viewRef.current = view
+  useEffect(() => {
+    if (managedSession) return
+    return onQuoteSelection((q) => {
+      composer.insertQuote(q.source, q.text)
+      if (viewRef.current !== 'chat' || document.querySelector('.viewer-overlay')) {
+        flashAction('已引用到输入框')
+      }
+    })
+  }, [managedSession, composer.insertQuote, flashAction])
+
   // The sidebar's grouping (see the memo above): the list renders the project groups, then the
   // plain 新建会话 button, then the 无项目 bucket — so it has to know whether that bucket exists.
 
@@ -3530,7 +3548,7 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
                     return (
                       <Fragment key={m.id}>
                         <UserBubble onContextMenu={(e) => { void openRewindMenu(e, m, currentId) }}>
-                          {m.text}
+                          {renderUserMessageText(m.text)}
                           <UserImageStrip paths={m.images} />
                           <span className="user-meta">
                             {m.reminder ? <button className="reminder-head" title="系统提醒" onClick={() => setReminderModal(m.reminder || '')}><span className="reminder-ico">!</span></button> : null}
@@ -3555,6 +3573,7 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
                     <AssistantBubble
                       key={m.id}
                       m={m}
+                      sessionId={currentId}
                       workDir={workDir}
                       elapsedMs={m.running ? runningElapsedMs : undefined}
                       onFoldToggle={repinAfterFoldToggle}
@@ -4203,11 +4222,22 @@ function reviewDoneLabel(slot: ReviewSlot, result: (ReviewSlot & { run: OneOffRu
           onDelete={(job) => void deleteCronJob(job)}
         />
       ) : null}
-      {/* 待提问队列唯一的渲染者：三个宿主各有自己的选中菜单，但队列只有一份、面板只有一个
-          （见 selask.tsx）—— 面板挂在应用上而不是某个宿主里，正是为了让这件事只有一种形态。 */}
-      <AskQueuePanel />
     </div>
   )
+}
+
+function renderUserMessageText(text?: string) {
+  if (!text) return null
+  const tokens = parseDisplayTokens(text)
+  if (tokens.length === 1 && tokens[0].type === 'text') return text
+  return tokens.map((tok, i) => (
+    tok.type === 'text' ? <Fragment key={i}>{tok.text}</Fragment> : (
+      <span className="msg-quote" key={i}>
+        {tok.source ? <span className="msg-quote-src">{tok.source}</span> : null}
+        <span className="msg-quote-text">“{tok.snippet}”</span>
+      </span>
+    )
+  ))
 }
 
 // humanize renders a token count as a compact human-friendly number, e.g.

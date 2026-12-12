@@ -106,6 +106,11 @@ const smoke = (() => {
   function type(sel, value) {
     const el = typeof sel === 'string' ? q(sel) : sel
     if (!el) return false
+    if (el.isContentEditable) {
+      el.value = value
+      el.dispatchEvent(new Event('input', { bubbles: true }))
+      return true
+    }
     const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
     Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value)
     el.dispatchEvent(new Event('input', { bubbles: true }))
