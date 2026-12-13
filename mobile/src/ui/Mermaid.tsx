@@ -1,7 +1,7 @@
 import { Asset } from 'expo-asset';
 import { File } from 'expo-file-system';
 import { Feather } from '@expo/vector-icons';
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -125,7 +125,7 @@ function buildMermaidHtml(
 </body></html>`;
 }
 
-export function Mermaid({ source, height = 220 }: { source: string; height?: number }) {
+export const Mermaid = memo(function Mermaid({ source, height = 220 }: { source: string; height?: number }) {
   const { tokens: t } = useTheme();
   const insets = useSafeAreaInsets();
   const [js, setJs] = useState<string | null>(cachedJS);
@@ -150,7 +150,7 @@ export function Mermaid({ source, height = 220 }: { source: string; height?: num
   }, [js]);
 
   const html = useMemo(() => buildMermaidHtml(js, source, t, false), [js, source, t]);
-  const zoomHtml = useMemo(() => buildMermaidHtml(js, source, t, true), [js, source, t]);
+  const zoomHtml = useMemo(() => (zoomed ? buildMermaidHtml(js, source, t, true) : null), [zoomed, js, source, t]);
 
   return (
     <>
@@ -165,7 +165,10 @@ export function Mermaid({ source, height = 220 }: { source: string; height?: num
               onMessage={(e) => {
                 const h = Number(e.nativeEvent.data);
                 // 只接受合理的高度：太小是量到了没画完的盒子，太大是异常
-                if (Number.isFinite(h) && h > 60) setBoxHeight(Math.min(Math.ceil(h), 1600));
+                if (Number.isFinite(h) && h > 60) {
+                  const next = Math.min(Math.ceil(h), 1600);
+                  setBoxHeight((prev) => (prev === next ? prev : next));
+                }
               }}
             />
             {/* WebView 自己会吃掉点击，所以放大这一下来自盖在它上面的一层透明 Pressable */}
@@ -233,7 +236,7 @@ export function Mermaid({ source, height = 220 }: { source: string; height?: num
       </Modal>
     </>
   );
-}
+});
 
 const styles = StyleSheet.create({
   box: { borderWidth: 1, borderRadius: 10, marginVertical: 10, overflow: 'hidden' },

@@ -1,6 +1,6 @@
 import { Feather } from '@expo/vector-icons';
 import { memo, useCallback, useMemo, useState } from 'react';
-import { Alert, FlatList, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, FlatList, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
   Easing,
@@ -104,42 +104,46 @@ function SwipeRow({ children, actions }: { children: React.ReactNode; actions: S
   // 所以收起时把整层从可达性树里摘掉（这条要 React 知道，所以只有它过 JS）。
   const [revealed, setRevealed] = useState(false);
 
-  const pan = Gesture.Pan()
-    // **只认往左**（单个负数只设那一端）。写成数组 `[-8, 8]` 的话 `dx > 8` 也激活：往右那
-    // 一划会先被这一行接住、然后一动不动，整页的「右滑进设置」就永远轮不到（这一行在
-    // 列表里铺满整屏，等于把整页手势废掉了）。
-    .activeOffsetX(-8)
-    .failOffsetY([-14, 14])
-    .onUpdate((e) => {
-      const base = opened.value ? -reveal : 0;
-      tx.value = Math.max(-reveal, Math.min(0, base + e.translationX));
-    })
-    .onEnd(() => {
-      const open = tx.value < -reveal / 2;
-      opened.value = open;
-      // 松手吸附：按「还剩多远」定快慢，短距离一下就到位，整段划开才用满时长
-      const remaining = Math.min(1, Math.abs((open ? -reveal : 0) - tx.value) / reveal);
-      tx.value = withTiming(open ? -reveal : 0, {
-        duration: 90 + Math.round(110 * remaining),
-        easing: Easing.out(Easing.cubic),
-      });
-      runOnJS(setRevealed)(open);
-    })
-    // 手势被别处接管（比如列表滚动赢了）：收回去，不要停在半路
-    .onFinalize((_e, success) => {
-      if (success) return;
-      opened.value = false;
-      tx.value = withTiming(0, { duration: 120, easing: Easing.out(Easing.cubic) });
-      runOnJS(setRevealed)(false);
-    });
+  const pan = useMemo(
+    () =>
+      Gesture.Pan()
+        // **只认往左**（单个负数只设那一端）。写成数组 `[-8, 8]` 的话 `dx > 8` 也激活：往右那
+        // 一划会先被这一行接住、然后一动不动，整页的「右滑进设置」就永远轮不到（这一行在
+        // 列表里铺满整屏，等于把整页手势废掉了）。
+        .activeOffsetX(-8)
+        .failOffsetY([-14, 14])
+        .onUpdate((e) => {
+          const base = opened.value ? -reveal : 0;
+          tx.value = Math.max(-reveal, Math.min(0, base + e.translationX));
+        })
+        .onEnd(() => {
+          const open = tx.value < -reveal / 2;
+          opened.value = open;
+          // 松手吸附：按「还剩多远」定快慢，短距离一下就到位，整段划开才用满时长
+          const remaining = Math.min(1, Math.abs((open ? -reveal : 0) - tx.value) / reveal);
+          tx.value = withTiming(open ? -reveal : 0, {
+            duration: 90 + Math.round(110 * remaining),
+            easing: Easing.out(Easing.cubic),
+          });
+          runOnJS(setRevealed)(open);
+        })
+        // 手势被别处接管（比如列表滚动赢了）：收回去，不要停在半路
+        .onFinalize((_e, success) => {
+          if (success) return;
+          opened.value = false;
+          tx.value = withTiming(0, { duration: 120, easing: Easing.out(Easing.cubic) });
+          runOnJS(setRevealed)(false);
+        }),
+    [opened, reveal, tx],
+  );
 
   const style = useAnimatedStyle(() => ({ transform: [{ translateX: tx.value }] }));
 
-  const close = () => {
+  const close = useCallback(() => {
     opened.value = false;
     tx.value = withTiming(0, { duration: 120, easing: Easing.out(Easing.cubic) });
     setRevealed(false);
-  };
+  }, [opened, tx]);
 
   return (
     <View style={styles.swipeWrap}>
@@ -177,7 +181,7 @@ type Item =
   | { kind: 'section'; section: Section; count: number }
   | { kind: 'row'; row: OverviewRow };
 
-export function SessionList({
+export const SessionList = memo(function SessionList({
   rows,
   devices,
   reachable,
@@ -270,7 +274,7 @@ export function SessionList({
    * 三段分组。`rows` 已经按「等你 > 在跑 > 其余」排好了，所以这里只需要在切换段的时候
    * 插一个标题 —— 不重新排序，否则两处排序规则迟早会各说一套。
    */
-  const items = useMemo<Item[]>(() => {
+  const { items, shownCount } = useMemo<{ items: Item[]; shownCount: number }>(() => {
     const shown = filter ? rows.filter((r) => r.key === filter) : rows;
     const out: Item[] = [];
     let last: Section | null = null;
@@ -287,7 +291,7 @@ export function SessionList({
       }
       out.push({ kind: 'row', row });
     }
-    return out;
+    return { items: out, shownCount: shown.length };
   }, [rows, filter]);
 
   const offline = devices.filter((d) => reachable[deviceKey(d)] === false).length;
@@ -328,6 +332,46 @@ export function SessionList({
     [onPin],
   );
 
+  const keyExtractor = useCallback(
+    (it: Item) => (it.kind === 'section' ? `s:${it.section}` : `${it.row.key}:${it.row.session.id}`),
+    [],
+  );
+  const showMachine = filter === null;
+  const renderItem = useCallback(
+    ({ item }: { item: Item }) =>
+      item.kind === 'section' ? (
+        <View style={styles.sect}>
+          <Text style={[styles.sectText, { color: item.section === 'waiting' ? t.amber : t.faint }]}>
+            {SECTION_LABEL[item.section]}
+          </Text>
+          <Text style={[styles.sectCount, { color: item.section === 'waiting' ? t.amber : t.faint }]}>
+            {item.count}
+          </Text>
+        </View>
+      ) : (
+        <SessionRow
+          row={item.row}
+          selected={item.row.session.id === currentId}
+          machine={showMachine}
+          onOpen={onOpen}
+          onDeleteRow={confirmDelete}
+          onPinRow={togglePin}
+          onRename={askRename}
+        />
+      ),
+    [t.amber, t.faint, currentId, showMachine, onOpen, confirmDelete, togglePin, askRename],
+  );
+  const listEmpty = useMemo(
+    () => (
+      <View style={styles.empty}>
+        <Text style={{ color: t.faint, fontSize: 13 }}>
+          {filter ? '这台电脑上还没有对话' : '还没有对话'}
+        </Text>
+      </View>
+    ),
+    [filter, t.faint],
+  );
+
   return (
     <GestureDetector gesture={page.gesture}>
       <Animated.View style={[styles.root, { backgroundColor: t.sid }, page.style]}>
@@ -338,7 +382,7 @@ export function SessionList({
               <View style={[styles.onlineDot, { backgroundColor: offline > 0 ? t.amber : t.green }]} />
               <Text style={[styles.sub, { color: t.faint }]} numberOfLines={1}>
                 {filtered
-                  ? `${filtered.label || filtered.baseUrl} · ${items.filter((i) => i.kind === 'row').length} 段对话${
+                  ? `${filtered.label || filtered.baseUrl} · ${shownCount} 段对话${
                       reachable[deviceKey(filtered)] === false ? ' · 连不上' : ''
                     }`
                   : `${devices.length} 台电脑 · ${devices.length - offline} 台在线`}
@@ -422,8 +466,12 @@ export function SessionList({
 
         <FlatList
           data={items}
-          keyExtractor={(it) => (it.kind === 'section' ? `s:${it.section}` : `${it.row.key}:${it.row.session.id}`)}
+          keyExtractor={keyExtractor}
           contentContainerStyle={styles.listContent}
+          initialNumToRender={16}
+          maxToRenderPerBatch={10}
+          windowSize={9}
+          removeClippedSubviews={Platform.OS === 'android'}
           refreshControl={
             <RefreshControl
               refreshing={refreshing}
@@ -435,35 +483,8 @@ export function SessionList({
               tintColor={t.faint}
             />
           }
-          ListEmptyComponent={
-            <View style={styles.empty}>
-              <Text style={{ color: t.faint, fontSize: 13 }}>
-                {filter ? '这台电脑上还没有对话' : '还没有对话'}
-              </Text>
-            </View>
-          }
-          renderItem={({ item }) =>
-            item.kind === 'section' ? (
-              <View style={styles.sect}>
-                <Text style={[styles.sectText, { color: item.section === 'waiting' ? t.amber : t.faint }]}>
-                  {SECTION_LABEL[item.section]}
-                </Text>
-                <Text style={[styles.sectCount, { color: item.section === 'waiting' ? t.amber : t.faint }]}>
-                  {item.count}
-                </Text>
-              </View>
-            ) : (
-              <SessionRow
-                row={item.row}
-                selected={item.row.session.id === currentId}
-                machine={filter === null}
-                onOpen={onOpen}
-                onDelete={() => confirmDelete(item.row)}
-                onPin={() => togglePin(item.row)}
-                onRename={askRename}
-              />
-            )
-          }
+          ListEmptyComponent={listEmpty}
+          renderItem={renderItem}
         />
 
         {/* 长按一行改名字。标题是那台电脑上的记录，这里只递交一个词：保存之后由 sessions_changed
@@ -483,7 +504,7 @@ export function SessionList({
       </Animated.View>
     </GestureDetector>
   );
-}
+});
 
 /**
  * 一行。**memo 过**：外层的聊天状态每秒会变好几次（流式文字、tps、排队），Shell 一重渲染
@@ -496,8 +517,8 @@ const SessionRow = memo(function SessionRow({
   selected,
   machine,
   onOpen,
-  onDelete,
-  onPin,
+  onDeleteRow,
+  onPinRow,
   onRename,
 }: {
   row: OverviewRow;
@@ -505,8 +526,8 @@ const SessionRow = memo(function SessionRow({
   /** 显示机器名（筛选某台时不显示：整屏都是一台，说两遍只是噪音） */
   machine: boolean;
   onOpen: (deviceIndex: number, id: string) => void;
-  onDelete: () => void;
-  onPin: () => void;
+  onDeleteRow: (row: OverviewRow) => void;
+  onPinRow: (row: OverviewRow) => void;
   /** 长按一行：改名字。左滑只有两个动作，第三个放不下，也不该挤掉「删除」的宽度 */
   onRename: (row: OverviewRow) => void;
 }) {
@@ -514,20 +535,26 @@ const SessionRow = memo(function SessionRow({
   const s = row.session;
   const badge = badgeOf(s);
 
-  const actions: SwipeAction[] = [
-    {
-      label: s.pinned ? '取消置顶' : '置顶',
-      icon: 'bookmark',
-      tone: 'accent',
-      onPress: onPin,
-    },
-    {
-      label: '删除',
-      icon: 'trash-2',
-      tone: 'red',
-      onPress: onDelete,
-    },
-  ];
+  const handlePin = useCallback(() => onPinRow(row), [onPinRow, row]);
+  const handleDelete = useCallback(() => onDeleteRow(row), [onDeleteRow, row]);
+
+  const actions = useMemo<SwipeAction[]>(
+    () => [
+      {
+        label: s.pinned ? '取消置顶' : '置顶',
+        icon: 'bookmark',
+        tone: 'accent',
+        onPress: handlePin,
+      },
+      {
+        label: '删除',
+        icon: 'trash-2',
+        tone: 'red',
+        onPress: handleDelete,
+      },
+    ],
+    [s.pinned, handlePin, handleDelete],
+  );
 
   return (
     <SwipeRow actions={actions}>

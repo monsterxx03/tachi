@@ -1,5 +1,5 @@
 import { Feather } from '@expo/vector-icons';
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -55,7 +55,7 @@ const STAY_AWAY = 320;
 const DOUBLE_TAP = 300;
 
 /** 细条：这一段对话花了多少、跑多快、上下文占了多少、用的哪个模型 */
-function MetaStrip({
+const MetaStrip = memo(function MetaStrip({
   snapshot,
   live,
   onOpenInfo,
@@ -126,7 +126,7 @@ function MetaStrip({
       </Pressable>
     </View>
   );
-}
+});
 
 /**
  * 停止按钮：和桌面那个一模一样 —— 一圈红色在转，中间一个小方块。
@@ -172,7 +172,7 @@ const REF_PICK_LIMIT = 6;
  * 跟手时整行换底色（上 = 发出去，下 = 删掉），松手前就知道会发生什么；松手过了阈值就顺着
  * 那个方向滑出去再落地，没过就弹回来。
  */
-function PendingRow({
+const PendingRow = memo(function PendingRow({
   text,
   onSendNow,
   onDrop,
@@ -244,7 +244,7 @@ function PendingRow({
       </Animated.View>
     </GestureDetector>
   );
-}
+});
 
 /** 回形针展开的三个入口之一。 */
 function AttachItem({ icon, label, onPress }: { icon: keyof typeof Feather.glyphMap; label: string; onPress: () => void }) {
@@ -269,7 +269,7 @@ function AttachItem({ icon, label, onPress }: { icon: keyof typeof Feather.glyph
  * 「已经发出去了」，而桌面那边是排队、在本轮工具调用结束后再插入。所以这里只有两件事：
  * 运行中发送 = 排队；「立即发送 · 打断」= 先停这一轮，等它真的结束了再把队列发出去。
  */
-function Composer({
+const Composer = memo(function Composer({
   running,
   waiting,
   pending,
@@ -332,9 +332,13 @@ function Composer({
   // 把拼写写对。所以「什么算引用」必须和 desktop/frontend/src/lib.ts、agent/atfile 同一条
   // 规则（都在 refs.ts 里，和它一起被测）。
   const syncPick = useCallback((value: string, caret: number) => {
+    if (!value.includes('#')) {
+      setRefPick((p) => (p === null ? p : null));
+      return;
+    }
     const ref = hashRefAt(value, caret);
     if (!ref || hashQuery(ref.query).kind === 'none') {
-      setRefPick(null);
+      setRefPick((p) => (p === null ? p : null));
       return;
     }
     setRefPick({ start: ref.start, end: caret, query: ref.query });
@@ -700,7 +704,7 @@ function Composer({
       </View>
     </View>
   );
-}
+});
 
 /**
  * 一轮的过程：一行概括，点开按记录里的先后展开（桌面的「N 步」那一行的手机版）。
@@ -709,27 +713,44 @@ function Composer({
  * 外面（它是答案），失败的那一步也留在外面。展开时顺序就是它们真正发生的顺序 —— 所以
  * 这里不要按种类分组。
  */
-function ProcessFold({ steps, running }: { steps: ProcessStep[]; running?: boolean }) {
+const ProcessFold = memo(function ProcessFold({ steps, running }: { steps: ProcessStep[]; running?: boolean }) {
   const { tokens: t } = useTheme();
   const [open, setOpen] = useState(false);
-  const tools = steps.filter((s): s is Extract<ProcessStep, { kind: 'tool' }> => s.kind === 'tool');
-  const thinkings = steps.filter((s): s is Extract<ProcessStep, { kind: 'thinking' }> => s.kind === 'thinking');
-  const notes = steps.filter((s) => s.kind === 'note');
-  const names = tools.map((x) => x.pair.msg.toolName ?? '').filter(Boolean);
-  const unique = [...new Set(names)];
-  // 只有中间写的话、没有工具也没有思考：说的就是「这一段是过程，不是答案」
-  const label =
-    tools.length > 0
-      ? `${tools.length} 步`
-      : thinkings.length > 0
-        ? `思考 ${thinkings.length} 段`
-        : `${notes.length} 段过程说明`;
-  const summary =
-    unique.length === 0
-      ? ''
-      : unique.length > 2
-        ? `${unique.slice(0, 2).join('、')} 等`
-        : unique.join('、');
+  const { label, summary } = useMemo(() => {
+    let toolCount = 0;
+    let thinkingCount = 0;
+    let noteCount = 0;
+    const unique: string[] = [];
+    const seen = new Set<string>();
+    for (const s of steps) {
+      if (s.kind === 'tool') {
+        toolCount++;
+        const name = s.pair.msg.toolName ?? '';
+        if (name && !seen.has(name)) {
+          seen.add(name);
+          unique.push(name);
+        }
+      } else if (s.kind === 'thinking') {
+        thinkingCount++;
+      } else {
+        noteCount++;
+      }
+    }
+    // 只有中间写的话、没有工具也没有思考：说的就是「这一段是过程，不是答案」
+    const nextLabel =
+      toolCount > 0
+        ? `${toolCount} 步`
+        : thinkingCount > 0
+          ? `思考 ${thinkingCount} 段`
+          : `${noteCount} 段过程说明`;
+    const nextSummary =
+      unique.length === 0
+        ? ''
+        : unique.length > 2
+          ? `${unique.slice(0, 2).join('、')} 等`
+          : unique.join('、');
+    return { label: nextLabel, summary: nextSummary };
+  }, [steps]);
 
   return (
     // 桌面的工具调用是「一行安静的记录」，不是套在回复里的卡片（`chat.css` 的 `.tool-card`：
@@ -772,20 +793,20 @@ function ProcessFold({ steps, running }: { steps: ProcessStep[]; running?: boole
       ) : null}
     </View>
   );
-}
+});
 
 /**
  * 活气泡：这一轮**正在写的那一段话**。之前写的已经由 items.ts 折成过程那一行了 ——
  * 两边各画一套的话，跑着的时候正文一段段堆在外面、停下来才折，画面会在轮次结束时整段跳。
  */
-function LiveBubble({ text }: { text: string }) {
+const LiveBubble = memo(function LiveBubble({ text }: { text: string }) {
   if (!text) return null;
   return (
     <View style={styles.live}>
       <Markdown text={text} />
     </View>
   );
-}
+});
 
 /**
  * /btw 旁注：一次顺便问的问题。它和主对话一眼就能分开 —— 左边一条竖线、一个「旁注」标签，
@@ -794,7 +815,7 @@ function LiveBubble({ text }: { text: string }) {
  *
  * 它不是对话内容：桌面那边什么都不写，所以重连 / 切会话 / 重启就没了 —— 这就是「便签」。
  */
-function BtwNoteView({ note }: { note: BtwNote }) {
+const BtwNoteView = memo(function BtwNoteView({ note }: { note: BtwNote }) {
   const { tokens: t } = useTheme();
   return (
     <View style={[styles.btw, { borderLeftColor: t.accentLine }]}>
@@ -822,9 +843,9 @@ function BtwNoteView({ note }: { note: BtwNote }) {
       {note.error ? <Text style={[styles.btwError, { color: t.red }]}>✗ {note.error}</Text> : null}
     </View>
   );
-}
+});
 
-export function Chat({
+export const Chat = memo(function Chat({
   snapshot,
   live,
   btw,
@@ -964,11 +985,48 @@ export function Chat({
     );
   }, []);
   const renderRow = useCallback(({ item }: { item: Item }) => renderBody(item), [renderBody]);
+  const keyExtractor = useCallback((it: Item) => it.key, []);
+  const listContentStyle = useMemo(() => [styles.messages, styles.column], []);
   // 一页在飞的时候不要再要一页：滚动事件一秒能来几十次，而服务端那一页是真的要读盘的
-  const wantOlder = () => {
+  const wantOlder = useCallback(() => {
     if (!snapshot.hasMore || olderLoading) return;
     onLoadOlder();
-  };
+  }, [snapshot.hasMore, olderLoading, onLoadOlder]);
+  const listFooter = useMemo(
+    () =>
+      olderLoading ? (
+        <View style={styles.olderHead}>
+          <ActivityIndicator size="small" color={t.faint} />
+          <Text style={{ color: t.faint, fontSize: 11.5 }}>正在读更早的消息…</Text>
+        </View>
+      ) : snapshot.hasMore ? (
+        <Pressable onPress={wantOlder} style={styles.olderHead}>
+          <Feather name="chevron-up" size={13} color={t.faint} />
+          <Text style={{ color: t.faint, fontSize: 11.5 }}>上滑（或点这里）看更早的消息</Text>
+        </Pressable>
+      ) : undefined,
+    [olderLoading, snapshot.hasMore, wantOlder, t.faint],
+  );
+  const listHeader = useMemo(
+    () =>
+      liveTail.length || asks.length || btw.length ? (
+        <View>
+          {btw.map((n) => (
+            <BtwNoteView key={n.btwId} note={n} />
+          ))}
+          {liveTail.map((it) => {
+            if (it.kind === 'live') return <LiveBubble key={it.key} text={it.text} />;
+            if (it.kind === 'process') return <ProcessFold key={it.key} steps={it.steps} running={it.running} />;
+            // 剩下的是这一轮交出来的文件卡：用和历史同一个渲染，附件信息在环境里
+            return <View key={it.key}>{renderBody(it)}</View>;
+          })}
+          {asks.map((it) => (
+            <View key={it.key}>{renderBody(it)}</View>
+          ))}
+        </View>
+      ) : undefined,
+    [btw, liveTail, asks, renderBody],
+  );
 
   const back = useEdgeBack(onEdgeBack);
   // inverted 列表：offset 0 就是**最新那条**，越往上翻越大。所以「回到底部」= 滚到 0。
@@ -1062,13 +1120,18 @@ export function Chat({
         ref={listRef}
         style={styles.list}
         data={reversed}
-        keyExtractor={(it) => it.key}
-        contentContainerStyle={[styles.messages, styles.column]}
+        keyExtractor={keyExtractor}
+        contentContainerStyle={listContentStyle}
         // inverted：最新的一条在底部，偏移 0 就是「贴底」。这样打开会话自然停在最新处，
         // 往上翻出来的一页接在数组末尾（视觉上是顶部），画面一动不动 —— 不用去补偿滚动位置。
         inverted
         onScroll={onScroll}
         scrollEventThrottle={16}
+        initialNumToRender={12}
+        maxToRenderPerBatch={8}
+        windowSize={9}
+        updateCellsBatchingPeriod={30}
+        removeClippedSubviews={Platform.OS === 'android'}
         // 手指在消息上往上滑就收键盘（iOS 跟手收，Android 滑一下就收）。少了这一条，
         // 键盘会一直占着下半屏，只能点别处或按返回 —— 而读历史正是要滑的。
         keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
@@ -1076,41 +1139,8 @@ export function Chat({
         keyboardShouldPersistTaps="handled"
         onEndReached={wantOlder}
         onEndReachedThreshold={0.2}
-        ListFooterComponent={
-          olderLoading ? (
-            <View style={styles.olderHead}>
-              <ActivityIndicator size="small" color={t.faint} />
-              <Text style={{ color: t.faint, fontSize: 11.5 }}>正在读更早的消息…</Text>
-            </View>
-          ) : snapshot.hasMore ? (
-            <Pressable onPress={wantOlder} style={styles.olderHead}>
-              <Feather name="chevron-up" size={13} color={t.faint} />
-              <Text style={{ color: t.faint, fontSize: 11.5 }}>上滑（或点这里）看更早的消息</Text>
-            </Pressable>
-          ) : undefined
-        }
-        ListHeaderComponent={
-          // 列表头部在 inverted 列表里就是**视觉最底部**：先是旁注（它们发生在之前，在上），
-          // 再是实时那一轮（过程一行在正文上面），再往下是待答项 —— 待答项永远最靠底，
-          // 正在跑的内容不能把它挤上去。
-          liveTail.length || asks.length || btw.length ? (
-            <View>
-              {btw.map((n) => (
-                <BtwNoteView key={n.btwId} note={n} />
-              ))}
-              {liveTail.map((it) => {
-                if (it.kind === 'live') return <LiveBubble key={it.key} text={it.text} />;
-                if (it.kind === 'process')
-                  return <ProcessFold key={it.key} steps={it.steps} running={it.running} />;
-                // 剩下的是这一轮交出来的文件卡：用和历史同一个渲染，附件信息在环境里
-                return <View key={it.key}>{renderBody(it)}</View>;
-              })}
-              {asks.map((it) => (
-                <View key={it.key}>{renderBody(it)}</View>
-              ))}
-            </View>
-          ) : undefined
-        }
+        ListFooterComponent={listFooter}
+        ListHeaderComponent={listHeader}
         renderItem={renderRow}
       />
 
@@ -1176,7 +1206,7 @@ export function Chat({
         <EdgeBackZone gesture={back.gesture} />
       </Animated.View>
   );
-}
+});
 
 function StatePill({ session, t }: { session: Snapshot['session']; t: ThemeTokens }) {
   const label = session.readOnly

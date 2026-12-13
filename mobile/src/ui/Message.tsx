@@ -1,5 +1,5 @@
 import { Feather } from '@expo/vector-icons';
-import { memo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
@@ -24,11 +24,11 @@ import { stripReminders } from './reminder';
  * —— 那是手机上唯一能只复制半句的办法，所以这一层不加任何自己的长按手势：包一层
  * `Pressable onLongPress` 的话，原生选区在 Android 上就被吃掉了（做过，又撤了）。
  */
-function AssistantText({ text }: { text: string }) {
+const AssistantText = memo(function AssistantText({ text }: { text: string }) {
   const clean = stripReminders(text);
   if (!clean) return null;
   return <Markdown text={clean} />;
-}
+});
 
 /** 工具参数从 JSON 字符串摊开，读起来像一段代码而不是一行 */
 function prettyArgs(args?: string): string {
@@ -50,7 +50,7 @@ function prettyArgs(args?: string): string {
  * mobile-protocol.md 的 tool_start.autoExpand）自带输出就是要看的东西，让它再点一下才看见
  * 自己刚要求的输出没有道理。之后的展开/收起照旧是读者说了算。
  */
-export function ToolCard({
+export const ToolCard = memo(function ToolCard({
   name,
   title,
   args,
@@ -69,7 +69,8 @@ export function ToolCard({
 }) {
   const { tokens: t } = useTheme();
   const [open, setOpen] = useState(!!defaultOpen);
-  const summary = title || prettyArgs(args).split('\n')[0] || '';
+  const formattedArgs = useMemo(() => prettyArgs(args), [args]);
+  const summary = title || (formattedArgs ? formattedArgs.split('\n')[0] : '');
 
   return (
     // 桌面的工具调用是回复**里的一行安静记录**，不是套在回复里的卡片（`chat.css` 的
@@ -114,8 +115,8 @@ export function ToolCard({
               {result.trimEnd()}
             </Text>
           ) : null}
-          {args ? (
-            <Text style={[styles.block, { color: t.dim, backgroundColor: t.wash }]}>{prettyArgs(args)}</Text>
+          {formattedArgs ? (
+            <Text style={[styles.block, { color: t.dim, backgroundColor: t.wash }]}>{formattedArgs}</Text>
           ) : null}
           {!isError && result ? (
             <Text style={[styles.block, { color: t.dim, backgroundColor: t.wash }]}>{result.trimEnd()}</Text>
@@ -127,7 +128,7 @@ export function ToolCard({
       ) : null}
     </View>
   );
-}
+});
 
 /** 权限卡：等你的授权 */
 function PermissionCard({
@@ -302,16 +303,17 @@ function QuestionCard({
 }
 
 /** SendFile 交付过来的东西：图片直接把缩略图铺在气泡里，文档是一张卡片 */
-function FileCard({
+const FileCard = memo(function FileCard({
   file,
-  source,
+  fileSource,
   onOpen,
 }: {
   file: AttachmentRef;
-  source?: FileSource | null;
+  fileSource?: (a: AttachmentRef) => FileSource | null;
   onOpen: (id: string) => void;
 }) {
   const { tokens: t } = useTheme();
+  const source = useMemo(() => fileSource?.(file), [fileSource, file]);
   const isImage = file.mimeType.startsWith('image/');
   const sizeText = file.size > 1024 * 1024 ? `${(file.size / 1048576).toFixed(1)} MB` : `${Math.round(file.size / 1024)} KB`;
 
@@ -361,10 +363,10 @@ function FileCard({
       <Feather name="chevron-right" size={16} color={t.faint} />
     </Pressable>
   );
-}
+});
 
 /** 思考：默认折叠（它很长，而且多半不是你要找的那句） */
-export function Thinking({ text }: { text: string }) {
+export const Thinking = memo(function Thinking({ text }: { text: string }) {
   const { tokens: t } = useTheme();
   const [open, setOpen] = useState(false);
   return (
@@ -378,7 +380,7 @@ export function Thinking({ text }: { text: string }) {
       ) : null}
     </View>
   );
-}
+});
 
 /** SendFile 调用参数里的那一个 path —— 记录里它永远是 {"path": "..."} */
 function fileFromSendFileArgs(msg: SessionMessage): AttachmentRef | null {
@@ -485,7 +487,7 @@ export const MessageView = memo(function MessageView({
     const file =
       attachments.find((a) => a.id === msg.toolCallId) ??
       (msg.toolName === 'SendFile' ? fileFromSendFileArgs(msg) : null);
-    if (file) return <FileCard file={file} source={fileSource?.(file)} onOpen={onOpenFile} />;
+    if (file) return <FileCard file={file} fileSource={fileSource} onOpen={onOpenFile} />;
     return (
       <ToolCard
         name={msg.toolName ?? ''}

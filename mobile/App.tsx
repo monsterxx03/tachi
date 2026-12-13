@@ -1,5 +1,5 @@
 import { StatusBar } from 'expo-status-bar';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
   AppState,
   BackHandler,
@@ -64,7 +64,7 @@ function NoticeBar({ text, onDismiss }: { text: string; onDismiss: () => void })
 }
 
 /** 对话那一栏该显示什么：层压在它上面，然后是聊天，最后是空态 */
-function ChatPane({
+const ChatPane = memo(function ChatPane({
   m,
   showInfo,
   setShowInfo,
@@ -81,9 +81,41 @@ function ChatPane({
 }) {
   const { tokens: t, isDark } = useTheme();
   const inChat = Boolean(m.openId && m.chat.snapshot);
+  const attachmentsRef = useRef(m.chat.snapshot?.attachments);
+  attachmentsRef.current = m.chat.snapshot?.attachments;
+
+  const loadAgents = useCallback(async () => {
+    const { panels } = await m.loadPanels();
+    return panels?.agents.peers ?? [];
+  }, [m.loadPanels]);
+  const fileSource = useCallback(
+    (a: AttachmentRef) => (m.pairing && m.openId ? api.file(m.pairing, m.openId, a) : null),
+    [m.pairing, m.openId],
+  );
+  const onDecide = useCallback(
+    (toolId: string, allow: boolean) => void m.decide(toolId, allow ? 'allow_once' : 'deny'),
+    [m.decide],
+  );
+  const onAnswer = useCallback((answers: Record<string, string>) => void m.answer(answers), [m.answer]);
+  const onDecline = useCallback(() => void m.decline(), [m.decline]);
+  const onOpenInfo = useCallback(() => setShowInfo(true), [setShowInfo]);
+  const onOpenFile = useCallback(
+    (id: string) => {
+      const f = attachmentsRef.current?.find((a) => a.id === id);
+      if (f) setOpenFile(f);
+    },
+    [setOpenFile],
+  );
+  const onStop = useCallback(() => void m.stop(), [m.stop]);
+  const onLoadOlder = useCallback(() => void m.loadOlder(), [m.loadOlder]);
+  const onCloseFile = useCallback(() => setOpenFile(null), [setOpenFile]);
+  const onCloseInfo = useCallback(() => setShowInfo(false), [setShowInfo]);
+  const onPickModel = useCallback((name: string) => void m.setProvider(name), [m.setProvider]);
+  const onToggleSkip = useCallback((skip: boolean) => void m.setSkipApproval(skip), [m.setSkipApproval]);
+  const onToggleNotify = useCallback((off: boolean) => void m.setNotifyOff(off), [m.setNotifyOff]);
 
   if (openFile && m.pairing && m.openId)
-    return <FileViewer pairing={m.pairing} sessionId={m.openId} file={openFile} onClose={() => setOpenFile(null)} />;
+    return <FileViewer pairing={m.pairing} sessionId={m.openId} file={openFile} onClose={onCloseFile} />;
 
   if (showInfo && inChat && m.chat.snapshot)
     return (
@@ -91,10 +123,10 @@ function ChatPane({
         snapshot={m.chat.snapshot}
         live={m.chat.live}
         providers={m.providers}
-        onClose={() => setShowInfo(false)}
-        onPickModel={(name) => void m.setProvider(name)}
-        onToggleSkip={(skip) => void m.setSkipApproval(skip)}
-        onToggleNotify={(off) => void m.setNotifyOff(off)}
+        onClose={onCloseInfo}
+        onPickModel={onPickModel}
+        onToggleSkip={onToggleSkip}
+        onToggleNotify={onToggleNotify}
         loadPanels={m.loadPanels}
         cronVersion={m.cronVersion}
         onCronAction={m.cronAction}
@@ -111,35 +143,29 @@ function ChatPane({
             ? machineColor(deviceKey(m.devices[m.activeDevice]), isDark)
             : undefined
         }
-        loadAgents={async () => {
-          const { panels } = await m.loadPanels();
-          return panels?.agents.peers ?? [];
-        }}
+        loadAgents={loadAgents}
         snapshot={m.chat.snapshot}
         live={m.chat.live}
         btw={m.chat.btw}
-        fileSource={(a) => (m.pairing && m.openId ? api.file(m.pairing, m.openId, a) : null)}
+        fileSource={fileSource}
         onBack={m.close}
         onToggleList={onToggleList}
-        onDecide={(toolId, allow) => void m.decide(toolId, allow ? 'allow_once' : 'deny')}
-        onAnswer={(answers) => void m.answer(answers)}
-        onDecline={() => void m.decline()}
-        onOpenInfo={() => setShowInfo(true)}
-        onOpenModels={() => setShowInfo(true)}
-        onOpenFile={(id) => {
-          const f = m.chat.snapshot?.attachments.find((a) => a.id === id);
-          if (f) setOpenFile(f);
-        }}
+        onDecide={onDecide}
+        onAnswer={onAnswer}
+        onDecline={onDecline}
+        onOpenInfo={onOpenInfo}
+        onOpenModels={onOpenInfo}
+        onOpenFile={onOpenFile}
         onSend={m.send}
         onUpload={m.uploadFile}
-        onStop={() => void m.stop()}
+        onStop={onStop}
         pending={m.pending}
         onQueue={m.queueMessage}
         onDropPending={m.dropPending}
         onSendPending={m.sendPending}
         onClearPending={m.clearPending}
         onSendPendingNow={m.sendPendingNow}
-        onLoadOlder={() => void m.loadOlder()}
+        onLoadOlder={onLoadOlder}
         olderLoading={m.olderLoading}
         // 和列表里长按一行写的是同一个地方
         onRename={m.renameSession}
@@ -170,7 +196,7 @@ function ChatPane({
       <Text style={{ color: t.faint, fontSize: 13 }}>从左边挑一段对话</Text>
     </View>
   );
-}
+});
 
 function Shell() {
   const { tokens: t, isDark } = useTheme();
@@ -203,6 +229,11 @@ function Shell() {
     };
   }, []);
 
+  const openIdRef = m.openId;
+  const closeChat = m.close;
+  const reloadCurrent = m.reloadCurrent;
+  const backgroundChat = m.background;
+
   // Android 的返回键：先关掉打开的层，再退出一段对话，最后才让系统去退出 App
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -227,31 +258,31 @@ function Shell() {
         else setShowSettings(false);
         return true;
       }
-      if (m.openId) {
+      if (openIdRef) {
         // 宽屏侧栏收起时，「返回」= 把列表拉回来；否则才是退回列表页。
         // （Android 上从左边划那一下就是系统的返回手势，所以这条路必须和手势走同一个判断。）
         if (wide && sideCollapsed) {
           setSideCollapsed(false);
           return true;
         }
-        m.close();
+        closeChat();
         return true;
       }
       return false;
     });
     return () => sub.remove();
-  }, [openFile, showInfo, showNew, showSettings, deviceDetail, addingDevice, m, wide, sideCollapsed]);
+  }, [openFile, showInfo, showNew, showSettings, deviceDetail, addingDevice, openIdRef, closeChat, wide, sideCollapsed]);
 
   // 从后台回来先重读一遍：挂后台期间连接可能早断了，界面还停在旧状态。
   // 进后台则退订当前会话 —— 那是宿主判断「人还在不在看」的依据，也是推送该不该响的依据：
   // 揣进口袋的手机若还订阅着，回合结束时就不会响，而那正是最该响的时刻。
   useEffect(() => {
     const sub = AppState.addEventListener('change', (state) => {
-      if (state === 'active') void m.reloadCurrent();
-      else if (state === 'background') m.background();
+      if (state === 'active') void reloadCurrent();
+      else if (state === 'background') backgroundChat();
     });
     return () => sub.remove();
-  }, [m]);
+  }, [reloadCurrent, backgroundChat]);
 
   // 点开一条推送 = 系统用 tachi://… 打开这个 App。冷启动从 getInitialURL 拿，热启动从
   // 事件拿；两条路都交给 handleLink（它会先切到那台电脑，再打开那段对话）。
@@ -277,6 +308,10 @@ function Shell() {
     void m.loadAwake(deviceDetail ?? undefined);
   }, [m.loadAwake, deviceDetail]);
 
+  const openSettings = useCallback(() => setShowSettings(true), []);
+  const openNew = useCallback(() => setShowNew(true), []);
+  const toggleSide = useCallback(() => setSideCollapsed((v) => !v), []);
+
   // 列表页。`onForward` 只有窄屏传 —— 宽屏时它是常驻侧栏，推走没有意义
   const list = (onForward?: () => void) => (
     <SessionList
@@ -291,8 +326,8 @@ function Shell() {
       error={m.error}
       // 这些必须是稳定引用：行组件 memo 过，回调每帧新建的话 memo 等于没有
       onOpen={m.openOn}
-      onSettings={() => setShowSettings(true)}
-      onNew={() => setShowNew(true)}
+      onSettings={openSettings}
+      onNew={openNew}
       onRefresh={m.refresh}
       onDelete={m.deleteSessionOn}
       onPin={m.setPinnedOn}
@@ -395,7 +430,7 @@ function Shell() {
                 setShowInfo={setShowInfo}
                 openFile={openFile}
                 setOpenFile={setOpenFile}
-                onToggleList={() => setSideCollapsed((v) => !v)}
+                onToggleList={toggleSide}
               />
             </View>
           </View>
@@ -409,7 +444,7 @@ function Shell() {
           />
         ) : (
           // 整页往右推 = 进设置页（左滑已经归了行上的置顶 / 删除）
-          list(() => setShowSettings(true))
+          list(openSettings)
         )}
       </View>
     </SafeAreaView>

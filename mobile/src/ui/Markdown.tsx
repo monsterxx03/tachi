@@ -3,7 +3,7 @@ import MarkdownView, {
   type RenderRules,
 } from '@ronradtke/react-native-markdown-display';
 import { Highlight, type PrismTheme } from 'prism-react-renderer';
-import { useMemo } from 'react';
+import { memo } from 'react';
 import { ScrollView, StyleSheet, Text as RNText, View, type TextProps, type TextStyle } from 'react-native';
 import { useTheme } from '../theme/ThemeContext';
 import type { ThemeTokens } from '../theme/tokens';
@@ -61,31 +61,52 @@ function rulesOf(t: ThemeTokens): RenderRules {
               {({ tokens, getTokenProps }) => (
                 <View style={styles._VIEW_SAFE_fence_code}>
                   {tokens.map((line, lineIndex) => {
-                    const visible = line.filter((token) => !token.empty);
+                    const runs: {
+                      text: string;
+                      color?: string;
+                      fontStyle?: TextStyle['fontStyle'];
+                      fontWeight?: TextStyle['fontWeight'];
+                    }[] = [];
+                    for (const token of line) {
+                      if (token.empty) continue;
+                      const props = getTokenProps({ token });
+                      const s = props.style ?? {};
+                      const color = s.color != null ? String(s.color) : undefined;
+                      const fontStyle = s.fontStyle != null ? (s.fontStyle as TextStyle['fontStyle']) : undefined;
+                      const fontWeight =
+                        s.fontWeight != null ? (String(s.fontWeight) as TextStyle['fontWeight']) : undefined;
+                      const text = typeof props.children === 'string' ? props.children : String(props.children ?? '');
+                      const last = runs[runs.length - 1];
+                      if (last && last.color === color && last.fontStyle === fontStyle && last.fontWeight === fontWeight) {
+                        last.text += text;
+                      } else {
+                        runs.push({ text, color, fontStyle, fontWeight });
+                      }
+                    }
                     return (
                       <View key={lineIndex} style={CODE_LINE}>
-                        {visible.length === 0 ? (
+                        {runs.length === 0 ? (
                           // 空行在 Prism 里只有一个 empty token；直接滤掉会让整行高度塌成 0
                           <SelectableText style={styles.fence_token}>{' '}</SelectableText>
                         ) : (
-                          visible.map((token, tokenIndex) => {
-                            const props = getTokenProps({ token });
-                            const s = props.style ?? {};
-                            return (
-                              <SelectableText
-                                key={tokenIndex}
-                                style={[
-                                  styles.fence_token,
-                                  // 主题给的颜色；fontStyle / fontWeight 是 CSS 的值，RN 认同一套名字
-                                  s.color != null ? { color: String(s.color) } : null,
-                                  s.fontStyle != null ? { fontStyle: s.fontStyle as TextStyle['fontStyle'] } : null,
-                                  s.fontWeight != null ? { fontWeight: String(s.fontWeight) as TextStyle['fontWeight'] } : null,
-                                ]}
-                              >
-                                {props.children}
-                              </SelectableText>
-                            );
-                          })
+                          <SelectableText style={styles.fence_token}>
+                            {runs.map((r, tokenIndex) =>
+                              r.color == null && r.fontStyle == null && r.fontWeight == null ? (
+                                r.text
+                              ) : (
+                                <RNText
+                                  key={tokenIndex}
+                                  style={[
+                                    r.color != null ? { color: r.color } : null,
+                                    r.fontStyle != null ? { fontStyle: r.fontStyle } : null,
+                                    r.fontWeight != null ? { fontWeight: r.fontWeight } : null,
+                                  ]}
+                                >
+                                  {r.text}
+                                </RNText>
+                              ),
+                            )}
+                          </SelectableText>
                         )}
                       </View>
                     );
@@ -228,15 +249,42 @@ function styleOf(t: ThemeTokens, color: string, inUser?: boolean): MarkdownStyle
   };
 }
 
-export function Markdown({ text, ink }: { text: string; ink?: string }) {
+const rulesCache = new WeakMap<ThemeTokens, RenderRules>();
+const styleCache = new WeakMap<ThemeTokens, Map<string, MarkdownStyleMap>>();
+
+function cachedRules(t: ThemeTokens): RenderRules {
+  let rules = rulesCache.get(t);
+  if (!rules) {
+    rules = rulesOf(t);
+    rulesCache.set(t, rules);
+  }
+  return rules;
+}
+
+function cachedStyle(t: ThemeTokens, color: string, inUser: boolean): MarkdownStyleMap {
+  let byKey = styleCache.get(t);
+  if (!byKey) {
+    byKey = new Map();
+    styleCache.set(t, byKey);
+  }
+  const key = `${color}|${inUser ? 1 : 0}`;
+  let style = byKey.get(key);
+  if (!style) {
+    style = styleOf(t, color, inUser);
+    byKey.set(key, style);
+  }
+  return style;
+}
+
+export const Markdown = memo(function Markdown({ text, ink }: { text: string; ink?: string }) {
   const { tokens: t } = useTheme();
   const color = ink ?? t.text;
-  const rules = useMemo(() => rulesOf(t), [t]);
-  const style = useMemo(() => styleOf(t, color, ink != null), [t, color, ink]);
+  const rules = cachedRules(t);
+  const style = cachedStyle(t, color, ink != null);
 
   return (
     <MarkdownView style={style} rules={rules} textcomponent={SelectableText} mergeStyle>
       {text}
     </MarkdownView>
   );
-}
+});

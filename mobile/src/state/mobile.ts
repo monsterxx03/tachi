@@ -295,17 +295,45 @@ export function useMobile(): MobileApi {
     [scheduleCacheSave],
   );
 
-  /**
-   * 写某台电脑的会话列表：缓存（所有设备共用）与「当前这一台」的镜像一起更新。
-   *
-   * 两份存在的原因是它们回答不同的问题：缓存回答「首页要画什么」，`sessions` 回答「我现在
-   * 打开的这台有哪些对话」（对话页的 `#s:` 补全、标题查找）。同一个写入口保证它们不会各说一套。
-   */
+/** 列表没变就不重设 state / 存盘，省掉前台定时轮询的空转。 */
+function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boolean {
+  if (!a || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    if (
+      x.id !== y.id ||
+      x.title !== y.title ||
+      x.projectName !== y.projectName ||
+      x.updatedAt !== y.updatedAt ||
+      x.running !== y.running ||
+      x.waiting !== y.waiting ||
+      x.readOnly !== y.readOnly ||
+      x.heldByTask !== y.heldByTask ||
+      Boolean(x.pinned) !== Boolean(y.pinned) ||
+      Boolean(x.channelSession) !== Boolean(y.channelSession) ||
+      x.channelName !== y.channelName ||
+      (x.cron ?? 0) !== (y.cron ?? 0) ||
+      x.cronNext !== y.cronNext
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** 写某台电脑的会话列表：缓存（所有设备共用）与「当前这一台」的镜像一起更新。 */
   const applySessions = useCallback(
     (index: number, list: SessionSummary[]) => {
       const dev = devicesRef.current[index];
       if (!dev) return;
-      patchCache(deviceKey(dev), list);
+      const key = deviceKey(dev);
+      const prev = cacheRef.current[key];
+      if (sameSessions(prev?.sessions, list)) {
+        if (prev) prev.at = Date.now();
+        return;
+      }
+      patchCache(key, list);
       if (index === activeDeviceRef.current) setSessions(list);
     },
     [patchCache],
@@ -616,19 +644,25 @@ export function useMobile(): MobileApi {
             const key = deviceKey(dev);
             const entry = cacheRef.current[key];
             if (entry) {
-              patchCache(
-                key,
-                entry.sessions.map((s) =>
-                  s.id === ev.sessionId ? { ...s, running: ev.running, waiting: ev.waiting } : s,
-                ),
-              );
+              const hit = entry.sessions.find((s) => s.id === ev.sessionId);
+              if (hit && hit.running === ev.running && hit.waiting === ev.waiting) return;
+              if (hit) {
+                patchCache(
+                  key,
+                  entry.sessions.map((s) =>
+                    s.id === ev.sessionId ? { ...s, running: ev.running, waiting: ev.waiting } : s,
+                  ),
+                );
+              }
             }
           }
-          setSessions((list) =>
-            list.map((s) =>
+          setSessions((list) => {
+            const hit = list.find((s) => s.id === ev.sessionId);
+            if (!hit || (hit.running === ev.running && hit.waiting === ev.waiting)) return list;
+            return list.map((s) =>
               s.id === ev.sessionId ? { ...s, running: ev.running, waiting: ev.waiting } : s,
-            ),
-          );
+            );
+          });
           return;
         }
         if (ev.type === 'sessions_changed') {
@@ -1561,11 +1595,13 @@ export function useMobile(): MobileApi {
   );
   const syncedAt = useCallback((key: string) => cacheRef.current[key]?.at ?? 0, []);
 
+  const dismissError = useCallback(() => setError(null), []);
+
   return {
     // 顶上那条红字没有自己的出路：一次失败的发送留下的原因会一直挂在这里，直到下一次
     // 同类操作成功。读者看过了就该能收起来（App 那条横幅点一下就调它），而且没人点的时候
     // 它也会自己退场 —— 见 App.tsx 的 NoticeBar。
-    dismissError: () => setError(null),
+    dismissError,
     ready,
     pairing,
     devices,
