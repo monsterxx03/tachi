@@ -385,3 +385,17 @@ func TestWrappedBundleIsReadWhereItsInfoPlistIs(t *testing.T) {
 		t.Errorf("bundleRoot = %q", got)
 	}
 }
+
+// A row started from the panel must not carry this process's environment. LaunchServices passes
+// the caller's on to the app it starts, so an inherited one would hand every app picked from the
+// panel the keys and proxy settings the desktop itself was started with — an empty one is what a
+// double-click in the Finder delivers.
+func TestALaunchedAppInheritsNothingOfOurs(t *testing.T) {
+	cmd := cleanOpen("-a", "/Applications/Probe.app")
+	if cmd.Env == nil {
+		t.Fatal("a nil Env inherits this process's environment — the app would get Tachi's own")
+	}
+	if len(cmd.Env) != 0 {
+		t.Fatalf("the app would be started with %v", cmd.Env)
+	}
+}

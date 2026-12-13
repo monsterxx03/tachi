@@ -314,7 +314,23 @@ func readApps(paths []string) []*launcherApp {
 // that is already running is brought forward instead of opened twice. It is a variable so a test
 // can see what would be started without starting it.
 var openApp = func(path string) error {
-	return exec.Command("open", "-a", path).Run()
+	return cleanOpen("-a", path).Run()
+}
+
+// cleanOpen is the launcher's one way into `open`, and the empty environment is the point of it.
+//
+// LaunchServices hands the caller's environment to the app it starts, so an inherited one would
+// put everything this process was started with — API keys, proxy settings, SUDO_ASKPASS — into
+// every app picked from the panel. Empty is what a double-click in the Finder delivers: launchd
+// adds the session's own few values (HOME, USER, PATH, …) and nothing else.
+//
+// `open` itself is still looked up through THIS process's PATH, because cmd.Env only shapes the
+// child's environment — which is why the call is a bare name and keeps working.
+func cleanOpen(args ...string) *exec.Cmd {
+	cmd := exec.Command("open", args...)
+	// An empty slice, not nil: nil means inherit.
+	cmd.Env = []string{}
+	return cmd
 }
 
 func firstNonEmpty(values ...string) string {

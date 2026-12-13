@@ -339,7 +339,8 @@ func (a *launcherApp) paneURL() string {
 // openPane opens System Settings at the page the URL names — the same thing happens when the
 // system follows a link to a pane.
 func openPane(url string) error {
-	return exec.Command("open", url).Run()
+	// Same rule as an app's row: a pane is opened without this process's environment (cleanOpen).
+	return cleanOpen(url).Run()
 }
 
 // panesOf is the pane half of the scan: where the settings panes are and how they are read. The
