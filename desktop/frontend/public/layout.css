@@ -806,10 +806,18 @@ body.is-resizing-y .jump-latest {
   display: inline-flex;
   align-items: center;
   gap: 3px;
+  border: none;
+  background: transparent;
+  padding: 1px 4px;
+  border-radius: var(--radius-sm);
+  font-family: inherit;
   font-size: var(--fs-meta);
   font-weight: 600;
   color: var(--accent-2);
+  cursor: pointer;
+  transition: background 0.14s var(--ease);
 }
+.proj-run:hover { background: var(--accent-soft); }
 .proj-run .spin-dot {
   margin-right: 0;
 }
@@ -819,6 +827,8 @@ body.is-resizing-y .jump-latest {
    below sets the same bordered chip shape. */
 .proj-wait {
   flex-shrink: 0;
+  background: transparent;
+  font-family: inherit;
   font-size: var(--fs-meta);
   font-weight: 600;
   line-height: 1.35;
@@ -826,13 +836,18 @@ body.is-resizing-y .jump-latest {
   border: 1px solid var(--amber);
   border-radius: var(--radius-pill);
   padding: 0 5px;
+  cursor: pointer;
+  transition: background 0.14s var(--ease);
 }
+.proj-wait:hover { background: var(--amber-wash); }
 /* "N conversations in this (collapsed) group finished while you were elsewhere": the same chip in
    the accent family, because it is the same kind of news the row highlight carries (an accent wash
    and rail) rather than the action the amber chip asks for. Two numbered chips side by side are
    told apart by that colour and by the tooltip that names the conversations. */
 .proj-unseen {
   flex-shrink: 0;
+  background: transparent;
+  font-family: inherit;
   font-size: var(--fs-meta);
   font-weight: 600;
   line-height: 1.35;
@@ -840,7 +855,10 @@ body.is-resizing-y .jump-latest {
   border: 1px solid var(--accent-2);
   border-radius: var(--radius-pill);
   padding: 0 5px;
+  cursor: pointer;
+  transition: background 0.14s var(--ease);
 }
+.proj-unseen:hover { background: var(--accent-soft); }
 /* A project whose PRIMARY directory is gone drives nothing, so its members are editable
    again; the header says so instead of hiding the group (design §8.6). */
 .proj-bad {

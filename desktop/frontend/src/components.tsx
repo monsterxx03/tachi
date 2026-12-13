@@ -8,7 +8,7 @@ import { usePopoverPosition, type PopoverPosition } from './popover'
 import type { MCPAuthState } from './agentEvents'
 import type { Theme } from './theme'
 import { processStepLabel, processSummaryLine, type ProcessSummary } from './transcript'
-import type { AtMatch, Part, PermissionDecision, PermissionKind, PermissionRequest } from './types'
+import type { AtMatch, Part, PermissionDecision, PermissionKind, PermissionRequest, SessionItem } from './types'
 import type { CommandVO, ContextInfoVO, FileChangeVO, MCPToolSchemaVO, PeerBoardVO, SessionRootsVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import { Check, Copy, Ellipsis, Eye, EyeOff, GitBranch, Moon, MoreHorizontal, Network, Pin, Plug, SlidersHorizontal, Sun, Wrench, X } from 'lucide-react'
 import { Icon, ICON_SM, ICON_XS } from './icons'
@@ -1904,4 +1904,146 @@ function ApprovalSelect({ skip, disabled, title, onChange }: {
   )
 }
 
-export { ContextMeter, ContextRing, CacheRing, ProcessStrip, RollingLine, ThinkingPart, ThinkingBlock, NoticePart, UserBubble, TurnMenu, CommandPicker, CopyIcon, ToolCard, MCPPanel, AgentsPanel, RootsPanel, WorktreeForm, BranchIcon, AtFilePicker, AskForm, PermissionForm, SettingsIcon, MCPIcon, AgentsIcon, PinIcon, ThemeToggle, Caret, EyeIcon, MoreRows, ProviderPicker, ApprovalSelect }
+// AttentionItem represents one background session surfaced in the titlebar's
+// multi-task attention pill and popover.
+export interface AttentionItem {
+  session: SessionItem
+  groupName: string
+  kind: 'waiting' | 'unseen' | 'running'
+  detail: string
+}
+
+function AttentionDot({ kind }: { kind: AttentionItem['kind'] }) {
+  if (kind === 'waiting') return <span className="wait-dot" aria-hidden="true" />
+  if (kind === 'running') return <span className="spin-dot" aria-hidden="true" />
+  return <span className="attention-dot" aria-hidden="true" />
+}
+
+function AttentionSection({ title, items, onPick }: {
+  title: string
+  items: AttentionItem[]
+  onPick: (s: SessionItem) => void
+}) {
+  if (items.length === 0) return null
+  return (
+    <div className="attention-section">
+      <div className="attention-sec-title">{title}（{items.length}）</div>
+      {items.map((item) => (
+        <button key={item.session.id} type="button" className="attention-row"
+          onClick={() => onPick(item.session)}>
+          <AttentionDot kind={item.kind} />
+          <span className="attention-row-main">
+            <span className="attention-row-title">{item.session.title || '未命名会话'}</span>
+            <span className="attention-row-meta">
+              {item.groupName}{item.detail ? ` · ${item.detail}` : ''}
+            </span>
+          </span>
+        </button>
+      ))}
+    </div>
+  )
+}
+
+/**
+ * Titlebar pill for background sessions needing user attention (waiting for
+ * approval/input, or finished unread). Stays hidden when nothing needs
+ * attention; 1 click jumps directly when a single item needs attention, or
+ * opens a picker list across all projects when multiple are pending.
+ */
+function AttentionPill({ waiting, unseen, running, currentId, onPick, onJumpNext }: {
+  waiting: AttentionItem[]
+  unseen: AttentionItem[]
+  running: AttentionItem[]
+  currentId: string
+  onPick: (s: SessionItem) => void
+  onJumpNext: () => void
+}) {
+  const [open, setOpen] = useState(false)
+  const pos = usePopoverPosition(open)
+  const totalActionable = waiting.length + unseen.length
+
+  useEffect(() => {
+    setOpen(false)
+  }, [currentId])
+
+  useEffect(() => {
+    if (totalActionable === 0) setOpen(false)
+  }, [totalActionable])
+
+  useEffect(() => {
+    if (!open) return
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as HTMLElement | null
+      if (!t || pos.isInside(t) || t.closest('.attention-btn')) return
+      setOpen(false)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        setOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [open, pos.isInside])
+
+  if (totalActionable === 0) return null
+
+  const primary = waiting[0] || unseen[0]
+  const hasWaiting = waiting.length > 0
+  const label = hasWaiting ? `${waiting.length} 待确认` : `${unseen.length} 未读`
+  const tooltip = totalActionable === 1
+    ? `「${primary.session.title || '未命名会话'}」${primary.detail ? `（${primary.detail}）` : ''} — 点击直接切过去（${MOD_KEY}⇧J）`
+    : `点击查看所有待处理会话（${MOD_KEY}⇧J 依次跳转）`
+
+  const handleClick = () => {
+    if (totalActionable === 1) {
+      setOpen(false)
+      onPick(primary.session)
+      return
+    }
+    setOpen((v) => !v)
+  }
+
+  return (
+    <span className="popover-anchor attention-anchor" ref={pos.anchorRef}>
+      {open ? (
+        <div className="popover-panel attention-panel" ref={pos.panelRef} style={pos.style}>
+          <div className="attention-head">
+            <span className="attention-title">并行会话提醒</span>
+            <span className="attention-head-actions">
+              <button type="button" className="attention-next"
+                title={`跳到下一个需要处理的会话（${MOD_KEY}⇧J）`}
+                onClick={() => { setOpen(false); onJumpNext() }}>
+                下一个 ({MOD_KEY}⇧J)
+              </button>
+              <button type="button" className="mcp-close" aria-label="关闭" onClick={() => setOpen(false)}>
+                <Icon as={X} size={ICON_XS} />
+              </button>
+            </span>
+          </div>
+          <div className="attention-body">
+            <AttentionSection title="等你确认" items={waiting} onPick={(s) => { setOpen(false); onPick(s) }} />
+            <AttentionSection title="刚完成未看" items={unseen} onPick={(s) => { setOpen(false); onPick(s) }} />
+            <AttentionSection title="还在运行" items={running} onPick={(s) => { setOpen(false); onPick(s) }} />
+          </div>
+        </div>
+      ) : null}
+      <button type="button"
+        className={`attention-btn no-drag ${hasWaiting ? 'is-waiting' : 'is-unseen'}`}
+        aria-haspopup={totalActionable > 1 ? 'dialog' : undefined}
+        aria-expanded={totalActionable > 1 ? open : undefined}
+        title={tooltip}
+        onClick={handleClick}>
+        <AttentionDot kind={hasWaiting ? 'waiting' : 'unseen'} />
+        <span>{label}</span>
+      </button>
+    </span>
+  )
+}
+
+export { AttentionPill, ContextMeter, ContextRing, CacheRing, ProcessStrip, RollingLine, ThinkingPart, ThinkingBlock, NoticePart, UserBubble, TurnMenu, CommandPicker, CopyIcon, ToolCard, MCPPanel, AgentsPanel, RootsPanel, WorktreeForm, BranchIcon, AtFilePicker, AskForm, PermissionForm, SettingsIcon, MCPIcon, AgentsIcon, PinIcon, ThemeToggle, Caret, EyeIcon, MoreRows, ProviderPicker, ApprovalSelect }

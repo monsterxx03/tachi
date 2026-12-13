@@ -13,10 +13,10 @@ import {
 import { buildTurns, copyText, cronMarkLabel, fmtCredit, fmtDur, fmtRowWhen, fmtTime, imeActive, tpsTier, actOnKey, sessionGroups, sessionGroupKey, rewindTargetForMessage, latestSessionOf, newestOf, looseMembers, nextSessionAfter, LOOSE_LABEL, LOOSE_GROUP_KEY, managedLabel, managedChip, managedReadOnlyNote, type SessionRow, type SessionGroup } from './lib'
 import { lastAssistantIndex, turnView, answerTextOf, processLiveText, type IndexedPart } from './transcript'
 import {
-  ContextMeter, CacheRing, ProcessStrip, UserBubble, TurnMenu, MCPPanel, AgentsPanel, AskForm, PermissionForm,
+  AttentionPill, ContextMeter, CacheRing, ProcessStrip, UserBubble, TurnMenu, MCPPanel, AgentsPanel, AskForm, PermissionForm,
   ProviderPicker, ApprovalSelect,
   SettingsIcon, MCPIcon, AgentsIcon, PinIcon, ThemeToggle, RootsPanel, Caret, MoreRows, WorktreeForm, BranchIcon,
-  type TurnMenuItem, type WorktreeFormState,
+  type AttentionItem, type TurnMenuItem, type WorktreeFormState,
 } from './components'
 import { clampMenu, usePopoverPosition } from './popover'
 import { Icon, ICON_MD, ICON_SM, ICON_XS } from './icons'
@@ -784,7 +784,7 @@ function App() {
   // own state (AgentState.Waiting), so the sidebar neither decides which kind of wait this is
   // nor keeps a second ledger of "who is waiting" — the state is already per conversation, and
   // it arrives for a session nobody is looking at.
-  const waitingOf = (id: string) => agentStates[id]?.waiting || ''
+  const waitingOf = useCallback((id: string) => agentStates[id]?.waiting || '', [agentStates])
   // 还没看过的会话（`agent:idle` 里 Go 判的 `current`:在它结束的那一刻读者看的不是它）。它由这个
   // hook 拥有，因为它跟状态一样是后端事件推出来的按会话事实，而「看过」的清零点在它自己手里。
   const unseen = useUnseenSessions(currentId)
@@ -2713,7 +2713,7 @@ function App() {
   // permission/question first, falling back to unseen finished conversations. Cycles cleanly when
   // several sessions are waiting at once.
   const jumpToAttention = useCallback(() => {
-    const waiting = allSessions.filter((s) => !!waitingOf[s.id])
+    const waiting = allSessions.filter((s) => !!waitingOf(s.id))
     const pool = waiting.length > 0 ? waiting : allSessions.filter((s) => !!unseen[s.id])
     const others = pool.filter((s) => s.id !== currentId)
     if (others.length === 0) {
@@ -3289,6 +3289,26 @@ function App() {
   // backend answers for it, which is the same path every other stale target takes.
   const menuSession = menu ? allSessions.find((s) => s.id === menu.sid) : undefined
 
+  const attention = useMemo(() => {
+    const projNames = new Map(projects.map((p) => [p.id, p.name]))
+    const waiting: AttentionItem[] = []
+    const unseenList: AttentionItem[] = []
+    const running: AttentionItem[] = []
+    for (const s of allSessions) {
+      if (s.id === currentId) continue
+      const groupName = (s.projectId && projNames.get(s.projectId)) || LOOSE_LABEL
+      const waitReason = waitingOf(s.id)
+      if (waitReason) {
+        waiting.push({ session: s, groupName, kind: 'waiting', detail: waitReason })
+      } else if (unseen[s.id]) {
+        unseenList.push({ session: s, groupName, kind: 'unseen', detail: '已完成' })
+      } else if (runningSet.has(s.id)) {
+        running.push({ session: s, groupName, kind: 'running', detail: '运行中' })
+      }
+    }
+    return { waiting, unseen: unseenList, running }
+  }, [allSessions, projects, currentId, waitingOf, unseen, runningSet])
+
   return (
     // data-session-id is the ONLY place the displayed session's id is readable now that the
     // titlebar stopped showing it: the smoke drivers use it to tell "switched to another session"
@@ -3456,35 +3476,45 @@ function App() {
                       an eye on. */}
                   {!open && running.length > 0
                     ? (
-                      <span className="proj-run"
-                        title={`在运行：${running.map((s) => s.title || '未命名会话').join('；')}`}>
+                      <button type="button" className="proj-run"
+                        title={`在运行：${running.map((s) => s.title || '未命名会话').join('；')}（点击直接切过去）`}
+                        aria-label={`打开运行中的会话（${running.length} 个）`}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          const target = running.find((s) => s.id !== currentId) || running[0]
+                          void clickSession(target.id, target)
+                        }}>
                         <span className="spin-dot" />
                         {running.length > 1 ? running.length : null}
-                      </span>
+                      </button>
                     )
                     : null}
-                  {/* A COLLAPSED group hides its rows, so a conversation waiting on the reader
-                      would disappear with them — and the count is the whole answer to "is there
-                      anything here for me?". Collapsed only, like the marker beside it: expanded,
-                      the row's own mark says it. */}
                   {!open && waiting.length > 0
                     ? (
-                      <span className="proj-wait"
-                        title={`在等你：${waiting.map((s) => `${s.title || '未命名会话'}（${waitingOf(s.id)}）`).join('；')}`}>
+                      <button type="button" className="proj-wait"
+                        title={`在等你：${waiting.map((s) => `${s.title || '未命名会话'}（${waitingOf(s.id)}）`).join('；')}（点击直接切过去）`}
+                        aria-label={`打开等你确认的会话（${waiting.length} 个）`}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          const target = waiting.find((s) => s.id !== currentId) || waiting[0]
+                          void clickSession(target.id, target)
+                        }}>
                         {waiting.length}
-                      </span>
+                      </button>
                     )
                     : null}
-                  {/* …and the finished-but-unlooked-at ones. A third chip rather than folded into
-                      either of the other two: "还在跑" and "跑完了你还没看" are different answers, and
-                      the whole point of this one is that it OUTLIVES the turn — the spinner beside it
-                      stops when the work does, this does not. */}
                   {!open && unseenMembers.length > 0
                     ? (
-                      <span className="proj-unseen"
-                        title={`还没看：${unseenMembers.map((s) => s.title || '未命名会话').join('；')}`}>
+                      <button type="button" className="proj-unseen"
+                        title={`还没看：${unseenMembers.map((s) => s.title || '未命名会话').join('；')}（点击直接切过去）`}
+                        aria-label={`打开未读会话（${unseenMembers.length} 个）`}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          const target = unseenMembers.find((s) => s.id !== currentId) || unseenMembers[0]
+                          void clickSession(target.id, target)
+                        }}>
                         {unseenMembers.length}
-                      </span>
+                      </button>
                     )
                     : null}
                   {group.project && !group.project.rootsUsable ? (
@@ -3563,6 +3593,14 @@ function App() {
             </button>
             <div className="titlebar-title" title={sessionTitle || undefined}>{sessionTitle}</div>
             <div className="titlebar-right no-drag">
+              <AttentionPill
+                waiting={attention.waiting}
+                unseen={attention.unseen}
+                running={attention.running}
+                currentId={currentId}
+                onPick={(s) => void clickSession(s.id, s)}
+                onJumpNext={jumpToAttention}
+              />
               {/* The run's numbers live with the conversation's name, not in the composer's status
                   row: that row answers "what will the next message use" (model, thinking, approval),
                   while these five are facts about the conversation on screen. The ring keeps its
