@@ -42,7 +42,7 @@ const clampPanelWidth = (px: number, room: number) => clampSharedWidth(px, room,
 
 // oneOffKindLabel names a run in the reader's words. The kind is the recorded one
 // (review / review-round-N / commit), which is the same string the usage ledger uses.
-function oneOffKindLabel(kind: string): string {
+export function oneOffKindLabel(kind: string): string {
   const rounds = /^review-round-(\d+)$/.exec(kind)
   if (rounds) return `评审 第 ${rounds[1]} 轮`
   if (kind === 'review') return '评审'

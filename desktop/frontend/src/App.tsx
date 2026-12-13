@@ -1923,13 +1923,16 @@ function App() {
   }, [oneoffRun.result])
 
   // A typed command's placeholder is a bubble the composer opened; hand the result to it so
-  // it can become one line. `at` guards against re-firing on unrelated re-renders.
+  // it can become one line. Addressed by the run's own session — the composer keeps the
+  // placeholders per session, and a run that ends while the reader is elsewhere is closed by
+  // the idle event instead (see composer.tsx's closeCommandOnIdle). `at` guards against
+  // re-firing on unrelated re-renders.
   const noticedRunRef = useRef(0)
   useEffect(() => {
     const run = oneoffRun.result
     if (!run || run.at === noticedRunRef.current) return
     noticedRunRef.current = run.at
-    composer.noticeCommandResult(run)
+    composer.noticeCommandResult(run.sessionId, run)
   }, [oneoffRun.result, composer])
 
   // A run started → show it. The reader just launched it, and this is where its output goes;

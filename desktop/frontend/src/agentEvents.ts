@@ -579,6 +579,10 @@ export function useAgentStream(deps: AgentStreamDeps) {
 // file, and the panel reads that. One source of truth, and no second streaming path to keep
 // in step with the transcript's. Design §4.2.
 export type OneOffRun = {
+  // sessionId is the conversation the run belongs to. The end event is reported for whatever
+  // run just finished — not only the displayed one — so the placeholder it closes is addressed
+  // by this, never by "the session on screen".
+  sessionId: string
   kind: string
   phase: 'start' | 'end' | 'error'
   // findings is the number of ReportFinding calls the run made (0 for /commit).
@@ -609,6 +613,7 @@ export function useOneOffStream(currentId: string) {
       // run in a background session has no line here to fill in.
       if (!d?.sessionId || d.sessionId !== currentId) return
       const run: OneOffRun = {
+        sessionId: d.sessionId,
         kind: d.kind || '',
         phase: d.phase === 'start' ? 'start' : d.phase === 'error' ? 'error' : 'end',
         findings: d.findings || 0,

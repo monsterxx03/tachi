@@ -1999,6 +1999,28 @@ func scenarios() []scenario {
 			},
 		},
 		//
+		// 同一条路的另一半：运行在读者看别处的时候结束。结束只有一条实时事件，且只发给屏幕上的
+		// 那个会话（agentEvents.ts 的 useOneOffStream），所以切走再回来时占位气泡会停在「正在
+		// 思考…」永不收尾 —— 收尾的事实改由 agent:idle 兜住，这条场景走的就是那个顺序。
+		//
+		{
+			name: "oneoff-away",
+			files: map[string]string{
+				"README.md": "# smoke\n\nthe oneoff-away scenario's working directory\n",
+			},
+			steps: []mockllm.Step{
+				// 第一轮是一条慢命令：这几秒是驱动切走的窗口。
+				{Reply: bashStream("sleep 4 && echo away-smoke", "call_aw1")},
+				{Reply: textStream("评审完成：没有发现问题。", 1100)},
+			},
+			after: func(c *checkCtx) {
+				c.check("mock 脚本跑完且没有多余/缺失的请求", c.mockErr == nil, errText(c.mockErr))
+				c.check("评审这一轮调用了两次模型", len(c.requests) == 2, requestCount(c.requests))
+				records := c.oneOffFiles()
+				c.check("会话目录里留下了这次评审的记录", len(records) == 1, fileList(records))
+			},
+		},
+		//
 		// The OTHER entry into a review: the turn-level chip. It only exists on a turn that
 		// changed something (hence the WriteFile), and the review it starts is scoped to that
 		// turn's files (hence gitInit — a scoped review refuses when there is no baseline).

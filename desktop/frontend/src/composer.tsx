@@ -41,7 +41,7 @@ import {
 import { isMod } from './platform'
 import { finishNotice } from './transcript'
 import { AtFilePicker, CommandPicker } from './components'
-import { oneOffDoneLabel } from './oneoff'
+import { oneOffDoneLabel, oneOffKindLabel } from './oneoff'
 import {
   type ChipCallbacks,
   type DraftSegment,
@@ -100,6 +100,16 @@ const BTW_COMMAND = 'btw'
 // takes the note path and its empty-question refusal reads as a notice.
 function isBtwCommand(text: string): boolean {
   return text === `/${BTW_COMMAND}` || text.startsWith(`/${BTW_COMMAND} `)
+}
+
+// commandName is the command a committed text asked for ("/commit please" → "commit"), which is
+// what a placeholder says when it has to close WITHOUT the run's own end event (see
+// closeCommandOnIdle). The backend's parser (desktop/commands.go's parseCommand) is the
+// authority on what a command is; this only names it for a line of text, so an unparseable
+// string simply yields "", and the caller's line then says 「命令」.
+function commandName(text: string): string {
+  const body = text.trim().replace(/^\//, '')
+  return body.split(/\s+/, 1)[0] || ''
 }
 
 function composerInputMaxH(): number {
@@ -281,9 +291,12 @@ export function useComposer(deps: ComposerDeps) {
   const quotesByIdRef = useRef<Map<string, QuoteBlock>>(new Map())
   const nextQuoteIdRef = useRef(1)
   const savedRangeRef = useRef<Range | null>(null)
-  // The assistant bubble the last slash command opened, waiting to be closed: a side-channel
-  // command's output goes to the panel, so this is what its one-line anchor is written into.
-  const commandRef = useRef<{ sid: string; id: string } | null>(null)
+  // The assistant bubbles slash commands opened, per session, waiting to be closed: a
+  // side-channel command's output goes to the panel, so this is what its one-line anchor is
+  // written into. KEYED BY SESSION, because a command outlives the reader's attention — one
+  // run can be finishing in a conversation they have already left, while the one on screen is
+  // asked for something else (see closeCommandSlot).
+  const commandSlots = useRef<Map<string, { id: string; kind: string }>>(new Map())
 
   // ── @-file completion ─────────────────────────────────────────────────────
   // Typing "@" opens a fuzzy picker over the session's working directory. Accepting a match
@@ -889,7 +902,7 @@ export function useComposer(deps: ComposerDeps) {
     // a side-channel command (/review, /commit) sends no content into the conversation, so the
     // bubble has to become one line saying where its output went (see noticeCommandResult).
     // Addressing it by the id remembered here beats "the newest running assistant".
-    commandRef.current = { sid, id: `a-${ts}` }
+    commandSlots.current.set(sid, { id: `a-${ts}`, kind: commandName(text) })
     const bubble: Message = { id: `u-${ts}`, role: 'user', text, ts: tsStr }
     const waiting: Message = { id: `a-${ts}`, role: 'assistant', running: true, parts: [], ts: tsStr }
     updateSession(sid, (prev) => [...prev, bubble, waiting])
@@ -898,7 +911,7 @@ export function useComposer(deps: ComposerDeps) {
     markRunning(sid, true)
     scrollToBottom(true)
     const refuse = (label: string) => {
-      commandRef.current = null
+      commandSlots.current.delete(sid)
       applyToSession(sid, 'assistant', (m) => ({ ...finishNotice(m, label), running: false }))
       markRunning(sid, false)
     }
@@ -907,19 +920,73 @@ export function useComposer(deps: ComposerDeps) {
     }).catch(() => refuse('命令执行失败'))
   }, [currentId, updateSession, markRunning, scrollToBottom, applyToSession])
 
-  // noticeCommandResult closes the placeholder a side-channel command opened: its output went
-  // to the panel (see agentEvents.ts / oneoff.tsx), so the conversation keeps one line naming
-  // what happened and where the rest is. A no-op when the last command was refused (nothing
-  // to close) or when the run predates this window.
-  const noticeCommandResult = useCallback((run: OneOffRun) => {
-    const slot = commandRef.current
+  // closeCommandSlot turns the placeholder a command opened into its one-line anchor, and is the
+  // ONE place that does so — the two facts below differ only in how much they know.
+  //
+  // It addresses the slot BY SESSION: the run that is ending may belong to a conversation the
+  // reader has left, and its bubble is still in that conversation's store (which is per session),
+  // so there is no reason to drop the news just because it is off screen.
+  //
+  // A bubble that has STOPPED is left alone: a command whose output IS the conversation (/sh,
+  // /compact, /trim) has already had its placeholder closed by the turn_complete it streamed
+  // (see agentEvents.ts's agent:event), and that output must not gain a 「命令已结束」 line on
+  // top of it. Both endings arrive as events in order, turn_complete first — so "still running"
+  // is exactly the question "did anything close this?", and the answer decides whether this
+  // handler speaks.
+  const closeCommandSlot = useCallback((sid: string, label: string) => {
+    const slot = commandSlots.current.get(sid)
     if (!slot) return
-    commandRef.current = null
-    updateSession(slot.sid, (list) => list.map((m) => (
-      m.id === slot.id ? { ...finishNotice(m, oneOffDoneLabel(run)), running: false } : m
+    commandSlots.current.delete(sid)
+    updateSession(sid, (list) => list.map((m) => (
+      m.id === slot.id && m.running ? { ...finishNotice(m, label), running: false } : m
     )))
-    markRunning(slot.sid, false)
+    markRunning(sid, false)
   }, [updateSession, markRunning])
+
+  // noticeCommandResult closes the placeholder with the PRECISE line: the run's own end event,
+  // which knows how it ended, how many findings a review reported, how long it took.
+  const noticeCommandResult = useCallback((sid: string, run: OneOffRun) => {
+    closeCommandSlot(sid, oneOffDoneLabel(run))
+  }, [closeCommandSlot])
+
+  // The placeholder's DURABLE end. A side-channel run's end is reported on the one-off lane, and
+  // that is a live event for the session ON SCREEN (see agentEvents.ts's useOneOffStream) — a
+  // reader who switched away while a /commit was running (it takes minutes) never received it,
+  // and the bubble stayed at 「正在思考…」 for good: the hold re-attaches it on the way back, and
+  // nothing else was ever going to close it. So the turn being over is read from the one fact
+  // that is emitted for the session whatever is displayed: `agent:idle`. It arrives right after
+  // the precise event, which has already taken the slot — this only ever speaks when that one
+  // did not, and then it knows just what the command was and whether it finished.
+  const closeCommandOnIdle = useCallback((sid: string, reason: string) => {
+    const slot = commandSlots.current.get(sid)
+    if (!slot) return
+    // A command the panel has no word for (/dream) is named the way the reader typed it.
+    const named = oneOffKindLabel(slot.kind)
+    const what = !slot.kind ? '命令' : named === slot.kind ? `/${slot.kind}` : named
+    if (reason === 'complete') {
+      closeCommandSlot(sid, `⤴ ${what}已完成 · 过程与报告在右侧面板`)
+      return
+    }
+    if (reason === 'interrupted') {
+      closeCommandSlot(sid, `⏹ ${what}已停止 · 过程在右侧面板`)
+      return
+    }
+    closeCommandSlot(sid, `⚠ ${what}没有跑完 · 过程在右侧面板`)
+  }, [closeCommandSlot])
+
+  // That listener is deliberately subscribed ONCE, reading the current callback through a ref:
+  // it is the durable half of a command's ending, and a re-subscribe on every session switch
+  // would open a gap in exactly the moment this event is the only thing that reports the end
+  // (the comment above it says why nothing else does).
+  const closeOnIdleRef = useRef(closeCommandOnIdle)
+  closeOnIdleRef.current = closeCommandOnIdle
+  useEffect(() => {
+    const off = Events.On('agent:idle', (event) => {
+      const d = event.data as { sessionId?: string; reason?: string }
+      if (d?.sessionId) closeOnIdleRef.current(d.sessionId, d.reason || '')
+    })
+    return () => off?.()
+  }, [])
 
   // runBtw sends a /btw side question. It deliberately renders NOTHING of its own: the note's
   // card carries the question and the answer (agentEvents.ts inserts it on the 'start' event), so
