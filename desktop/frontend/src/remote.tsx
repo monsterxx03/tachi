@@ -17,11 +17,12 @@ import type {
   CronJobVO, RemoteAgentsVO, RemoteAskVO, RemoteAttachmentVO, RemoteContextPartVO, RemoteCronRowVO, RemoteHostVO, RemoteMCPRowVO, RemoteMessageVO, RemotePanelsVO, RemoteProviderVO, RemoteSessionVO, RemoteSnapshotVO, RemoteUploadVO,
 } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import type { Question } from '../bindings/github.com/monsterxx03/tachi/agent/tools'
-import { actOnKey, buildTurns, copyText, fmtCredit, fmtDur, fmtShare, fmtTime, humanize, imeActive, tpsTier } from './lib'
+import { actOnKey, buildTurns, copyText, fmtCredit, fmtDur, fmtShare, fmtTime, humanize, imeActive, parsePlanArgs, tpsTier } from './lib'
 import { IS_MAC, MOD_KEY, isMod } from './platform'
 import type { Message, PermissionDecision, PermissionRequest } from './types'
 import type { SessionMessage } from './types'
 import { AgentsIcon, ApprovalSelect, AskForm, CacheRing, Caret, ContextRing, MCPIcon, PermissionForm, PinIcon, ProcessStrip, ProviderPicker, ToolCard, UserBubble } from './components'
+import { PlanInlineCard } from './plan'
 import { ComposerControls, ComposerStatus, PendingBar } from './composer'
 import { CronPanel } from './cron'
 import { usePopoverPosition } from './popover'
@@ -388,6 +389,14 @@ function RemoteTurn({ m, workDir, running, perm, questions, attachments, onDownl
           {[...view.exposed, ...(view.conclusion ? [view.conclusion] : [])]
             .sort((a, b) => a.index - b.index)
             .map((it) => renderPart(it, `v${it.index}`))}
+          {view.plans.length > 0 ? (
+            <div className="turn-plans">
+              {view.plans.map((it) => {
+                const parsed = parsePlanArgs(it.part.args)
+                return parsed ? <PlanInlineCard key={`p${it.index}`} plan={parsed} workDir={workDir} onFoldToggle={onFold} /> : null
+              })}
+            </div>
+          ) : null}
           {view.attachments.map((it) => renderPart(it, `a${it.index}`))}
         </div>
         {footer}

@@ -10,8 +10,8 @@ import {
   type PermissionRequest,
   type SessionItem,
 } from './types'
-import { buildTurns, copyText, cronMarkLabel, fmtCredit, fmtDur, fmtRowWhen, fmtTime, imeActive, tpsTier, actOnKey, sessionGroups, sessionGroupKey, rewindTargetForMessage, latestSessionOf, newestOf, looseMembers, nextSessionAfter, LOOSE_LABEL, LOOSE_GROUP_KEY, managedLabel, managedChip, managedReadOnlyNote, type SessionRow, type SessionGroup } from './lib'
-import { lastAssistantIndex, turnView, answerTextOf, processLiveText, type IndexedPart } from './transcript'
+import { buildTurns, copyText, cronMarkLabel, fmtCredit, fmtDur, fmtRowWhen, fmtTime, imeActive, parsePlanArgs, planToInlineData, tpsTier, actOnKey, sessionGroups, sessionGroupKey, rewindTargetForMessage, latestSessionOf, newestOf, looseMembers, nextSessionAfter, LOOSE_LABEL, LOOSE_GROUP_KEY, managedLabel, managedChip, managedReadOnlyNote, type InlinePlanData, type SessionRow, type SessionGroup } from './lib'
+import { lastAssistantIndex, savedPlanPart, turnView, answerTextOf, processLiveText, type IndexedPart } from './transcript'
 import {
   AttentionPill, ContextMeter, CacheRing, ProcessStrip, UserBubble, TurnMenu, MCPPanel, AgentsPanel, AskForm, PermissionForm,
   ProviderPicker, ApprovalSelect,
@@ -36,7 +36,7 @@ import { RewindChainOverlay } from './rewindchain'
 import { ProjectPalette, SessionPalette, FilePalette, type ProjectChoice } from './palette'
 import type { OneOffRun } from './agentEvents'
 import type { BackgroundTaskVO, OneOffVO, PeerBoardVO, ProjectVO, RewindPreviewVO, RewindTurnVO, CronJobVO, CronTargetVO, FileMatchVO, TurnChangesVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
-import { PlanChip, PlanPanel } from './plan'
+import { PlanChip, PlanInlineCard, PlanPanel } from './plan'
 import { SettingsPage } from './settings'
 import { RemotePage } from './remote'
 import { FindBar, useFind } from './find'
@@ -125,7 +125,7 @@ const BtwNote = memo(function BtwNote({ m, workDir }: { m: Message; workDir: str
   )
 })
 
-const AssistantBubble = memo(function AssistantBubble({ m, sessionId, workDir, onFoldToggle, ask, onAnswer, perms, onPermAnswer, onToggleDiff, onToggleAllDiffs, onOpenDiffPanel, onReviewChanges, onReviewAll, onOpenOneOff, onFork, reviewPending, reviewDone, reviewNotice, allReviewPending, allReviewDone, allReviewNotice, allReviewFiles, sessionBusy }: {
+const AssistantBubble = memo(function AssistantBubble({ m, sessionId, workDir, onFoldToggle, ask, onAnswer, perms, onPermAnswer, onToggleDiff, onToggleAllDiffs, onOpenDiffPanel, onReviewChanges, onReviewAll, onOpenOneOff, onFork, reviewPending, reviewDone, reviewNotice, allReviewPending, allReviewDone, allReviewNotice, allReviewFiles, sessionBusy, supersededPlans, fallbackPlan, onOpenPlanPanel }: {
   m: Message
   sessionId: string
   workDir: string
@@ -174,6 +174,9 @@ const AssistantBubble = memo(function AssistantBubble({ m, sessionId, workDir, o
   // card whose call is waiting (matched by toolId, below).
   perms?: { req: PermissionRequest; busy?: boolean; err?: string }[]
   onPermAnswer?: (toolId: string, decision: PermissionDecision) => void
+  supersededPlans?: string
+  fallbackPlan?: InlinePlanData | null
+  onOpenPlanPanel?: () => void
 }) {
   // Render the form in place of the pending AskUserQuestion card. Any other
   // unfinished card of the same tool is left alone; the loop only ever asks one
@@ -373,6 +376,35 @@ const AssistantBubble = memo(function AssistantBubble({ m, sessionId, workDir, o
           {[...view.exposed, ...(view.conclusion ? [view.conclusion] : [])]
             .sort((a, b) => a.index - b.index)
             .map((it) => renderPart(it, `v${it.index}`))}
+          {(() => {
+            const items = view.plans
+              .map((it) => {
+                const parsed = parsePlanArgs(it.part.args)
+                return parsed ? { key: `p${it.index}`, plan: parsed } : null
+              })
+              .filter((x): x is { key: string; plan: InlinePlanData } => !!x)
+            const supersededSet = supersededPlans ? new Set(supersededPlans.split('\n')) : null
+            if (items.length > 0) {
+              return (
+                <div className="turn-plans">
+                  {items.map((it) => (
+                    <PlanInlineCard key={it.key} plan={it.plan} workDir={workDir}
+                      superseded={!!supersededSet?.has(it.plan.key)}
+                      onOpenPanel={onOpenPlanPanel} onFoldToggle={onFoldToggle} />
+                  ))}
+                </div>
+              )
+            }
+            if (fallbackPlan) {
+              return (
+                <div className="turn-plans">
+                  <PlanInlineCard plan={fallbackPlan} workDir={workDir}
+                    onOpenPanel={onOpenPlanPanel} onFoldToggle={onFoldToggle} />
+                </div>
+              )
+            }
+            return null
+          })()}
           {/* The turn's DELIVERABLES: the files a SendFile call handed over, pinned here rather
               than where they happened. They are not process — folding them put the answer to
               "把 X 发给我" behind a row the reader had to open — so they are grouped at the tail,
@@ -551,6 +583,8 @@ const TranscriptList = memo(function TranscriptList({
   reviewResult,
   reviewNotice,
   oneoffItems,
+  fallbackPlan,
+  onOpenPlanPanel,
 }: {
   messages: Message[]
   currentId: string
@@ -576,7 +610,25 @@ const TranscriptList = memo(function TranscriptList({
   reviewResult: (ReviewSlot & { run: OneOffRun }) | null
   reviewNotice: (ReviewSlot & { text: string }) | null
   oneoffItems: OneOffVO[]
+  fallbackPlan: InlinePlanData | null
+  onOpenPlanPanel: () => void
 }) {
+  // Direction 2 ("follow the latest message"): track the newest message ID per plan key
+  // so earlier turns automatically fold into a 1-line update row while only the latest
+  // message stays expanded. Passing a primitive string per message keeps React.memo intact.
+  const latestPlanOwner = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const m of messages) {
+      if (m.role !== 'assistant' || !m.parts?.length) continue
+      for (const p of m.parts) {
+        if (!savedPlanPart(p)) continue
+        const parsed = parsePlanArgs(p.args)
+        if (parsed) map.set(parsed.key, m.id)
+      }
+    }
+    return map
+  }, [messages])
+
   return (
     <>
       {messages.map((m) => {
@@ -587,6 +639,18 @@ const TranscriptList = memo(function TranscriptList({
           return <UserMessageRow key={m.id} m={m} sessionId={currentId} onRewind={onRewind} onShowReminder={onShowReminder} />
         }
         const isLatest = m.id === latestTurnMsgId
+        let supersededPlans: string | undefined
+        if (m.parts?.length) {
+          const keys: string[] = []
+          for (const p of m.parts) {
+            if (!savedPlanPart(p)) continue
+            const parsed = parsePlanArgs(p.args)
+            if (parsed && latestPlanOwner.get(parsed.key) !== m.id && !keys.includes(parsed.key)) {
+              keys.push(parsed.key)
+            }
+          }
+          if (keys.length > 0) supersededPlans = keys.join('\n')
+        }
         return (
           <AssistantBubble
             key={m.id}
@@ -613,6 +677,9 @@ const TranscriptList = memo(function TranscriptList({
             allReviewDone={isLatest ? reviewDoneLabel({ msgId: m.id, whole: true }, reviewResult, oneoffItems) : undefined}
             allReviewNotice={isLatest && reviewNotice?.msgId === m.id && reviewNotice.whole ? reviewNotice.text : undefined}
             sessionBusy={sessionBusy}
+            supersededPlans={supersededPlans}
+            fallbackPlan={isLatest && latestPlanOwner.size === 0 ? fallbackPlan : null}
+            onOpenPlanPanel={onOpenPlanPanel}
           />
         )
       })}
@@ -995,9 +1062,14 @@ function App() {
   }, [currentId])
   useEffect(() => { setPlanOpen(false); void refreshPlan() }, [currentId, refreshPlan])
   useEffect(() => {
-    const off = Events.On('agent:plan', () => { void refreshPlan() })
+    const off = Events.On('agent:plan', (event) => {
+      const d = event.data as { sessionId?: string }
+      if (!d?.sessionId || d.sessionId === currentId) void refreshPlan()
+    })
     return () => off?.()
-  }, [refreshPlan])
+  }, [currentId, refreshPlan])
+  const fallbackPlan = useMemo(() => planToInlineData(plan), [plan])
+  const openPlanPanel = useCallback(() => setPlanOpen(true), [])
 
   // deletePlan removes one of this session's plans, then re-reads: the list shrinks, and
   // if the plan being shown was the one deleted the newest remaining takes its place
@@ -3723,6 +3795,8 @@ function App() {
                   reviewResult={reviewResult}
                   reviewNotice={reviewNotice}
                   oneoffItems={oneoff.items}
+                  fallbackPlan={fallbackPlan}
+                  onOpenPlanPanel={openPlanPanel}
                 />
               </>
             )}

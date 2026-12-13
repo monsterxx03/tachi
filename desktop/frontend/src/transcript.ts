@@ -5,7 +5,7 @@
 // applies to it. They were lifted out of App.tsx because they hold no React state: reading
 // or changing them should not mean reading a 2000-line component.
 
-import { fileFromSendFileArgs } from './lib'
+import { fileFromSendFileArgs, parsePlanArgs } from './lib'
 import type { Message, Part } from './types'
 import type { FileChangeVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
 
@@ -253,6 +253,9 @@ export interface TurnView {
   // the turn's TAIL — after the conclusion, in the order they were sent. Never in `folded`
   // (see the header comment) and never in the timeline.
   attachments: IndexedPart[]
+  // plans: the latest snapshot per plan key saved in this turn, rendered inline after the
+  // conclusion rather than hidden behind the process fold.
+  plans: IndexedPart[]
   // conclusion: the turn's LAST prose — the answer, always visible.
   conclusion: IndexedPart | null
   // live: the call running right now, or null (finished, between calls, or parked on a form).
@@ -321,10 +324,18 @@ export function turnView(parts: Part[] | undefined, opts: TurnViewOptions = {}):
   const folded: IndexedPart[] = []
   const exposed: IndexedPart[] = []
   const attachments: IndexedPart[] = []
+  const plansByKey = new Map<string, IndexedPart>()
   let live: LiveStep | null = null
   let unfinished = 0
 
   list.forEach((part, index) => {
+    const parsedPlan = savedPlanPart(part) ? parsePlanArgs(part.args) : null
+    if (parsedPlan) {
+      // Keep only the newest snapshot per plan key within this single turn and leave
+      // it out of the process strip so plan updates don't inflate step counts.
+      plansByKey.set(parsedPlan.key, { part, index })
+      return
+    }
     if (part.type === 'tool') {
       summary.steps++
       if (!part.done) unfinished++
@@ -381,7 +392,14 @@ export function turnView(parts: Part[] | undefined, opts: TurnViewOptions = {}):
   // newest is a finished call is back to generating ('' → 正在思考…, see processLiveText).
   const tail = list[list.length - 1]
   const phase: TurnView['phase'] = !tail ? '' : tail.type === 'thinking' ? 'thinking' : tail.type === 'text' ? 'writing' : ''
-  return { summary, folded, exposed, attachments, conclusion, live, unfinished, phase }
+  const plans = Array.from(plansByKey.values())
+  return { summary, folded, exposed, attachments, plans, conclusion, live, unfinished, phase }
+}
+
+// savedPlanPart reports whether a part is an active or successful SavePlan call carrying args.
+// Failed SavePlan calls stay in the normal exposed error path so failures are never hidden.
+export function savedPlanPart(part: Part): boolean {
+  return part.type === 'tool' && part.name === 'SavePlan' && (!part.done || !!part.ok) && !!part.args
 }
 
 // deliveredAttachment reports whether a part IS the file card of a SendFile that succeeded.

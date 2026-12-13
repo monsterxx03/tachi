@@ -711,12 +711,12 @@ func (d *desktopApp) handleEventIn(id string, ev agent.AgentEvent, lane runLane)
 		// (GetPlan), so the event only says "re-read it": that keeps the panel and the
 		// record from drifting, and it is why the tool args are not carried here.
 		// Success only — a SavePlan that failed to write changed nothing.
-		if toTranscript && isCurrent && ev.ToolName == tools.ToolNameSavePlan && !ev.ToolIsError {
+		if toTranscript && ev.ToolName == tools.ToolNameSavePlan && !ev.ToolIsError {
 			d.emit("agent:plan", map[string]any{"sessionId": id})
 		}
 	case agent.AgentEventPlanUpdated:
-		if toTranscript && isCurrent {
-			d.emit("agent:plan", map[string]any{"sessionId": id})
+		if toTranscript {
+			d.emit("agent:plan", map[string]any{"sessionId": id, "args": ev.ToolArgs})
 		}
 	case agent.AgentEventSteerCheck:
 		// The loop parks here between tool calls, waiting for the frontend to answer "is anything

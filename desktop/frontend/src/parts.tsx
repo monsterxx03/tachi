@@ -12,9 +12,10 @@
 
 import { memo, useCallback } from 'react'
 import type { Part } from './types'
-import { fileFromSendFileArgs } from './lib'
+import { fileFromSendFileArgs, parsePlanArgs } from './lib'
 import { MarkdownBlock } from './markdown'
 import { FileCard } from './filepreview'
+import { PlanInlineCard } from './plan'
 import { NoticePart, ThinkingPart, ToolCard } from './components'
 
 export const TurnPart = memo(function TurnPart({ part, workDir, partIndex, onToggleDiff }: {
@@ -37,6 +38,10 @@ export const TurnPart = memo(function TurnPart({ part, workDir, partIndex, onTog
     if (part.name === 'SendFile') {
       const file = fileFromSendFileArgs(part.args || '')
       if (file) return <FileCard file={file} workDir={workDir} />
+    }
+    if (part.name === 'SavePlan' && (!part.done || part.ok)) {
+      const plan = parsePlanArgs(part.args)
+      if (plan) return <PlanInlineCard plan={plan} workDir={workDir} />
     }
     return <ToolCard name={part.name || ''} title={part.title} args={part.args} summary={part.summary || ''} ok={!!part.ok}
       done={part.done} change={part.change} diffOpen={part.diffOpen} durationMs={part.durationMs}

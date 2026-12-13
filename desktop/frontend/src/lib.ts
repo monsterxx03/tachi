@@ -1,7 +1,7 @@
 import { Clipboard } from '@wailsio/runtime'
 import type { ChangeEvent, CompositionEvent, KeyboardEvent } from 'react'
 import { useRef, useState } from 'react'
-import type { ProjectVO, SessionMessage, TurnChangesVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
+import type { PlanStepVO, PlanVO, ProjectVO, SessionMessage, TurnChangesVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import type { AttachmentInfo, Message } from './types'
 
 // imeActive reports whether a key event belongs to an IME composition (Chinese / Japanese /
@@ -37,6 +37,58 @@ export function fileFromSendFileArgs(args: string): AttachmentInfo | null {
     return { path, name: path.split('/').pop() || path }
   } catch {
     return null
+  }
+}
+
+export interface InlinePlanData {
+  key: string
+  title: string
+  steps: PlanStepVO[]
+  content?: string
+}
+
+function formatPlanTitle(raw?: string): string {
+  const t = (raw || '').trim()
+  if (!t || t === 'Plan') return '执行计划'
+  return t
+}
+
+// parsePlanArgs extracts a structured plan from a recorded SavePlan tool call's JSON args
+// (or an ACP plan update payload), returning null when steps are missing or incomplete.
+export function parsePlanArgs(args?: string): InlinePlanData | null {
+  if (!args) return null
+  try {
+    const p = JSON.parse(args) as {
+      title?: string
+      content?: string
+      plan_id?: string
+      steps?: { content?: string; status?: string }[]
+    }
+    if (!Array.isArray(p?.steps) || p.steps.length === 0) return null
+    const steps: PlanStepVO[] = []
+    for (const s of p.steps) {
+      const content = typeof s?.content === 'string' ? s.content.trim() : ''
+      if (!content) continue
+      steps.push({ content, status: typeof s?.status === 'string' && s.status ? s.status : 'pending' })
+    }
+    if (steps.length === 0) return null
+    const rawTitle = typeof p.title === 'string' ? p.title.trim() : ''
+    const rawId = typeof p.plan_id === 'string' ? p.plan_id.trim() : ''
+    const key = rawId || rawTitle || 'default'
+    const content = typeof p.content === 'string' && p.content.trim() ? p.content : undefined
+    return { key, title: formatPlanTitle(rawTitle), steps, content }
+  } catch {
+    return null
+  }
+}
+
+export function planToInlineData(plan: PlanVO | null): InlinePlanData | null {
+  if (!plan?.steps?.length) return null
+  return {
+    key: plan.path || plan.title || 'default',
+    title: formatPlanTitle(plan.title),
+    steps: plan.steps,
+    content: plan.content || undefined,
   }
 }
 

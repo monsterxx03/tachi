@@ -17,7 +17,7 @@ import {
   type SessionMessage,
   type TurnChangesVO,
 } from '../bindings/github.com/monsterxx03/tachi/desktop'
-import type { AgentEvent, Message } from './types'
+import type { AgentEvent, Message, Part } from './types'
 import type { SteerVisual } from './useTranscript'
 import { pushPart, finishToolPart, updateToolPart, closeOpenToolParts, reconcileParts } from './transcript'
 import { buildTurns } from './lib'
@@ -400,6 +400,38 @@ export function useAgentStream(deps: AgentStreamDeps) {
     })
     return () => off?.()
   }, [currentId, updateSession])
+
+  useEffect(() => {
+    // External ACP plan updates (update_steps / session plan notifications) don't go
+    // through agent:tool; mirror them into the active turn so the inline plan card
+    // stays live without polluting ACP tool transcripts.
+    const off = Events.On('agent:plan', (event) => {
+      const d = event.data as { sessionId?: string; args?: string }
+      if (!d?.sessionId || !d.args) return
+      updateSession(d.sessionId, (list) => {
+        const target = [...list].reverse().find((m) => m.role === 'assistant' && m.running)
+        if (!target) return list
+        return list.map((m) => {
+          if (m.id !== target.id) return m
+          const parts = m.parts ? [...m.parts] : []
+          const nextPart: Part = {
+            type: 'tool',
+            name: 'SavePlan',
+            toolCallId: 'acp-plan',
+            args: d.args,
+            summary: '',
+            ok: true,
+            done: true,
+          }
+          const idx = parts.findIndex((p) => p.type === 'tool' && p.name === 'SavePlan' && p.toolCallId === 'acp-plan')
+          if (idx >= 0) parts[idx] = nextPart
+          else parts.push(nextPart)
+          return { ...m, parts }
+        })
+      })
+    })
+    return () => off?.()
+  }, [updateSession])
 
   useEffect(() => {
     const off = Events.On('agent:turn', (event) => {

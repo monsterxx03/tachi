@@ -10,10 +10,11 @@
 // survive a restart, show plans saved by another frontend, and list a session's earlier
 // plans at all.
 
-import { memo, useEffect, useState } from 'react'
-import { Check, Circle, ListChecks, Play, X, type LucideIcon } from 'lucide-react'
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Check, ChevronDown, ChevronRight, Circle, ListChecks, Play, X, type LucideIcon } from 'lucide-react'
 import type { PopoverPosition } from './popover'
-import { AgentService, type PlanEntryVO, type PlanVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
+import { AgentService, type PlanEntryVO, type PlanStepVO, type PlanVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
+import type { InlinePlanData } from './lib'
 import { FilePreviewOverlay } from './filepreview'
 import { Icon, ICON_XS } from './icons'
 import { MarkdownBlock } from './markdown'
@@ -28,10 +29,101 @@ const STEP_META: Record<string, { icon: LucideIcon; label: string }> = {
 }
 
 // planProgress counts a plan's steps, for the chip's "3/7" and the panel's header.
-function planProgress(plan: PlanVO | null): { done: number; total: number } {
-  const steps = plan?.steps || []
-  return { done: steps.filter((s) => s.status === 'completed').length, total: steps.length }
+function planProgress(steps: PlanStepVO[] | null | undefined): { done: number; total: number } {
+  const list = steps || []
+  return { done: list.filter((s) => s.status === 'completed').length, total: list.length }
 }
+
+function PlanStepList({ steps }: { steps: PlanStepVO[] }) {
+  if (steps.length === 0) return null
+  return (
+    <ol className="plan-steps">
+      {steps.map((s, i) => {
+        const meta = STEP_META[s.status] || STEP_META.pending
+        return (
+          <li key={i} className={`plan-step is-${s.status}`} title={meta.label}>
+            <span className="plan-step-ico"><Icon as={meta.icon} size={11} /></span>
+            <span className="plan-step-text">{s.content}</span>
+          </li>
+        )
+      })}
+    </ol>
+  )
+}
+
+/**
+ * Renders a SavePlan snapshot inline in the transcript. When a newer turn
+ * updates the same plan (`superseded`), earlier snapshots fold into a one-line
+ * summary row while the latest turn keeps the full checklist open.
+ */
+export const PlanInlineCard = memo(function PlanInlineCard({ plan, workDir, superseded = false, onOpenPanel, onFoldToggle }: {
+  plan: InlinePlanData
+  workDir: string
+  superseded?: boolean
+  onOpenPanel?: () => void
+  onFoldToggle?: () => void
+}) {
+  const [open, setOpen] = useState(!superseded)
+  const [showDoc, setShowDoc] = useState(false)
+  const settled = useRef(false)
+
+  useEffect(() => {
+    setOpen(!superseded)
+  }, [superseded])
+
+  useLayoutEffect(() => {
+    if (!settled.current) {
+      settled.current = true
+      return
+    }
+    onFoldToggle?.()
+  }, [open, showDoc])
+
+  const { done, total } = planProgress(plan.steps)
+  const allDone = total > 0 && done === total
+  const activeStep = plan.steps.find((s) => s.status === 'in_progress')
+  const countText = allDone ? `已完成 ${done}/${total}` : `${done}/${total}`
+
+  return (
+    <div className={`plan-inline${superseded ? ' is-superseded' : ''}${allDone ? ' is-done' : ''}`}>
+      <div className="plan-inline-bar">
+        <button type="button" className="plan-inline-toggle" aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}>
+          <span className="plan-inline-ico">
+            <Icon as={superseded || allDone ? Check : ListChecks} size={ICON_XS} />
+          </span>
+          <span className="plan-inline-title">
+            {superseded ? `已更新计划 · ${plan.title}` : plan.title}
+          </span>
+          {!superseded && activeStep ? (
+            <span className="plan-inline-active" title={activeStep.content}>· {activeStep.content}</span>
+          ) : null}
+          <span className={`plan-inline-count${allDone ? ' is-done' : ''}`}>{countText}</span>
+          <span className="plan-inline-caret">
+            <Icon as={open ? ChevronDown : ChevronRight} size={12} />
+          </span>
+        </button>
+        {onOpenPanel && !superseded ? (
+          <button type="button" className="plan-inline-more" title="查看全部计划与文件详情"
+            onClick={onOpenPanel}>详情</button>
+        ) : null}
+      </div>
+      {open ? (
+        <div className="plan-inline-body">
+          <PlanStepList steps={plan.steps} />
+          {plan.content ? (
+            <div className="plan-doc-wrap">
+              <button type="button" className="plan-doc-toggle" onClick={() => setShowDoc((v) => !v)}>
+                {showDoc ? '收起说明' : '查看说明'}
+              </button>
+              {showDoc ? <div className="plan-doc"><MarkdownBlock text={plan.content} workDir={workDir} /></div> : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  )
+})
 
 // planWhen renders a plan's mtime the way a list needs it: short, and unambiguous between
 // today and an older day.
@@ -52,7 +144,7 @@ export const PlanChip = memo(function PlanChip({ plan, open, onToggle }: {
   open: boolean
   onToggle: () => void
 }) {
-  const { done, total } = planProgress(plan)
+  const { done, total } = planProgress(plan?.steps)
   return (
     <button type="button" className="plan-chip" aria-expanded={open}
       title={`本会话的计划：${plan?.title || ''}（点击查看）`} onClick={onToggle}>
@@ -103,7 +195,7 @@ export const PlanPanel = memo(function PlanPanel({ plan, workDir, onSelect, onDe
   }, [onClose, confirm, peek, floating.isInside])
 
   const steps = plan?.steps || []
-  const { done, total } = planProgress(plan)
+  const { done, total } = planProgress(plan?.steps)
   const plans = plan?.plans || []
   // Captured outside the JSX so the callbacks below see a narrowed string (a `?.` in a
   // render branch does not narrow inside a closure).
@@ -137,19 +229,7 @@ export const PlanPanel = memo(function PlanPanel({ plan, workDir, onSelect, onDe
         </div>
       ) : null}
       {plan?.note ? <div className="plan-note">{plan.note}</div> : null}
-      {steps.length > 0 ? (
-        <ol className="plan-steps">
-          {steps.map((s, i) => {
-            const meta = STEP_META[s.status] || STEP_META.pending
-            return (
-              <li key={i} className={`plan-step is-${s.status}`} title={meta.label}>
-                <span className="plan-step-ico"><Icon as={meta.icon} size={11} /></span>
-                <span className="plan-step-text">{s.content}</span>
-              </li>
-            )
-          })}
-        </ol>
-      ) : null}
+      <PlanStepList steps={steps} />
       {/* The prose is a click away: the steps are what you check while working, and the
           plan document is what you read when you come back to it. */}
       {plan?.content ? (
