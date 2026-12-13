@@ -151,6 +151,8 @@ adb reverse tcp:8081 tcp:8081 && npx expo start   # Metro；dev 包要靠它加�
 - **CocoaPods 用 Homebrew 装**（`brew install cocoapods`）。系统自带的 Ruby 2.6 太老，`gem install` 会在解析阶段就失败。
 - **一个 Apple ID 就够自装**：Xcode 里登进 Personal Team，免费签名 7 天过期，重装即可；iOS 16+ 要在手机上打开「开发者模式」。
 - 跑起来：`npx expo run:ios --device`（它会自己 prebuild + pod install）。**`scripts/prepare-android.sh` 是 Android 专用**（Gradle/AGP/R8），别对 iOS 跑；iOS 没有需要钉的等价物。
+
+**自己装到手机上就是一条命令**：`bash scripts/install-ios.sh`——默认编 Release（JS 打进包里，装上去不依赖 Metro），签名团队从 `app.json` 读，`ios/` 不在或 `package.json` 比 `Podfile.lock` 新时自己 prebuild + pod install，最后 `devicectl` 安装并启动。要 Debug 包（从电脑的 8081 拉 JS）加 `--debug`，拉了新提交想强制重生成加 `--prebuild`，连着多台时把 UDID 当第一个参数。
 - **签名 team 写在 `app.json` 的 `ios.appleTeamId`**，不在 Xcode 里手选：`ios/` 是生成物，任何一次 `expo prebuild` 都会把手选的 team 冲掉（重编直接报 `Signing for "Tachi" requires a development team`）。环境里唯一那份签名身份是 `Apple Development: monsterxx03@icloud.com (2YPXTHDWK4)` —— 那是**证书**名里的后缀，**不是 team id**，别拿它当 `DEVELOPMENT_TEAM` 传。
 
 **`app.json` 里 iOS 那三项各有各的理由：**
