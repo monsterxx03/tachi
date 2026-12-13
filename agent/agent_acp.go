@@ -203,6 +203,7 @@ type acpTurn struct {
 
 	mu        sync.Mutex
 	closed    bool
+	readOnly  bool
 	permWG    sync.WaitGroup
 	elicitSeq atomic.Int64
 	text      strings.Builder
@@ -653,6 +654,10 @@ func (a *AIAgent) permissionFor(ctx context.Context, turn *acpTurn, ch chan<- Ag
 	if req.ToolCall.Title != nil {
 		name = toolDisplayName(*req.ToolCall.Title, "tool")
 	}
+	if turn != nil && turn.readOnly && isACPMutatingPermission(req) {
+		a.Config.Logger.Info(ctx, "Agent: external mutating tool denied in read-only run", "tool", name)
+		return acpclient.PermissionDeny, nil
+	}
 	args := "{}"
 	if req.ToolCall.RawInput != nil {
 		if b, err := json.Marshal(req.ToolCall.RawInput); err == nil {
@@ -741,13 +746,51 @@ func externalCommand(raw any) string {
 	return ""
 }
 
+// isACPMutatingPermission reports whether a permission request from an external
+// ACP agent asks to modify the workspace (denied during read-only /btw runs).
+func isACPMutatingPermission(req acp.RequestPermissionRequest) bool {
+	if req.ToolCall.Kind != nil {
+		switch *req.ToolCall.Kind {
+		case acp.ToolKindEdit, acp.ToolKindDelete, acp.ToolKindMove:
+			return true
+		}
+	}
+	if req.ToolCall.Title != nil {
+		lower := strings.ToLower(strings.TrimSpace(*req.ToolCall.Title))
+		for _, prefix := range []string{"write_file", "edit_file", "writefile", "editfile", "delete_file", "remove_file", "saveplan"} {
+			if lower == prefix || strings.HasPrefix(lower, prefix+" ") || strings.HasPrefix(lower, prefix+":") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// acpSeedMessageText extracts the user-authored text from a history message,
+// handling multi-modal turns whose text lives in ContentParts.
+func acpSeedMessageText(m llm.Message) string {
+	if m.Content != "" {
+		return m.Content
+	}
+	if len(m.ContentParts) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	for _, p := range m.ContentParts {
+		if p.Type == llm.ContentPartText {
+			sb.WriteString(p.Text)
+		}
+	}
+	return sb.String()
+}
+
 // acpSeed renders prior history as a plain transcript for a fresh external session.
 func acpSeed(history []llm.Message) string {
 	var sb strings.Builder
 	for _, m := range history {
 		switch m.Role {
 		case "user":
-			if s := strings.TrimSpace(stripSystemReminder(m.Content)); s != "" {
+			if s := strings.TrimSpace(stripSystemReminder(acpSeedMessageText(m))); s != "" {
 				sb.WriteString("User: " + s + "\n\n")
 			}
 		case "assistant":
@@ -836,7 +879,11 @@ func (a *AIAgent) runACPLoop(ctx context.Context, rs *RunState, in *runInput, ch
 			existing = cur.ExternalSessionID
 		}
 	}
-	sid, resumed, err := client.EnsureSession(ctx, existing, cwd, dirs, a.acpMCPServers(ctx))
+	var mcpServers []acp.McpServer
+	if in.Params == nil || !in.Params.acpNoMCP {
+		mcpServers = a.acpMCPServers(ctx)
+	}
+	sid, resumed, err := client.EnsureSession(ctx, existing, cwd, dirs, mcpServers)
 	if err != nil {
 		reason := ExitReasonError
 		if ctx.Err() != nil {
@@ -880,6 +927,9 @@ func (a *AIAgent) runACPLoop(ctx context.Context, rs *RunState, in *runInput, ch
 			prefix += "<conversation-history>\n" + seed + "</conversation-history>\n\n"
 		}
 	}
+	if in.Params != nil && in.Params.acpInstruction != "" {
+		prefix += strings.TrimSpace(in.Params.acpInstruction) + "\n\n"
+	}
 	userText := last.Content
 	if len(last.ContentParts) > 0 {
 		userText = ""
@@ -900,7 +950,14 @@ func (a *AIAgent) runACPLoop(ctx context.Context, rs *RunState, in *runInput, ch
 
 	rs.APICalls++
 	rs.Seq++
-	turn := &acpTurn{a: a, rs: rs, ctx: ctx, ch: ch, byID: map[string]*acpToolState{}}
+	turn := &acpTurn{
+		a:        a,
+		rs:       rs,
+		ctx:      ctx,
+		ch:       ch,
+		readOnly: in.Params != nil && in.Params.acpReadOnly,
+		byID:     map[string]*acpToolState{},
+	}
 	permCtx, permCancel := context.WithCancel(ctx)
 	defer permCancel()
 	callbacks := acpclient.TurnCallbacks{

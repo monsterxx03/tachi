@@ -53,6 +53,14 @@ func (a *AIAgent) RunBtwStream(ctx context.Context, question string, history []l
 		Logger:        a.Logger(),
 	})
 	child := forked.Agent()
+	a.acp.mu.Lock()
+	override := a.acp.override
+	a.acp.mu.Unlock()
+	if override != nil {
+		child.acp.mu.Lock()
+		child.acp.override = override
+		child.acp.mu.Unlock()
+	}
 
 	// The suffix has to reach the model whichever way the system prompt travels: a fresh
 	// conversation gets it through the systemPrompt argument, while a history that already
@@ -72,7 +80,8 @@ func (a *AIAgent) RunBtwStream(ctx context.Context, question string, history []l
 		// run, and the run ends when its stream closes.
 		defer forked.Close()
 		src := child.RunOneOffStream(ctx, nil, systemPrompt+btwSystemPromptSuffix, question,
-			llm.ChatOptions{}, WithInitialHistory(history))
+			llm.ChatOptions{}, WithInitialHistory(history),
+			withACPInstruction(btwSystemPromptSuffix), withACPReadOnly(), withACPNoMCP())
 		for ev := range src {
 			out <- ev
 		}

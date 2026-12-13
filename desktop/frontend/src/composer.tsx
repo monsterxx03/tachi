@@ -87,6 +87,21 @@ const COMPOSER_INPUT_MIN_H = 24
 const COMPOSER_INPUT_MAX_FRACTION = 0.6
 const COMPOSER_INPUT_KEY_STEP = 24
 
+// BTW_COMMAND is the one command whose answer does NOT land in a reply bubble: a side question
+// streams back as its own note (see agentEvents.ts, 'agent:btw') and draws its own card, question
+// included. The composer has to know the name, because handing /btw to runCommand would open a
+// user bubble plus a running placeholder that nothing ever closes — the answer goes elsewhere —
+// leaving 「正在思考…」 under it forever and the session held busy for a run that never took the
+// turn.
+const BTW_COMMAND = 'btw'
+
+// isBtwCommand reports whether a committed text is the /btw side question. Prefix-matched the
+// way the backend parses commands ("btw" followed by a space or nothing), so a bare "/btw" still
+// takes the note path and its empty-question refusal reads as a notice.
+function isBtwCommand(text: string): boolean {
+  return text === `/${BTW_COMMAND}` || text.startsWith(`/${BTW_COMMAND} `)
+}
+
 function composerInputMaxH(): number {
   if (typeof window === 'undefined') return COMPOSER_INPUT_MIN_H * 4
   return Math.max(COMPOSER_INPUT_MIN_H * 2, Math.round(window.innerHeight * COMPOSER_INPUT_MAX_FRACTION))
@@ -906,13 +921,33 @@ export function useComposer(deps: ComposerDeps) {
     markRunning(slot.sid, false)
   }, [updateSession, markRunning])
 
+  // runBtw sends a /btw side question. It deliberately renders NOTHING of its own: the note's
+  // card carries the question and the answer (agentEvents.ts inserts it on the 'start' event), so
+  // the user bubble and the running placeholder runCommand opens would be a second copy that
+  // nothing closes. A refusal (session busy, another note still answering) has no card to land
+  // in, so it becomes a notice of its own — the one thing this path does draw.
+  const runBtw = useCallback((text: string) => {
+    const sid = currentId
+    const refuse = (label: string) => {
+      if (!sid) return
+      updateSession(sid, (list) => [...list, {
+        id: `notice-btw-${Date.now()}`, role: 'assistant', ts: new Date().toISOString(),
+        parts: [{ type: 'notice', label, done: true }],
+      }])
+    }
+    AgentService.RunCommand(text).then((refusal) => {
+      if (refusal) refuse(refusal)
+    }).catch(() => refuse('旁注没有发出去'))
+  }, [currentId, updateSession])
+
   // route is the single decision about a committed message: a leading "/" is a command (the
   // backend owns the list and answers with a notice when it does not know the name); while a turn
   // is running the message queues for the next steer point instead of starting a competing turn;
   // otherwise it starts one.
   const route = useCallback((out: Outgoing) => {
     if (out.text.startsWith('/')) {
-      runCommand(out.text)
+      if (isBtwCommand(out.text)) runBtw(out.text)
+      else runCommand(out.text)
       return
     }
     if (running) {
@@ -920,7 +955,7 @@ export function useComposer(deps: ComposerDeps) {
       return
     }
     sendText(out)
-  }, [running, currentId, enqueuePending, sendText, runCommand])
+  }, [running, currentId, enqueuePending, sendText, runCommand, runBtw])
 
   // submit sends text the user did not type into the box — the diff panel's 发给 agent.
   // It rides this route rather than a channel of its own, for the same reason: a busy

@@ -385,7 +385,13 @@ func (a *AIAgent) RunOneOffStream(
 			reminderPieces []systemreminder.Piece
 		)
 		if useACP {
-			messages = []llm.Message{{Role: "user", Content: userMessage}}
+			var initial []llm.Message
+			if params != nil {
+				initial = params.initialHistory
+			}
+			messages = make([]llm.Message, 0, len(initial)+1)
+			messages = append(messages, initial...)
+			messages = append(messages, llm.Message{Role: "user", Content: userMessage})
 		} else {
 			// Fresh history by default — one-off runs only inherit messages when the caller asked
 			// (WithInitialHistory, used by the /btw side question). One-off runs never delegate:

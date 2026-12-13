@@ -99,6 +99,11 @@ type runParams struct {
 	// history changes only the request's prefix, never the session: a one-off run writes nothing
 	// back (see RunOneOffStream's SkipSessionWrites), so the question leaves no trace.
 	initialHistory []llm.Message
+	// acpInstruction, acpReadOnly, and acpNoMCP carry /btw's side-question contract onto external
+	// ACP backends, where Tachi's full system prompt and tool registry are intentionally omitted.
+	acpInstruction string
+	acpReadOnly    bool
+	acpNoMCP       bool
 }
 
 // WithInitialHistory gives a one-off run an existing conversation to read.
@@ -109,6 +114,24 @@ type runParams struct {
 func WithInitialHistory(history []llm.Message) RunOption {
 	return func(p *runParams) {
 		p.initialHistory = history
+	}
+}
+
+func withACPInstruction(text string) RunOption {
+	return func(p *runParams) {
+		p.acpInstruction = text
+	}
+}
+
+func withACPReadOnly() RunOption {
+	return func(p *runParams) {
+		p.acpReadOnly = true
+	}
+}
+
+func withACPNoMCP() RunOption {
+	return func(p *runParams) {
+		p.acpNoMCP = true
 	}
 }
 

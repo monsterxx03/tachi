@@ -18,6 +18,7 @@ import (
 
 	"github.com/monsterxx03/tachi/agent"
 	"github.com/monsterxx03/tachi/agent/tools"
+	"github.com/monsterxx03/tachi/agent/wdctx"
 )
 
 const (
@@ -75,9 +76,18 @@ func (d *desktopApp) startBtw(id, question string) string {
 	}
 
 	history := d.runHistory(id)
+	if len(history) == 0 && r.agent != nil {
+		if loaded, err := r.agent.LoadSessionHistory(); err == nil && len(loaded) > 0 {
+			history = loaded
+		}
+	}
 	systemPrompt := d.systemPromptFor(id)
+	workDir := d.sessionWorkDir(id)
 
 	ctx, cancel := context.WithCancel(context.Background())
+	if workDir != "" {
+		ctx = wdctx.WithDir(ctx, workDir)
+	}
 	d.mu.Lock()
 	if d.btwRuns == nil {
 		d.btwRuns = map[string]*btwRun{}

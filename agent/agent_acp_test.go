@@ -939,3 +939,108 @@ func TestConvertConfigMCPServersToACP(t *testing.T) {
 	require.NotNil(t, got[3].Http)
 	assert.Empty(t, got[3].Http.Headers)
 }
+
+func TestRunBtwStream_ACPCarriesHistoryAndInstruction(t *testing.T) {
+	srv := newMockExternalACPAgent()
+	store, err := session.NewFileStore(t.TempDir())
+	require.NoError(t, err)
+	sm := session.NewManagerWithStore(store, nil)
+	_, err = sm.New("alpha", t.TempDir())
+	require.NoError(t, err)
+
+	var gotPrompt string
+	var btwSessionID string
+	editKind := acp.ToolKindEdit
+	readKind := acp.ToolKindRead
+	editTitle := "edit_file"
+	readTitle := "read_file"
+	var editOutcome, readOutcome acp.RequestPermissionOutcome
+
+	srv.onPrompt = func(ctx context.Context, conn *acp.AgentSideConnection, req acp.PromptRequest) (acp.PromptResponse, error) {
+		btwSessionID = string(req.SessionId)
+		if len(req.Prompt) > 0 && req.Prompt[0].Text != nil {
+			gotPrompt = req.Prompt[0].Text.Text
+		}
+		editResp, err := conn.RequestPermission(ctx, acp.RequestPermissionRequest{
+			SessionId: req.SessionId,
+			ToolCall: acp.ToolCallUpdate{
+				ToolCallId: "tc-edit",
+				Title:      &editTitle,
+				Kind:       &editKind,
+			},
+			Options: []acp.PermissionOption{
+				{OptionId: "allow", Name: "Allow", Kind: acp.PermissionOptionKindAllowOnce},
+				{OptionId: "deny", Name: "Deny", Kind: acp.PermissionOptionKindRejectOnce},
+			},
+		})
+		if err != nil {
+			return acp.PromptResponse{}, err
+		}
+		editOutcome = editResp.Outcome
+
+		readResp, err := conn.RequestPermission(ctx, acp.RequestPermissionRequest{
+			SessionId: req.SessionId,
+			ToolCall: acp.ToolCallUpdate{
+				ToolCallId: "tc-read",
+				Title:      &readTitle,
+				Kind:       &readKind,
+			},
+			Options: []acp.PermissionOption{
+				{OptionId: "allow", Name: "Allow", Kind: acp.PermissionOptionKindAllowOnce},
+				{OptionId: "deny", Name: "Deny", Kind: acp.PermissionOptionKindRejectOnce},
+			},
+		})
+		if err != nil {
+			return acp.PromptResponse{}, err
+		}
+		readOutcome = readResp.Outcome
+
+		_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: req.SessionId,
+			Update:    acp.UpdateAgentMessageText("旁注已看到历史"),
+		})
+		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+	}
+
+	client := newPipeACPClient(t, srv)
+	a := newTestACPAgent(t, client, sm, PermissionModeSkip, nil)
+	enabled := true
+	a.Config.FullConfig = &config.Config{
+		MCPServers: []config.MCPServerConfig{
+			{Name: "fs", Type: config.MCPTransportStdio, Command: "/usr/bin/mcp-fs", Enabled: &enabled},
+		},
+	}
+
+	history := []llm.Message{
+		{Role: "user", ContentParts: []llm.ContentPart{{Type: llm.ContentPartText, Text: "桌面端的使用体验能优化吗"}}},
+		{Role: "assistant", Content: "3. 多个任务并行时，找待确认会话不够直接"},
+	}
+
+	result, _ := drainAgentEvents(a.RunBtwStream(t.Context(), "3 你想怎么改", history, "SYSTEM-LOCAL-ONLY"))
+	require.NotNil(t, result)
+	require.NoError(t, result.Error)
+	assert.Equal(t, "旁注已看到历史", result.Response)
+
+	assert.Contains(t, gotPrompt, "<conversation-history>")
+	assert.Contains(t, gotPrompt, "桌面端的使用体验能优化吗")
+	assert.Contains(t, gotPrompt, "3. 多个任务并行时，找待确认会话不够直接")
+	assert.Contains(t, gotPrompt, "Side question (/btw)")
+	assert.Contains(t, gotPrompt, "3 你想怎么改")
+	assert.NotContains(t, gotPrompt, "SYSTEM-LOCAL-ONLY")
+
+	require.NotNil(t, editOutcome.Selected)
+	assert.Equal(t, acp.PermissionOptionId("deny"), editOutcome.Selected.OptionId)
+	require.NotNil(t, readOutcome.Selected)
+	assert.Equal(t, acp.PermissionOptionId("allow"), readOutcome.Selected.OptionId)
+
+	srv.mu.Lock()
+	mcps := srv.sessionMCPs[btwSessionID]
+	closed := append([]string(nil), srv.closed...)
+	srv.mu.Unlock()
+	assert.Empty(t, mcps, "read-only /btw session should not inherit MCP servers")
+	assert.Contains(t, closed, btwSessionID, "temporary /btw ACP session should be closed afterwards")
+
+	msgs, err := sm.LoadMessages()
+	require.NoError(t, err)
+	assert.Empty(t, msgs, "/btw should write nothing to the session")
+}
