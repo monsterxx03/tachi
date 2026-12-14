@@ -13,6 +13,7 @@ import (
 	"github.com/monsterxx03/tachi/agent/wdctx"
 	"github.com/monsterxx03/tachi/llm"
 	"github.com/monsterxx03/tachi/pkg/logger"
+	"github.com/monsterxx03/tachi/pkg/shutil"
 )
 
 // commitRunProvider plays the model's part in a /commit run. It can make the commit itself,
@@ -117,4 +118,32 @@ func TestRunCommitOneOff_OutsideARepoLeavesNoNote(t *testing.T) {
 	}
 
 	require.Equal(t, []string{"news from before the run"}, a.notices.Take(""))
+}
+
+// ReadCommitOutcome is the ONE place that says what a /commit run left in git: the note the next
+// turn reads and the desktop's transcript line are the same fact, so the three states — a new
+// commit, no new commit, not a repository — are pinned here rather than at either reader.
+func TestReadCommitOutcome(t *testing.T) {
+	dir := newCommitRepo(t)
+	ctx := t.Context()
+	before, _, ok := shutil.GitHead(ctx, dir)
+	require.True(t, ok, "the fixture is a repository")
+
+	out, ok := ReadCommitOutcome(ctx, dir, before)
+	require.True(t, ok)
+	assert.False(t, out.Committed, "nothing happened between the two reads")
+	assert.Equal(t, before, out.Hash, "HEAD is still the fixture's commit")
+
+	args := []string{"-C", dir, "-c", "user.email=test@example.invalid", "-c", "user.name=test",
+		"commit", "--quiet", "--allow-empty", "-m", "feat(fake): made a commit"}
+	require.NoError(t, exec.Command("git", args...).Run())
+
+	out, ok = ReadCommitOutcome(ctx, dir, before)
+	require.True(t, ok)
+	assert.True(t, out.Committed)
+	assert.NotEqual(t, before, out.Hash)
+	assert.Equal(t, "feat(fake): made a commit", out.Subject)
+
+	_, ok = ReadCommitOutcome(ctx, t.TempDir(), before)
+	assert.False(t, ok, "outside a repository there is no commit story to tell")
 }

@@ -99,15 +99,19 @@ function matchToolPart(parts: Part[], toolCallId: string, name: string): number 
 // when it starts and fills in its outcome here). A notice that never had a start
 // — the window was opened while a compaction was already running — is appended
 // as an already-finished one rather than dropped.
-export function finishNotice(m: Message, label: string, summary?: string): Message {
+//
+// action is what clicking the finished line opens (see Part.action): a side-channel command's
+// anchor passes 'oneoff' so the line leads to the run's process, while a compaction notice
+// passes nothing and stays an ordinary line.
+export function finishNotice(m: Message, label: string, summary?: string, action?: Part['action']): Message {
   const parts = [...(m.parts || [])]
   for (let i = parts.length - 1; i >= 0; i--) {
     if (parts[i].type === 'notice' && parts[i].done === false) {
-      parts[i] = { ...parts[i], label, summary, done: true }
+      parts[i] = { ...parts[i], label, summary, done: true, action: action ?? parts[i].action }
       return { ...m, parts }
     }
   }
-  return { ...m, parts: [...parts, { type: 'notice', label, summary, done: true }] }
+  return { ...m, parts: [...parts, { type: 'notice', label, summary, done: true, action }] }
 }
 
 // updateToolPart fills in the human-readable title/args (and the derived change) for

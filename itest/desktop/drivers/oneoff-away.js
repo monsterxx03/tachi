@@ -1,13 +1,9 @@
 // oneoff-away — 一次旁路运行（/review）在读者看别处的时候跑完，对话里那个占位气泡也必须收掉。
 //
-// 这条场景存在，是因为旁路运行的结束只有一条**实时**事件（`agent:oneoff` 的 end），而前端只把
-// 「屏幕上那个会话」的运行接在自己身上（agentEvents.ts 的 useOneOffStream，按 currentId 过滤）。
-// /commit / /review 动辄一两分钟，读者切走是常态 —— 那条事件就被丢掉，占位气泡停在「正在思考…」。
-// 而切回来时用的是缓存的对话（App.tsx 的 `if (!msgCache[id])`），没有一次重载会替换它，于是它就
-// 那样留着，切走再切回来也还在。
-//
-// 收尾的事实由后端无条件给出：`agent:idle` 带会话，不管屏幕上是哪一个。这条场景钉的是它 ——
-// 读者走开、运行在别处结束、回来时那一轮只剩一行锚点，而不是一个还在转的「正在思考…」。
+// 占位气泡（`commandSlots`）按会话记在 composer 里，所以收它的那条 end 也由 composer 直接订阅
+// （`agent:oneoff`，不按屏幕过滤）—— 读者切走不影响。这条场景钉的是那个结果：读者走开、运行在
+// 别处结束、回来时那一轮只剩一行锚点，而不是一个还在转的占位。`agent:idle` 是它的兵底（事件
+// 没落地时才轮到它），两种收尾在这里看起来应该一样。
 ;(async () => {
   if (!(await smoke.waitFor('.composer-input', 'app 挂载（编辑器出现）'))) return smoke.finish()
   if (!(await smoke.waitForSession())) return smoke.finish()
@@ -23,8 +19,10 @@
   if (!(await smoke.waitFor('.oneoff-panel', '这次评审起来了（面板自动打开）', 8000))) return smoke.finish()
   const fixtureId = sid()
   // 走开的那一刻运行必须还没收尾，否则这条场景什么都没测到（那 4 秒就是为它留的）。
+  // 判据是「锚点还没出现」：状态行在跑的时候会写「评审中…」，所以拿「对话里有『评审』」当
+  // 「已经结束」的代理已经不成立（那正是这一行要说的东西）。
   smoke.check('走的时候评审还没结束（对话里还没有它的锚点）',
-    smoke.text('.chat').indexOf('评审') < 0, smoke.text('.chat .notice-block') || '(没有 notice)')
+    !smoke.q('.chat .notice-block'), smoke.text('.chat .notice-block') || '(没有 notice)')
 
   // ── 走开 ────────────────────────────────────────────────────────────────
   if (!(await smoke.waitFor('.new-chat', '侧栏的「新会话」按钮'))) return smoke.finish()

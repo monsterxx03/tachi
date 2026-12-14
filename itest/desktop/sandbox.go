@@ -361,3 +361,16 @@ func runIn(dir, name string, args ...string) error {
 	}
 	return nil
 }
+
+// outputIn is runIn's reading half: the trimmed stdout of a command run in dir. It exists for
+// assertions about what a repository now says ("which commit is HEAD"), where the exit status
+// alone cannot tell two states apart.
+func outputIn(dir, name string, args ...string) (string, error) {
+	cmd := exec.Command(name, args...)
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}

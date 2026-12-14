@@ -36,6 +36,11 @@ export interface Part {
   durationMs?: number
   toolCallId?: string
   file?: AttachmentInfo
+  // action names what a NOTICE line opens when clicked, so a command's one-line anchor can lead
+  // to its process instead of telling the reader to go find it. Today the only one is the
+  // side-channel panel ('oneoff'), which is exactly where a side-channel run's record lives; the
+  // renderer draws it only when the caller supplied a handler for it (a replay has nowhere to go).
+  action?: 'oneoff'
   // change: the file change this tool call set out to make (derived in Go from the
   // call's args, never persisted). Only rendered once the part is done and ok — a
   // running or failed call changed nothing.
@@ -82,6 +87,11 @@ export interface Message {
   steer?: boolean
   reminder?: string
   reminderCollapsed?: boolean
+  // command is the slash command this placeholder is waiting on ("commit"). A side-channel
+  // command streams nothing into the transcript, so while it runs the bubble would otherwise
+  // report the generic 「正在思考…」 for its whole (long) life; the name lets the status line say
+  // what is actually happening. Local to the view: the backend writes nothing for it.
+  command?: string
   parts?: Part[]             // historical assistant turn: ordered segments
   thinking?: string          // streaming turn
   thinkingCollapsed?: boolean

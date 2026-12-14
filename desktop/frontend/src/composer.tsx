@@ -26,7 +26,7 @@ import {
 } from './types'
 import type { SteerVisual } from './useTranscript'
 import type { AgentMatchVO, CommandVO, SessionMatchVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
-import type { OneOffRun } from './agentEvents'
+import { oneOffRunFrom, type OneOffRun } from './agentEvents'
 import {
   HASH_REF_MARK,
   HASH_AGENT_PREFIX,
@@ -900,11 +900,14 @@ export function useComposer(deps: ComposerDeps) {
     const tsStr = new Date().toISOString()
     // The placeholder is a bubble this composer opened, and it is the composer that closes it:
     // a side-channel command (/review, /commit) sends no content into the conversation, so the
-    // bubble has to become one line saying where its output went (see noticeCommandResult).
+    // bubble has to become one line saying what happened (see closeCommandOnOneOff).
     // Addressing it by the id remembered here beats "the newest running assistant".
     commandSlots.current.set(sid, { id: `a-${ts}`, kind: commandName(text) })
     const bubble: Message = { id: `u-${ts}`, role: 'user', text, ts: tsStr }
-    const waiting: Message = { id: `a-${ts}`, role: 'assistant', running: true, parts: [], ts: tsStr }
+    // command is what the status line says while a side-channel run works (see
+    // oneOffRunningLabel): this placeholder has no parts for its whole life, so without it the
+    // bubble reports 「正在思考…」 while /commit or /review is running bash.
+    const waiting: Message = { id: `a-${ts}`, role: 'assistant', running: true, parts: [], ts: tsStr, command: commandName(text) }
     updateSession(sid, (prev) => [...prev, bubble, waiting])
     // Held for the same reason a send is: /compact switches the conversation to its child mid-command
     holdLocal(sid, [bubble, waiting])
@@ -933,38 +936,48 @@ export function useComposer(deps: ComposerDeps) {
   // top of it. Both endings arrive as events in order, turn_complete first — so "still running"
   // is exactly the question "did anything close this?", and the answer decides whether this
   // handler speaks.
+  //
+  // The line carries the 'oneoff' action: this path only ever closes a SIDE-CHANNEL run, so the
+  // click leads to the run's process in the panel — which, for a /commit, is the only place it
+  // lives (the run does not open the panel by itself).
   const closeCommandSlot = useCallback((sid: string, label: string) => {
     const slot = commandSlots.current.get(sid)
     if (!slot) return
     commandSlots.current.delete(sid)
     updateSession(sid, (list) => list.map((m) => (
-      m.id === slot.id && m.running ? { ...finishNotice(m, label), running: false } : m
+      m.id === slot.id && m.running ? { ...finishNotice(m, label, undefined, 'oneoff'), running: false } : m
     )))
     markRunning(sid, false)
   }, [updateSession, markRunning])
 
-  // noticeCommandResult closes the placeholder with the PRECISE line: the run's own end event,
-  // which knows how it ended, how many findings a review reported, how long it took.
-  const noticeCommandResult = useCallback((sid: string, run: OneOffRun) => {
-    closeCommandSlot(sid, oneOffDoneLabel(run))
+  // The placeholder's PRECISE end: the run's own `agent:oneoff` end event, which knows how it
+  // ended and — for /commit — what the commit was.
+  //
+  // It is read HERE rather than handed down from App's one-off stream because that stream is
+  // per displayed session and travels through React state, while the slot is the composer's,
+  // keyed per session, and has to close on the very event that ended the run — in order, before
+  // `agent:idle` arrives right behind it. That ordering is the fix for a real race: the state
+  // path could land after the idle handler had already taken the slot, leaving the generic
+  // 「已完成」 line instead of the run's own result.
+  const closeCommandOnOneOff = useCallback((run: OneOffRun) => {
+    closeCommandSlot(run.sessionId, oneOffDoneLabel(run))
   }, [closeCommandSlot])
 
-  // The placeholder's DURABLE end. A side-channel run's end is reported on the one-off lane, and
-  // that is a live event for the session ON SCREEN (see agentEvents.ts's useOneOffStream) — a
-  // reader who switched away while a /commit was running (it takes minutes) never received it,
-  // and the bubble stayed at 「正在思考…」 for good: the hold re-attaches it on the way back, and
-  // nothing else was ever going to close it. So the turn being over is read from the one fact
-  // that is emitted for the session whatever is displayed: `agent:idle`. It arrives right after
-  // the precise event, which has already taken the slot — this only ever speaks when that one
-  // did not, and then it knows just what the command was and whether it finished.
+  // The placeholder's DURABLE end. `agent:idle` is emitted for a session whatever is displayed,
+  // so it is what closes a slot whose precise event was missed (a restart between the two, a run
+  // that ended while its event had nowhere to land). It arrives after the precise event, which
+  // has already taken the slot — this only ever speaks when that one did not, and then it knows
+  // just what the command was and whether it finished.
   const closeCommandOnIdle = useCallback((sid: string, reason: string) => {
     const slot = commandSlots.current.get(sid)
     if (!slot) return
     // A command the panel has no word for (/dream) is named the way the reader typed it.
     const named = oneOffKindLabel(slot.kind)
     const what = !slot.kind ? '命令' : named === slot.kind ? `/${slot.kind}` : named
+    // /commit has no report to point at; its line names the run and stops there.
+    const reportTail = slot.kind === 'commit' ? '' : ' · 过程与报告在右侧面板'
     if (reason === 'complete') {
-      closeCommandSlot(sid, `⤴ ${what}已完成 · 过程与报告在右侧面板`)
+      closeCommandSlot(sid, `⤴ ${what}已完成${reportTail}`)
       return
     }
     if (reason === 'interrupted') {
@@ -974,18 +987,27 @@ export function useComposer(deps: ComposerDeps) {
     closeCommandSlot(sid, `⚠ ${what}没有跑完 · 过程在右侧面板`)
   }, [closeCommandSlot])
 
-  // That listener is deliberately subscribed ONCE, reading the current callback through a ref:
-  // it is the durable half of a command's ending, and a re-subscribe on every session switch
-  // would open a gap in exactly the moment this event is the only thing that reports the end
-  // (the comment above it says why nothing else does).
+  // Both listeners are deliberately subscribed ONCE, reading the current callback through a
+  // ref: they are the two halves of a command's ending, and a re-subscribe on every session
+  // switch would open a gap in exactly the moment one of them is the only thing that reports it.
   const closeOnIdleRef = useRef(closeCommandOnIdle)
   closeOnIdleRef.current = closeCommandOnIdle
+  const closeOnOneOffRef = useRef(closeCommandOnOneOff)
+  closeOnOneOffRef.current = closeCommandOnOneOff
   useEffect(() => {
-    const off = Events.On('agent:idle', (event) => {
+    const offOneOff = Events.On('agent:oneoff', (event) => {
+      const run = oneOffRunFrom(event.data)
+      if (!run || run.phase === 'start') return
+      closeOnOneOffRef.current(run)
+    })
+    const offIdle = Events.On('agent:idle', (event) => {
       const d = event.data as { sessionId?: string; reason?: string }
       if (d?.sessionId) closeOnIdleRef.current(d.sessionId, d.reason || '')
     })
-    return () => off?.()
+    return () => {
+      offOneOff?.()
+      offIdle?.()
+    }
   }, [])
 
   // runBtw sends a /btw side question. It deliberately renders NOTHING of its own: the note's
@@ -1488,7 +1510,7 @@ export function useComposer(deps: ComposerDeps) {
     // bash permission (a policy `ask` rule parked the turn on the user)
     perms: perms[currentId] || [], answerPerm: answerPermCurrent, clearPerm,
     // sending
-    send, submit, answerSteer, noticeCommandResult,
+    send, submit, answerSteer,
     // pasted/dropped images (the strip above the box; folded into the text at send)
     onPaste, pasteError, attachments, removeAttachment,
     // voice input (the microphone button; the backend owns the state, this reads it)

@@ -592,9 +592,47 @@ export type OneOffRun = {
   // interrupted marks a stop the user asked for — a conclusion, not a failure.
   interrupted?: boolean
   error?: string
+  // commit is what a /commit run did to git, read by the backend AFTER the run (HEAD against
+  // the hash it read before it): the commit is that run's RESULT, and the transcript's line
+  // names it — the panel would only show the process. Absent outside a repository, where
+  // there is no commit story to tell.
+  commit?: { committed: boolean; hash?: string; subject?: string }
   // at distinguishes two runs of the same kind: the payload carries no run id, and the
   // effects that react to a result must fire once per run.
   at: number
+}
+
+// OneOffPayload is what `agent:oneoff` carries (see desktop/commands.go's emitOneOff): a run's
+// lifecycle facts, never its content — the record file is the content.
+type OneOffPayload = {
+  sessionId?: string; kind?: string; phase?: string; findings?: number
+  durationMs?: number; iterations?: number; interrupted?: boolean; error?: string
+  commit?: { committed?: boolean; hash?: string; subject?: string }
+}
+
+// oneOffRunFrom parses that payload. Two readers need it — the panel's stream (which keeps only
+// the displayed session) and the composer (which owns the placeholder a command opened, for
+// EVERY session) — and a second copy of the parsing is how the two end up disagreeing about one
+// run.
+export function oneOffRunFrom(data: unknown): OneOffRun | null {
+  const d = data as OneOffPayload | undefined
+  if (!d?.sessionId || !d.phase) return null
+  return {
+    sessionId: d.sessionId,
+    kind: d.kind || '',
+    phase: d.phase === 'start' ? 'start' : d.phase === 'error' ? 'error' : 'end',
+    findings: d.findings || 0,
+    durationMs: d.durationMs || 0,
+    iterations: d.iterations || 0,
+    interrupted: d.interrupted,
+    error: d.error,
+    commit: d.commit ? {
+      committed: !!d.commit.committed,
+      hash: d.commit.hash || '',
+      subject: d.commit.subject || '',
+    } : undefined,
+    at: Date.now(),
+  }
 }
 
 // useOneOffStream follows the side-channel runs of the session ON SCREEN: `live` while one
@@ -605,24 +643,11 @@ export function useOneOffStream(currentId: string) {
 
   useEffect(() => {
     const off = Events.On('agent:oneoff', (event) => {
-      const d = event.data as {
-        sessionId?: string; kind?: string; phase?: string; findings?: number
-        durationMs?: number; iterations?: number; interrupted?: boolean; error?: string
-      }
+      const run = oneOffRunFrom(event.data)
       // Only the displayed session's runs: the anchor is a line in THIS conversation, and a
-      // run in a background session has no line here to fill in.
-      if (!d?.sessionId || d.sessionId !== currentId) return
-      const run: OneOffRun = {
-        sessionId: d.sessionId,
-        kind: d.kind || '',
-        phase: d.phase === 'start' ? 'start' : d.phase === 'error' ? 'error' : 'end',
-        findings: d.findings || 0,
-        durationMs: d.durationMs || 0,
-        iterations: d.iterations || 0,
-        interrupted: d.interrupted,
-        error: d.error,
-        at: Date.now(),
-      }
+      // run in a background session has no line here to fill in (its placeholder is closed by
+      // the composer's own subscription).
+      if (!run || run.sessionId !== currentId) return
       if (run.phase === 'start') {
         setLive(run)
         setResult(null)

@@ -26,7 +26,7 @@ import { MarkdownBlock, UserImageStrip } from './markdown'
 import { TurnDiffOverlay } from './diff'
 import { CronPage, CronPanel } from './cron'
 import { TasksPanel, taskKey } from './tasks'
-import { OneOffPanel, useOneOffs, oneOffRunLabel, ONE_OFF_PANEL_DEFAULT_WIDTH } from './oneoff'
+import { OneOffPanel, useOneOffs, oneOffRunLabel, oneOffRunningLabel, ONE_OFF_PANEL_DEFAULT_WIDTH } from './oneoff'
 import { FileTreePanel, FILE_TREE_DEFAULT_WIDTH } from './filetree'
 import { FileView } from './fileview'
 import { onQuoteSelection, SelectionAsk } from './selask'
@@ -327,8 +327,9 @@ const AssistantBubble = memo(function AssistantBubble({ m, sessionId, workDir, o
       return <AskForm key={key} questions={ask} onSubmit={onAnswer} onCancel={() => onAnswer(null)} />
     }
     // onToggleDiff carries the part's ORIGINAL index: the footer chip opens every diff of
-    // the turn, folded ones included.
-    return <TurnPart key={key} part={p} workDir={workDir} partIndex={it.index} onToggleDiff={onToggleDiff ? handleTogglePartDiff : undefined} />
+    // the turn, folded ones included. onOpenOneOff is what a command anchor's action opens
+    // (see Part.action) — the same panel the titlebar button and the review chip open.
+    return <TurnPart key={key} part={p} workDir={workDir} partIndex={it.index} onOpenOneOff={onOpenOneOff} onToggleDiff={onToggleDiff ? handleTogglePartDiff : undefined} />
   }
   // The turn's process is folded into one strip (see turnView): the row says how much
   // happened and whether anything failed, the conclusion stays visible, and the parts that
@@ -365,7 +366,7 @@ const AssistantBubble = memo(function AssistantBubble({ m, sessionId, workDir, o
                 onToggle={toggleProcessOpen}
                 foldable={view.folded.length > 0}
                 running={!!m.running}
-                status={processLiveText(view.live, view.phase, view.unfinished)}
+                status={oneOffRunningLabel(m.command) || processLiveText(view.live, view.phase, view.unfinished)}
                 startedAt={m.ts} />
               {processOpen && view.folded.length > 0
                 ? <div className="process-timeline">{view.folded.map((it) => renderPart(it, `f${it.index}`))}</div>
@@ -1181,7 +1182,11 @@ function App() {
   // running, `result` once it ended (see agentEvents.ts). The panel needs the first, the
   // conversation's one-line anchor the second.
   const oneoffRun = useOneOffStream(currentId)
-  const oneoff = useOneOffs(currentId, oneoffOpen, oneoffRun.live)
+  // A request to show the NEWEST run (a counter, so two clicks are two requests). It is what
+  // the conversation's entries mean: the review chip's 查看 and a command anchor's 查看过程 are
+  // both "the run that just happened" — not whatever the panel was left on.
+  const [oneOffNewest, setOneOffNewest] = useState(0)
+  const oneoff = useOneOffs(currentId, oneoffOpen, oneoffRun.live, oneOffNewest)
 
   // The panel's open/closed state is a desktop preference (desktop_ui.json): "I keep it open"
   // has to survive a restart like every other layout choice. Read once at mount — the render is
@@ -1421,7 +1426,14 @@ function App() {
   const toggleTurnAllDiffs = useCallback((msgId: string, value: boolean) => {
     patchMessage(msgId, (msg) => setPartDiffs(msg, value))
   }, [patchMessage])
-  const openOneOffPanel = useCallback(() => setOneOffOpen(true), [setOneOffOpen])
+  // Every entry in the conversation that opens this panel means the run that just happened
+  // (the review chip's 查看, a command anchor's 查看过程), so the click also asks for the newest
+  // run: the panel keeps its selection across a close and a reopen, and without this it would
+  // show whichever run it was last left on.
+  const openOneOffPanel = useCallback(() => {
+    setOneOffOpen(true)
+    setOneOffNewest((n) => n + 1)
+  }, [setOneOffOpen])
 
   // The composer: the input box, the @-picker and "/" palette, the queue of messages typed
   // while a turn runs, and the answer form for a parked question. It routes what the user
@@ -1936,21 +1948,13 @@ function App() {
     setReviewPending(null)
   }, [oneoffRun.result])
 
-  // A typed command's placeholder is a bubble the composer opened; hand the result to it so
-  // it can become one line. Addressed by the run's own session — the composer keeps the
-  // placeholders per session, and a run that ends while the reader is elsewhere is closed by
-  // the idle event instead (see composer.tsx's closeCommandOnIdle). `at` guards against
-  // re-firing on unrelated re-renders.
-  const noticedRunRef = useRef(0)
-  useEffect(() => {
-    const run = oneoffRun.result
-    if (!run || run.at === noticedRunRef.current) return
-    noticedRunRef.current = run.at
-    composer.noticeCommandResult(run.sessionId, run)
-  }, [oneoffRun.result, composer])
-
   // A run started → show it. The reader just launched it, and this is where its output goes;
   // nothing else opens the panel on its own.
+  //
+  // A /commit run is the one exception: its RESULT is a line in the transcript (what was
+  // committed), and the panel holds only its process — so taking a 420px column, and pushing
+  // the conversation and the file tree aside to watch bash run, costs more than it gives. The
+  // reader can still open it: the anchor line says 查看过程, and the titlebar button is there.
   //
   // The RESULT opens it too only when `live` never committed (e.g. a sub-frame mock run):
   // if `live` already opened the panel and the user dismissed it with Esc while the run was
@@ -1958,13 +1962,14 @@ function App() {
   const autoOpenedLiveRef = useRef(0)
   useEffect(() => { autoOpenedLiveRef.current = 0 }, [currentId])
   useEffect(() => {
+    const opensByItself = (kind: string) => kind !== 'commit'
     if (oneoffRun.live) {
       autoOpenedLiveRef.current = oneoffRun.live.at
-      setOneOffOpen(true)
+      if (opensByItself(oneoffRun.live.kind)) setOneOffOpen(true)
       return
     }
     if (oneoffRun.result) {
-      if (autoOpenedLiveRef.current === 0) setOneOffOpen(true)
+      if (autoOpenedLiveRef.current === 0 && opensByItself(oneoffRun.result.kind)) setOneOffOpen(true)
       autoOpenedLiveRef.current = 0
     }
   }, [oneoffRun.live?.at, oneoffRun.result?.at, setOneOffOpen])

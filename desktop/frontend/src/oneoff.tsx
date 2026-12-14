@@ -50,15 +50,47 @@ export function oneOffKindLabel(kind: string): string {
   return kind
 }
 
-// oneOffDoneLabel is the ONE LINE the conversation keeps about a side-channel run: what it
-// was and where its process went. It is the whole price the transcript pays for a review.
+// oneOffRunningLabel is what a turn's status line says while a side-channel run is working.
+//
+// Such a run streams nothing into the transcript, so the bubble that announced it holds no
+// parts and would report the generic 「正在思考…」 for its whole (long) life — wrong about what
+// is happening, and worrying when the panel is not even open. The command name is the one
+// thing the placeholder knows, so it is what decides the words here; an unknown kind returns
+// "" and the caller falls back to the generic line.
+export function oneOffRunningLabel(kind?: string): string {
+  if (!kind) return ''
+  if (/^review(-round-\d+)?$/.test(kind)) return '评审中…'
+  if (kind === 'commit') return '提交中…'
+  return ''
+}
+
+// oneOffDoneLabel is the ONE LINE the conversation keeps about a side-channel run.
+//
+// A /commit run's line names the commit instead of saying "finished": the commit IS its
+// result, and its panel holds only the process (which is also why a commit is the one run that
+// does not open the panel by itself). Every other run points at the panel because there IS
+// something to read there — findings, a report.
 export function oneOffDoneLabel(run: OneOffRun): string {
+  if (run.kind === 'commit') return commitDoneLabel(run)
   const what = oneOffKindLabel(run.kind) || '旁路运行'
   if (run.phase === 'error') {
     return run.interrupted ? `⏹ ${what}已停止 · 过程在右侧面板` : `⚠ ${what}失败：${run.error || '见日志'}`
   }
   const findings = run.findings ? ` · ${run.findings} 条意见` : ''
   return `⤴ ${what}已完成${findings} · 过程与报告在右侧面板`
+}
+
+// commitDoneLabel is a /commit run's result as one line: what it did to git, as far as the
+// backend could read it. It says nothing about the panel — that is the line's own action.
+function commitDoneLabel(run: OneOffRun): string {
+  if (run.interrupted) return '⏹ 提交已停止'
+  if (run.phase === 'error') return `⚠ 提交失败：${run.error || '见日志'}`
+  const c = run.commit
+  if (c?.committed) {
+    return `⤴ 已提交 ${c.hash || ''}${c.subject ? ' · ' + c.subject : ''}`.trim()
+  }
+  if (c) return '⚠ 没有产生新提交（没有可提交的改动，或这次运行没有提交）'
+  return '⤴ 提交已完成'
 }
 
 // oneOffRunLabel is the footer chip's state text for the turn a review was started from.
@@ -100,10 +132,15 @@ export type OneOffTab = 'flow' | 'findings' | 'report'
 // finished while it was closed); switching runs loads a replay without touching the list,
 // so the reader's place in the menu survives.
 //
+// newestRequest is a counter the caller bumps when it wants the NEWEST run shown (the review
+// chip's 查看, a command anchor's 查看过程): those entries are about a particular run — the one
+// that just happened — while the panel deliberately keeps the reader's selection across a
+// close and a reopen.
+//
 // A LIVE run is followed by polling its record rather than by consuming the run's events:
 // the record is written as the run goes, it is the only source of content (the backend sends
 // lifecycle facts only — see agentEvents.ts), and one reader cannot disagree with itself.
-export function useOneOffs(sessionId: string, open: boolean, live: OneOffRun | null) {
+export function useOneOffs(sessionId: string, open: boolean, live: OneOffRun | null, newestRequest = 0) {
   const [items, setItems] = useState<OneOffVO[]>([])
   const [note, setNote] = useState('')
   const [selected, setSelected] = useState('')
@@ -188,6 +225,15 @@ export function useOneOffs(sessionId: string, open: boolean, live: OneOffRun | n
     if (!open) return
     void refresh(sessionId)
   }, [open, sessionId, refresh])
+
+  // "Show me the run that just happened": dropping the selection makes the refresh below pick
+  // the newest. Mount has no request yet (the counter starts at 0), so a panel restored from
+  // the preference keeps whatever it was showing.
+  useEffect(() => {
+    if (!newestRequest) return
+    setSelected('')
+    void refresh(sessionId)
+  }, [newestRequest, sessionId, refresh])
 
   useEffect(() => {
     if (!open || !sessionId || !selected) {

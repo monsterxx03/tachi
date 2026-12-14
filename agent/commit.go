@@ -80,6 +80,27 @@ func (a *AIAgent) announceCommit(ctx context.Context, dir, before string, tracke
 	return out
 }
 
+// CommitOutcome is what a /commit run left in the repository. It is read from git, never from
+// the model's words: "HEAD moved" is the only thing that says a commit exists, and its hash
+// plus subject is the one thing worth naming. Two readers say it — the note the next turn gets
+// (commitNotice) and the line the desktop's transcript keeps — so the decision lives here.
+type CommitOutcome struct {
+	Committed bool   `json:"committed"`
+	Hash      string `json:"hash,omitempty"`
+	Subject   string `json:"subject,omitempty"`
+}
+
+// ReadCommitOutcome compares the repository's HEAD with the hash a caller read BEFORE the run.
+// ok is false outside a repository (or without git): there is then no commit story to tell,
+// whatever the run claimed.
+func ReadCommitOutcome(ctx context.Context, dir, before string) (CommitOutcome, bool) {
+	head, subject, ok := shutil.GitHead(ctx, dir)
+	if !ok {
+		return CommitOutcome{}, false
+	}
+	return CommitOutcome{Committed: head != before, Hash: head, Subject: subject}, true
+}
+
 // commitNotice is what the conversation is told about a finished commit run, or "" when there is
 // nothing worth a turn's tokens.
 //
@@ -92,13 +113,14 @@ func commitNotice(ctx context.Context, dir, before string, tracked, stopped bool
 	if !tracked {
 		return "" // not a repository (or git missing): there is no commit story to tell
 	}
-	head, subject, ok := shutil.GitHead(ctx, dir)
+	out, ok := ReadCommitOutcome(ctx, dir, before)
 	switch {
 	case !ok:
 		return ""
-	case head != before:
-		if subject != "" {
-			head += ` "` + subject + `"`
+	case out.Committed:
+		head := out.Hash
+		if out.Subject != "" {
+			head += ` "` + out.Subject + `"`
 		}
 		return fmt.Sprintf(
 			"The user ran /commit — a one-off task outside this conversation — and it committed the working tree as %s. Git state you read earlier in this conversation is stale; read `git show --stat HEAD` if you need the contents.",

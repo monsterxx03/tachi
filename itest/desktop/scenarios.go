@@ -2021,6 +2021,38 @@ func scenarios() []scenario {
 			},
 		},
 		//
+		// /commit is the side-channel run that does NOT take the right column: its RESULT is the
+		// commit, so the conversation keeps a line naming it — hash and subject read from git
+		// after the run — and the panel waits to be asked for. The runner's half proves the
+		// commit really happened; the driver's half proves the line says so, that no panel opened
+		// on its own, and that the line is the way into the run's process.
+		//
+		{
+			name: "commit-anchor",
+			files: map[string]string{
+				"README.md": "# smoke\n\nthe commit-anchor scenario's working directory\n",
+			},
+			gitInit: true,
+			steps: []mockllm.Step{
+				// Single quotes: bashStream hand-builds the JSON, and a double quote in the
+				// command would end the string early (jsonArgs is the encoder for that case).
+				{Reply: bashStream("git -c user.name=smoke -c user.email=smoke@test commit --allow-empty -m 'smoke: empty commit'", "call_cm1")},
+				{Reply: textStream("提交完成。", 1200)},
+			},
+			after: func(c *checkCtx) {
+				c.check("mock 脚本跑完且没有多余/缺失的请求", c.mockErr == nil, errText(c.mockErr))
+				// The run never enters the conversation: one tool round plus its reply.
+				c.check("提交这一轮调用了两次模型", len(c.requests) == 2, requestCount(c.requests))
+				// The commit is real, and it is the one the line names: git says so from outside
+				// the app, which is what tells a fabricated subject from a commit.
+				subject, err := outputIn(c.work, "git", "log", "-1", "--format=%s")
+				c.check("这次 /commit 真的在仓库里提交了", err == nil && subject == "smoke: empty commit",
+					subject+" "+errText(err))
+				records := c.oneOffFiles()
+				c.check("会话目录里留下了这次运行的记录", len(records) == 1, fileList(records))
+			},
+		},
+		//
 		// The OTHER entry into a review: the turn-level chip. It only exists on a turn that
 		// changed something (hence the WriteFile), and the review it starts is scoped to that
 		// turn's files (hence gitInit — a scoped review refuses when there is no baseline).
@@ -4909,15 +4941,19 @@ func reportWriteStep(pause time.Duration, content, callID string) mockllm.Step {
 	}
 }
 
-// reportPathRe finds the report path in whichever template the round was built from. Both name
-// the same orchestrator-owned path, and only in those two sentences:
+// reportPathRe finds the report path in whichever template the round was built from. Both
+// prompts name the same orchestrator-owned path, in the same sentence (see ReviewUserPrompt /
+// BuildReviewPrompt):
 //
-//   - single round (ReviewUserPrompt): "Write the complete report to this exact path: <path>."
-//   - multi round  (BuildReviewPrompt): "…保存报告到：<path>（编排器给出的确切路径…）"
+//	Save the complete report with **WriteFile** to this exact path (directory already exists,
+//	no mkdir needed): <path>
+//
+// When that sentence is reworded, this regex moves with it — a mismatch fails the round here
+// with "the prompt named no path", which is a fixture bug, not a review bug.
 //
 // Newest message first: the prompt is the last user message, and an earlier round's path (in a
 // multi-round chain's "previous reports" section) must not be mistaken for this one's.
-var reportPathRe = regexp.MustCompile(`(?:Write the complete report to this exact path: |保存报告到：)([^\s（]+\.md)`)
+var reportPathRe = regexp.MustCompile(`to this exact path \(directory already exists, no mkdir needed\): (\S+\.md)`)
 
 func reportPathIn(req *mockllm.RecordedRequest) string {
 	for i := len(req.Messages) - 1; i >= 0; i-- {

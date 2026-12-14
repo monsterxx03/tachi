@@ -87,6 +87,11 @@ type commandRun struct {
 	// command). It is recorded with the run so a restart can still pair the two.
 	reviewedMsg string
 	ech         chan<- agent.AgentEvent
+	// commit is what a /commit run did to git, read by the handler after the run and carried
+	// into the one-off end payload: the commit IS that run's result, and the transcript's line
+	// names it (the panel holds only the process). nil for every other command, and outside a
+	// repository.
+	commit *agent.CommitOutcome
 }
 
 // desktopCommandHandlers maps a command name to its desktop implementation.
@@ -469,12 +474,17 @@ func (d *desktopApp) startCommand(id, name, args string, scope reviewScope, revi
 
 		events := make(chan agent.AgentEvent, 64)
 		startedAt := time.Now()
+		// The run's own context: the handler fills in what it learned (today only /commit's
+		// git outcome) and the end payload below reports it. Declared out here because that
+		// payload reads it; the handler goroutine is the only writer, and the channel close
+		// below happens after it returns.
+		cr := &commandRun{
+			desk: d, run: r, id: id, ctx: ctx, args: args, scope: scope,
+			reviewedMsg: reviewedMsg, ech: events,
+		}
 		go func() {
 			defer close(events)
-			if err := handler(&commandRun{
-				desk: d, run: r, id: id, ctx: ctx, args: args, scope: scope,
-				reviewedMsg: reviewedMsg, ech: events,
-			}); err != nil {
+			if err := handler(cr); err != nil {
 				events <- agent.AgentEvent{Type: agent.AgentEventError, Result: &agent.RunResult{Error: err}}
 			}
 		}()
@@ -526,6 +536,11 @@ func (d *desktopApp) startCommand(id, name, args string, scope reviewScope, revi
 			if lastComplete != nil && lastComplete.Result != nil {
 				payload["durationMs"] = lastComplete.Result.Duration.Milliseconds()
 				payload["iterations"] = lastComplete.Result.IterationsUsed
+			}
+			// What a /commit run did to git: the line this conversation keeps names the commit
+			// instead of pointing at a panel that holds only the process (see runCommitCommand).
+			if cr.commit != nil {
+				payload["commit"] = cr.commit
 			}
 			if endReason != "complete" {
 				payload["phase"] = "error"
@@ -746,10 +761,23 @@ func runReviewCommand(c *commandRun) error {
 // model to inspect the diff and commit it, hiding every tool except Bash. The
 // run is one-off — it never appends to the session — so the conversation is left
 // exactly as it was, with only the transcript showing what happened.
+//
+// "What happened" is read from git, not from the run's last words: HEAD before the
+// run against HEAD after it is the same rule the note the next turn reads uses (see
+// agent.ReadCommitOutcome). The facts travel with the end payload so the anchor line
+// can name the commit — for /commit the panel holds the PROCESS only, and the panel
+// is not even opened for it (see the frontend's auto-open rule).
 func runCommitCommand(c *commandRun) error {
+	dir := c.desk.sessionWorkDir(c.id)
+	before, _, tracked := shutil.GitHead(c.ctx, dir)
 	stream := c.run.agent.RunCommitOneOff(c.ctx, c.desk.systemPromptFor(c.id), c.id, c.desk.config().MaxTokens, "")
 	for ev := range stream {
 		c.ech <- ev
+	}
+	if tracked {
+		if out, ok := agent.ReadCommitOutcome(c.ctx, dir, before); ok {
+			c.commit = &out
+		}
 	}
 	return nil
 }

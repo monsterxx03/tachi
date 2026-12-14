@@ -428,23 +428,30 @@ function ThinkingBlock({ thinking, collapsed, onToggle }: { thinking: string; co
 // the conversation (auto-compaction, so far). Its body — the generated history
 // summary — stays folded, because the point of the notice is that something
 // happened to the context, not to re-read what it produced.
-function NoticePart({ part }: { part: Part }) {
+// NOTICE_ACTION_LABEL is the trailing word a notice's action shows. The mapping lives here
+// rather than on the part: the part carries what the click MEANS ('oneoff' = the side-channel
+// panel), and how to say that is the renderer's business.
+const NOTICE_ACTION_LABEL: Record<string, string> = { oneoff: '查看过程' }
+
+function NoticePart({ part, onAction }: { part: Part; onAction?: () => void }) {
   const [open, setOpen] = useState(false)
   const body = part.summary || ''
+  const act = part.action && onAction ? onAction : undefined
+  const actionLabel = part.action ? NOTICE_ACTION_LABEL[part.action] : undefined
   return (
     <div className="notice-block">
       <div
-        className={`notice-head${part.done === false ? ' running' : ''}${open ? ' open' : ''}${body ? '' : ' static'}`}
-        role={body ? 'button' : undefined}
-        tabIndex={body ? 0 : undefined}
+        className={`notice-head${part.done === false ? ' running' : ''}${open ? ' open' : ''}${body || act ? '' : ' static'}`}
+        role={body || act ? 'button' : undefined}
+        tabIndex={body || act ? 0 : undefined}
         aria-expanded={body ? open : undefined}
-        title={body ? (open ? '点击收起摘要' : '点击查看压缩摘要') : undefined}
-        onClick={body ? () => setOpen((v) => !v) : undefined}
-        onKeyDown={body ? actOnKey(() => setOpen((v) => !v)) : undefined}
+        title={act ? (actionLabel || '打开') : body ? (open ? '点击收起摘要' : '点击查看压缩摘要') : undefined}
+        onClick={act || (body ? () => setOpen((v) => !v) : undefined)}
+        onKeyDown={body || act ? actOnKey(act || (() => setOpen((v) => !v))) : undefined}
       >
         <span className="notice-ico">⟳</span>
         <span className="notice-label">{part.label || ''}</span>
-        {body ? <span className="notice-toggle">{open ? '收起' : '摘要'}</span> : null}
+        {act ? <span className="notice-toggle">{actionLabel}</span> : body ? <span className="notice-toggle">{open ? '收起' : '摘要'}</span> : null}
       </div>
       {open && body ? <div className="notice-body">{body}</div> : null}
     </div>
