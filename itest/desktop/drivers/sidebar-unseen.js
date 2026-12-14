@@ -16,7 +16,10 @@
 
   const sessionId = () => { const el = smoke.q('.app'); return (el && el.getAttribute('data-session-id')) || '' }
   const headOf = (name) => smoke.qa('.proj-head').find((h) => smoke.text(h).indexOf(name) >= 0)
-  const rowByTitle = (t) => smoke.qa('.session').find((s) => smoke.text(s.querySelector('.session-title')) === t)
+  // 只在项目组自己的行里找。一个在跑 / 在等 / 跑完没看的会话，在侧栏顶部的「进行中」分组里还有
+  // 一份拷贝（sidebar-active 钉住的是那一份），而这条 driver 说的是它自己那一组里的行与组头。
+  const rowByTitle = (t) => smoke.qa('.proj-rows:not(.is-loose):not(.is-busy) .session')
+    .find((s) => smoke.text(s.querySelector('.session-title')) === t)
   const titleOf = (el) => (el && el.getAttribute('title')) || ''
   const painted = (c) => !!c && c !== 'transparent' && c !== 'rgba(0, 0, 0, 0)'
   const isUnseen = (row) => !!row && row.classList.contains('is-unseen')

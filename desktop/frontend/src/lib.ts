@@ -653,6 +653,18 @@ export const LOOSE_LABEL = '无项目'
 // sidebar are three surfaces identifying one bucket.
 export const LOOSE_GROUP_KEY = '__loose__'
 
+// BUSY_LABEL is the sidebar's word for its first group: the conversations that are working, parked
+// on the reader, or finished and not looked at yet — gathered across every project, so that a
+// reader with several projects busy at once has ONE place to look. The one on screen is not in it
+// (they are already in it; the status bar's 并行会话提醒 reads the same three buckets).
+export const BUSY_LABEL = '进行中'
+
+// BUSY_GROUP_KEY is that group's key where a project id would otherwise go: the sidebar's Fragment
+// key AND its row window are keyed by it (App.tsx's rowWindow, the way the bucket's is by
+// LOOSE_GROUP_KEY). It is deliberately NOT a key of `expandedProjects`: focusGroup replaces that
+// whole map on every switch, and this group's fold is the reader's own, not a switch's side effect.
+export const BUSY_GROUP_KEY = '__busy__'
+
 // LOOSE_LABEL_HINT is the bucket's stand-in for a working directory, which is what a ⌘P row would
 // otherwise show there: the bucket has no directory of its own — each of its sessions carries the
 // workspace snapshot it was made with (see the backend resolver) — so the row says that instead.

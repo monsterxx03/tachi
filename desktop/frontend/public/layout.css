@@ -623,6 +623,24 @@ body.is-resizing-y .jump-latest {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* Which project a conversation belongs to — worn only by the 「进行中」 group's copy of a row, whose
+   rows come from every project and whose title therefore cannot say where it lives. A quiet label
+   rather than a chip: the row is already carrying the marks that say WHY it is in that group, and
+   one more boxed thing would crowd the title out. It gives way to the title exactly as the title
+   gives way to the time, and the full name is its tooltip.
+   The floor is what keeps it a label: without one, flex shrinks it in step with the title and a
+   280px sidebar shows 「ta…」, which says nothing. A long name still gives way past the floor, and
+   the cap keeps one very long project name from taking the row. */
+.session-where {
+  flex: 0 1 auto;
+  min-width: 4.5em;
+  max-width: 8em;
+  font-size: var(--fs-meta);
+  color: var(--text-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 /* The row's state marks, between the title and the time: a parked turn, a spinner, the cron pill,
    the pin, the chips. `flex: 0 1 auto` with a floor of 0 means a long chip (「只读 · 某台机器」) gives
    way to the TITLE's ellipsis rather than wrapping the row — the row is one line and stays one. */

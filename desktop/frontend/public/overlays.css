@@ -1230,7 +1230,7 @@
 }
 .plan-head { display: flex; align-items: baseline; gap: 8px; }
 .plan-title {
-  font-size: var(--fs-label);
+  font-size: var(--fs-body);
   font-weight: 600;
   color: var(--text);
   overflow: hidden;
@@ -1239,8 +1239,8 @@
 }
 .plan-count {
   flex-shrink: 0;
-  font-size: var(--fs-micro);
-  padding: 0 6px;
+  font-size: var(--fs-meta);
+  padding: 1px 8px;
   border-radius: var(--radius-pill);
   background: var(--wash-2);
   color: var(--text-dim);
@@ -1280,7 +1280,7 @@
 .plan-item-title {
   flex: 1;
   min-width: 0;
-  font-size: var(--fs-meta);
+  font-size: var(--fs-ui);
   color: var(--text-dim);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1289,7 +1289,7 @@
 .plan-item.is-current .plan-item-title { color: var(--text); font-weight: 560; }
 .plan-item-meta {
   flex-shrink: 0;
-  font-size: var(--fs-micro);
+  font-size: var(--fs-meta);
   color: var(--text-faint);
   font-variant-numeric: tabular-nums;
 }
@@ -1315,42 +1315,63 @@
   overflow-y: auto;
   min-height: 0;
 }
+/* One step is a SENTENCE the reader reads, so it is set at the reading size (--fs-prose, the one
+   that follows ⌘= / ⌘-) rather than at a chrome size: a plan is the agent's own list of what it is
+   doing, and at 12px it read as a status line. The icon column is a fixed box so every step's text
+   starts on the same line whatever the icon's own width, and the row has its own padding so the
+   current step can wear a wash (below) without the text jumping. */
+.plan-steps { display: flex; flex-direction: column; gap: 1px; }
 .plan-step {
   display: flex;
   align-items: flex-start;
-  gap: 7px;
-  padding: 3px 0;
-  font-size: var(--fs-meta);
-  line-height: 1.5;
+  gap: 8px;
+  padding: 6px 10px 6px 8px;
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-prose);
+  line-height: 1.55;
 }
 .plan-step-ico {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  width: 14px;
-  height: 1.5em;
+  width: 18px;
+  height: 1.55em;
   color: var(--text-faint);
 }
 .plan-step-text { color: var(--text-dim); min-width: 0; }
 /* The sign carries the meaning; the colour only reinforces it. A finished step
-   reads as done (struck through), the current one is the only one in full ink. */
+   reads as done (struck through — in a lighter ink than the text, so the words stay
+   legible), the current one is the only one in full ink, and it is the only row
+   with a wash behind it: 「where is it now」 must not depend on a colour alone. */
 .plan-step.is-completed .plan-step-ico { color: var(--green); }
-.plan-step.is-completed .plan-step-text { color: var(--text-faint); text-decoration: line-through; }
+.plan-step.is-completed .plan-step-text {
+  color: var(--text-faint);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--text-faint) 55%, transparent);
+}
+.plan-step.is-in_progress { background: var(--accent-softer); }
 .plan-step.is-in_progress .plan-step-ico { color: var(--accent-2); }
 .plan-step.is-in_progress .plan-step-text { color: var(--text); font-weight: 560; }
 .plan-doc-wrap { display: flex; flex-direction: column; gap: 6px; min-height: 0; }
+/* The prose is a click away (see plan.tsx): a quiet action with a document mark, indented so its
+   TEXT starts on the same line as the steps' text — it reads as one more row of the list, not as a
+   footnote hanging in the margin. */
 .plan-doc-toggle {
   align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   border: none;
   background: transparent;
   color: var(--accent-2);
   font-family: inherit;
   font-size: var(--fs-meta);
-  padding: 2px 0;
+  padding: 5px 10px 5px 15px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
 }
-.plan-doc-toggle:hover { text-decoration: underline; }
+.plan-doc-toggle:hover { background: var(--accent-softer); }
 .plan-doc {
   overflow-y: auto;
   min-height: 0;
@@ -1358,7 +1379,8 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--wash);
-  font-size: var(--fs-meta);
+  /* The plan's own prose is a document: it is READ, so it takes the reading size. */
+  font-size: var(--fs-prose);
 }
 .plan-foot {
   display: flex;
@@ -1376,31 +1398,40 @@
 }
 .plan-inline {
   border: 1px solid var(--border-2);
-  border-radius: var(--radius-md);
+  /* --radius-lg (11px). This said --radius-md, which is not a token the app defines, so the
+     declaration was invalid at computed-value time and the card was drawn with square corners. */
+  border-radius: var(--radius-lg);
   background: var(--panel-solid);
+  /* A raised card on the paper, by the same token every other raised card uses — the card is the
+     one thing in the transcript that is a document rather than a line of the conversation. */
+  box-shadow: var(--shadow-1);
   overflow: hidden;
+  /* Pinned here: the card hangs in the transcript, whose ancestors set their own leading, and the
+     bar's height must not move with them. The steps set their own (1.55, for reading). */
+  line-height: 1.4;
   transition: background 0.15s var(--ease), border-color 0.15s var(--ease);
 }
 .plan-inline.is-superseded {
   background: var(--wash);
   border-color: var(--border);
+  box-shadow: none;
 }
 .plan-inline-bar {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 2px 4px;
+  gap: 0;
+  padding: 5px 6px 5px 5px;
 }
 .plan-inline-toggle {
   flex: 1;
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 9px;
   border: none;
   background: transparent;
   font-family: inherit;
-  padding: 5px 6px;
+  padding: 7px 8px 7px 10px;
   text-align: left;
   cursor: pointer;
   border-radius: var(--radius-sm);
@@ -1414,42 +1445,48 @@
   flex-shrink: 0;
 }
 .plan-inline.is-superseded .plan-inline-ico { color: var(--green); }
+/* The plan's name, at the reading size: it is the card's heading, and it sits beside a list of
+   sentences set at that size. */
 .plan-inline-title {
-  font-size: var(--fs-label);
-  font-weight: 580;
+  font-size: var(--fs-prose);
+  font-weight: 600;
   color: var(--text);
   flex-shrink: 0;
-  max-width: 55%;
+  max-width: 62%;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .plan-inline.is-superseded .plan-inline-title {
-  font-size: var(--fs-meta);
+  font-size: var(--fs-ui);
   font-weight: 500;
   color: var(--text-dim);
   max-width: none;
   flex: 1;
 }
+/* The current step in one line, for the FOLDED card (the open one shows it in the list below, and
+   saying it twice is how a card comes to look like it has two current steps). */
 .plan-inline-active {
   flex: 1;
   min-width: 0;
-  font-size: var(--fs-meta);
+  font-size: var(--fs-ui);
   color: var(--text-dim);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* The exact count beside the hairline below, which says the same thing at a glance. A quiet pill:
+   the number is a detail of the bar, not a badge that asks for the eye. */
 .plan-inline-count {
   margin-left: auto;
   flex-shrink: 0;
-  font-size: var(--fs-micro);
-  font-weight: 600;
+  font-size: var(--fs-meta);
+  font-weight: 560;
   font-variant-numeric: tabular-nums;
-  padding: 1px 6px;
+  padding: 2px 8px;
   border-radius: var(--radius-pill);
-  color: var(--accent-2);
-  background: var(--accent-soft);
+  color: var(--text-dim);
+  background: var(--wash);
 }
 .plan-inline.is-superseded .plan-inline-count {
   color: var(--text-faint);
@@ -1462,32 +1499,49 @@
   color: var(--text-faint);
   flex-shrink: 0;
 }
+/* 「详情」 opens the panel (every plan of the session, the file, the prose). It is a second
+   action, so a hairline separates it from the fold toggle — and it is a quiet text action, not a
+   button: the fold is what the whole bar is for. */
 .plan-inline-more {
   flex-shrink: 0;
-  border: 1px solid var(--border);
+  border: none;
+  border-left: 1px solid var(--border);
   background: transparent;
   color: var(--text-dim);
   font-family: inherit;
-  font-size: var(--fs-micro);
-  padding: 2px 7px;
-  margin-right: 4px;
-  border-radius: var(--radius-sm);
+  font-size: var(--fs-meta);
+  padding: 6px 8px 6px 12px;
+  margin: 0 2px 0 4px;
+  border-radius: 0;
   cursor: pointer;
-  transition: background 0.12s var(--ease), color 0.12s var(--ease);
+  transition: color 0.12s var(--ease);
 }
-.plan-inline-more:hover { background: var(--hover); color: var(--text); }
+.plan-inline-more:hover { color: var(--accent-2); }
+/* How far along, at a glance: a 2px track under the bar whose fill is done/total. It is the
+   count's other half — the number is exact, the line is the shape — and it doubles as the
+   separator between the bar and the list, so the body needs no border of its own. */
+.plan-inline-progress {
+  height: 2px;
+  background: var(--wash-2);
+}
+.plan-inline-progress > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  border-radius: 0 2px 2px 0;
+  transition: width 0.4s var(--ease);
+}
 .plan-inline-body {
-  padding: 2px 12px 10px;
-  border-top: 1px solid var(--border);
+  padding: 8px 5px 10px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 .plan-path {
   flex: 1;
   min-width: 0;
   font-family: "SF Mono", ui-monospace, Menlo, monospace;
-  font-size: var(--fs-micro);
+  font-size: var(--fs-meta);
   color: var(--text-faint);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1499,8 +1553,8 @@
   background: transparent;
   color: var(--text-dim);
   font-family: inherit;
-  font-size: var(--fs-micro);
-  padding: 2px 7px;
+  font-size: var(--fs-meta);
+  padding: 3px 9px;
   border-radius: var(--radius-sm);
   cursor: pointer;
 }

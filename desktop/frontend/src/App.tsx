@@ -10,7 +10,7 @@ import {
   type PermissionRequest,
   type SessionItem,
 } from './types'
-import { buildTurns, copyText, cronMarkLabel, fmtCredit, fmtDur, fmtRowWhen, fmtTime, imeActive, parsePlanArgs, planAllDone, planToInlineData, tpsTier, actOnKey, sessionGroups, sessionGroupKey, rewindTargetForMessage, latestSessionOf, newestOf, looseMembers, nextSessionAfter, LOOSE_LABEL, LOOSE_GROUP_KEY, managedLabel, managedChip, managedReadOnlyNote, type InlinePlanData, type SessionRow, type SessionGroup } from './lib'
+import { buildTurns, copyText, cronMarkLabel, fmtCredit, fmtDur, fmtRowWhen, fmtTime, imeActive, parsePlanArgs, planAllDone, planToInlineData, tpsTier, actOnKey, sessionGroups, sessionGroupKey, rewindTargetForMessage, latestSessionOf, newestOf, looseMembers, nextSessionAfter, LOOSE_LABEL, LOOSE_GROUP_KEY, BUSY_LABEL, BUSY_GROUP_KEY, managedLabel, managedChip, managedReadOnlyNote, type InlinePlanData, type SessionRow, type SessionGroup } from './lib'
 import { lastAssistantIndex, savedPlanPart, turnView, answerTextOf, processLiveText, type IndexedPart } from './transcript'
 import {
   AttentionPill, ContextMeter, CacheRing, ProcessStrip, UserBubble, TurnMenu, MCPPanel, AgentsPanel, AskForm, PermissionForm,
@@ -723,6 +723,15 @@ function App() {
 
   useEffect(() => { void refreshQuickRows(showQuick) }, [showQuick, refreshQuickRows])
   const [currentId, setCurrentId] = useState<string>('')
+  // currentIdRef mirrors currentId for the list re-reads that land AFTER an await. A row's
+  // `active` is derived frontend state, and a read that STARTED before a switch — the
+  // agent:sessions_changed a NewSession emits while the click that made it is still in flight —
+  // must not mark the row the reader just left as the current one when it lands: two rows would
+  // be highlighted, one of them wrong, with nothing on screen saying so. The ref is what the
+  // reader is on when the list is SET, not when it was asked for (the same bargain
+  // bgTasksSessionRef strikes below, for the same reason).
+  const currentIdRef = useRef(currentId)
+  currentIdRef.current = currentId
   // The session whose row the sidebar has to bring into view, for the one render that needs it (see
   // the two effects below). '' = nothing pending. It is the session ON SCREEN, set by the effect
   // that watches `currentId` — not by whoever happened to switch it.
@@ -730,7 +739,10 @@ function App() {
   // The scrolling box the rows live in, so the reveal can find them without asking the document
   // (the transcript has rows of its own — see .session-list in layout.css).
   const sessionListRef = useRef<HTMLElement | null>(null)
-  const [menu, setMenu] = useState<{ sid: string; x: number; y: number } | null>(null)
+  // noRename: the menu was opened on the 「进行中」 group's copy of the row, which does not host the
+  // title editor (see sessionRow's `overview`). Every other item acts on the session id and works
+  // from either copy.
+  const [menu, setMenu] = useState<{ sid: string; x: number; y: number; noRename?: boolean } | null>(null)
   // The delete confirmation. `error` holds the backend's refusal (a session with a turn
   // in flight cannot be deleted) so it lands in the box that asked the question, next to
   // the button that was just pressed — a console-only failure would read as a no-op.
@@ -954,6 +966,13 @@ function App() {
     if (!key) return
     setExpandedProjects((p) => (p[key] && Object.keys(p).length === 1 ? p : { [key]: true }))
   }, [])
+
+  // Whether the 「进行中」 group — the one ABOVE the project groups, gathering what is working,
+  // parked on the reader or finished-unseen across every project — is open. Its OWN state, not a key
+  // of expandedProjects: focusGroup replaces that whole map on every switch (a switch decides which
+  // PROJECT is open), and this group's fold is the reader's own decision, so a switch must not fold
+  // it back. Memory only, like every other disclosure here: a reopened window starts with it open.
+  const [busyOpen, setBusyOpen] = useState(true)
   // Bringing the row of the session ON SCREEN into view is the sidebar's own job: "the active row"
   // and "a row the reader can see" are two different things, and every way of switching sessions can
   // land on the second one — ⌘K / ⌘P pick a conversation wherever it sits, a creation puts the new
@@ -1001,15 +1020,13 @@ function App() {
   // on every streamed frame, over a list with no upper bound).
   const looseCount = useMemo(() => looseMembers(allSessions, projects).length, [allSessions, projects])
   const [rowWindow, setRowWindow] = useState<Record<string, number>>({})
-  const shownRows = (g: SessionGroup<SessionItem>) => {
-    const n = rowWindow[groupKey(g)] ?? SIDEBAR_WINDOW_ROWS
-    return g.rows.length > n ? g.rows.slice(0, n) : g.rows
-  }
-  const growRows = useCallback((g: SessionGroup<SessionItem>) => {
-    setRowWindow((w) => {
-      const key = groupKey(g)
-      return { ...w, [key]: (w[key] ?? SIDEBAR_WINDOW_ROWS) + SIDEBAR_WINDOW_ROWS }
-    })
+  // The window is keyed by GROUP KEY rather than by the group itself, because the 「进行中」 group
+  // is not a project group (it has no SessionGroup of its own) and still needs the same window:
+  // 「跑完没看」 accumulates just as the bucket does.
+  const windowOf = (key: string) => rowWindow[key] ?? SIDEBAR_WINDOW_ROWS
+  const shownRows = <T,>(key: string, rows: T[]) => (rows.length > windowOf(key) ? rows.slice(0, windowOf(key)) : rows)
+  const growRows = useCallback((key: string) => {
+    setRowWindow((w) => ({ ...w, [key]: (w[key] ?? SIDEBAR_WINDOW_ROWS) + SIDEBAR_WINDOW_ROWS }))
   }, [])
 
   // The scroll itself. `groups` and `expandedProjects` are dependencies because between them they
@@ -1020,7 +1037,11 @@ function App() {
   // so it never asks for a run of its own.
   useEffect(() => {
     if (!revealRow) return
-    const row = Array.from(sessionListRef.current?.querySelectorAll<HTMLElement>('.session') || [])
+    // Only a PROJECT group's row answers this — never the 「进行中」 group's copy of the same
+    // conversation. A conversation that is busy is listed twice (once here, once in its own
+    // project), and the row that belongs to the switch is the one in its own group: picking the
+    // overview's copy would scroll the list to the top instead of to where the reader just landed.
+    const row = Array.from(sessionListRef.current?.querySelectorAll<HTMLElement>('.proj-rows:not(.is-busy) .session') || [])
       .find((el) => el.dataset.sid === revealRow)
     if (!row) {
       // Not rendered YET, and there are two reasons — both answered here, or the request sits until
@@ -1033,8 +1054,7 @@ function App() {
       //     the list, a delete hands over to a neighbour, compaction makes a brand-new row.
       const owner = groups.find((g) => g.rows.some((r) => r.session.id === revealRow))
       if (owner && expandedProjects[groupKey(owner)]) {
-        const shown = rowWindow[groupKey(owner)] ?? SIDEBAR_WINDOW_ROWS
-        if (shown < owner.rows.length) growRows(owner)
+        if (windowOf(groupKey(owner)) < owner.rows.length) growRows(groupKey(owner))
       }
       return
     }
@@ -1584,10 +1604,14 @@ function App() {
   // DERIVED on the backend (crons.json + each conversation's logical id), so a
   // job created or deleted anywhere — the page, the scheduler, or the Cron tool
   // inside a turn — only shows up in a row's badge after this read.
+  //
+  // The highlight is read from currentIdRef when the list LANDS, not from the id this callback
+  // closed over (see the ref): the events that call it can be in flight across a switch, and a
+  // stable callback also means the two listeners below subscribe once instead of on every switch.
   const refreshSessionList = useCallback(async () => {
     const list = (await AgentService.ListSessions().catch(() => null)) || []
-    setSessions(list.map((s) => ({ ...s, active: s.id === currentId })))
-  }, [currentId])
+    setSessions(list.map((s) => ({ ...s, active: s.id === currentIdRef.current })))
+  }, [])
 
   // openCronPage is the ONE way into the management view: the sidebar button,
   // the popover's 新建/打开, and a row's 编辑 all land here. `creating` picks the
@@ -1666,7 +1690,7 @@ function App() {
   useWorkspaceChanged(useCallback(() => {
     void refreshProjects()
     void AgentService.ListSessions()
-      .then((list) => { if (list) setSessions(list.map((s) => ({ ...s, active: s.id === currentId }))) })
+      .then((list) => { if (list) setSessions(list.map((s) => ({ ...s, active: s.id === currentIdRef.current }))) })
       .catch(() => {})
     if (currentId) void refreshWorkspace(currentId)
   }, [refreshProjects, refreshWorkspace, currentId]))
@@ -1703,7 +1727,7 @@ function App() {
     await refreshProjects()
     if (currentId) await refreshWorkspace(currentId)
     const list = (await AgentService.ListSessions().catch(() => null)) || []
-    setSessions(list.map((s) => ({ ...s, active: s.id === currentId })))
+    setSessions(list.map((s) => ({ ...s, active: s.id === currentIdRef.current })))
   }, [projectForm, projects, refreshProjects, refreshWorkspace, currentId])
 
   // openProjectEditor opens the create form, or the edit form prefilled from a project.
@@ -1745,7 +1769,7 @@ function App() {
     await refreshProjects()
     if (currentId) await refreshWorkspace(currentId)
     const list = (await AgentService.ListSessions().catch(() => null)) || []
-    setSessions(list.map((s) => ({ ...s, active: s.id === currentId })))
+    setSessions(list.map((s) => ({ ...s, active: s.id === currentIdRef.current })))
   }, [refreshProjects, refreshWorkspace, currentId])
 
   // The project form's two pickers. Same Wails dialog and the same shape as the session's own
@@ -3227,15 +3251,22 @@ function App() {
   // map body because the chain folding needs it twice: once for the conversation's newest link and
   // once per session it was compacted from (see sessionRows). `data-sid` is the row's own handle,
   // the only way to find one row among rows that carry the same classes (see the revealRow effect).
-  const sessionRow = (s: SessionItem, compacted: boolean) => (
+  //
+  // `overview` is the 「进行中」 group's copy of the row: the same line, plus the project it belongs
+  // to — the one fact a title cannot carry, and the reason that group exists (its rows come from
+  // every project). That copy does NOT host the title editor: a conversation listed twice would
+  // otherwise grow two rename boxes for one title, so here a double-click does nothing and the row's
+  // context menu comes up without 重命名. The row in its own project group is where a title is
+  // renamed; everything else on the row is the same in both copies.
+  const sessionRow = (s: SessionItem, compacted: boolean, overview?: { where: string }) => (
     /* Row (not a <button>): it hosts a rename <input> and a context
        menu, so it takes role/tabIndex + Enter/Space instead. */
     <div key={s.id} className={`session ${s.active ? 'active' : ''}${runningSet.has(s.id) || unseen[s.id] ? ' is-unseen' : ''}${compacted ? ' is-compacted' : ''}`}
       data-sid={s.id}
       onClick={() => clickSession(s.id, s)}
       role="button" tabIndex={0} onKeyDown={actOnKey(() => clickSession(s.id, s))}
-      onContextMenu={(e) => { e.preventDefault(); setMenu({ sid: s.id, x: e.clientX, y: e.clientY }) }}>
-      {editingId === s.id ? (
+      onContextMenu={(e) => { e.preventDefault(); setMenu({ sid: s.id, x: e.clientX, y: e.clientY, noRename: !!overview }) }}>
+      {editingId === s.id && !overview ? (
         <input className="session-rename" autoFocus value={editTitle}
           onChange={(e) => setEditTitle(e.target.value)}
           onClick={(e) => e.stopPropagation()}
@@ -3252,8 +3283,12 @@ function App() {
             else if (e.key === 'Escape') { e.stopPropagation(); setEditingId(''); setEditTitle('') }
           }} />
       ) : (
-        <div className="session-title" onDoubleClick={() => { setEditingId(s.id); setEditTitle(s.title || ''); setMenu(null) }}>{s.title || '未命名会话'}</div>
+        <div className="session-title" onDoubleClick={overview ? undefined : () => { setEditingId(s.id); setEditTitle(s.title || ''); setMenu(null) }}>{s.title || '未命名会话'}</div>
       )}
+      {/* Which project this conversation belongs to — only the overview needs it (its rows come
+          from every project, and a title cannot say where it lives). The full name is the tooltip,
+          since a long one gives way to the title here exactly as the title gives way to the time. */}
+      {overview ? <span className="session-where" title={overview.where}>{overview.where}</span> : null}
       <div className="session-marks">
         {/* A conversation parked on the reader says so on its row — FIRST of the marks, because it
             is the one mark here that asks for something. It is not the spinner's twin: a parked turn
@@ -3338,6 +3373,56 @@ function App() {
     </Fragment>
   ))
 
+  // foldedMarks is what a FOLDED group says about the rows it hides: the spinner for the members
+  // still working, an amber count for the ones parked on the reader, an accent count for the ones
+  // that finished while the reader was elsewhere. Expanded, the rows say all three themselves — so
+  // a group renders these only while folded.
+  //
+  // A plain function (like sessionRow / groupRows above), not a component: it is called in place,
+  // so React reconciles the chips by position and a chip that has the keyboard focus keeps it
+  // across the re-renders a turn makes on every streamed frame.
+  //
+  // One function for every group, because there are three kinds of group now (a project, the 无项目
+  // bucket, 「进行中」) and a second copy of these chips is how a folded header comes to disagree
+  // with its own rows about who is waiting. Each chip jumps straight to one of the conversations it
+  // counts, skipping the one on screen when there is another to go to — a jump that does not move
+  // is a dead button.
+  const foldedMarks = (running: SessionItem[], waiting: SessionItem[], unseen: SessionItem[]) => {
+    const jump = (list: SessionItem[]) => {
+      const target = list.find((s) => s.id !== currentId) || list[0]
+      if (target) void clickSession(target.id, target)
+    }
+    return (
+      <>
+        {running.length > 0 ? (
+          <button type="button" className="proj-run"
+            title={`在运行：${running.map((s) => s.title || '未命名会话').join('；')}（点击直接切过去）`}
+            aria-label={`打开运行中的会话（${running.length} 个）`}
+            onClick={(e) => { e.stopPropagation(); jump(running) }}>
+            <span className="spin-dot" />
+            {running.length > 1 ? running.length : null}
+          </button>
+        ) : null}
+        {waiting.length > 0 ? (
+          <button type="button" className="proj-wait"
+            title={`在等你：${waiting.map((s) => `${s.title || '未命名会话'}（${waitingOf(s.id)}）`).join('；')}（点击直接切过去）`}
+            aria-label={`打开等你确认的会话（${waiting.length} 个）`}
+            onClick={(e) => { e.stopPropagation(); jump(waiting) }}>
+            {waiting.length}
+          </button>
+        ) : null}
+        {unseen.length > 0 ? (
+          <button type="button" className="proj-unseen"
+            title={`还没看：${unseen.map((s) => s.title || '未命名会话').join('；')}（点击直接切过去）`}
+            aria-label={`打开未读会话（${unseen.length} 个）`}
+            onClick={(e) => { e.stopPropagation(); jump(unseen) }}>
+            {unseen.length}
+          </button>
+        ) : null}
+      </>
+    )
+  }
+
   // The provider picker lists names only; the selected provider's model is
   // exposed as its tooltip instead.
   const currentProvider = providers.find((p) => (p.name ?? p.Name) === providerName)
@@ -3402,6 +3487,22 @@ function App() {
     }
     return { waiting, unseen: unseenList, running }
   }, [allSessions, projects, currentId, waitingOf, unseen, runningSet])
+
+  // The 「进行中」 group's rows, in the order they are shown: the ones parked on the reader first
+  // (they are the only rows here that ask for something), then the ones still working, then the
+  // ones that finished while the reader was elsewhere — each bucket in the list's own order (most
+  // recently updated first, which is what the buckets already are).
+  //
+  // The buckets are the status bar pill's own (`attention` above), not a second reading of the
+  // same three facts, so the group and the pill cannot disagree about who is waiting, who is
+  // working and who is unread. The session on screen is in none of them, by the same rule.
+  const busyItems = useMemo(
+    () => [...attention.waiting, ...attention.running, ...attention.unseen],
+    [attention])
+  // The same row window every other group gets: 「跑完没看」 accumulates (a scheduled task's
+  // conversations finish in the background) exactly as the 无项目 bucket does.
+  const busyShown = shownRows(BUSY_GROUP_KEY, busyItems)
+  const busyHidden = busyItems.length - busyShown.length
 
   return (
     // data-session-id is the ONLY place the displayed session's id is readable now that the
@@ -3479,6 +3580,42 @@ function App() {
               organises). It stays a real button and keeps its class, so the form-text driver and a
               reader both still find it; only its weight and position changed. */}
           <nav className="session-list" ref={sessionListRef}>
+            {/* 「进行中」: the conversations that are working, parked on the reader, or finished and
+                not looked at yet — gathered from every project, so a reader with several projects
+                busy at once has ONE place to look instead of a column of folded headers with a
+                spinner on each. It is a group on the same terms as the others (the whole header
+                folds it, the rows are the same rows, the window is the same window) and differs
+                only where it must: no ＋ (nothing is created in it), no name to rename, no menu —
+                and it is not there at all while nothing is busy, because a heading that says
+                「进行中 (0)」 is noise on every launch. Its fold is the reader's own (busyOpen), so
+                a switch — which decides which PROJECT is open — never folds it back. */}
+            {busyItems.length > 0 ? (
+              <>
+                <div className="proj-head is-busy" role="button" tabIndex={0}
+                  onClick={() => setBusyOpen((v) => !v)}
+                  onKeyDown={actOnKey(() => setBusyOpen((v) => !v))}>
+                  <button type="button" className="proj-toggle" aria-expanded={busyOpen}
+                    title={`${busyOpen ? '收起' : '展开'}「${BUSY_LABEL}」`}
+                    onClick={(e) => { e.stopPropagation(); setBusyOpen((v) => !v) }}>
+                    <Caret open={busyOpen} />
+                  </button>
+                  <span className="proj-name" title="在跑、在等你确认，或跑完了你还没看的会话（不含你正在看的这个）">{BUSY_LABEL}</span>
+                  <span className="proj-count" title={`${busyItems.length} 个会话`}>({busyItems.length})</span>
+                  {/* Folded, the rows that carry the marks are gone, so the header says what they
+                      would have said: the same three chips every other folded group wears. */}
+                  {busyOpen ? null : foldedMarks(
+                    attention.running.map((i) => i.session),
+                    attention.waiting.map((i) => i.session),
+                    attention.unseen.map((i) => i.session))}
+                </div>
+                {busyOpen ? (
+                  <div className="proj-rows is-busy">
+                    {busyShown.map((item) => sessionRow(item.session, false, { where: item.groupName }))}
+                    {busyHidden > 0 ? <MoreRows hidden={busyHidden} onGrow={() => growRows(BUSY_GROUP_KEY)} /> : null}
+                  </div>
+                ) : null}
+              </>
+            ) : null}
             {/* Groups, not one flat list (design §7.1): a project's sessions hang under its
                 header, and everything no live project owns — including a session whose
                 project_id points at a project that is gone — is the 无项目 bucket. The rows
@@ -3490,7 +3627,7 @@ function App() {
               // back by the hundred-row bucket beside it.
               const key = groupKey(group)
               const open = !!expandedProjects[key]
-              const shown = shownRows(group)
+              const shown = shownRows(key, group.rows)
               const hidden = group.rows.length - shown.length
               const active = activeInGroup(group)
               // The members parked on the reader. Read from the same per-conversation state the
@@ -3560,57 +3697,15 @@ function App() {
                   {!open && active
                     ? <span className="proj-current" title={`当前会话「${active.title || '未命名会话'}」在${group.project ? '这个项目' : `「${LOOSE_LABEL}」这一组`}里`}>●</span>
                     : null}
-                  {/* A COLLAPSED group hides the rows that carry the running spinner, so the group
-                      says it instead — the SAME spinner, brought up to the header, because a
-                      reader who folded a group away still needs to know something in there is
-                      working. The count appears once more than one session is running: a spinner
-                      already says "here", where the waiting badge beside it says how many.
-                      Running and waiting are two facts and both can stand at once — folding the
-                      second one away would hide exactly what the reader folded the group to keep
-                      an eye on. */}
-                  {!open && running.length > 0
-                    ? (
-                      <button type="button" className="proj-run"
-                        title={`在运行：${running.map((s) => s.title || '未命名会话').join('；')}（点击直接切过去）`}
-                        aria-label={`打开运行中的会话（${running.length} 个）`}
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          const target = running.find((s) => s.id !== currentId) || running[0]
-                          void clickSession(target.id, target)
-                        }}>
-                        <span className="spin-dot" />
-                        {running.length > 1 ? running.length : null}
-                      </button>
-                    )
-                    : null}
-                  {!open && waiting.length > 0
-                    ? (
-                      <button type="button" className="proj-wait"
-                        title={`在等你：${waiting.map((s) => `${s.title || '未命名会话'}（${waitingOf(s.id)}）`).join('；')}（点击直接切过去）`}
-                        aria-label={`打开等你确认的会话（${waiting.length} 个）`}
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          const target = waiting.find((s) => s.id !== currentId) || waiting[0]
-                          void clickSession(target.id, target)
-                        }}>
-                        {waiting.length}
-                      </button>
-                    )
-                    : null}
-                  {!open && unseenMembers.length > 0
-                    ? (
-                      <button type="button" className="proj-unseen"
-                        title={`还没看：${unseenMembers.map((s) => s.title || '未命名会话').join('；')}（点击直接切过去）`}
-                        aria-label={`打开未读会话（${unseenMembers.length} 个）`}
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          const target = unseenMembers.find((s) => s.id !== currentId) || unseenMembers[0]
-                          void clickSession(target.id, target)
-                        }}>
-                        {unseenMembers.length}
-                      </button>
-                    )
-                    : null}
+                  {/* A COLLAPSED group hides the rows that carry the marks, so the group says what
+                      they would have said: the running spinner (with the count once more than one
+                      session is running — a spinner already says "here", where the waiting badge
+                      beside it says how many), the amber count of the members parked on the reader,
+                      the accent count of the ones that finished while they were elsewhere. Running
+                      and waiting are two facts and both can stand at once — folding the second one
+                      away would hide exactly what the reader folded the group to keep an eye on.
+                      See foldedMarks: one function, every kind of group. */}
+                  {!open ? foldedMarks(running, waiting, unseenMembers) : null}
                   {group.project && !group.project.rootsUsable ? (
                     <span className="proj-bad" title="主目录不可用：暂用会话自己的快照">目录不可用</span>
                   ) : null}
@@ -3637,7 +3732,7 @@ function App() {
                           ? '还没有会话，点上面的 ＋ 在这个项目里新建'
                           : '还没有会话，点上面的 ＋ 新建一个'}</div>
                       : groupRows(shown)}
-                    {hidden > 0 ? <MoreRows hidden={hidden} onGrow={() => growRows(group)} /> : null}
+                    {hidden > 0 ? <MoreRows hidden={hidden} onGrow={() => growRows(key)} /> : null}
                   </div>
                 )}
               </Fragment>
@@ -4178,8 +4273,14 @@ function App() {
             onClick={() => { void togglePin(menu.sid, !menuSession?.pinned); setMenu(null) }}>{menuSession?.pinned ? '取消置顶' : '置顶'}</button>
           {/* Rename sits right after 置顶: it is the second thing a reader reaches for while
               scanning this list, and it used to be buried under the two developer-facing entries
-              (打开会话目录 / 复制 session id), which are exactly what a reader does least often. */}
-          <button className="ctx-item" role="menuitem" onClick={() => { setEditingId(menu.sid); setEditTitle(menuSession?.title || ''); setMenu(null) }}>重命名</button>
+              (打开会话目录 / 复制 session id), which are exactly what a reader does least often.
+              It is the one item the 「进行中」 group's copy of a row does not offer: that copy
+              does not host the title editor (see sessionRow's `overview`), and an item that
+              opened a box somewhere else — or nowhere at all, when the row's own group is folded
+              — would be a promise the menu cannot keep. */}
+          {menu.noRename ? null : (
+            <button className="ctx-item" role="menuitem" onClick={() => { setEditingId(menu.sid); setEditTitle(menuSession?.title || ''); setMenu(null) }}>重命名</button>
+          )}
           {/* Memory consolidation is a property of the conversation, not of this window:
               the flag sits in meta.json and every entry point reads it. A session a
               subsystem owns (a remote execution) is fixed at skipped — the item says why

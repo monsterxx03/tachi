@@ -11,7 +11,7 @@
 // plans at all.
 
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Check, ChevronDown, ChevronRight, Circle, ListChecks, Play, X, type LucideIcon } from 'lucide-react'
+import { Check, ChevronDown, ChevronRight, Circle, FileText, ListChecks, Play, X, type LucideIcon } from 'lucide-react'
 import type { PopoverPosition } from './popover'
 import { AgentService, type PlanEntryVO, type PlanStepVO, type PlanVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import { planAllDone, type InlinePlanData } from './lib'
@@ -42,7 +42,7 @@ function PlanStepList({ steps }: { steps: PlanStepVO[] }) {
         const meta = STEP_META[s.status] || STEP_META.pending
         return (
           <li key={i} className={`plan-step is-${s.status}`} title={meta.label}>
-            <span className="plan-step-ico"><Icon as={meta.icon} size={11} /></span>
+            <span className="plan-step-ico"><Icon as={meta.icon} size={13} /></span>
             <span className="plan-step-text">{s.content}</span>
           </li>
         )
@@ -106,17 +106,19 @@ export const PlanInlineCard = memo(function PlanInlineCard({ plan, workDir, supe
         <button type="button" className="plan-inline-toggle" aria-expanded={open}
           onClick={() => setOpen((v) => !v)}>
           <span className="plan-inline-ico">
-            <Icon as={superseded ? Check : ListChecks} size={ICON_XS} />
+            <Icon as={superseded ? Check : ListChecks} size={superseded ? 13 : 15} />
           </span>
           <span className="plan-inline-title">
             {superseded ? `已更新计划 · ${plan.title}` : plan.title}
           </span>
-          {!superseded && activeStep ? (
+          {/* The current step in one line is for the FOLDED card: open, the list below says it
+              itself, and saying it twice reads as two current steps. */}
+          {!superseded && activeStep && !open ? (
             <span className="plan-inline-active" title={activeStep.content}>· {activeStep.content}</span>
           ) : null}
           <span className="plan-inline-count">{done}/{total}</span>
           <span className="plan-inline-caret">
-            <Icon as={open ? ChevronDown : ChevronRight} size={12} />
+            <Icon as={open ? ChevronDown : ChevronRight} size={13} />
           </span>
         </button>
         {onOpenPanel && !superseded ? (
@@ -124,12 +126,21 @@ export const PlanInlineCard = memo(function PlanInlineCard({ plan, workDir, supe
             onClick={onOpenPanel}>详情</button>
         ) : null}
       </div>
+      {/* How far along, at a glance: the count's other half, and the separator between the bar and
+          the list. A superseded snapshot is history and wears neither. */}
+      {!superseded ? (
+        <div className="plan-inline-progress"
+          {...(total > 0 ? { role: 'progressbar', 'aria-label': '计划进度', 'aria-valuenow': done, 'aria-valuemin': 0, 'aria-valuemax': total } : {})}>
+          <span style={{ width: `${total > 0 ? (done / total) * 100 : 0}%` }} />
+        </div>
+      ) : null}
       {open ? (
         <div className="plan-inline-body">
           <PlanStepList steps={plan.steps} />
           {plan.content ? (
             <div className="plan-doc-wrap">
               <button type="button" className="plan-doc-toggle" onClick={() => setShowDoc((v) => !v)}>
+                <Icon as={FileText} size={13} />
                 {showDoc ? '收起说明' : '查看说明'}
               </button>
               {showDoc ? <div className="plan-doc"><MarkdownBlock text={plan.content} workDir={workDir} /></div> : null}
@@ -251,6 +262,7 @@ export const PlanPanel = memo(function PlanPanel({ plan, workDir, onSelect, onDe
       {plan?.content ? (
         <div className="plan-doc-wrap">
           <button type="button" className="plan-doc-toggle" onClick={() => setShowDoc((v) => !v)}>
+            <Icon as={FileText} size={13} />
             {showDoc ? '收起正文' : '查看正文'}
           </button>
           {showDoc ? <div className="plan-doc"><MarkdownBlock text={plan.content} workDir={workDir} /></div> : null}

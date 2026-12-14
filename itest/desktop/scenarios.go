@@ -611,6 +611,20 @@ func bashStream(cmd, id string) mockllm.ReplyFunc {
 	)
 }
 
+// longBusyReply is a text-only turn that stays in flight for n pauses of d each — the shape a
+// scenario needs when the driver has a whole list of things to do while ONE conversation keeps
+// working in the background (sidebar-active: two switches away, a fold, a pick, an answer).
+// `longTurn` is the unit the shorter ones are built from; a scenario that needs a longer window
+// says so in its own terms rather than stretching that constant for everyone.
+func longBusyReply(n int, d time.Duration) mockllm.ReplyFunc {
+	chunks := []mockllm.Chunk{mockllm.Text("这一轮要跑一会儿：")}
+	for i := 0; i < n; i++ {
+		chunks = append(chunks, mockllm.Pause(d), mockllm.Text("还在跑。"))
+	}
+	chunks = append(chunks, mockllm.Finish("stop"), mockllm.Usage(1200, 40), mockllm.Done())
+	return mockllm.Stream(chunks...)
+}
+
 // searchStream makes the run ask for an MCP tool. The call never reaches the tool: what the
 // scenario is about is the agent's own gate in front of it (see perm-mcp-budget).
 //
@@ -2723,6 +2737,53 @@ permissions:
 				c.check("mock 脚本跑完且没有多余/缺失的请求", c.mockErr == nil, errText(c.mockErr))
 				// 看那个会话本身是读内存里的那一段，不该再问模型一次。
 				c.check("这一轮只问过模型一次（回看不再产生请求）", len(c.requests) == 1, requestCount(c.requests))
+			},
+		},
+		//
+		// sidebar-active: 侧栏顶部的「进行中」分组 —— 跨项目把在跑 / 在等你 / 跑完没看的会话聚在一处。
+		//
+		// 多个项目同时有会话在动时，侧栏原来同一时刻只展开一组，其余折成一行、组头上挂一枚小转圈：
+		// 想知道「此刻哪些会话在动、哪些要我动手、哪些跑完了我还没看」，得把一列组头挨个扫一遍。
+		// 这个分组回答的正是那一个问题，所以它按项目之外的东西排序（等你 → 在跑 → 没看），每行
+		// 带着项目名，而屏幕上的那个会话不在里面（你已经在它里面了）。
+		//
+		// 三个成员各来自一个不同的处境 —— 项目里的一个会话在跑（长回合撑着）、无项目桶里的一个
+		// 停在授权上（切走之后它仍然在等）、以及那个长回合跑完而读者在看别处 —— 所以这一条一次把
+		// 三种状态、它们之间的顺序、以及折叠/点击/看过之后各自的去向都过一遍。
+		{
+			name: "sidebar-active",
+			files: map[string]string{
+				"README.md": "# smoke\n\nthe sidebar-active scenario's working directory\n",
+			},
+			project: &projectSeed{
+				name: "smoke-active",
+				files: map[string]string{
+					"README.md": "# smoke\n\nthe sidebar-active scenario's project directory\n",
+				},
+			},
+			config: `
+permissions:
+  bash:
+    ask:
+      - "echo SIDEBAR-ACTIVE*"
+`,
+			steps: []mockllm.Step{
+				// 项目里那一轮要撑得够久：driver 要在它跑着的时候切走两次、折一次分组、点一行、
+				// 再答复一次授权。15 × 2s 是给慢机器的余量，不是给这条用例的时长。
+				{Reply: longBusyReply(15, 2*time.Second)},
+				// 无项目桶里那个会话：一次要授权的命令，driver 切走之后它就一直停在那里。命令
+				// 本身与工作目录无关（一个新建的无项目会话用的是它自己的快照目录，不是 fixture
+				// 里的任何一个），所以标记由 echo 给出。
+				{Reply: bashStream("echo SIDEBAR-ACTIVE-FIXTURE-CONTENT", "call_sa1")},
+				{Reply: textStream("读到了。", 800)},
+			},
+			after: func(c *checkCtx) {
+				c.check("mock 脚本跑完且没有多余/缺失的请求", c.mockErr == nil, errText(c.mockErr))
+				// 项目里那一轮一次；无项目那一轮两次（工具调用 + 答复后的下一条）。切换会话本身
+				// 不该再问模型。
+				c.check("两个会话各问过模型（一轮 + 一轮带工具）", len(c.requests) == 3, requestCount(c.requests))
+				_, ran := c.requestSeen("SIDEBAR-ACTIVE-FIXTURE-CONTENT")
+				c.check("答复授权后命令真的执行了", ran, requestCount(c.requests))
 			},
 		},
 		//

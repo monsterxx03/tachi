@@ -19,6 +19,12 @@
   // The card and the footer chip are two views of the same plan: both on screen now, and
   // `.plan-step` lives in BOTH, so every panel query below is scoped to `.plan-panel`.
   smoke.check('对话流里出现了这张计划卡片', smoke.qa('.plan-inline').length === 1, `${smoke.qa('.plan-inline').length} 张`)
+  // The card's own progress: the hairline under its bar is the count's other half, and it has to
+  // say the same thing the chip says (a bar that filled on its own would be a second ledger).
+  const bar = smoke.q('.plan-inline-progress')
+  smoke.check('卡片上的进度条与 chip 同数（0/3）',
+    !!bar && bar.getAttribute('aria-valuenow') === '0' && bar.getAttribute('aria-valuemax') === '3',
+    bar ? `${bar.getAttribute('aria-valuenow')}/${bar.getAttribute('aria-valuemax')}` : '（没有进度条）')
 
   smoke.click('.plan-chip')
   if (!(await smoke.waitFor('.plan-panel', '计划面板打开'))) return smoke.finish()
@@ -32,6 +38,10 @@
   smoke.click('.send-btn')
   const advanced = await smoke.waitFor(() => smoke.text('.plan-chip').indexOf('1/3') >= 0, 'chip 走到 1/3', 30000)
   smoke.check('状态回写推进了 chip（0/3 → 1/3）', !!advanced, smoke.text('.plan-chip'))
+  const bar1 = smoke.q('.plan-inline-progress')
+  smoke.check('卡片的进度条跟着走（1/3）',
+    !!bar1 && bar1.getAttribute('aria-valuenow') === '1' && bar1.getAttribute('aria-valuemax') === '3',
+    bar1 ? `${bar1.getAttribute('aria-valuenow')}/${bar1.getAttribute('aria-valuemax')}` : '（没有进度条）')
 
   smoke.click('.plan-chip')
   if (!(await smoke.waitFor('.plan-panel', '面板再次打开'))) return smoke.finish()
