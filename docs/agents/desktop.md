@@ -111,7 +111,7 @@ make desktop-smoke ARGS="-keep"                         # keep the sandbox after
 | 一条回答里的链接被点——一个普通 URL（系统浏览器打开它，webview 不动） | `external-link` |
 | 一条回答里指名磁盘上一个**文件**的链接（预览在应用内打开；一个不存在的路径就只走浏览器） | `file-link` |
 | 一份**从磁盘重建**而不是实时写下的历史——在应用启动前就播下的记录（`seedMessages`）、一轮被打断后留下的残余 | `orphan-tool-call`、`at-file-reload`、`image-reload` |
-| 计划、`SavePlan`、计划面板 | `plan-writeback` |
+| 计划、`SavePlan`、计划面板（计划全部完成后对话流里那张卡片自己消失，chip 仍是入口） | `plan-writeback` |
 | 设置页（分组、某个配置列表的卡片、一个下拉、一次保存之后对话的模型选择器跟着变、它的字号阶梯） | `settings` |
 | 工具条上的模型选择器（带过滤框的菜单：打字缩窄、键盘选、Esc / 点外部关） | `model-picker` |
 | 设置页的 MCP 服务器编辑器（唯一往 mcp.json 而不是 config.yaml 写的那个 block） | `mcp-edit` |

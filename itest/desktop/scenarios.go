@@ -2432,9 +2432,11 @@ func scenarios() []scenario {
 				c.check("一轮对话调用了一次模型", len(c.requests) == 1, requestCount(c.requests))
 			},
 		},
-		// Plan step write-back: the same plan_id twice, statuses advancing. The UI must show
-		// the SAME document moving 0/3 → 1/3, and the disk must hold exactly one plan file —
-		// two files would mean the model forked the plan instead of updating it.
+		// Plan step write-back: the same plan_id three times, statuses advancing and then all
+		// completed. The UI must show the SAME document moving 0/3 → 1/3 → 3/3, and the disk
+		// must hold exactly one plan file — two files would mean the model forked the plan
+		// instead of updating it. The last turn also pins the finished-plan rule: a plan whose
+		// newest snapshot is all-completed leaves the transcript (its chip stays).
 		//
 		{
 			name: "plan-writeback",
@@ -2446,6 +2448,8 @@ func scenarios() []scenario {
 				{Reply: textStream("计划已记录：三步都没开始。", 1300)},
 				{Reply: planStream("plan-smoke", "completed", "in_progress", "pending", "call_p2")},
 				{Reply: textStream("第一步完成，第二步进行中。", 1700)},
+				{Reply: planStream("plan-smoke", "completed", "completed", "completed", "call_p3")},
+				{Reply: textStream("三步都完成了。", 1900)},
 			},
 			after: func(c *checkCtx) {
 				c.check("mock 脚本跑完且没有多余/缺失的请求", c.mockErr == nil, errText(c.mockErr))
@@ -2469,7 +2473,7 @@ func scenarios() []scenario {
 						for _, s := range saved.Steps {
 							statuses = append(statuses, s.Status)
 						}
-						c.check("步骤状态已回写", strings.Join(statuses, ",") == "completed,in_progress,pending",
+						c.check("步骤状态已回写", strings.Join(statuses, ",") == "completed,completed,completed",
 							strings.Join(statuses, ","))
 					}
 				}

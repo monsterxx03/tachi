@@ -14,7 +14,7 @@ import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Check, ChevronDown, ChevronRight, Circle, ListChecks, Play, X, type LucideIcon } from 'lucide-react'
 import type { PopoverPosition } from './popover'
 import { AgentService, type PlanEntryVO, type PlanStepVO, type PlanVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
-import type { InlinePlanData } from './lib'
+import { planAllDone, type InlinePlanData } from './lib'
 import { FilePreviewOverlay } from './filepreview'
 import { Icon, ICON_XS } from './icons'
 import { MarkdownBlock } from './markdown'
@@ -54,7 +54,8 @@ function PlanStepList({ steps }: { steps: PlanStepVO[] }) {
 /**
  * Renders a SavePlan snapshot inline in the transcript. When a newer turn
  * updates the same plan (`superseded`), earlier snapshots fold into a one-line
- * summary row while the latest turn keeps the full checklist open.
+ * summary row while the latest turn keeps the full checklist open. A plan whose
+ * steps are all completed renders nothing at all — see the early return below.
  */
 export const PlanInlineCard = memo(function PlanInlineCard({ plan, workDir, superseded = false, onOpenPanel, onFoldToggle }: {
   plan: InlinePlanData
@@ -79,18 +80,33 @@ export const PlanInlineCard = memo(function PlanInlineCard({ plan, workDir, supe
     onFoldToggle?.()
   }, [open, showDoc])
 
+  // A finished plan leaves the transcript instead of sitting above every later answer with
+  // nothing left to say. Nothing is lost by hiding it: the footer's 计划 chip opens the same
+  // plan (with its prose, its file and its earlier plans) whenever the reader wants it back.
+  // This sits after the hooks above, and the transcript additionally drops a finished plan's
+  // EARLIER snapshots, which are not all-done themselves (see Transcript's finishedPlans).
+  const allDone = planAllDone(plan.steps)
+  const leftFlow = useRef(false)
+  useLayoutEffect(() => {
+    // Losing the card's height is a layout change like a fold toggle: a reader following the
+    // bottom has to be pinned again, or they land above the answer still being written.
+    if (!allDone || leftFlow.current) return
+    leftFlow.current = true
+    onFoldToggle?.()
+  }, [allDone])
+
+  if (allDone) return null
+
   const { done, total } = planProgress(plan.steps)
-  const allDone = total > 0 && done === total
   const activeStep = plan.steps.find((s) => s.status === 'in_progress')
-  const countText = allDone ? `已完成 ${done}/${total}` : `${done}/${total}`
 
   return (
-    <div className={`plan-inline${superseded ? ' is-superseded' : ''}${allDone ? ' is-done' : ''}`}>
+    <div className={`plan-inline${superseded ? ' is-superseded' : ''}`}>
       <div className="plan-inline-bar">
         <button type="button" className="plan-inline-toggle" aria-expanded={open}
           onClick={() => setOpen((v) => !v)}>
           <span className="plan-inline-ico">
-            <Icon as={superseded || allDone ? Check : ListChecks} size={ICON_XS} />
+            <Icon as={superseded ? Check : ListChecks} size={ICON_XS} />
           </span>
           <span className="plan-inline-title">
             {superseded ? `已更新计划 · ${plan.title}` : plan.title}
@@ -98,7 +114,7 @@ export const PlanInlineCard = memo(function PlanInlineCard({ plan, workDir, supe
           {!superseded && activeStep ? (
             <span className="plan-inline-active" title={activeStep.content}>· {activeStep.content}</span>
           ) : null}
-          <span className={`plan-inline-count${allDone ? ' is-done' : ''}`}>{countText}</span>
+          <span className="plan-inline-count">{done}/{total}</span>
           <span className="plan-inline-caret">
             <Icon as={open ? ChevronDown : ChevronRight} size={12} />
           </span>

@@ -10,7 +10,7 @@ import {
   type PermissionRequest,
   type SessionItem,
 } from './types'
-import { buildTurns, copyText, cronMarkLabel, fmtCredit, fmtDur, fmtRowWhen, fmtTime, imeActive, parsePlanArgs, planToInlineData, tpsTier, actOnKey, sessionGroups, sessionGroupKey, rewindTargetForMessage, latestSessionOf, newestOf, looseMembers, nextSessionAfter, LOOSE_LABEL, LOOSE_GROUP_KEY, managedLabel, managedChip, managedReadOnlyNote, type InlinePlanData, type SessionRow, type SessionGroup } from './lib'
+import { buildTurns, copyText, cronMarkLabel, fmtCredit, fmtDur, fmtRowWhen, fmtTime, imeActive, parsePlanArgs, planAllDone, planToInlineData, tpsTier, actOnKey, sessionGroups, sessionGroupKey, rewindTargetForMessage, latestSessionOf, newestOf, looseMembers, nextSessionAfter, LOOSE_LABEL, LOOSE_GROUP_KEY, managedLabel, managedChip, managedReadOnlyNote, type InlinePlanData, type SessionRow, type SessionGroup } from './lib'
 import { lastAssistantIndex, savedPlanPart, turnView, answerTextOf, processLiveText, type IndexedPart } from './transcript'
 import {
   AttentionPill, ContextMeter, CacheRing, ProcessStrip, UserBubble, TurnMenu, MCPPanel, AgentsPanel, AskForm, PermissionForm,
@@ -125,7 +125,7 @@ const BtwNote = memo(function BtwNote({ m, workDir }: { m: Message; workDir: str
   )
 })
 
-const AssistantBubble = memo(function AssistantBubble({ m, sessionId, workDir, onFoldToggle, ask, onAnswer, perms, onPermAnswer, onToggleDiff, onToggleAllDiffs, onOpenDiffPanel, onReviewChanges, onReviewAll, onOpenOneOff, onFork, reviewPending, reviewDone, reviewNotice, allReviewPending, allReviewDone, allReviewNotice, allReviewFiles, sessionBusy, supersededPlans, fallbackPlan, onOpenPlanPanel }: {
+const AssistantBubble = memo(function AssistantBubble({ m, sessionId, workDir, onFoldToggle, ask, onAnswer, perms, onPermAnswer, onToggleDiff, onToggleAllDiffs, onOpenDiffPanel, onReviewChanges, onReviewAll, onOpenOneOff, onFork, reviewPending, reviewDone, reviewNotice, allReviewPending, allReviewDone, allReviewNotice, allReviewFiles, sessionBusy, supersededPlans, finishedPlans, fallbackPlan, onOpenPlanPanel }: {
   m: Message
   sessionId: string
   workDir: string
@@ -175,6 +175,9 @@ const AssistantBubble = memo(function AssistantBubble({ m, sessionId, workDir, o
   perms?: { req: PermissionRequest; busy?: boolean; err?: string }[]
   onPermAnswer?: (toolId: string, decision: PermissionDecision) => void
   supersededPlans?: string
+  // The plans whose newest snapshot is all-completed, newline-joined: no card of theirs belongs
+  // in the transcript (the footer chip opens them). A primitive, like supersededPlans.
+  finishedPlans?: string
   fallbackPlan?: InlinePlanData | null
   onOpenPlanPanel?: () => void
 }) {
@@ -377,12 +380,13 @@ const AssistantBubble = memo(function AssistantBubble({ m, sessionId, workDir, o
             .sort((a, b) => a.index - b.index)
             .map((it) => renderPart(it, `v${it.index}`))}
           {(() => {
+            const finishedSet = finishedPlans ? new Set(finishedPlans.split('\n')) : null
             const items = view.plans
               .map((it) => {
                 const parsed = parsePlanArgs(it.part.args)
                 return parsed ? { key: `p${it.index}`, plan: parsed } : null
               })
-              .filter((x): x is { key: string; plan: InlinePlanData } => !!x)
+              .filter((x): x is { key: string; plan: InlinePlanData } => !!x && !finishedSet?.has(x.plan.key))
             const supersededSet = supersededPlans ? new Set(supersededPlans.split('\n')) : null
             if (items.length > 0) {
               return (
@@ -616,17 +620,26 @@ const TranscriptList = memo(function TranscriptList({
   // Direction 2 ("follow the latest message"): track the newest message ID per plan key
   // so earlier turns automatically fold into a 1-line update row while only the latest
   // message stays expanded. Passing a primitive string per message keeps React.memo intact.
-  const latestPlanOwner = useMemo(() => {
-    const map = new Map<string, string>()
+  //
+  // The same pass decides which plans are FINISHED (their newest snapshot is all-completed).
+  // A finished plan leaves the transcript entirely — including its earlier snapshots, which
+  // are not all-done themselves and would otherwise linger as "已更新计划" rows. The footer's
+  // 计划 chip still opens the plan, so the transcript keeps no dead weight.
+  const { latestPlanOwner, finishedPlans } = useMemo(() => {
+    const owner = new Map<string, string>()
+    const newest = new Map<string, InlinePlanData>()
     for (const m of messages) {
       if (m.role !== 'assistant' || !m.parts?.length) continue
       for (const p of m.parts) {
         if (!savedPlanPart(p)) continue
         const parsed = parsePlanArgs(p.args)
-        if (parsed) map.set(parsed.key, m.id)
+        if (!parsed) continue
+        owner.set(parsed.key, m.id)
+        newest.set(parsed.key, parsed)
       }
     }
-    return map
+    const finished = [...newest.values()].filter((p) => planAllDone(p.steps)).map((p) => p.key)
+    return { latestPlanOwner: owner, finishedPlans: finished.join('\n') }
   }, [messages])
 
   return (
@@ -678,6 +691,7 @@ const TranscriptList = memo(function TranscriptList({
             allReviewNotice={isLatest && reviewNotice?.msgId === m.id && reviewNotice.whole ? reviewNotice.text : undefined}
             sessionBusy={sessionBusy}
             supersededPlans={supersededPlans}
+            finishedPlans={finishedPlans}
             fallbackPlan={isLatest && latestPlanOwner.size === 0 ? fallbackPlan : null}
             onOpenPlanPanel={onOpenPlanPanel}
           />

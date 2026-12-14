@@ -1413,8 +1413,7 @@
   color: var(--accent-2);
   flex-shrink: 0;
 }
-.plan-inline.is-superseded .plan-inline-ico,
-.plan-inline.is-done .plan-inline-ico { color: var(--green); }
+.plan-inline.is-superseded .plan-inline-ico { color: var(--green); }
 .plan-inline-title {
   font-size: var(--fs-label);
   font-weight: 580;
@@ -1451,10 +1450,6 @@
   border-radius: var(--radius-pill);
   color: var(--accent-2);
   background: var(--accent-soft);
-}
-.plan-inline-count.is-done {
-  color: var(--green);
-  background: var(--green-wash);
 }
 .plan-inline.is-superseded .plan-inline-count {
   color: var(--text-faint);

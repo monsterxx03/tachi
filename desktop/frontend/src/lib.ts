@@ -47,6 +47,15 @@ export interface InlinePlanData {
   content?: string
 }
 
+// planAllDone is the ONE definition of "this plan is finished": at least one step, and every
+// step completed. The inline cards hide themselves on it, and the transcript uses it on a
+// plan's newest snapshot to drop that plan's earlier snapshots too — so it must not be
+// re-derived at a call site with a `every` that quietly accepts an empty list.
+export function planAllDone(steps?: PlanStepVO[] | null): boolean {
+  const list = steps || []
+  return list.length > 0 && list.every((s) => s.status === 'completed')
+}
+
 function formatPlanTitle(raw?: string): string {
   const t = (raw || '').trim()
   if (!t || t === 'Plan') return '执行计划'

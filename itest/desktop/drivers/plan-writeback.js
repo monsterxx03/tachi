@@ -1,9 +1,11 @@
-// plan-writeback — the plan panel follows a plan whose STEP STATUSES advanced.
+// plan-writeback — the plan panel follows a plan whose STEP STATUSES advanced, and the
+// transcript drops the card once every step is done.
 //
-// The mock saves the same plan_id twice (all pending, then one done and one in progress),
-// so this asserts the panel shows the same document moving 0/3 → 1/3 and that the disk
-// holds one file. The runner checks the same two things from outside (the saved JSON, and
-// the reminder in the second turn's prompt).
+// The mock saves the same plan_id three times (all pending → one done, one in progress →
+// all done), so this asserts the panel shows the same document moving 0/3 → 1/3, that the
+// chip is the way back in when the finished plan's inline card leaves the transcript, and
+// that the disk holds one file. The runner checks the same things from outside (the saved
+// JSON, and the reminder in the second turn's prompt).
 ;(async () => {
   if (!(await smoke.waitFor('.composer-input', 'app 挂载（编辑器出现）'))) return smoke.finish()
   if (!(await smoke.waitForSession())) return smoke.finish()
@@ -14,10 +16,13 @@
   if (!chip) return smoke.finish()
   const first = smoke.text('.plan-chip')
   smoke.check('首次保存后 chip 显示 0/3', first.indexOf('0/3') >= 0, first)
+  // The card and the footer chip are two views of the same plan: both on screen now, and
+  // `.plan-step` lives in BOTH, so every panel query below is scoped to `.plan-panel`.
+  smoke.check('对话流里出现了这张计划卡片', smoke.qa('.plan-inline').length === 1, `${smoke.qa('.plan-inline').length} 张`)
 
   smoke.click('.plan-chip')
   if (!(await smoke.waitFor('.plan-panel', '计划面板打开'))) return smoke.finish()
-  const steps0 = smoke.qa('.plan-step').map((s) => s.className.indexOf('is-pending') >= 0)
+  const steps0 = smoke.qa('.plan-panel .plan-step').map((s) => s.className.indexOf('is-pending') >= 0)
   smoke.check('面板里三个步骤都是待办', steps0.length === 3 && steps0.every(Boolean), smoke.text('.plan-steps').slice(0, 40))
   smoke.key(document.body, 'Escape')
   await smoke.waitFor(() => !smoke.q('.plan-panel'), 'Esc 关闭面板')
@@ -30,9 +35,22 @@
 
   smoke.click('.plan-chip')
   if (!(await smoke.waitFor('.plan-panel', '面板再次打开'))) return smoke.finish()
-  const cls = smoke.qa('.plan-step').map((s) => s.className.replace('plan-step is-', ''))
+  const cls = smoke.qa('.plan-panel .plan-step').map((s) => s.className.replace('plan-step is-', ''))
   smoke.check('第一步已完成、第二步进行中、第三步待办',
     cls.join(',') === 'completed,in_progress,pending', cls.join(','))
   smoke.check('面板标题还是同一份计划', smoke.text('.plan-title') === '冒烟计划', smoke.text('.plan-title'))
+  smoke.key(document.body, 'Escape')
+  await smoke.waitFor(() => !smoke.q('.plan-panel'), 'Esc 关闭面板')
+
+  // Third turn: the remaining steps finish. A finished plan takes its card out of the
+  // transcript — every snapshot of it, not just the last — and the chip is what still
+  // opens it. Both halves are asserted: the card gone, the chip at 3/3.
+  smoke.type('.composer-input', '收尾')
+  smoke.click('.send-btn')
+  const cleared = await smoke.waitFor(
+    () => smoke.text('.plan-chip').indexOf('3/3') >= 0 && smoke.qa('.plan-inline').length === 0,
+    'chip 走到 3/3 且对话流里的计划卡片消失', 30000)
+  smoke.check('完成的计划不再占用对话流（chip 仍是入口）', !!cleared,
+    `chip=${smoke.text('.plan-chip')} cards=${smoke.qa('.plan-inline').length}`)
   smoke.finish()
 })()
