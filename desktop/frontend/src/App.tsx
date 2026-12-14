@@ -3252,13 +3252,37 @@ function App() {
   // once per session it was compacted from (see sessionRows). `data-sid` is the row's own handle,
   // the only way to find one row among rows that carry the same classes (see the revealRow effect).
   //
-  // `overview` is the 「进行中」 group's copy of the row: the same line, plus the project it belongs
-  // to — the one fact a title cannot carry, and the reason that group exists (its rows come from
-  // every project). That copy does NOT host the title editor: a conversation listed twice would
-  // otherwise grow two rename boxes for one title, so here a double-click does nothing and the row's
-  // context menu comes up without 重命名. The row in its own project group is where a title is
-  // renamed; everything else on the row is the same in both copies.
-  const sessionRow = (s: SessionItem, compacted: boolean, overview?: { where: string }) => (
+  // `overview` is the 「进行中」 group's copy of the row: the same line, with the project it belongs
+  // to on a second line under the title — the one fact a title cannot carry, and the reason that
+  // group exists (its rows come from every project). A second line rather than a tag beside the
+  // title: the first line already carries the title, the marks and the time, and at 280px a
+  // project name squeezed in beside them left the title two characters long.
+  //
+  // That copy does NOT host the title editor: a conversation listed twice would otherwise grow two
+  // rename boxes for one title, so here a double-click does nothing and the row's context menu comes
+  // up without 重命名. The row in its own project group is where a title is renamed; everything
+  // else on the row is the same in both copies.
+  const sessionRow = (s: SessionItem, compacted: boolean, overview?: { where: string }) => {
+    const title = editingId === s.id && !overview ? (
+      <input className="session-rename" autoFocus value={editTitle}
+        onChange={(e) => setEditTitle(e.target.value)}
+        onClick={(e) => e.stopPropagation()}
+        /* Losing focus ends the rename: clicking anywhere else is the same decision as Enter
+           ("done"), while Escape already means "never mind". A box that waits for a key kept
+           the row in edit mode after the reader had moved on, so the NEXT click landed in a
+           text box instead of on whatever it aimed at. An empty box is just an exit. */
+        onBlur={() => commitRename(s.id)}
+        onKeyDown={(e) => {
+          // Enter/Escape during IME composition belong to the
+          // candidate window, not to rename/commit.
+          if (imeActive(e)) return
+          if (e.key === 'Enter') { e.stopPropagation(); commitRename(s.id) }
+          else if (e.key === 'Escape') { e.stopPropagation(); setEditingId(''); setEditTitle('') }
+        }} />
+    ) : (
+      <div className="session-title" onDoubleClick={overview ? undefined : () => { setEditingId(s.id); setEditTitle(s.title || ''); setMenu(null) }}>{s.title || '未命名会话'}</div>
+    )
+    return (
     /* Row (not a <button>): it hosts a rename <input> and a context
        menu, so it takes role/tabIndex + Enter/Space instead. */
     <div key={s.id} className={`session ${s.active ? 'active' : ''}${runningSet.has(s.id) || unseen[s.id] ? ' is-unseen' : ''}${compacted ? ' is-compacted' : ''}`}
@@ -3266,29 +3290,14 @@ function App() {
       onClick={() => clickSession(s.id, s)}
       role="button" tabIndex={0} onKeyDown={actOnKey(() => clickSession(s.id, s))}
       onContextMenu={(e) => { e.preventDefault(); setMenu({ sid: s.id, x: e.clientX, y: e.clientY, noRename: !!overview }) }}>
-      {editingId === s.id && !overview ? (
-        <input className="session-rename" autoFocus value={editTitle}
-          onChange={(e) => setEditTitle(e.target.value)}
-          onClick={(e) => e.stopPropagation()}
-          /* Losing focus ends the rename: clicking anywhere else is the same decision as Enter
-             ("done"), while Escape already means "never mind". A box that waits for a key kept
-             the row in edit mode after the reader had moved on, so the NEXT click landed in a
-             text box instead of on whatever it aimed at. An empty box is just an exit. */
-          onBlur={() => commitRename(s.id)}
-          onKeyDown={(e) => {
-            // Enter/Escape during IME composition belong to the
-            // candidate window, not to rename/commit.
-            if (imeActive(e)) return
-            if (e.key === 'Enter') { e.stopPropagation(); commitRename(s.id) }
-            else if (e.key === 'Escape') { e.stopPropagation(); setEditingId(''); setEditTitle('') }
-          }} />
-      ) : (
-        <div className="session-title" onDoubleClick={overview ? undefined : () => { setEditingId(s.id); setEditTitle(s.title || ''); setMenu(null) }}>{s.title || '未命名会话'}</div>
-      )}
-      {/* Which project this conversation belongs to — only the overview needs it (its rows come
-          from every project, and a title cannot say where it lives). The full name is the tooltip,
-          since a long one gives way to the title here exactly as the title gives way to the time. */}
-      {overview ? <span className="session-where" title={overview.where}>{overview.where}</span> : null}
+      {overview ? (
+        <div className="session-main">
+          {title}
+          {/* Which project this conversation belongs to. The full name is the tooltip, since a long
+              one gives way here exactly as the title gives way to the time. */}
+          <div className="session-where" title={overview.where}>{overview.where}</div>
+        </div>
+      ) : title}
       <div className="session-marks">
         {/* A conversation parked on the reader says so on its row — FIRST of the marks, because it
             is the one mark here that asks for something. It is not the spinner's twin: a parked turn
@@ -3338,7 +3347,8 @@ function App() {
           a 「when did I last touch this」 hint, and the hour is a detail the row cannot afford. */}
       <span className="session-when" title={fmtTime(s.updatedAt)}>{fmtRowWhen(s.updatedAt)}</span>
     </div>
-  )
+    )
+  }
 
   // groupRows renders one group's conversation rows, each with its folded chain. A function for
   // the same reason sessionRow is one: a project group wraps them in its own container (the

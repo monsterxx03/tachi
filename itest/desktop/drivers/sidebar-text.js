@@ -36,6 +36,19 @@
   smoke.check('侧栏里没有小于 12px 的文字', tooSmall.length === 0,
     tooSmall.length ? JSON.stringify(tooSmall) : `最小 ${Math.min(...Object.values(sizes))}px`)
 
+  // The same floor, asked of EVERY piece of text in the sidebar instead of the list above — the
+  // list only knows the parts someone remembered to add to it, and a mark added later at 10px is
+  // exactly what it cannot see (the row's cron pill and worktree chip were both under it).
+  const hasOwnText = (el) => Array.prototype.some.call(el.childNodes,
+    (n) => n.nodeType === 3 && n.textContent.trim() !== '')
+  const allText = smoke.qa('.sidebar *').filter(hasOwnText)
+    .map((el) => ({ el, px: parseFloat(getComputedStyle(el).fontSize) }))
+  const under = allText.filter((x) => x.px < 12)
+  smoke.check('侧栏里每一处文字都不小于 12px（扫的是全部，不是一张清单）', allText.length > 0 && under.length === 0,
+    under.length
+      ? under.map((x) => `${x.px}px «${smoke.text(x.el).slice(0, 14)}»`).join(' / ')
+      : `${allText.length} 处文字，最小 ${Math.min(...allText.map((x) => x.px))}px`)
+
   // The hierarchy the complaint was about: a group heading must read as the PARENT of the rows
   // below it, not as one more row. The bucket's heading is the same rule — it is a group heading
   // like a project's, not a quieter caption.

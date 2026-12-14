@@ -594,7 +594,7 @@ export function FileTreePanel({ api, roots, width, onResizeCommit, onOpenFile, o
 					title={changesOnly ? `只看改动：开（${changeCount} 处改动，点一下看全部文件）` : `只看 git 有改动的文件${changeCount > 0 ? `（${changeCount} 处）` : ''}`}
 					onClick={() => setChangesOnly((prev) => { storeChangesOnly(!prev); return !prev })}>
 					<Icon as={FileDiff} size={ICON_SM} />
-					{changeCount > 0 ? <span style={{ fontSize: 10, marginLeft: 2, fontVariantNumeric: 'tabular-nums' }}>{changeCount}</span> : null}
+					{changeCount > 0 ? <span style={{ fontSize: 'var(--fs-meta)', marginLeft: 2, fontVariantNumeric: 'tabular-nums' }}>{changeCount}</span> : null}
 				</button>
 				<button type="button" className="filetree-icon" title="折叠全部子目录" onClick={collapseTree}>
 					<Icon as={FoldVertical} size={ICON_SM} />

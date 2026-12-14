@@ -242,13 +242,20 @@
   --sp-5: 16px;
   --sp-6: 20px;
 
-  /* The type scale: FOUR content steps, then the display pair. It used to be eleven —
+  /* The type scale: three content sizes — micro = meta = 12, ui 13, body 14 — then the display
+     pair. It used to be eleven —
      10 / 10.5 / 11 / 11.5 / 12 / 12.5 / 13 / 13.5 / 14 / 14.5 / 15 — where the distance
      between a label and its metadata was half a pixel. Half a pixel is under one device pixel
      on the panels this is read on, so the step was invisible while the two sizes were not the
      same: the reader cannot tell whether a difference means anything, which is worse than not
      having it. A step has to be a whole pixel, and each one has ONE job:
-       micro    chrome nobody reads word by word — counts, badges, timestamps, keycaps, tiny labels
+       micro    the smallest chrome — counts, badges, timestamps, keycaps, tiny labels. It is
+                the SAME step as meta: **the app has no text below 12px**. It was 10px, on the
+                belief that these are things nobody reads word by word; what actually lived
+                there was the workspace path, ⌘O's file path, an agent's identity, a tool count
+                — the one line of a panel the reader opened it for — and the sidebar's floor
+                already said 12px is where a mark stops being understandable. The name stays so
+                a call site can still say 「the smallest thing here」.
        meta     metadata AND the app's own labels — session times, hints, tool rows, buttons,
                 form labels, palette rows. One step for both, because the sidebar's floor is
                 12px (below it a row's marks stop being understandable, see .session-when)
@@ -261,8 +268,10 @@
      page. The reading surfaces below keep their own two
      (--fs-prose / --fs-bubble) because those are the sizes the reader tunes with ⌘= / ⌘-, and
      --fs-finding belongs to the review pane. The two display sizes are page type: there is
-     never a title and a hero in the same view, so they do not compete. */
-  --fs-micro: 10px;
+     never a title and a hero in the same view, so they do not compete.
+     The floor is not a convention here: the smoke harness measures every piece of text a
+     scenario leaves on screen and fails the run on anything under 12px (see harness.js). */
+  --fs-micro: 12px;
   --fs-meta: 12px;
   --fs-label: 12px;
   --fs-ui: 13px;

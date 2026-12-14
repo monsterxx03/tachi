@@ -74,10 +74,37 @@ const smoke = (() => {
     }
   }
 
+  // underTypeFloor lists every piece of text on screen that the app set below 12px. The floor is
+  // the app's own (--fs-micro is 12px for exactly this reason — see base.css), and this is what
+  // keeps it one: a scenario that opens a panel or renders a card is the only thing that ever sees
+  // that panel's or card's type, so the check belongs at the END of every scenario, not in the one
+  // driver whose author remembered the rule.
+  //
+  // Chrome only. Text an embedded renderer drew itself (mermaid, KaTeX: SVG) is content, not the
+  // app's type; the banner above is the harness's own; and a node with no box is not on screen
+  // (a folded group, a closed panel, an <option>).
+  function underTypeFloor() {
+    const out = []
+    const seen = new Set()
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      if (!n.textContent.trim()) continue
+      const el = n.parentElement
+      if (!el || seen.has(el) || el.closest('svg') || el.closest('#smoke-result')) continue
+      seen.add(el)
+      if (!el.getClientRects().length) continue
+      const px = parseFloat(getComputedStyle(el).fontSize)
+      if (px < 12) out.push(px.toFixed(1) + 'px «' + el.textContent.trim().slice(0, 16) + '»')
+    }
+    return out
+  }
+
   function finish() {
     if (finished) return
     finished = true
     done = true
+    const under = underTypeFloor()
+    record('页面里没有小于 12px 的文字', under.length === 0, under.slice(0, 6).join(' / '))
     record('driver 跑到结尾', true, '')
     // The DOM as the verdict found it: the artifact that works everywhere (see the sink).
     try {

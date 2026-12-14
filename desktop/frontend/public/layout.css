@@ -623,18 +623,19 @@ body.is-resizing-y .jump-latest {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* Which project a conversation belongs to — worn only by the 「进行中」 group's copy of a row, whose
-   rows come from every project and whose title therefore cannot say where it lives. A quiet label
-   rather than a chip: the row is already carrying the marks that say WHY it is in that group, and
-   one more boxed thing would crowd the title out. It gives way to the title exactly as the title
-   gives way to the time, and the full name is its tooltip.
-   The floor is what keeps it a label: without one, flex shrinks it in step with the title and a
-   280px sidebar shows 「ta…」, which says nothing. A long name still gives way past the floor, and
-   the cap keeps one very long project name from taking the row. */
+/* The 「进行中」 group's row is TWO lines: the title, and under it the project the conversation
+   belongs to — the one fact a title cannot carry, and the reason that group exists (its rows come
+   from every project). A second line rather than a tag beside the title: the first line already
+   carries the title, the marks and the time, and at 280px a project name squeezed in beside them
+   left the title two characters long. The project group a row belongs to keeps its one line. */
+.session-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
 .session-where {
-  flex: 0 1 auto;
-  min-width: 4.5em;
-  max-width: 8em;
   font-size: var(--fs-meta);
   color: var(--text-faint);
   white-space: nowrap;
@@ -642,14 +643,18 @@ body.is-resizing-y .jump-latest {
   text-overflow: ellipsis;
 }
 /* The row's state marks, between the title and the time: a parked turn, a spinner, the cron pill,
-   the pin, the chips. `flex: 0 1 auto` with a floor of 0 means a long chip (「只读 · 某台机器」) gives
-   way to the TITLE's ellipsis rather than wrapping the row — the row is one line and stays one. */
+   the pin, the chips. They do NOT squeeze — the title is what gives way (it has the ellipsis), so a
+   mark is never cut in half by the time beside it, which is what a shrinkable marks box did once a
+   row carried a 12px pill. The cap is the other half: a row with more marks than fit is clipped at
+   60% rather than pushing the time out of the row, and a long chip (「只读 · 某台机器」) still
+   ellipsises on its own before that. */
 .session-marks {
   display: flex;
   align-items: center;
   gap: 6px;
-  flex: 0 1 auto;
-  min-width: 0;
+  flex: 0 0 auto;
+  max-width: 60%;
+  overflow: hidden;
   font-size: var(--fs-meta);
   color: var(--text-faint);
 }
@@ -810,7 +815,10 @@ body.is-resizing-y .jump-latest {
    and the row it stands for read as one thing. */
 .proj-current {
   flex-shrink: 0;
-  font-size: var(--fs-micro);
+  /* The sidebar's floor is 12px and this is text in the sidebar like any other (the scan in
+     sidebar-text counts it): the dot is a mark, but a mark that grows with a font-size it does
+     not need to follow would be the one thing here the floor could not be checked against. */
+  font-size: var(--fs-meta);
   line-height: 1;
   color: var(--accent-2);
 }
@@ -1116,11 +1124,13 @@ body.is-resizing-y .jump-latest {
   align-items: center;
   gap: 2px;
   padding: 0 4px;
-  height: 14px;
+  height: 16px;
   border-radius: var(--radius-pill);
   background: var(--accent-softer);
   color: var(--accent-2);
-  font-size: var(--fs-micro);
+  /* The sidebar's floor (12px) includes the row's marks: a time at 10px was the one thing in a
+     row the reader could not make out at a glance. The pill is a line taller to fit it. */
+  font-size: var(--fs-meta);
   font-weight: 600;
   vertical-align: middle;
 }
@@ -1316,7 +1326,8 @@ body.is-resizing-y .jump-latest {
   background: var(--wash);
   color: var(--text-dim);
   font-family: "SF Mono", ui-monospace, Menlo, monospace;
-  font-size: var(--fs-micro);
+  /* The sidebar's floor (12px), marks included: a branch name is read, not glanced at. */
+  font-size: var(--fs-meta);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

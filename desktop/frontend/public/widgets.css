@@ -73,7 +73,7 @@
 .assistant-text h4, .assistant-text h5, .assistant-text h6 { margin: 0.95em 0 0.35em; line-height: 1.45; color: var(--text); font-weight: 640; }
 .assistant-text h4 { font-size: 0.935em; }
 .assistant-text h5 { font-size: 0.903em; }
-.assistant-text h6 { font-size: 0.871em; color: var(--text-dim); letter-spacing: 0.02em; }
+.assistant-text h6 { font-size: max(calc(12px * var(--fs-scale)), 0.871em); color: var(--text-dim); letter-spacing: 0.02em; }
 .assistant-text ul, .assistant-text ol { margin: 0.65em 0; padding-left: 1.35em; }
 .assistant-text li { margin: 0.3em 0; }
 .assistant-text li::marker { color: var(--accent); }
@@ -84,7 +84,10 @@
   padding: 0.1em 0.42em;
   border-radius: var(--radius-sm);
   font-family: "SF Mono", ui-monospace, Menlo, monospace;
-  font-size: 0.87em;
+  /* em off the message's own size, with the app's 12px floor under it (scaled with the reader, so
+     ⌘- still shrinks everything): code inside a table inside a reply compounds two ems and would
+     otherwise land at 10px. */
+  font-size: max(calc(12px * var(--fs-scale)), 0.87em);
 }
 .assistant-text pre {
   background: var(--code-bg);
@@ -95,7 +98,7 @@
   margin: 0.9em 0;
   box-shadow: none;
 }
-.assistant-text pre code { background: none; border: none; padding: 0; color: var(--text); font-size: 0.82em; line-height: 1.62; }
+.assistant-text pre code { background: none; border: none; padding: 0; color: var(--text); font-size: max(calc(12px * var(--fs-scale)), 0.87em); line-height: 1.62; }
 .assistant-text blockquote {
   border-left: 2.5px solid var(--accent-line);
   border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
@@ -125,8 +128,9 @@
   border-spacing: 0;
   margin: 0;
   width: 100%;
-  /* em off --fs-prose, like the headings: a table belongs to the message's own size. */
-  font-size: 0.839em;
+  /* em off --fs-prose, like the headings: a table belongs to the message's own size — over the
+     same 12px floor as the code above. */
+  font-size: max(calc(12px * var(--fs-scale)), 0.87em);
   border: 1px solid var(--border-2);
   border-radius: var(--radius-sm);
   overflow: hidden;
@@ -903,6 +907,9 @@
   border-radius: var(--radius-sm);
   background: var(--panel-solid);
   color: var(--text-faint);
+  /* The ⤢ glyph is text, and a <button> with no font-size takes the UA's own (11px here) —
+     under the app's floor. Every other control states its size. */
+  font-size: var(--fs-meta);
   cursor: pointer;
   opacity: 0;
   transition: opacity 0.12s var(--ease), background 0.12s var(--ease), color 0.12s var(--ease), border-color 0.12s var(--ease);
