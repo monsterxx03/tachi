@@ -33,7 +33,7 @@ import { onQuoteSelection, SelectionAsk } from './selask'
 import { parseDisplayTokens } from './drafteditor'
 import { useFileTree, type OpenFile } from './useFileTree'
 import { RewindChainOverlay } from './rewindchain'
-import { ProjectPalette, SessionPalette, FilePalette, type ProjectChoice } from './palette'
+import { ProjectPalette, SessionPalette, FilePalette, ModelPalette, type ProjectChoice } from './palette'
 import type { OneOffRun } from './agentEvents'
 import type { BackgroundTaskVO, OneOffVO, PeerBoardVO, ProjectVO, RewindPreviewVO, RewindTurnVO, CronJobVO, CronTargetVO, FileMatchVO, TurnChangesVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import { PlanChip, PlanInlineCard, PlanPanel } from './plan'
@@ -787,6 +787,9 @@ function App() {
   // content column. One box with the other two (same place, same keyboard), so opening it closes
   // them and vice versa.
   const [filePaletteOpen, setFilePaletteOpen] = useState(false)
+  // /model: the model palette — searchable modal for switching the active session's model.
+  // Shares the same box/position/keyboard contract as ⌘P / ⌘K / ⌘O, so opening it closes them.
+  const [modelPalette, setModelPalette] = useState<{ initialQuery: string } | null>(null)
   const [reminderModal, setReminderModal] = useState<string | null>(null)
   const [editingId, setEditingId] = useState('')
   const [editTitle, setEditTitle] = useState('')
@@ -1455,6 +1458,25 @@ function App() {
     setOneOffNewest((n) => n + 1)
   }, [setOneOffOpen])
 
+  // The model picker's options, and the active provider's own facts. `providers` is a config LIST, and
+  // the picker is its one consumer holding a copy — while the settings page EDITS that list (see
+  // onSaved below), so this read has to be callable again, not just run once at launch: a provider
+  // added and saved otherwise only shows up after a restart.
+  const refreshProviders = useCallback(async () => {
+    try {
+      const ps = (await (AgentService as any).ListProviders?.()) || []
+      setProviders(ps)
+    } catch { /* ignore */ }
+  }, [])
+
+  const openModelPalette = useCallback((initialQuery = '') => {
+    setPaletteOpen(false)
+    setSessionPaletteOpen(false)
+    setFilePaletteOpen(false)
+    void refreshProviders()
+    setModelPalette({ initialQuery })
+  }, [refreshProviders])
+
   // The composer: the input box, the @-picker and "/" palette, the queue of messages typed
   // while a turn runs, and the answer form for a parked question. It routes what the user
   // commits (send now / queue / slash command) into the transcript store.
@@ -1464,7 +1486,13 @@ function App() {
     transcript: { updateSession, applyToSession, injectSteerVisual, retractSteerVisual, sealRunningSegment, markRunning, refreshRunning, holdLocal, releaseLocal },
     scrollToBottom,
     chatRef,
+    onOpenModelPalette: openModelPalette,
   })
+
+  const closeModelPalette = useCallback(() => {
+    setModelPalette(null)
+    composer.focusInput()
+  }, [composer.focusInput])
 
   // The file tree's state: expansion, per-directory listings, the file on screen, and what the poll
   // saw. The hook is about ONE session's workspace (see useFileTree.ts) — App owns only the column's
@@ -1552,6 +1580,21 @@ function App() {
       setSkipApproval(!!sk)
     } catch { /* ignore */ }
   }, [])
+
+  const switchProvider = useCallback(async (name: string): Promise<string> => {
+    try {
+      const res = await (AgentService as any).SwitchProvider?.(name)
+      if (res && res !== 'ok') return String(res)
+    } catch (err) {
+      return err instanceof Error ? err.message : '切换模型失败'
+    }
+    refreshProvider()
+    // A different provider is a different context window, so the ring has to
+    // re-read (it is no longer a side effect of refreshProvider — see
+    // useSessionUsage).
+    refreshUsage(currentId)
+    return ''
+  }, [currentId, refreshProvider, refreshUsage])
 
   // refreshWorkspace loads a session's workspace context: the primary directory
   // (bash's cwd, relative-path base) and the full root set the picker and the
@@ -2862,14 +2905,14 @@ function App() {
         // Escape before the panel's handler could see it as unclaimed.
         if (shortcutsOpen || confirmDel || menu || rewindMenu || rewindCard || reminderModal || chain
           || projectMenu || projectForm || confirmDelProject || editingProject || paletteOpen
-          || sessionPaletteOpen || filePaletteOpen) e.preventDefault()
+          || sessionPaletteOpen || filePaletteOpen || !!modelPalette) e.preventDefault()
         setShortcutsOpen(false); setConfirmDel(null); setMenu(null); setRewindMenu(null)
         setRewindCard(null); setReminderModal(null); setChain(null)
         // The project surfaces dismiss with the same gesture. The rename editor is last: it is
         // the one the user is typing in, so a stray Escape there closes the editor, not the
         // window's other layers.
         setProjectMenu(null); setConfirmDelProject(null); setEditingProject(null)
-        setPaletteOpen(false); setSessionPaletteOpen(false); setFilePaletteOpen(false)
+        setPaletteOpen(false); setSessionPaletteOpen(false); setFilePaletteOpen(false); setModelPalette(null)
         if (projectForm) setProjectForm(null)
         return
       }
@@ -2881,7 +2924,7 @@ function App() {
       // such rule — its navigation is Ctrl while its shortcuts are ⌘ — which is why the collision
       // only ever showed up on Linux. ⌘K stays out of it: no list key is named k, so its toggle
       // still closes the box (see the two branches below).
-      const paletteUp = (paletteOpen || sessionPaletteOpen || filePaletteOpen) && !IS_MAC
+      const paletteUp = (paletteOpen || sessionPaletteOpen || filePaletteOpen || !!modelPalette) && !IS_MAC
       if (e.key === '/' && !e.shiftKey) { e.preventDefault(); composer.focusInput() }
       else if (e.key === ',') { e.preventDefault(); setView('settings') }
       // The reading size. ⌘= / ⌘⇧= and ⌘- / ⌘⇧- are the same press on a US layout (the shifted
@@ -2899,18 +2942,18 @@ function App() {
         e.preventDefault()
         setFileTreeVisible(!fileTreeOpen)
       }
-      // All three palettes are the same box in the same place, so opening one closes the others —
+      // All palettes are the same box in the same place, so opening one closes the others —
       // and each is a toggle, so its own key closes it again.
       else if (e.key.toLowerCase() === 'p' && !e.shiftKey && !paletteUp) {
-        e.preventDefault(); setSessionPaletteOpen(false); setFilePaletteOpen(false); setPaletteOpen((v) => !v)
+        e.preventDefault(); setSessionPaletteOpen(false); setFilePaletteOpen(false); setModelPalette(null); setPaletteOpen((v) => !v)
       }
       else if (e.key.toLowerCase() === 'k' && !e.shiftKey) {
-        e.preventDefault(); setPaletteOpen(false); setFilePaletteOpen(false); setSessionPaletteOpen((v) => !v)
+        e.preventDefault(); setPaletteOpen(false); setFilePaletteOpen(false); setModelPalette(null); setSessionPaletteOpen((v) => !v)
       }
       // ⌘O is 「打开文件」: the third palette, and the keyboard's way into the file view (the tree is
       // the pointer's). It is a toggle like the other two, and it closes them: same box, same place.
       else if (e.key.toLowerCase() === 'o' && !e.shiftKey) {
-        e.preventDefault(); setPaletteOpen(false); setSessionPaletteOpen(false); setFilePaletteOpen((v) => !v)
+        e.preventDefault(); setPaletteOpen(false); setSessionPaletteOpen(false); setModelPalette(null); setFilePaletteOpen((v) => !v)
       }
       else if (e.key.toLowerCase() === 'n' && !e.shiftKey && !paletteUp) {
         e.preventDefault()
@@ -2956,7 +2999,7 @@ function App() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [newChat, newChatLikeCurrent, askDeleteCurrent, jumpToAttention, shortcutsOpen, confirmDel, menu, rewindMenu, rewindCard, reminderModal, chain, openChain, currentId, allSessions,
-    projectMenu, projectForm, confirmDelProject, editingProject, paletteOpen, sessionPaletteOpen, filePaletteOpen, view,
+    projectMenu, projectForm, confirmDelProject, editingProject, paletteOpen, sessionPaletteOpen, filePaletteOpen, modelPalette, view,
     // ⌘E carries the column's own state (it is a toggle), so both halves are dependencies.
     fileTreeOpen, setFileTreeVisible,
     // Listed because it is captured by value: availability arrives once, after mount, and a closure
@@ -2988,17 +3031,6 @@ function App() {
   // the step this webview remembers, and the file takes over when it has none (see fontsize.ts).
   useEffect(() => {
     reconcileFontScale()
-  }, [])
-
-  // The model picker's options, and the active provider's own facts. `providers` is a config LIST, and
-  // the picker is its one consumer holding a copy — while the settings page EDITS that list (see
-  // onSaved below), so this read has to be callable again, not just run once at launch: a provider
-  // added and saved otherwise only shows up after a restart.
-  const refreshProviders = useCallback(async () => {
-    try {
-      const ps = (await (AgentService as any).ListProviders?.()) || []
-      setProviders(ps)
-    } catch { /* ignore */ }
   }, [])
 
   useEffect(() => {
@@ -3550,7 +3582,7 @@ function App() {
             <span className="sidebar-brand">Tachi</span>
             <div className="sidebar-actions">
               <button className="sidebar-search" aria-label="搜索会话" title="搜索会话（⌘K）"
-                onClick={() => { setPaletteOpen(false); setSessionPaletteOpen(true) }}>
+                onClick={() => { setPaletteOpen(false); setFilePaletteOpen(false); setModelPalette(null); setSessionPaletteOpen(true) }}>
                 <Icon as={Search} size={ICON_MD} />
               </button>
               {/* The full page's other door. The popover in the composer is the quick look;
@@ -4000,14 +4032,7 @@ function App() {
                     in the rows — the model string is long and often the same word twice; the tooltip,
                     and the filter box, are what keep it reachable. */}
                 <ProviderPicker providers={providers} value={providerName} model={currentProviderModel}
-                  onPick={async (name) => {
-                    await (AgentService as any).SwitchProvider?.(name)
-                    refreshProvider()
-                    // A different provider is a different context window, so the ring has to
-                    // re-read (it is no longer a side effect of refreshProvider — see
-                    // useSessionUsage).
-                    refreshUsage(currentId)
-                  }} />
+                  onPick={(name) => { void switchProvider(name) }} />
                 {/* 思考级别：它的选项是「默认 / 高」这类光秃秃的词，挨着模型名读不出是什么，所以前面
                     有一枚标签；选项画成中文，值仍是后端和 API 认的那几个。 */}
                 <label className="status-field">
@@ -4461,6 +4486,11 @@ function App() {
       {filePaletteOpen && (
         <FilePalette sessionId={currentId} gitStatus={tree.gitStatus} onPick={openSearchedFile}
           onClose={() => setFilePaletteOpen(false)} />
+      )}
+      {modelPalette && (
+        <ModelPalette providers={providers} activeProvider={providerName}
+          initialQuery={modelPalette.initialQuery}
+          onPick={switchProvider} onClose={closeModelPalette} />
       )}
       {shortcutsOpen && (
         <div className="confirm-overlay" onClick={() => setShortcutsOpen(false)}>

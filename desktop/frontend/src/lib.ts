@@ -339,9 +339,9 @@ export function actOnKey(fn: () => void) {
 // It lives here rather than beside any one caller because there are three filter boxes now (⌘P, ⌘K
 // and the model picker) and every one of them needs the same two-value handling: a copy per module
 // is how one of them ends up filtering on the raw value.
-export function useFilterInput() {
-  const [value, setValue] = useState('')
-  const [committed, setCommitted] = useState('')
+export function useFilterInput(initial = '') {
+  const [value, setValue] = useState(initial)
+  const [committed, setCommitted] = useState(initial)
   const composingRef = useRef(false)
   return {
     /** What the box holds — the raw keystrokes, composition included. */
@@ -625,6 +625,19 @@ export function nextSessionAfter<T extends { id: string; compactedParentId?: str
     if (row) return row.session.id
   }
   return ''
+}
+
+// ProviderChoice is the structural minimum the model pickers (toolbar menu and /model modal)
+// need from a provider entry.
+export type ProviderChoice = { name?: string; model?: string; type?: string }
+
+// providerMatches reports whether a provider answers a filter query: a case-insensitive substring
+// of its config NAME or its API MODEL string (both matter because aggregator providers often carry
+// vendor prefixes like "anthropic/" only in the model field).
+export function providerMatches(p: ProviderChoice, query: string): boolean {
+  const q = query.trim().toLowerCase()
+  if (!q) return true
+  return (p.name || '').toLowerCase().includes(q) || (p.model || '').toLowerCase().includes(q)
 }
 
 // projectMatches reports whether a project answers a palette query: a case-insensitive

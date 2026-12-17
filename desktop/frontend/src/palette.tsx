@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Command } from 'cmdk'
 import { AgentService, type FileMatchVO, type GitStatusVO, type ProjectVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
-import { fmtTime, imeActive, latestSessionOf, looseMatches, looseMembers, newestOf, projectMatches, sessionChoices, sessionMatches, useFilterInput, LOOSE_LABEL, LOOSE_LABEL_HINT, LOOSE_GROUP_KEY } from './lib'
+import { fmtTime, imeActive, latestSessionOf, looseMatches, looseMembers, newestOf, projectMatches, providerMatches, sessionChoices, sessionMatches, useFilterInput, LOOSE_LABEL, LOOSE_LABEL_HINT, LOOSE_GROUP_KEY, type ProviderChoice } from './lib'
 import { MOD_KEY } from './platform'
 import type { SessionItem } from './types'
 
@@ -575,6 +575,120 @@ export function FilePalette({ sessionId, gitStatus, onPick, onClose }: {
           </Command.List>
         </Command>
         <div className="palette-hint">↑↓ 选择 · Enter 打开预览 · Shift+Enter 看改动 · Esc 关闭</div>
+      </div>
+    </div>
+  )
+}
+
+// ModelPalette is `/model`: a searchable modal over the configured providers, sharing the same
+// box, IME-safe filter input (useFilterInput), and ↑↓ / Ctrl+N·P / Enter / Esc keyboard contract
+// as ⌘P / ⌘K / ⌘O.
+//
+// Two small rules that match ProviderPicker:
+//   • filtering checks both the provider's config NAME and its API MODEL string (providerMatches);
+//   • opening without a query highlights the currently active model so you can see where you are,
+//     while typing a query jumps the highlight to the first match so Enter picks the top hit.
+export function ModelPalette({ providers, activeProvider, initialQuery = '', onPick, onClose }: {
+  providers: ProviderChoice[]
+  activeProvider: string
+  initialQuery?: string
+  // onPick switches the session's model. Returns "" on success (close modal) or a refusal message
+  // to show in place.
+  onPick: (name: string) => Promise<string> | string
+  onClose: () => void
+}) {
+  const { committed: query, composingRef, inputProps } = useFilterInput(initialQuery)
+
+  const rows = useMemo(
+    () => providers.filter((p) => providerMatches(p, query)),
+    [providers, query],
+  )
+
+  const [value, setValue] = useState(() => {
+    if (!initialQuery.trim() && activeProvider && rows.some((p) => p.name === activeProvider)) {
+      return activeProvider
+    }
+    return rows[0]?.name || ''
+  })
+  const [notice, setNotice] = useState('')
+  const inputRef = useRef<HTMLInputElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
+  const pickingRef = useRef(false)
+  const prevQueryRef = useRef(query)
+  useKeepSelectionInView(listRef, value)
+
+  useLayoutEffect(() => {
+    const queryChanged = prevQueryRef.current !== query
+    prevQueryRef.current = query
+    if (!queryChanged && value && rows.some((p) => (p.name || '') === value)) return
+    if (!query.trim() && !value && activeProvider && rows.some((p) => p.name === activeProvider)) {
+      setValue(activeProvider)
+      return
+    }
+    setValue(rows[0]?.name || '')
+  }, [rows, query, value, activeProvider])
+
+  useEffect(() => {
+    const el = inputRef.current
+    if (!el) return
+    el.focus()
+    const len = el.value.length
+    if (len > 0) el.setSelectionRange(len, len)
+  }, [])
+
+  useEffect(() => { setNotice('') }, [query])
+
+  const pick = async (name: string) => {
+    if (!name || pickingRef.current) return
+    pickingRef.current = true
+    try {
+      const reason = await onPick(name)
+      if (reason) setNotice(reason)
+      else onClose()
+    } finally {
+      pickingRef.current = false
+    }
+  }
+
+  const keys = useMemo(() => rows.map((p) => p.name || ''), [rows])
+  const onKeyDown = paletteKeys({
+    keys, value, setValue, onClose, composingRef,
+    onEnter: (key) => { void pick(key) },
+  })
+
+  return (
+    <div className="palette-overlay" onClick={onClose}>
+      <div className="palette-box" role="dialog" aria-label="模型搜索" onClick={(e) => e.stopPropagation()}>
+        <Command loop shouldFilter={false} vimBindings={false}
+          value={value} onValueChange={setValue} onKeyDown={onKeyDown}>
+          <input ref={inputRef} className="palette-input" {...inputProps}
+            placeholder="搜索模型（名字或 model）" />
+          <Command.List ref={listRef} className="palette-list" aria-label="模型">
+            {rows.length === 0 ? (
+              <div className="palette-empty">{providers.length === 0 ? '还没有配置任何模型' : '没有匹配的模型'}</div>
+            ) : rows.map((p) => {
+              const name = p.name || ''
+              const hasDistinctModel = !!p.model && p.model !== name
+              const sub = hasDistinctModel ? p.model! : (p.type || '')
+              const isCurrent = name === activeProvider
+              return (
+                <Command.Item key={name} value={name} className="palette-row"
+                  onSelect={() => { void pick(name) }}>
+                  <div className="palette-main">
+                    <div className="palette-name">{name}</div>
+                    {sub ? <div className="palette-path" title={p.model || name}>{sub}</div> : null}
+                  </div>
+                  <div className="palette-side">
+                    {hasDistinctModel && p.type ? <div className="palette-meta">{p.type}</div> : null}
+                    {isCurrent ? <div className="palette-here">当前模型</div> : null}
+                  </div>
+                </Command.Item>
+              )
+            })}
+          </Command.List>
+        </Command>
+        {notice ? <div className="palette-notice">{notice}</div> : null}
+        <div className="palette-hint">↑↓ 选择 · Enter 切换 · Esc 关闭</div>
       </div>
     </div>
   )

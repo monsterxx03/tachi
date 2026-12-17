@@ -37,7 +37,7 @@ type Def struct {
 var Registry = []Def{
 	{Name: "new", Description: "Start new conversation", Modes: []Mode{ModeTUI, ModeChannel}},
 	{Name: "quit", Description: "Exit tachi", Modes: []Mode{ModeTUI}},
-	{Name: "model", Description: "Switch provider/model", InputHint: "[name]", Modes: []Mode{ModeTUI, ModeChannel}},
+	{Name: "model", Description: "Switch provider/model", InputHint: "[name]", Modes: []Mode{ModeTUI, ModeChannel, ModeDesktop}},
 	{Name: "thinking", Description: "Set thinking level for this session", InputHint: "none | low | medium | high | xhigh | max | default", Modes: []Mode{ModeTUI, ModeChannel}},
 	{Name: "commit", Description: "Generate commit message and commit via git", Modes: []Mode{ModeTUI, ModeChannel, ModeACP, ModeDesktop}},
 	{Name: "compact", Description: "Compress conversation history into a summary", Modes: []Mode{ModeTUI, ModeChannel, ModeACP, ModeDesktop}},

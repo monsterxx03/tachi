@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent a
 import type { Question } from '../bindings/github.com/monsterxx03/tachi/agent/tools'
 import { AgentService } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import { DiffBlock } from './diff'
-import { HASH_REF_MARK, actOnKey, copyText, fmtDur, fmtShare, hashNamespace, humanize, imeActive, listNav, useFilterInput } from './lib'
+import { HASH_REF_MARK, actOnKey, copyText, fmtDur, fmtShare, hashNamespace, humanize, imeActive, listNav, providerMatches, useFilterInput, type ProviderChoice } from './lib'
 import { isMod, MOD_KEY } from './platform'
 import { usePopoverPosition, type PopoverPosition } from './popover'
 import type { MCPAuthState } from './agentEvents'
@@ -212,12 +212,6 @@ function ContextPanel({ info, loading }: { info: ContextInfoVO | null; loading: 
 // is what the toolbar shows (`goat-claude-sonnet-5-5`) while the model is what goes to the API
 // (`anthropic/claude-sonnet-5-5`) — so "anthropic" or "stealth/" is only findable through the
 // second one.
-// ProviderChoice is the structural minimum this menu needs. It used to be config.ProviderConfig:
-// the remote view feeds the SAME picker with the other machine's providers (which are this
-// app's own type across the wire), and naming one concrete type there would have meant a second
-// picker that only looks the same.
-type ProviderChoice = { name?: string; model?: string }
-
 function ProviderPicker({ providers, value, model, onPick }: {
   providers: ProviderChoice[] | undefined
   /** The active provider's config name — the row that is marked 当前. */
@@ -274,11 +268,10 @@ function ProviderMenu({ list, value, onPick, onClose, floating }: {
   const listRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
 
-  const shown = useMemo(() => {
-    const q = filter.committed.trim().toLowerCase()
-    if (!q) return list
-    return list.filter((p) => (p.name || '').toLowerCase().includes(q) || (p.model || '').toLowerCase().includes(q))
-  }, [list, filter.committed])
+  const shown = useMemo(
+    () => list.filter((p) => providerMatches(p, filter.committed)),
+    [list, filter.committed],
+  )
 
   // The highlight: which row is lit, as a PURE FUNCTION of the query and one remembered index.
   //

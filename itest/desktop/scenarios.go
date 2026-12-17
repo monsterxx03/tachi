@@ -4277,6 +4277,33 @@ permissions:
 				}
 			},
 		},
+		// model-command: `/model` 命令打开模型搜索弹窗快速切换模型（含 `/mo` 补全直开、搜索、
+		// 方向键、Esc 取消、`/model <关键词>` 预填），断言会话级持久化且不触碰全局默认。
+		{
+			name: "model-command",
+			files: map[string]string{
+				"README.md": "# smoke\n\nthe model-command scenario's working directory\n",
+			},
+			extraProviders: pickerProviderNames,
+			after: func(c *checkCtx) {
+				c.check("通过 /model 切换没有向模型发过任何请求", len(c.requests) == 0, requestCount(c.requests))
+				picked := ""
+				for _, m := range c.sessionMetas() {
+					if p, ok := m["provider_name"].(string); ok && p != "" {
+						picked = p
+					}
+				}
+				c.check("切到的模型记在这份会话自己的 meta.json 上（会话级）",
+					picked == "fixture-beta", "provider_name="+picked)
+
+				cfg, err := config.LoadFrom(filepath.Join(c.home, ".tachi", "config.yaml"))
+				c.check("config.yaml 可读", err == nil, errText(err))
+				if err == nil {
+					c.check("全局默认 provider 没有被这次切换改掉",
+						cfg.Provider == "smoke", "provider="+cfg.Provider)
+				}
+			},
+		},
 		//
 		//
 		// tray-new-session: 状态栏图标（菜单栏）的「新会话」。图标本身 driver 碰不到（Go 侧建的，

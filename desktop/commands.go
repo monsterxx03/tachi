@@ -111,6 +111,11 @@ var desktopCommandHandlers = map[string]func(*commandRun) error{
 	commandBtw: func(*commandRun) error {
 		return errors.New("/btw 不走命令回合")
 	},
+	// /model is LISTED so the "/" palette offers it, while the desktop composer opens the model
+	// search modal directly instead of running a turn (see composer.tsx).
+	commandModel: func(*commandRun) error {
+		return errors.New("/model 不走命令回合")
+	},
 }
 
 // The commands that run as one-off forks. Named because more than the tables below needs them:
@@ -124,6 +129,9 @@ const (
 	// handler below exists for the paths that do go through a command turn (the
 	// phone), where it behaves the same when the session is idle.
 	commandStopAll = "stopall"
+	// commandModel opens the searchable model-picker modal in the desktop UI (and never runs a
+	// conversation turn).
+	commandModel = "model"
 )
 
 // commandLane says where a command's UI events go, and it is a property of the COMMAND
@@ -181,6 +189,17 @@ func (s *AgentService) RunCommand(text string) string {
 	// out on their own lane (see startBtw), so it deliberately skips startCommand.
 	if name == commandBtw {
 		return s.desk.startBtw(s.desk.currentID(), args)
+	}
+	// /model is handled by the desktop composer (opens the model search modal). If reached here
+	// directly with a provider name, switch via SwitchProvider; bare /model has no turn to run.
+	if name == commandModel {
+		if args == "" {
+			return "请使用 /model 在弹窗中搜索并切换模型"
+		}
+		if res := s.SwitchProvider(args); res != "ok" {
+			return res
+		}
+		return ""
 	}
 	// A typed command has no turn behind it: the review it starts covers the whole tree.
 	return s.desk.startCommand(s.desk.currentID(), name, args, reviewScope{}, "", laneFor(name), desktopCommandHandlers[name])

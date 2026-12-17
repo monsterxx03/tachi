@@ -94,12 +94,22 @@ const COMPOSER_INPUT_KEY_STEP = 24
 // leaving 「正在思考…」 under it forever and the session held busy for a run that never took the
 // turn.
 const BTW_COMMAND = 'btw'
+const MODEL_COMMAND = 'model'
 
 // isBtwCommand reports whether a committed text is the /btw side question. Prefix-matched the
 // way the backend parses commands ("btw" followed by a space or nothing), so a bare "/btw" still
 // takes the note path and its empty-question refusal reads as a notice.
 function isBtwCommand(text: string): boolean {
   return text === `/${BTW_COMMAND}` || text.startsWith(`/${BTW_COMMAND} `)
+}
+
+// parseModelCommand reports whether a committed text is `/model` (with optional search text) and
+// returns the trimmed query, or null for any other input.
+function parseModelCommand(text: string): string | null {
+  const trimmed = text.trim()
+  if (trimmed === `/${MODEL_COMMAND}`) return ''
+  if (trimmed.startsWith(`/${MODEL_COMMAND} `)) return trimmed.slice(MODEL_COMMAND.length + 2).trim()
+  return null
 }
 
 // commandName is the command a committed text asked for ("/commit please" → "commit"), which is
@@ -251,10 +261,12 @@ export type ComposerDeps = {
   scrollToBottom: (force?: boolean) => void
   // Esc in the composer hands focus to the message area (the Vim-like keys live there).
   chatRef: RefObject<HTMLDivElement | null>
+  // /model opens the searchable model-picker modal directly instead of running a backend turn.
+  onOpenModelPalette?: (initialQuery: string) => void
 }
 
 export function useComposer(deps: ComposerDeps) {
-  const { currentId, running, transcript, scrollToBottom, chatRef } = deps
+  const { currentId, running, transcript, scrollToBottom, chatRef, onOpenModelPalette } = deps
   const { updateSession, applyToSession, injectSteerVisual, retractSteerVisual, sealRunningSegment, markRunning, refreshRunning,
     holdLocal, releaseLocal } = transcript
 
@@ -1035,6 +1047,11 @@ export function useComposer(deps: ComposerDeps) {
   // otherwise it starts one.
   const route = useCallback((out: Outgoing) => {
     if (out.text.startsWith('/')) {
+      const modelQuery = parseModelCommand(out.text)
+      if (modelQuery !== null && onOpenModelPalette) {
+        onOpenModelPalette(modelQuery)
+        return
+      }
       if (isBtwCommand(out.text)) runBtw(out.text)
       else runCommand(out.text)
       return
@@ -1044,7 +1061,7 @@ export function useComposer(deps: ComposerDeps) {
       return
     }
     sendText(out)
-  }, [running, currentId, enqueuePending, sendText, runCommand, runBtw])
+  }, [running, currentId, enqueuePending, sendText, runCommand, runBtw, onOpenModelPalette])
 
   // submit sends text the user did not type into the box — the diff panel's 发给 agent.
   // It rides this route rather than a channel of its own, for the same reason: a busy
@@ -1140,11 +1157,19 @@ export function useComposer(deps: ComposerDeps) {
   // acceptCommand completes the palette's highlighted name into the input, leaving a trailing
   // space so arguments follow naturally. Completing rather than sending is deliberate:
   // "/rev" + Enter should not run the wrong command.
-  const acceptCommand = useCallback((cmd?: CommandVO) => {
+  // The one exception is /model on Enter or click (`immediate`), which opens the searchable modal
+  // directly — non-destructive, and the modal itself owns the search box. Tab still completes
+  // `/model ` so arguments can be typed inline if desired.
+  const acceptCommand = useCallback((cmd?: CommandVO, immediate = false) => {
     if (!cmd) return
     setCmdIdx(0)
+    if (immediate && cmd.name === MODEL_COMMAND && onOpenModelPalette) {
+      applySegments([])
+      onOpenModelPalette('')
+      return
+    }
     applySegments([{ type: 'text', text: '/' + cmd.name + ' ' }], true)
-  }, [applySegments])
+  }, [applySegments, onOpenModelPalette])
 
   // sendPendingNow is the queue's "[立即发送]": interrupt the running turn and send the queued
   // text as the next one.
@@ -1709,7 +1734,7 @@ export function Composer({ api, running, cronRunning, onStop, onPageTurn }: { ap
           <CommandPicker
             items={cmdMatches}
             selected={Math.min(cmdIdx, Math.max(0, cmdMatches.length - 1))}
-            onPick={(i) => acceptCommand(cmdMatches[i])}
+            onPick={(i) => acceptCommand(cmdMatches[i], true)}
             onHover={(i) => setCmdIdx(i)}
           />
         )}
@@ -1814,7 +1839,7 @@ export function Composer({ api, running, cronRunning, onStop, onPageTurn }: { ap
                   if (e.key === 'Escape') { e.preventDefault(); setCmdDismissed(cmdQuery); return }
                   if (e.key === 'Enter' && !e.shiftKey && cmdMatches.length > 0) {
                     e.preventDefault()
-                    acceptCommand(cmdMatches[Math.min(cmdIdx, cmdMatches.length - 1)])
+                    acceptCommand(cmdMatches[Math.min(cmdIdx, cmdMatches.length - 1)], true)
                     return
                   }
                 }

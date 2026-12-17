@@ -29,6 +29,8 @@ func TestRunCommandRefusals(t *testing.T) {
 		{"unknown keeps first field", "/nope with args", "未知命令：/nope"},
 		{"known but not implemented here", "/usage", "desktop 暂不支持 /usage"},
 		{"no active session", "/compact", "没有活跃会话"},
+		{"bare model prompts modal usage", "/model", "弹窗"},
+		{"model with arg without agent", "/model foo", "agent not ready"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -56,7 +58,7 @@ func TestListCommandsOffersOnlyImplementedCommands(t *testing.T) {
 		}
 		seen[c.Name] = true
 	}
-	for _, want := range []string{"compact", "review", "commit", "sh"} {
+	for _, want := range []string{"model", "compact", "review", "commit", "sh"} {
 		if !seen[want] {
 			t.Errorf("/%s is missing from ListCommands()", want)
 		}

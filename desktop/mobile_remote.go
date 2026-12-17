@@ -231,6 +231,9 @@ func (d *desktopApp) mobileRunCommand(id, text string) (int, string) {
 		}
 		return 0, ""
 	}
+	if name == commandModel {
+		return http.StatusConflict, "command_desktop_only"
+	}
 	if laneFor(name) != laneTranscript {
 		return http.StatusConflict, "command_desktop_only"
 	}
