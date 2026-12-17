@@ -143,6 +143,37 @@ function commandName(text: string): string {
   return body.split(/\s+/, 1)[0] || ''
 }
 
+// commandWord is the name a slash-led text names — the first field after the leading "/"
+// ("/commit now" → "commit") — or "" when the text does not start with "/". Trimmed the way the
+// backend's parseCommand trims it (text, slash, then the body), so " /commit" and "/commit"
+// name the same command.
+function commandWord(text: string): string {
+  const trimmed = text.trim()
+  if (!trimmed.startsWith('/')) return ''
+  const body = trimmed.slice(1).trim()
+  return body.split(/\s+/, 1)[0] || ''
+}
+
+// isKnownCommand reports whether a committed text names a command this desktop can actually run:
+// a built-in it implements (cmdList — the same list the "/" palette shows, so a registry entry
+// this frontend never implemented is not one) or an enabled skill of the session (skillCmdList).
+// Anything else — a pasted path, a URL that happens to start with "/" — is ordinary text and goes
+// to the model as a message instead of being answered with 「未知命令」 (the TUI has always worked
+// this way). The match mirrors the backend (desktop/commands.go's parseCommand and
+// matchSkillCommand): built-ins exactly, skills case-insensitively.
+//
+// An EMPTY cmdList means the built-in list has not arrived (or the fetch failed): the answer is
+// true then, so the text goes to the backend, which is the authority and can still resolve it —
+// a late fetch must never turn a real command into prose.
+function isKnownCommand(text: string, cmdList: readonly CommandVO[], skillCmdList: readonly CommandVO[]): boolean {
+  const word = commandWord(text)
+  if (!word) return false
+  if (cmdList.length === 0) return true
+  if (cmdList.some((c) => c.name === word)) return true
+  const lower = word.toLowerCase()
+  return skillCmdList.some((s) => s.name.toLowerCase() === lower)
+}
+
 function composerInputMaxH(): number {
   if (typeof window === 'undefined') return COMPOSER_INPUT_MIN_H * 4
   return Math.max(COMPOSER_INPUT_MIN_H * 2, Math.round(window.innerHeight * COMPOSER_INPUT_MAX_FRACTION))
@@ -1064,12 +1095,13 @@ export function useComposer(deps: ComposerDeps) {
     }).catch(() => refuse('旁注没有发出去'))
   }, [currentId, updateSession])
 
-  // route is the single decision about a committed message: a leading "/" is a command (the
-  // backend owns the list and answers with a notice when it does not know the name); while a turn
-  // is running the message queues for the next steer point instead of starting a competing turn;
+  // route is the single decision about a committed message: a "/..." text that names a command
+  // this desktop knows (a built-in in cmdList, a skill in skillCmdList) is dispatched as that
+  // command; any other "/..." text is an ordinary message, the same as the TUI; while a turn is
+  // running the message queues for the next steer point instead of starting a competing turn;
   // otherwise it starts one.
   const route = useCallback((out: Outgoing) => {
-    if (out.text.startsWith('/')) {
+    if (isKnownCommand(out.text, cmdList, skillCmdList)) {
       const modelQuery = parseModelCommand(out.text)
       if (modelQuery !== null && onOpenModelPalette) {
         onOpenModelPalette(modelQuery)
@@ -1084,7 +1116,7 @@ export function useComposer(deps: ComposerDeps) {
       return
     }
     sendText(out)
-  }, [running, currentId, enqueuePending, sendText, runCommand, runBtw, onOpenModelPalette])
+  }, [running, currentId, enqueuePending, sendText, runCommand, runBtw, onOpenModelPalette, cmdList, skillCmdList])
 
   // submit sends text the user did not type into the box — the diff panel's 发给 agent.
   // It rides this route rather than a channel of its own, for the same reason: a busy
@@ -1161,13 +1193,14 @@ export function useComposer(deps: ComposerDeps) {
   // send is the composer's own entry point: it owns the text box and the attachment strip, so it
   // folds them together and clears both first.
   //
-  // A leading "/" is a command, and a command takes no attachments: the pictures STAY in the box
-  // (nothing is dropped silently) while the command runs on its own. Folding them in would have
-  // appended the references as the command's arguments.
+  // A "/..." text that names a command is a command, and a command takes no attachments: the
+  // pictures STAY in the box (nothing is dropped silently) while the command runs on its own.
+  // Folding them in would have appended the references as the command's arguments. Text that
+  // merely starts with "/" (a pasted path…) is a message, so its pictures travel with it.
   const send = useCallback(() => {
     const segs = segmentsRef.current
     const plain = plainTextFromSegments(segs).trim()
-    const isCmd = !segmentsHaveQuotes(segs) && plain.startsWith('/')
+    const isCmd = !segmentsHaveQuotes(segs) && isKnownCommand(plain, cmdList, skillCmdList)
     const carried = isCmd ? [] : attachments
     const out = composeMessage(segs, carried)
     if (!out.text) return
@@ -1175,7 +1208,7 @@ export function useComposer(deps: ComposerDeps) {
     applySegments([])
     if (carried.length) setAttachments([])
     route(out)
-  }, [attachments, closeAt, applySegments, route])
+  }, [attachments, closeAt, applySegments, route, cmdList, skillCmdList])
 
   // acceptCommand completes the palette's highlighted name into the input, leaving a trailing
   // space so arguments follow naturally. Completing rather than sending is deliberate:
