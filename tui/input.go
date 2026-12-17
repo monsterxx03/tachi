@@ -618,19 +618,23 @@ func (i *InputArea) updateCompletions() {
 		i.appendThinkingCompletions(val)
 		// Append /mcp subcommand and profile-name suggestions.
 		i.appendMCPCompletions(val)
-		// Append matching skill names
+		// Append /skill subcommand and skill-name suggestions.
+		i.appendSkillCompletions(val)
+		// Append matching skill names as top-level /<skill> commands (case-insensitive,
+		// prefix matches first, then substring matches; built-in commands win on collision).
 		prefix := strings.TrimPrefix(val, "/")
-		for _, name := range i.skillNames {
-			if strings.HasPrefix(name, prefix) {
-				desc := i.skillDescs[name]
-				if desc == "" {
-					desc = "skill"
-				} else if len([]rune(desc)) > maxCompletionDescLen {
-					desc = strutil.TruncateFitted(desc, maxCompletionDescLen+1)
+		if !strings.Contains(prefix, " ") {
+			seen := make(map[string]bool, len(i.completions))
+			for _, c := range i.completions {
+				seen[strings.ToLower(strings.TrimPrefix(c.Name, "/"))] = true
+			}
+			for _, name := range i.matchingSkillNames(prefix) {
+				if seen[strings.ToLower(name)] {
+					continue
 				}
 				i.completions = append(i.completions, Command{
 					Name:        "/" + name,
-					Description: desc,
+					Description: formatSkillCompletionDesc(i.skillDescs[name]),
 				})
 			}
 		}
@@ -719,6 +723,77 @@ func (i *InputArea) appendMCPCompletions(val string) {
 			}
 		}
 	}
+}
+
+// skillSubcommands drives /skill subcommand completion (order = suggestion order).
+var skillSubcommands = []struct {
+	name string
+	desc string
+}{
+	{"list", "List available skills"},
+	{"reload", "Reload skills from disk"},
+}
+
+// appendSkillCompletions adds /skill suggestions to the completion list:
+//   - "/skill" or "/skill <partial>" → subcommands (list, reload) + enabled skill names
+func (i *InputArea) appendSkillCompletions(val string) {
+	rest, ok := strings.CutPrefix(val, "/skill")
+	if !ok {
+		return
+	}
+	if rest != "" && !strings.HasPrefix(rest, " ") {
+		return
+	}
+	trimmed := strings.TrimSpace(rest)
+	if strings.Contains(trimmed, " ") {
+		return
+	}
+	lower := strings.ToLower(trimmed)
+	for _, sub := range skillSubcommands {
+		if strings.HasPrefix(sub.name, lower) {
+			i.completions = append(i.completions, Command{
+				Name:        "/skill " + sub.name,
+				Description: sub.desc,
+			})
+		}
+	}
+	for _, name := range i.matchingSkillNames(trimmed) {
+		i.completions = append(i.completions, Command{
+			Name:        "/skill " + name,
+			Description: formatSkillCompletionDesc(i.skillDescs[name]),
+		})
+	}
+}
+
+// matchingSkillNames returns enabled skill names matching query (case-insensitive):
+// prefix matches first, then substring matches, preserving the store's order within each tier.
+func (i *InputArea) matchingSkillNames(query string) []string {
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		return i.skillNames
+	}
+	var prefixMatches, subMatches []string
+	for _, name := range i.skillNames {
+		ln := strings.ToLower(name)
+		switch {
+		case strings.HasPrefix(ln, q):
+			prefixMatches = append(prefixMatches, name)
+		case strings.Contains(ln, q):
+			subMatches = append(subMatches, name)
+		}
+	}
+	return append(prefixMatches, subMatches...)
+}
+
+func formatSkillCompletionDesc(desc string) string {
+	if desc == "" {
+		return "skill"
+	}
+	labeled := "[skill] " + desc
+	if len([]rune(labeled)) > maxCompletionDescLen {
+		return strutil.TruncateFitted(labeled, maxCompletionDescLen+1)
+	}
+	return labeled
 }
 
 // updateAtCompletions refreshes the reference-completion popup for the reference

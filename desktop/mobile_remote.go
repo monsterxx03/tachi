@@ -217,6 +217,15 @@ func (d *desktopApp) mobileDeleteSession(id string) (int, string) {
 func (d *desktopApp) mobileRunCommand(id, text string) (int, string) {
 	name, args, refusal := parseCommand(text)
 	if refusal != "" {
+		if skillName, extraArgs, ok := d.matchSkillCommand(id, text); ok {
+			if running, _ := d.mobileRunState(id); running {
+				return http.StatusConflict, "turn_running"
+			}
+			if r := d.startSkillTurn(id, skillName, extraArgs, strings.TrimSpace(text), originMobile); r != "" {
+				return http.StatusConflict, "command_refused"
+			}
+			return 0, ""
+		}
 		return http.StatusBadRequest, "unknown_command"
 	}
 	// A side question is the one command whose output is NOT the transcript of a turn: it has
@@ -233,6 +242,17 @@ func (d *desktopApp) mobileRunCommand(id, text string) (int, string) {
 	}
 	if name == commandModel {
 		return http.StatusConflict, "command_desktop_only"
+	}
+	if name == commandSkill {
+		if sub, extraArgs, isActivate := parseSkillSubcommand(args); isActivate {
+			if running, _ := d.mobileRunState(id); running {
+				return http.StatusConflict, "turn_running"
+			}
+			if r := d.startSkillTurn(id, sub, extraArgs, strings.TrimSpace(text), originMobile); r != "" {
+				return http.StatusConflict, "command_refused"
+			}
+			return 0, ""
+		}
 	}
 	if laneFor(name) != laneTranscript {
 		return http.StatusConflict, "command_desktop_only"

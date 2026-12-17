@@ -448,6 +448,7 @@ func (m *Model) handleAgentEvent(event agent.AgentEvent) tea.Cmd {
 
 		m.chatview.FinishStreaming()
 		m.syncSessionInfo()
+		m.refreshSkillCompletions()
 
 		// Point the user at the full side-channel execution record.
 		if oneoffPath != "" {

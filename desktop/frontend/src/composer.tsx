@@ -96,6 +96,27 @@ const COMPOSER_INPUT_KEY_STEP = 24
 const BTW_COMMAND = 'btw'
 const MODEL_COMMAND = 'model'
 
+const SKILL_SUBCOMMANDS: CommandVO[] = [
+  { name: 'skill list', description: '列出当前会话可用的技能' },
+  { name: 'skill reload', description: '重新扫描技能目录' },
+]
+
+// matchSlashCommands filters commands case-insensitively: prefix matches first, then substring
+// matches, preserving order within each tier. `keyOf` extracts the portion matched against `query`
+// (full command name for top-level "/", subcommand/skill name for "/skill ").
+function matchSlashCommands(list: CommandVO[], query: string, keyOf: (c: CommandVO) => string = (c) => c.name): CommandVO[] {
+  const q = query.trim().toLowerCase()
+  if (!q) return list
+  const prefix: CommandVO[] = []
+  const sub: CommandVO[] = []
+  for (const c of list) {
+    const k = keyOf(c).toLowerCase()
+    if (k.startsWith(q)) prefix.push(c)
+    else if (k.includes(q)) sub.push(c)
+  }
+  return [...prefix, ...sub]
+}
+
 // isBtwCommand reports whether a committed text is the /btw side question. Prefix-matched the
 // way the backend parses commands ("btw" followed by a space or nothing), so a bare "/btw" still
 // takes the note path and its empty-question refusal reads as a notice.
@@ -317,10 +338,12 @@ export function useComposer(deps: ComposerDeps) {
   // rule in atRefAt mirrors agent/atfile.IsRefBoundary — the popup must offer exactly what
   // the backend will expand.
   const [at, setAt] = useState<AtPickerState | null>(null)
-  // Slash commands the backend supports (fetched once: the set is static per build) and the
-  // "/" palette's highlight. The palette is derived from the input below rather than stored,
-  // so there is no way for it to go stale.
+  // Slash commands the backend supports (built-ins fetched once + session skills refreshed per
+  // session and whenever "/" is opened) and the "/" palette's highlight. The palette is derived
+  // from the input below rather than stored, so there is no way for it to go stale.
   const [cmdList, setCmdList] = useState<CommandVO[]>([])
+  const [skillCmdList, setSkillCmdList] = useState<CommandVO[]>([])
+  const skillCmdSeqRef = useRef(0)
   const [cmdDismissed, setCmdDismissed] = useState<string | null>(null)
   const [cmdIdx, setCmdIdx] = useState(0)
   // Query of the last scheduled search — null (not "") means "none yet": the empty query is a
@@ -1255,11 +1278,29 @@ export function useComposer(deps: ComposerDeps) {
   // A session switch changes the working directory, so any open picker is stale.
   useEffect(() => { closeAt() }, [currentId, closeAt])
 
-  // The slash commands the desktop supports. Fetched once — the set is baked into the build —
-  // and used both by the "/" palette and to decide what a lead-in "/" means when sending.
+  // The slash commands the desktop supports. Built-ins are fetched once (baked into the build);
+  // skills depend on the active session's workspace tree and can change on disk or via the Skill
+  // tool, so they refresh on session switch and whenever the user starts typing "/".
   useEffect(() => {
     AgentService.ListCommands().then((list) => setCmdList(list || [])).catch(() => {})
   }, [])
+
+  const refreshSkillCommands = useCallback((sid: string) => {
+    const seq = ++skillCmdSeqRef.current
+    AgentService.ListSkillCommands(sid)
+      .then((list) => {
+        if (seq !== skillCmdSeqRef.current) return
+        setSkillCmdList(list || [])
+      })
+      .catch(() => {
+        if (seq !== skillCmdSeqRef.current) return
+        setSkillCmdList([])
+      })
+  }, [])
+
+  useEffect(() => {
+    refreshSkillCommands(currentId)
+  }, [currentId, refreshSkillCommands])
 
   // Native file drops arrive from Go (the webview cannot read dropped paths): an IMAGE becomes a
   // draft attachment (the same thing a paste makes — the strip draws it, and its reference is
@@ -1504,9 +1545,53 @@ export function useComposer(deps: ComposerDeps) {
   const canSend = !isEmpty || attachments.length > 0
 
   // The "/" palette is DERIVED from the plain text when there are no quote chips.
-  const cmdQuery = !hasQuotes && input.startsWith('/') && !/\s/.test(input.slice(1)) ? input.slice(1) : null
-  const cmdMatches = cmdQuery === null ? [] : cmdList.filter((c) => c.name.startsWith(cmdQuery.toLowerCase()))
-  const cmdOpen = cmdQuery !== null && cmdDismissed !== cmdQuery && !cmdList.some((c) => c.name === cmdQuery)
+  // Supports both top-level `/<cmd-or-skill>` and `/skill <sub-or-skill>`.
+  const allCmdList = useMemo(() => {
+    if (skillCmdList.length === 0) return cmdList
+    const seen = new Set(cmdList.map((c) => c.name.toLowerCase()))
+    return [...cmdList, ...skillCmdList.filter((s) => !seen.has(s.name.toLowerCase()))]
+  }, [cmdList, skillCmdList])
+
+  const skillSubQuery = !hasQuotes && input.startsWith('/skill ') && !/\s/.test(input.slice('/skill '.length))
+    ? input.slice('/skill '.length)
+    : null
+  const topCmdQuery = !hasQuotes && input.startsWith('/') && !/\s/.test(input.slice(1))
+    ? input.slice(1)
+    : null
+  const cmdQuery = skillSubQuery !== null ? `skill ${skillSubQuery}` : topCmdQuery
+
+  // Refresh the session's skill list when the user begins typing "/" so newly added/edited skills
+  // or a changed workspace directory show up immediately without restarting or switching sessions.
+  const prevSlashActiveRef = useRef(false)
+  useEffect(() => {
+    const active = cmdQuery !== null
+    if (active && !prevSlashActiveRef.current) {
+      refreshSkillCommands(currentId)
+    }
+    prevSlashActiveRef.current = active
+  }, [cmdQuery, currentId, refreshSkillCommands])
+
+  const skillSubList = useMemo<CommandVO[]>(() => [
+    ...SKILL_SUBCOMMANDS,
+    ...skillCmdList.map((s) => ({ name: `skill ${s.name}`, description: s.description, kind: 'skill' })),
+  ], [skillCmdList])
+
+  const cmdMatches = useMemo(() => {
+    if (skillSubQuery !== null) {
+      return matchSlashCommands(skillSubList, skillSubQuery, (c) => c.name.slice('skill '.length))
+    }
+    if (topCmdQuery !== null) {
+      return matchSlashCommands(allCmdList, topCmdQuery)
+    }
+    return []
+  }, [skillSubQuery, skillSubList, topCmdQuery, allCmdList])
+
+  const cmdExact = cmdQuery !== null && (
+    skillSubQuery !== null
+      ? skillSubList.some((c) => c.name.toLowerCase() === cmdQuery.toLowerCase())
+      : allCmdList.some((c) => c.name.toLowerCase() === cmdQuery.toLowerCase())
+  )
+  const cmdOpen = cmdQuery !== null && cmdDismissed !== cmdQuery && !cmdExact
 
   const removeInspectedQuote = useCallback(() => {
     if (!inspected) return

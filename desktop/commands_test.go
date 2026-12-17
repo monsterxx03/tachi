@@ -3,11 +3,14 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/monsterxx03/tachi/agent"
+	"github.com/monsterxx03/tachi/agent/skill"
 	"github.com/monsterxx03/tachi/agent/tools"
 	"github.com/monsterxx03/tachi/llm"
 )
@@ -58,7 +61,7 @@ func TestListCommandsOffersOnlyImplementedCommands(t *testing.T) {
 		}
 		seen[c.Name] = true
 	}
-	for _, want := range []string{"model", "compact", "review", "commit", "sh"} {
+	for _, want := range []string{"model", "skill", "compact", "review", "commit", "sh"} {
 		if !seen[want] {
 			t.Errorf("/%s is missing from ListCommands()", want)
 		}
@@ -183,5 +186,116 @@ func TestRunShellCommandMarksCardForExpansion(t *testing.T) {
 	}
 	if result.ToolIsError {
 		t.Errorf("a successful command was reported as an error: %+v", result)
+	}
+}
+
+func TestListSkillCommandsAndMatchSkillCommand(t *testing.T) {
+	tree := t.TempDir()
+	// Mark as a git root so FindProjectRootFrom stops here.
+	if err := os.Mkdir(filepath.Join(tree, ".git"), 0o755); err != nil {
+		t.Fatalf("mkdir .git: %v", err)
+	}
+	writeProjectSkillFixture(t, tree, "alpha-skill", "Alpha helper")
+	// Built-in collision should be skipped from top-level ListSkillCommands.
+	writeProjectSkillFixture(t, tree, "commit", "Should not shadow built-in /commit")
+	// Disabled skill should not be listed or resolved.
+	disabledDir := filepath.Join(tree, ".tachi", "skills", "off-skill")
+	if err := os.MkdirAll(disabledDir, 0o755); err != nil {
+		t.Fatalf("mkdir disabled skill: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(disabledDir, "SKILL.md"),
+		[]byte("---\nname: off-skill\ndescription: Off\nenabled: false\n---\nbody\n"), 0o644); err != nil {
+		t.Fatalf("write disabled skill: %v", err)
+	}
+
+	sm := newSessionManagerForTest(t, tree)
+	sid := sm.Current().ID
+	d := newTestApp()
+	d.sm = sm
+	r := d.getRun(sid)
+	r.sm = sm
+	svc := &AgentService{desk: d}
+
+	got := svc.ListSkillCommands(sid)
+	foundAlpha := false
+	for _, c := range got {
+		if c.Name == "alpha-skill" {
+			foundAlpha = true
+			if c.Kind != "skill" || c.Description != "Alpha helper" {
+				t.Errorf("alpha-skill VO = %+v, want kind=skill desc=Alpha helper", c)
+			}
+		}
+		if c.Name == "commit" {
+			t.Errorf("ListSkillCommands should not shadow built-in /commit")
+		}
+		if c.Name == "off-skill" {
+			t.Errorf("ListSkillCommands should not include disabled skill")
+		}
+	}
+	if !foundAlpha {
+		t.Fatalf("alpha-skill missing from ListSkillCommands: %+v", got)
+	}
+
+	// Case-insensitive skill command matching with args.
+	name, extra, ok := d.matchSkillCommand(sid, "/ALPHA-SKILL check main.go")
+	if !ok || name != "alpha-skill" || extra != "check main.go" {
+		t.Errorf("matchSkillCommand = (%q, %q, %v), want (alpha-skill, check main.go, true)", name, extra, ok)
+	}
+	// Empty session ID must never match.
+	if _, _, ok := d.matchSkillCommand("", "/alpha-skill"); ok {
+		t.Errorf("matchSkillCommand with empty sessionID should return false")
+	}
+}
+
+func TestParseSkillSubcommand(t *testing.T) {
+	tests := []struct {
+		in           string
+		wantSub      string
+		wantExtra    string
+		wantActivate bool
+	}{
+		{"", "list", "", false},
+		{"  list  ", "list", "", false},
+		{"reload", "reload", "", false},
+		{"RELOAD", "reload", "", false},
+		{"my-skill", "my-skill", "", true},
+		{"my-skill arg1 arg2", "my-skill", "arg1 arg2", true},
+	}
+	for _, tt := range tests {
+		sub, extra, act := parseSkillSubcommand(tt.in)
+		if sub != tt.wantSub || extra != tt.wantExtra || act != tt.wantActivate {
+			t.Errorf("parseSkillSubcommand(%q) = (%q, %q, %v), want (%q, %q, %v)",
+				tt.in, sub, extra, act, tt.wantSub, tt.wantExtra, tt.wantActivate)
+		}
+	}
+}
+
+func TestRunSkillCommandListAndReload(t *testing.T) {
+	tree := t.TempDir()
+	if err := os.Mkdir(filepath.Join(tree, ".git"), 0o755); err != nil {
+		t.Fatalf("mkdir .git: %v", err)
+	}
+	writeProjectSkillFixture(t, tree, "beta-skill", "Beta description")
+
+	ag, _, err := agent.NewAIAgentWithConfig(context.Background(), agent.AgentConfig{
+		SkipConfigure: true,
+		SkillStore:    skill.NewStoreWithDirs([]string{filepath.Join(tree, ".tachi", "skills")}, []string{skill.SourceProject}),
+	})
+	if err != nil {
+		t.Fatalf("NewAIAgentWithConfig: %v", err)
+	}
+
+	events := make(chan agent.AgentEvent, 2)
+	if err := runSkillCommand(&commandRun{
+		desk: newTestApp(),
+		run:  &sessionRun{agent: ag},
+		args: "list",
+		ech:  events,
+	}); err != nil {
+		t.Fatalf("runSkillCommand(list) = %v", err)
+	}
+	ev := <-events
+	if ev.Type != agent.AgentEventTextDelta || !strings.Contains(ev.TextDelta, "beta-skill") {
+		t.Errorf("runSkillCommand(list) emitted %+v, want text containing beta-skill", ev)
 	}
 }

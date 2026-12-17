@@ -41,3 +41,71 @@ func TestInputThinkingCompletions(t *testing.T) {
 		})
 	}
 }
+
+func TestInputSkillCompletions(t *testing.T) {
+	i := NewInputArea(10, "", nil)
+	i.SetSkills(
+		[]string{"code-review", "deploy-app", "commit"},
+		map[string]string{
+			"code-review": "Review code changes carefully",
+			"deploy-app":  "",
+			"commit":      "Should be skipped on top-level collision with /commit",
+		},
+	)
+
+	// Top-level "/" includes non-colliding skills and skips built-in collision ("commit").
+	i.textarea.SetValue("/c")
+	i.updateCompletions()
+	var topNames []string
+	var codeReviewDesc string
+	for _, c := range i.completions {
+		topNames = append(topNames, c.Name)
+		if c.Name == "/code-review" {
+			codeReviewDesc = c.Description
+		}
+	}
+	assert.Contains(t, topNames, "/code-review")
+	assert.Contains(t, topNames, "/commit")
+	// "/commit" should appear only once (built-in wins).
+	commitCount := 0
+	for _, n := range topNames {
+		if n == "/commit" {
+			commitCount++
+		}
+	}
+	assert.Equal(t, 1, commitCount)
+	assert.Contains(t, codeReviewDesc, "[skill]")
+
+	// Case-insensitive substring matching: "/REVIEW" finds "/review" (built-in) and "/code-review" (skill).
+	i.textarea.SetValue("/REVIEW")
+	i.updateCompletions()
+	var subNames []string
+	for _, c := range i.completions {
+		subNames = append(subNames, c.Name)
+	}
+	assert.Contains(t, subNames, "/code-review")
+
+	// "/skill " suggests list, reload, and all skills (including ones colliding with built-in names).
+	i.textarea.SetValue("/skill ")
+	i.updateCompletions()
+	var skillSubNames []string
+	for _, c := range i.completions {
+		skillSubNames = append(skillSubNames, c.Name)
+	}
+	assert.Equal(t, []string{
+		"/skill list",
+		"/skill reload",
+		"/skill code-review",
+		"/skill deploy-app",
+		"/skill commit",
+	}, skillSubNames)
+
+	// "/skill dep" filters down to "/skill deploy-app".
+	i.textarea.SetValue("/skill dep")
+	i.updateCompletions()
+	var filtered []string
+	for _, c := range i.completions {
+		filtered = append(filtered, c.Name)
+	}
+	assert.Equal(t, []string{"/skill deploy-app"}, filtered)
+}

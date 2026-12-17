@@ -598,6 +598,15 @@ export function ListSessions(): $CancellablePromise<$models.SessionInfo[] | null
 }
 
 /**
+ * ListSkillCommands returns the enabled skills of the named session as slash-command entries for
+ * the composer's "/" palette. Skills whose name collides with a built-in desktop command are
+ * skipped here (they remain reachable via `/skill <name>`).
+ */
+export function ListSkillCommands(sessionID: string): $CancellablePromise<$models.CommandVO[] | null> {
+    return $Call.ByID(2174238271, sessionID);
+}
+
+/**
  * ListWorkspaceDir lists ONE layer of a directory inside the session's workspace.
  * 
  * path must be inside one of the session's roots (§3.2); the root itself is how its top level is

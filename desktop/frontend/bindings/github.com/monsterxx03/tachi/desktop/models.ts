@@ -164,6 +164,11 @@ export interface CommandVO {
     "name": string;
     "description": string;
     "inputHint"?: string;
+
+    /**
+     * "" for built-in, "skill" for dynamic skill
+     */
+    "kind"?: string;
 }
 
 /**

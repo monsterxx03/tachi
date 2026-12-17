@@ -100,6 +100,7 @@ make desktop-smoke ARGS="-keep"                         # keep the sandbox after
 | 后台任务面板（状态栏 `.tasks-btn` 按钮与计数、空态、经 `agent:tasks_changed` 实时亮起、单独停止） | `bg-tasks` |
 | Agents 面板（状态栏按钮、每个节点的名字/身份/来源/可达性、展开后的 card、刷新是一次真往返） | `agents-panel` |
 | skill 发现 / 目录 | `skill-catalog`、`project-context` |
+| `/` 命令面板的 skill 补全与执行（`/<skill>` 激活、二次调用 directive、`/skill list`） | `skill-command` |
 | 工作区根目录（加/删、git 分支、@-文件） | `roots-branch`、`multi-root`、`at-file-reload` |
 | 输入框的引用（`@` 文件、`#a:` 节点、`#s:` 会话：打进哪个命名空间、插进来的是什么、模型收到的是指针而不是正文） | `at-session`、`at-agent` |
 | 子系统拥有的会话（行上的来源标签、只读横幅、被换掉的输入框），以及它被一个**正在跑的任务**持有时那条出路 | `managed-session`、`managed-session-busy` |
@@ -349,7 +350,7 @@ driver 那一半有四个陷阱，每一个都会让一次看起来是绿的运�
 - **进程的 cwd 是 `/`，绝不是答案。** 一个由 Finder/LaunchServices 启动的应用拿到的当前目录是文件系统根，而桌面本来就在不同的树里寄宿好几个会话——所以 `config.FindProjectRoot()` 什么有用的都不描述。任何必须解析「这段对话在哪个树里工作」的东西都走 `sessionRoots`/`sessionPrimaryDir`。失败模式永远一样、而且永远**静默**：一次在 `/.tachi/<file>` 下的查找什么都找不到，全局作用域照样能用，于是没有任何东西看起来是坏的。`config.FindProjectRootFrom(dir)` 是会话作用域的那个出口，而 `FindProjectRootFrom("")` 返回 ""（「没有项目」）——对一个还没有文件夹的会话，这才是正确答案。
 - **一个新的、解析树的调用点，除非走会话，否则就是这种形状的 bug**：skills（`sessionSkillStore`，作为 `AgentConfig.SkillStore` 注入——**默认**那条路才是坑，因为 `skill.NewStore(config.FindProjectRoot())` 扫的是 `/.tachi/skills`）和权限（`AIAgent.SetPermissionTrees`）。MCP 故意不在这个列表上：它的 server 只来自全局 mcp.json（见 桌面 MCP），所以对它们没有树可解析。
 - **一个会话在好几个树里工作，而权限策略读所有的树**：`SetPermissionTrees(primary, additional)` 把每个都通过 `config.ProjectRootsFrom` 解析（向上走到最近的 `.git`，按顺序去重），并把每个 `<tree>/.tachi/permissions.yaml` 的 deny/ask 规则并起来。只传 primary 正是这里补上的缺口——第二个仓库的绊线静默地不在，而这个失败的方向是坏的那个（用户写的一条规则干脆没触发）。`allow` 仍然只在全局，而权限树作用域遵循 skills 的规则：附加根是额外**干活**的地方，而一个树自己的 `.tachi/` 文件才是让它成为一个规则之家的东西——一个位于 primary 仓库内部的根解析到 primary 的那个文件，而不是第二个。
-- **Skills 是开着的。** `DisableSkills` 是给非交互模式用的旋钮；这个前端面前坐着一个人。作用域是这个会话的 git 根加上 `config.GlobalSkillsDir()`（注意**不是** `<base>/.tachi/skills`——为其中一个写的一份 fixture 对另一个是不可见的），而**附加根不会被扫描**：它们是额外读写的地方，不是第二个配置之家。这里没有 `/skill` 命令、也没有 skill UI——共享注册表的 `Modes` 排除了 `ModeDesktop`，所以告诉模型有什么存在的是那条目录提醒。`skill-catalog` 场景通过在**请求**上断言来钉住这次扫描。
+- **Skills 是开着的。** `DisableSkills` 是给非交互模式用的旋钮；这个前端面前坐着一个人。作用域是这个会话的 git 根加上 `config.GlobalSkillsDir()`（注意**不是** `<base>/.tachi/skills`——为其中一个写的一份 fixture 对另一个是不可见的），而**附加根不会被扫描**：它们是额外读写的地方，不是第二个配置之家。`/skill` 在共享注册表里属于 `ModeDesktop`：`/skill list`／`/skill reload` 是无 LLM 的转写命令（`runSkillCommand`），`/skill <name>` 与直接 `/<skill>` 都是一次正常的对话回合（`startSkillTurn` → `launchTurn`）；`/` 命令面板把当前会话的已启用技能列在侧（`ListSkillCommands`，与内置同名的跳过，仍可经 `/skill <name>` 到达）。告诉模型有什么存在的仍是那条目录提醒。`skill-catalog` 场景通过在**请求**上断言来钉住这次扫描。
 
 ### 按树取值的状态：一个失效标记，只在 beginTurn 里重指
 

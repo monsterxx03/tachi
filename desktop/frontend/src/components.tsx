@@ -1435,10 +1435,17 @@ function AtFilePicker({ mark, query, items, selected, loading, refCount, onPick,
 // established (see tui/askuserview.go GetAnswers), so the model sees one shape
 // whichever frontend asked.
 
-// CommandPicker lists the slash commands a bare "/" prefix matches. It shares the
-// @-file picker's shell (the two never show at once — one is triggered by "@",
-// the other by a leading "/"), so the composer has a single floating-picker look.
+// CommandPicker lists the slash commands (built-ins + session skills) a leading "/" matches. It
+// shares the @-file picker's shell (the two never show at once — one is triggered by "@", the
+// other by a leading "/"), so the composer has a single floating-picker look.
 function CommandPicker({ items, selected, onPick, onHover }: { items: CommandVO[]; selected: number; onPick: (i: number) => void; onHover: (i: number) => void }) {
+  const listRef = useRef<HTMLDivElement>(null)
+  // Keep the highlighted row in view when walking past the ~8-row window (built-ins + skills).
+  useEffect(() => {
+    const el = listRef.current?.children[selected] as HTMLElement | undefined
+    el?.scrollIntoView({ block: 'nearest' })
+  }, [selected, items])
+
   return (
     <div className="at-picker">
       <div className="at-picker-head">
@@ -1448,7 +1455,7 @@ function CommandPicker({ items, selected, onPick, onHover }: { items: CommandVO[
       {items.length === 0 ? (
         <div className="at-picker-empty">没有匹配的命令</div>
       ) : (
-        <div className="at-picker-list">
+        <div className="at-picker-list" ref={listRef}>
           {items.map((c, i) => (
             <div
               key={c.name}
@@ -1460,7 +1467,8 @@ function CommandPicker({ items, selected, onPick, onHover }: { items: CommandVO[
             >
               <span className="at-picker-path">/{c.name}</span>
               <span className="cmd-desc">{c.description}</span>
-              {c.inputHint ? <span className="at-picker-tag">{c.inputHint}</span> : null}
+              {c.kind === 'skill' ? <span className="at-picker-tag">skill</span>
+                : c.inputHint ? <span className="at-picker-tag">{c.inputHint}</span> : null}
             </div>
           ))}
         </div>

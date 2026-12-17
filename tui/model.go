@@ -544,6 +544,10 @@ func formatMCPInitErrors(errs []error) string {
 // refreshSkillCompletions queries the agent's skill store and pushes skill
 // names/descriptions into the input area for slash-command autocompletion.
 func (m *Model) refreshSkillCompletions() {
+	if m.agent == nil {
+		m.input.SetSkills(nil, nil)
+		return
+	}
 	store := m.agent.SkillStore()
 	if store == nil {
 		m.input.SetSkills(nil, nil)

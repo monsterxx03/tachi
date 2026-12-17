@@ -22,7 +22,9 @@ import (
 	"time"
 
 	"github.com/monsterxx03/tachi/agent"
+	"github.com/monsterxx03/tachi/agent/atfile"
 	cmds "github.com/monsterxx03/tachi/agent/commands"
+	"github.com/monsterxx03/tachi/agent/skill"
 	"github.com/monsterxx03/tachi/agent/tools"
 	"github.com/monsterxx03/tachi/config"
 	"github.com/monsterxx03/tachi/llm"
@@ -36,6 +38,7 @@ type CommandVO struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
 	InputHint   string `json:"inputHint,omitempty"`
+	Kind        string `json:"kind,omitempty"` // "" for built-in, "skill" for dynamic skill
 }
 
 // reviewScope is what a scoped review looks at.
@@ -104,6 +107,7 @@ var desktopCommandHandlers = map[string]func(*commandRun) error{
 	commandReview:  runReviewCommand,
 	commandCommit:  runCommitCommand,
 	"sh":           runShellCommand,
+	commandSkill:   runSkillCommand,
 	commandStopAll: runStopAllCommand,
 	// /btw is LISTED so the palette offers it, but it never runs through this table: RunCommand
 	// starts it directly (see startBtw). The handler is the path nobody should take — a note has
@@ -132,6 +136,8 @@ const (
 	// commandModel opens the searchable model-picker modal in the desktop UI (and never runs a
 	// conversation turn).
 	commandModel = "model"
+	// commandSkill lists, reloads, or activates skills in the active session's workspace.
+	commandSkill = "skill"
 )
 
 // commandLane says where a command's UI events go, and it is a property of the COMMAND
@@ -143,6 +149,7 @@ var commandLane = map[string]runLane{
 	"compact":     laneTranscript,
 	"trim":        laneTranscript,
 	"sh":          laneTranscript,
+	commandSkill:  laneTranscript,
 	commandReview: laneOneOff,
 	commandCommit: laneOneOff,
 	"dream":       laneOneOff,
@@ -171,24 +178,59 @@ func (s *AgentService) ListCommands() []CommandVO {
 	return out
 }
 
+// ListSkillCommands returns the enabled skills of the named session as slash-command entries for
+// the composer's "/" palette. Skills whose name collides with a built-in desktop command are
+// skipped here (they remain reachable via `/skill <name>`).
+func (s *AgentService) ListSkillCommands(sessionID string) []CommandVO {
+	store := s.desk.skillStoreForSession(sessionID)
+	if store == nil {
+		return nil
+	}
+	metas := store.List()
+	out := make([]CommandVO, 0, len(metas))
+	for _, m := range metas {
+		if !m.Enabled {
+			continue
+		}
+		if _, builtin := desktopCommandHandlers[strings.ToLower(m.Name)]; builtin {
+			continue
+		}
+		desc := strings.TrimSpace(m.Description)
+		if desc == "" {
+			desc = "skill"
+		}
+		out = append(out, CommandVO{
+			Name:        m.Name,
+			Description: desc,
+			Kind:        "skill",
+		})
+	}
+	return out
+}
+
 // RunCommand runs a slash command for the displayed session. It returns "" when
 // the command started, or a human-readable reason when it did not — the
 // frontend shows that as a notice in the transcript instead of pretending a
 // turn happened.
 func (s *AgentService) RunCommand(text string) string {
+	id := s.desk.currentID()
 	name, args, refusal := parseCommand(text)
 	if refusal != "" {
+		// Not a built-in desktop command: try resolving as a direct /<skill-name> [args] command.
+		if skillName, extraArgs, ok := s.desk.matchSkillCommand(id, text); ok {
+			return s.desk.startSkillTurn(id, skillName, extraArgs, strings.TrimSpace(text), originDesktop)
+		}
 		return refusal
 	}
 	// 「全停」 must work while a turn is running, and startCommand refuses a busy
 	// session by design — so it runs directly instead of taking the turn machinery.
 	if name == commandStopAll {
-		return s.desk.stopAllTasks(s.desk.currentID())
+		return s.desk.stopAllTasks(id)
 	}
 	// A side question has no turn in it either: it starts on its own stream and its events go
 	// out on their own lane (see startBtw), so it deliberately skips startCommand.
 	if name == commandBtw {
-		return s.desk.startBtw(s.desk.currentID(), args)
+		return s.desk.startBtw(id, args)
 	}
 	// /model is handled by the desktop composer (opens the model search modal). If reached here
 	// directly with a provider name, switch via SwitchProvider; bare /model has no turn to run.
@@ -201,8 +243,15 @@ func (s *AgentService) RunCommand(text string) string {
 		}
 		return ""
 	}
+	// /skill <name> [args] activates a skill as a full conversation turn; bare /skill, /skill list
+	// and /skill reload run as fast transcript commands without an LLM call.
+	if name == commandSkill {
+		if sub, extraArgs, isActivate := parseSkillSubcommand(args); isActivate {
+			return s.desk.startSkillTurn(id, sub, extraArgs, strings.TrimSpace(text), originDesktop)
+		}
+	}
 	// A typed command has no turn behind it: the review it starts covers the whole tree.
-	return s.desk.startCommand(s.desk.currentID(), name, args, reviewScope{}, "", laneFor(name), desktopCommandHandlers[name])
+	return s.desk.startCommand(id, name, args, reviewScope{}, "", laneFor(name), desktopCommandHandlers[name])
 }
 
 // parseCommand splits "/sh ls -l" into the registry's command name and its args, or answers why it
@@ -992,4 +1041,165 @@ func shellEcho(out, note string) string {
 		return "(no output)"
 	}
 	return out
+}
+
+// skillStoreForSession returns the skill store bound to session id (the live agent's store when
+// built, otherwise a store pointed at the session's primary workspace root).
+func (d *desktopApp) skillStoreForSession(id string) *skill.Store {
+	if id != "" {
+		if r := d.runOf(id); r != nil && r.agent != nil {
+			if store := r.agent.SkillStore(); store != nil {
+				return store
+			}
+		}
+	}
+	primary, _ := d.sessionRoots(id)
+	return skill.NewStore(config.FindProjectRootFrom(primary))
+}
+
+// matchSkillCommand checks whether a "/<name> [args]" input names an enabled skill for session id.
+func (d *desktopApp) matchSkillCommand(id, text string) (canonical, extraArgs string, ok bool) {
+	if id == "" {
+		return "", "", false
+	}
+	body := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), "/"))
+	if body == "" {
+		return "", "", false
+	}
+	parts := strings.SplitN(body, " ", 2)
+	store := d.skillStoreForSession(id)
+	if store == nil {
+		return "", "", false
+	}
+	name, found := store.ResolveCommand(parts[0])
+	if !found {
+		return "", "", false
+	}
+	if len(parts) > 1 {
+		extraArgs = strings.TrimSpace(parts[1])
+	}
+	return name, extraArgs, true
+}
+
+// parseSkillSubcommand splits `/skill ...` arguments into subcommand + extra args.
+// Empty or "list"/"reload" are metadata commands; anything else is a skill name to activate.
+func parseSkillSubcommand(args string) (sub, extraArgs string, isActivate bool) {
+	fields := strings.Fields(args)
+	if len(fields) == 0 {
+		return "list", "", false
+	}
+	switch strings.ToLower(fields[0]) {
+	case "list", "reload":
+		return strings.ToLower(fields[0]), "", false
+	default:
+		extra := ""
+		if len(fields) > 1 {
+			extra = strings.Join(fields[1:], " ")
+		}
+		return fields[0], extra, true
+	}
+}
+
+// runSkillCommand handles `/skill`, `/skill list`, and `/skill reload` (no LLM call).
+func runSkillCommand(cr *commandRun) error {
+	store := cr.run.agent.SkillStore()
+	if store == nil {
+		cr.ech <- agent.AgentEvent{Type: agent.AgentEventTextDelta, TextDelta: "技能系统不可用"}
+		return nil
+	}
+	sub, _, _ := parseSkillSubcommand(cr.args)
+	switch sub {
+	case "reload":
+		// Re-point at THIS session's workspace tree (never process cwd "/").
+		cr.run.agent.ReloadSkillsIn(cr.desk.sessionPrimaryDir(cr.run.sm))
+		metas := cr.run.agent.SkillStore().List()
+		cr.ech <- agent.AgentEvent{
+			Type:      agent.AgentEventTextDelta,
+			TextDelta: fmt.Sprintf("已重新加载技能 — 共找到 %d 个技能", len(metas)),
+		}
+	default:
+		metas := store.List()
+		cr.ech <- agent.AgentEvent{
+			Type:      agent.AgentEventTextDelta,
+			TextDelta: cmds.FormatSkillList(metas),
+		}
+	}
+	return nil
+}
+
+// startSkillTurn activates a skill (or sends a short directive if already active) and runs it as
+// a normal conversation turn so it inherits steer, permissions, @-reference expansion on extraArgs,
+// and user-facing displayContent. Returns "" when started, or a human-readable refusal.
+func (d *desktopApp) startSkillTurn(id, skillName, extraArgs, display string, origin messageOrigin) string {
+	if id == "" {
+		return refuseNoSession
+	}
+	d.mu.Lock()
+	r := d.getRun(id)
+	busy := r.running
+	d.mu.Unlock()
+	if busy {
+		return "当前会话有回合在运行，命令未执行"
+	}
+
+	if r.agent == nil {
+		if d.config() == nil {
+			return "agent 不可用（未配置，模拟模式）"
+		}
+		pr, err := d.prepareSession(context.Background(), id)
+		if err != nil || pr.agent == nil {
+			return "agent 尚未就绪，稍后重试"
+		}
+		r = pr
+	}
+
+	store := r.agent.SkillStore()
+	if store == nil {
+		return "技能系统不可用"
+	}
+	canonical, ok := store.ResolveCommand(skillName)
+	if !ok {
+		return fmt.Sprintf("未找到技能：%s（可用 /skill 查看可用技能）", skillName)
+	}
+
+	d.resumeWake(d.wakeForSession(id))
+	ctx, cancel, steerCh, turnDone, ok := d.beginTurn(id, r)
+	if !ok {
+		return "当前会话有回合在运行，命令未执行"
+	}
+	_ = cancel
+
+	extraArgs = strings.TrimSpace(extraArgs)
+	expandedArgs := extraArgs
+	var pendingImages []llm.ContentPart
+	if extraArgs != "" {
+		exp := atfile.Expand(d.expansionRoot(r), extraArgs, atfile.Options{Sessions: d.sessionSource()})
+		expandedArgs = exp.Text
+		pendingImages = exp.Images
+	}
+
+	var msg string
+	if r.agent.IsSkillActive(canonical) {
+		msg = skill.BuildDirectiveMessage(canonical, expandedArgs)
+	} else {
+		var err error
+		msg, err = r.agent.ActivateSkill(canonical, expandedArgs)
+		if err != nil {
+			d.endTurn(id, "error")
+			close(turnDone)
+			return fmt.Sprintf("加载技能 %s 失败：%v", canonical, err)
+		}
+	}
+
+	if display == "" {
+		display = "/" + canonical
+		if extraArgs != "" {
+			display += " " + extraArgs
+		}
+	}
+	res := d.launchTurn(id, r, ctx, steerCh, turnDone, msg, display, pendingImages, origin)
+	if res != "ok" {
+		return res
+	}
+	return ""
 }

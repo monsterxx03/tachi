@@ -3130,6 +3130,44 @@ permissions:
 				c.check("技能目录随第一条请求到达", catalogued && at == 1, requestCount(c.requests))
 			},
 		},
+		// skill-command: `/` 命令面板支持 skill 补全与执行（`/<skill>` 与 `/skill list`）。
+		{
+			name: "skill-command",
+			files: map[string]string{
+				"README.md":                          "# smoke\n\nthe skill-command scenario's working directory\n",
+				".tachi/skills/smoke-skill/SKILL.md": "---\nname: smoke-skill\ndescription: Smoke test skill command\n---\n\nSKILL-BODY-SENTINEL: always reply clearly.\n",
+			},
+			steps: []mockllm.Step{
+				{Reply: textStream("技能已生效。", 1200)},
+				{Reply: textStream("收到补充指令。", 1200)},
+			},
+			after: func(c *checkCtx) {
+				c.check("mock 脚本跑完且没有多余/缺失的请求（/skill list 不调模型）", c.mockErr == nil, errText(c.mockErr))
+				c.check("一共发了 2 次模型请求", len(c.requests) == 2, requestCount(c.requests))
+				if len(c.requests) >= 1 {
+					last := ""
+					for _, m := range c.requests[0].Messages {
+						if m.Role == "user" {
+							last = m.Content
+						}
+					}
+					c.check("第 1 次请求注入了完整技能正文与附加参数",
+						strings.Contains(last, "SKILL-BODY-SENTINEL") && strings.Contains(last, "检查登录逻辑"),
+						"user len="+strconv.Itoa(len(last)))
+				}
+				if len(c.requests) >= 2 {
+					last := ""
+					for _, m := range c.requests[1].Messages {
+						if m.Role == "user" {
+							last = m.Content
+						}
+					}
+					c.check("第 2 次请求带上补充指令且通过 directive 触发（不重复技能正文）",
+						strings.Contains(last, "再看下测试") && strings.Contains(last, "directive:") && !strings.Contains(last, "SKILL-BODY-SENTINEL"),
+						"user="+last)
+				}
+			},
+		},
 		//
 		// 过程折叠：一轮的 thinking / 工具卡 / 中间说明收成一行，结论正文恒显；失败不藏
 		// （过程条染红 + 那一张卡外露），点开才铺开完整时序。断言分两态：折叠时只应看到

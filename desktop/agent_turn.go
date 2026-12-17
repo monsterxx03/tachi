@@ -289,14 +289,6 @@ func (d *desktopApp) startTurnFrom(id, text, display string, origin messageOrigi
 	}
 	_ = cancel // held by the run (r.turnCancel); Stop is the user-facing path
 
-	history := d.runHistory(id)
-	// The user's OWN words, before any expansion: the transcript must show what was typed
-	// (`@path`), while the model gets the expanded text. Session records keep both. A screen that
-	// attached FILES hands in a display of its own (names, not paths) — see the doc comment.
-	// (A merged trailing message — an interrupted session — keeps only THIS turn's text as
-	// the display while Content holds both; that path is rare and its display side is
-	// cosmetic, which is not worth threading a second display string through the merge.)
-	rawText := display
 	// Expand @-file references before anything else: text files are inlined,
 	// images become multi-modal content parts. This must happen BEFORE the
 	// trailing-user merge below — history stores already-expanded user
@@ -304,7 +296,25 @@ func (d *desktopApp) startTurnFrom(id, text, display string, origin messageOrigi
 	// References resolve against the session's working directory (the root the
 	// tools run in), never the app bundle's cwd.
 	expanded := atfile.Expand(d.expansionRoot(r), text, atfile.Options{Sessions: d.sessionSource()})
-	text = expanded.Text
+	return d.launchTurn(id, r, ctx, steerCh, turnDone, expanded.Text, display, expanded.Images, origin)
+}
+
+// launchTurn starts the agent goroutine for an already-acquired turn (beginTurn has succeeded)
+// with the final prompt text, user-visible display text, and any extracted images. Shared by
+// startTurnFrom and startSkillTurn so skill activations get the exact same steer, display,
+// permission, delegation, and event plumbing as ordinary messages without re-expanding @-refs
+// inside SKILL.md bodies.
+func (d *desktopApp) launchTurn(
+	id string,
+	r *sessionRun,
+	ctx context.Context,
+	steerCh chan agent.SteerInput,
+	turnDone chan struct{},
+	text, rawText string,
+	pendingImages []llm.ContentPart,
+	origin messageOrigin,
+) string {
+	history := d.runHistory(id)
 	// An interrupted session may end with a user message and no matching
 	// assistant reply. Merge that trailing user message into the new user
 	// message (instead of appending an artificial assistant reply) so the
@@ -352,8 +362,8 @@ func (d *desktopApp) startTurnFrom(id, text, display string, origin messageOrigi
 		if delegator := d.delegatorFor(d.config()); delegator != nil {
 			ropts = append(ropts, agent.WithDelegation(delegator))
 		}
-		if len(expanded.Images) > 0 {
-			ropts = append(ropts, agent.WithPendingImages(expanded.Images))
+		if len(pendingImages) > 0 {
+			ropts = append(ropts, agent.WithPendingImages(pendingImages))
 		}
 		ch := r.agent.RunConversationStream(ctx, history, text, d.systemPromptFor(id), llm.ChatOptions{
 			MaxTokens: d.config().MaxTokens,
@@ -1017,7 +1027,13 @@ func (d *desktopApp) handleEventIn(id string, ev agent.AgentEvent, lane runLane)
 		// either, and the live side has already closed their cards as 已中断.
 		switch ev.Type {
 		case agent.AgentEventTurnComplete:
-			d.emitTurnRecords(id)
+			// Local no-LLM commands (/skill list, /trim with nothing trimmed, /sh) synthesize
+			// TurnComplete with Messages == nil and write no user+assistant turn record to the store.
+			// Reconciling against the store there would pull the PREVIOUS LLM turn's records and
+			// overwrite the command's own output bubble.
+			if ev.Messages != nil {
+				d.emitTurnRecords(id)
+			}
 		case agent.AgentEventError:
 			stopped := ev.Result != nil &&
 				(ev.Result.ExitReason == agent.ExitReasonInterrupted || ev.Result.ExitReason == agent.ExitReasonCancelled)

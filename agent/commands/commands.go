@@ -47,7 +47,7 @@ var Registry = []Def{
 	{Name: "sessions", Description: "Browse and reload previous sessions", Modes: []Mode{ModeTUI}},
 	{Name: "usage", Description: "Show token usage, cost, and tool call statistics", Modes: []Mode{ModeTUI, ModeChannel, ModeACP}},
 	{Name: "review", Description: "Code review current repo changes via agent fork (correctness, quality, efficiency)", InputHint: "[rounds]", Modes: []Mode{ModeTUI, ModeChannel, ModeACP, ModeDesktop}},
-	{Name: "skill", Description: "List or activate skills", InputHint: "list | reload | <name>", Modes: []Mode{ModeTUI, ModeChannel, ModeACP}},
+	{Name: "skill", Description: "List or activate skills", InputHint: "list | reload | <name>", Modes: []Mode{ModeTUI, ModeChannel, ModeACP, ModeDesktop}},
 	{Name: "transcript", Description: "Generate session transcript report", Modes: []Mode{ModeTUI, ModeChannel, ModeACP}},
 	{Name: "dream", Description: "Run AutoDream memory consolidation now (status: show when it last ran)", InputHint: "status", Modes: []Mode{ModeTUI, ModeDesktop}},
 	{Name: "cron", Description: "List, inspect, or manage the cron jobs of this thread", InputHint: "list | <id> | pause|resume|run|delete <id>", Modes: []Mode{ModeChannel}},
