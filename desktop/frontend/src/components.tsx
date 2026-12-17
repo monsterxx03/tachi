@@ -703,8 +703,8 @@ function Caret({ open }: { open?: boolean }) {
   )
 }
 
-function SettingsIcon() {
-  return <Icon as={SlidersHorizontal} />
+function SettingsIcon({ size = ICON_SM }: { size?: number }) {
+  return <Icon as={SlidersHorizontal} size={size} />
 }
 
 function MCPIcon() {

@@ -4,9 +4,10 @@
 // 开始、把红绿灯顶在它的顶带上；工具栏于是成了 CONTENT 列的东西，中间写着这一段对话的名字。
 //
 // 让位（红绿灯那一份）在两个状态下各由一方出，且只出一份：展开时是侧栏顶部那条带（红绿灯压在
-// 侧栏上，所以是竖着让），折叠时是工具栏的左内边距（内容列滑到了窗口最左，于是横着让）。两边都让
-// 是白扔一条栏的高度，两边都不让是控件钻进红绿灯底下 —— 所以这里既断言折叠后让到位，也断言展开
-// 后让回来。
+// 侧栏上，所以是竖着让）；折叠时侧栏不是消失，而是收成一条窄入口栏（--sidebar-rail-w，
+// 常用入口还在），它盖掉了一部分灯位，剩下的由工具栏的左内边距补齐（--titlebar-fold-pad −
+// --sidebar-rail-w，下限是工具栏自己的内边距）。两边都让是白扔一条栏的高度，两边都不让是
+// 控件钻进红绿灯底下 —— 所以这里既断言折叠后让到位，也断言展开后让回来。
 //
 // 「让多少」是每个平台自己的答案：macOS 是三盏灯（78px），没有灯的平台上窗口干脆没有边框
 // （窗口的把手就是这条带本身），于是折叠时只留工具栏自己的内边距。驱动不问平台，只读 CSS 里
@@ -76,17 +77,53 @@
   smoke.check('工具栏写着当前会话的名字，和侧栏行同一份文案',
     rowTitle !== '' && barTitle === rowTitle, `工具栏「${barTitle}」/ 侧栏「${rowTitle}」`)
 
-  // ── 折叠：让位的责任交给工具栏，且全程不过界 ─────────────────────────────
+  // ── 折叠：侧栏收成窄入口栏，剩下的灯位由工具栏补齐 ───────────────────────
+  const barPadExpanded = pad('.titlebar', 'Left')
+  const railW = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--sidebar-rail-w'))
   if (!smoke.click('.sidebar-toggle')) return smoke.finish()
-  const folded = await smoke.waitFor(() => (box('.sidebar') && Math.round(box('.sidebar').width) === 0 ? true : null),
-    '侧栏折起', 4000)
+  const folded = await smoke.waitFor(() => {
+    const s = box('.sidebar')
+    return s && Math.abs(s.width - railW) <= 1 ? true : null
+  }, '侧栏折起（收成窄入口栏）', 4000)
   if (!folded) return smoke.finish()
 
+  // 折叠后留下的是一条入口栏，而不是 0 宽：常用动作（展开、搜索、新会话、定时任务、远端机器、
+  // 设置）都还在，且真的画出来了（有宽有高）。
+  const rail = smoke.q('.sidebar-rail')
+  const railBox = rail ? rail.getBoundingClientRect() : null
+  const railBtns = smoke.qa('.sidebar-rail .rail-btn')
+  smoke.check('折叠后侧栏收成一条窄入口栏（--sidebar-rail-w），常用入口还在',
+    Math.abs((box('.sidebar') || { width: 0 }).width - railW) <= 1 &&
+    !!railBox && railBox.width > 0 && railBox.height > 0 && railBtns.length >= 6 &&
+    railBtns.every((b) => b.getBoundingClientRect().width > 0 && b.getBoundingClientRect().height > 0),
+    `侧栏宽=${(box('.sidebar') || { width: 0 }).width.toFixed(1)}px · 入口栏=${railBox ? `${railBox.width.toFixed(0)}×${railBox.height.toFixed(0)}` : '无'} · ${railBtns.length} 个按钮`)
+  const listEl = smoke.q('.sidebar .session-list')
+  smoke.check('折叠时会话列表退出布局（不占位，也不可见）',
+    !!listEl && getComputedStyle(listEl).display === 'none',
+    listEl ? `display=${getComputedStyle(listEl).display}` : '(没有列表)')
+
   const barPadFolded = pad('.titlebar', 'Left')
+  const wantFoldPad = Math.max(barPadExpanded, foldPad - railW)
   const firstCtrl = box('.titlebar .sidebar-toggle')
-  smoke.check('折叠后工具栏自己让出窗口控件的位置（让位的量就是 --titlebar-fold-pad）',
-    Math.abs(barPadFolded - foldPad) <= 0.5 && firstCtrl && firstCtrl.left >= foldPad - 0.5,
-    `padding-left=${barPadFolded}px（--titlebar-fold-pad=${foldPad}px）· 第一个控件 left=${firstCtrl ? firstCtrl.left.toFixed(1) : '?'}`)
+  smoke.check('折叠后工具栏只补入口栏没盖住的那段灯位（--titlebar-fold-pad − --sidebar-rail-w，下限是工具栏自己的内边距）',
+    Math.abs(barPadFolded - wantFoldPad) <= 0.5 && firstCtrl && firstCtrl.left >= foldPad - 0.5,
+    `padding-left=${barPadFolded}px（该=${wantFoldPad}px）· 第一个控件 left=${firstCtrl ? firstCtrl.left.toFixed(1) : '?'}（--titlebar-fold-pad=${foldPad}px · --sidebar-rail-w=${railW}px）`)
+
+  // 入口栏上的搜索按钮要真的打开会话搜索浮层，而不是只有图标 —— 它和展开侧栏后的那个按钮是
+  // 同一个 handler（openSessionPalette）。按一下关闭，免得把后面的步骤挡在浮层底下。
+  const railSearch = railBtns.find((b) => b.getAttribute('aria-label') === '搜索会话')
+  if (railSearch && smoke.click(railSearch)) {
+    const paletteOpen = await smoke.waitFor('.palette-overlay', '入口栏的搜索打开会话搜索', 3000)
+    if (paletteOpen) {
+      smoke.check('折叠后入口栏的搜索按钮打开会话搜索', true, '')
+      smoke.click('.palette-overlay')
+      await smoke.waitFor(() => (smoke.q('.palette-overlay') ? null : true), '搜索浮层关闭', 2000)
+    } else {
+      smoke.check('折叠后入口栏的搜索按钮打开会话搜索', false, '浮层没出现')
+    }
+  } else {
+    smoke.check('折叠后入口栏的搜索按钮打开会话搜索', false, '找不到 / 点不到搜索按钮')
+  }
 
   // 让位是跟着侧栏的宽度一起动的（同一个 0.22s 曲线），所以交接的中间帧也不会让控件从灯下面过：
   // 控件左边 = 侧栏宽度 + 工具栏左内边距，两个量同曲线、同方向、都不回头，和只增不减。
@@ -99,15 +136,18 @@
     getComputedStyle(smoke.q('.titlebar')).transitionProperty.indexOf('padding-left') >= 0,
     getComputedStyle(smoke.q('.titlebar')).transition)
 
-  smoke.click('.sidebar-toggle')
+  // 回去的路是入口栏上的展开按钮（不是标题栏那个 toggle）：它能点、点了真的展开。
+  smoke.click('.sidebar-rail .rail-expand')
   const opened = await smoke.waitFor(() => (box('.sidebar').width > 100 ? true : null), '侧栏展开', 4000)
   if (!opened) return smoke.finish()
+  smoke.check('展开后入口栏收起（回到完整侧栏）',
+    !!rail && getComputedStyle(rail).display === 'none',
+    rail ? `入口栏 display=${getComputedStyle(rail).display}` : '(没有入口栏)')
   const barPadOpen = pad('.titlebar', 'Left')
-  // 展开时那一位还给侧栏。没有红绿灯的平台上没有要让的位，工具栏本来就只是自己的内边距 ——
-  // 两种情况下它都等于「展开时该有的内边距」，而折叠时的那个量才是平台给的值。
-  smoke.check(mac ? '展开后工具栏把位置还给侧栏（两边不会都让着）' : '展开后工具栏仍是它自己的左内边距（这个平台没有要让的位）',
-    mac ? barPadOpen < foldPad : Math.abs(barPadOpen - foldPad) <= 0.5,
-    `padding-left=${barPadOpen}px（侧栏已展开 ${Math.round(box('.sidebar').width)}px）`)
+  // 展开时那一位还给侧栏（入口栏也没有了）。
+  smoke.check(mac ? '展开后工具栏把位置还给侧栏（两边不会都让着）' : '展开后工具栏回到自己的左内边距',
+    Math.abs(barPadOpen - barPadExpanded) <= 0.5 && (!mac || barPadOpen < foldPad),
+    `padding-left=${barPadOpen}px（展开时=${barPadExpanded}px · --titlebar-fold-pad=${foldPad}px）`)
 
   // ── 设置页：也是通高的一页，红绿灯还是压在左栏上 ─────────────────────────
   const settingsBtn = smoke.qa('.sidebar-footer .footer-item').find((b) => smoke.text(b) === '设置')

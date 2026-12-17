@@ -41,11 +41,16 @@
      first rows keep lining up — but the dragging has to come from the app (see .window-strip). */
   --titlebar-h: 44px;
 
-  /* What a folded-away sidebar leaves for the traffic lights: with the sidebar collapsed the
-     content column slides to the window's left edge, where macOS's three lights sit, so its
-     toolbar buys their room back. Off macOS there is nothing up there to clear and the bar keeps
-     the 16px of padding it has in every other state (the rule below). */
+  /* What a folded-away sidebar leaves for the traffic lights: the folded sidebar is a narrow RAIL
+     (--sidebar-rail-w) rather than zero wide, so the content column still starts beside it, and its
+     toolbar buys back only the lights the rail does not cover: --titlebar-fold-pad MINUS the rail
+     (floored at the bar's own 14px padding, which is all a platform without lights needs). */
   --titlebar-fold-pad: 78px;
+
+  /* The collapsed sidebar's width: a narrow column of entry buttons (expand, search, new chat,
+     cron, remote, settings) so folding the list does not take every common action with it. The
+     folded toolbar subtracts it from --titlebar-fold-pad (see the rule below). */
+  --sidebar-rail-w: 44px;
 
   /* Warm editorial palette (Claude / Bear inspired) paired with macOS inset-canvas vibrancy.
      Light mode sits on warm paper (--bg #fcfbf8) framed by frosted warm-stone rails (--rail-veil)

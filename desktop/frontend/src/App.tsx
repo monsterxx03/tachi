@@ -790,6 +790,15 @@ function App() {
   // /model: the model palette — searchable modal for switching the active session's model.
   // Shares the same box/position/keyboard contract as ⌘P / ⌘K / ⌘O, so opening it closes them.
   const [modelPalette, setModelPalette] = useState<{ initialQuery: string } | null>(null)
+  // The search buttons (the sidebar's top row and the collapsed rail's twin) are the on-screen door
+  // to the session palette: ⌘K has always opened it, and this is the click for a reader who does
+  // not know the key. Opening it closes the other palettes — one box, same place.
+  const openSessionPalette = useCallback(() => {
+    setPaletteOpen(false)
+    setFilePaletteOpen(false)
+    setModelPalette(null)
+    setSessionPaletteOpen(true)
+  }, [])
   const [reminderModal, setReminderModal] = useState<string | null>(null)
   const [editingId, setEditingId] = useState('')
   const [editTitle, setEditTitle] = useState('')
@@ -3552,10 +3561,11 @@ function App() {
     // from "still on the same one" — a title cannot do that, because 未命名会话 repeats as soon as a
     // second session exists.
     <div className="app" data-session-id={currentId}>
-      {/* sidebar-folded exists for ONE reason: with the sidebar folded away, the content column
-          slides under the window's own traffic lights, and the titlebar has to buy their room back
-          (see the .titlebar rules in layout.css). Where there are no lights the clearance is the
-          bar's own padding, so the class changes nothing — it stays on for the macOS rule. */}
+      {/* sidebar-folded exists for ONE reason: folded away, the sidebar is a narrow rail
+          (--sidebar-rail-w), which covers only part of the window's own traffic lights' room,
+          and the titlebar has to buy the rest back with its left padding (see the .titlebar
+          rules in layout.css). Where there are no lights that padding floors at the bar's own,
+          so the class changes nothing there — it stays on for the macOS rule. */}
       {/* is-covered: a full page (settings / cron / remote) is over this shell. It still has to stay
           MOUNTED and PAINTED (see the inert effect above), but on the glass window its rails are
           themselves veils over the desktop, and the covering page draws its own rail right on top of
@@ -3571,6 +3581,36 @@ function App() {
               It stays empty either way: no brand, no controls. Whether it is a drag region is the
               platform's answer (macOS has one already, at the window level). */}
           <div className={`window-strip${IS_MAC ? '' : ' drag-region'}`} aria-hidden="true" />
+          {/* The collapsed rail: folding the list must not take every common action with it. It is
+              always in the DOM and CSS shows it only on .sidebar.collapsed (hiding the list column
+              above it), so nothing here changes what the expanded sidebar renders. */}
+          <nav className="sidebar-rail" aria-label="侧栏快捷入口">
+            <button className="rail-btn rail-expand" onClick={() => setSidebarCollapsed(false)}
+              aria-label="展开会话侧栏" title={`展开会话侧栏（${MOD_KEY}B）`}>
+              <Icon as={PanelLeft} size={ICON_MD} />
+            </button>
+            <button className="rail-btn" onClick={openSessionPalette}
+              aria-label="搜索会话" title={`搜索会话（${MOD_KEY}K）`}>
+              <Icon as={Search} size={ICON_MD} />
+            </button>
+            <button className="rail-btn" onClick={() => { void newChat('') }}
+              aria-label="新建会话" title={`新建会话（${MOD_KEY}⇧N）`}>
+              <Icon as={PenLine} size={ICON_MD} />
+            </button>
+            <button className={`rail-btn${view === 'cron' ? ' is-on' : ''}`} onClick={() => openCronPage(null, false)}
+              aria-label="定时任务" title="定时任务（所有后台任务）">
+              <Icon as={Clock} size={ICON_MD} />
+            </button>
+            <button className={`rail-btn${view === 'remote' ? ' is-on' : ''}`} onClick={() => setView('remote')}
+              aria-label="远端机器" title="远端机器（连上一台无头宿主）">
+              <Icon as={Server} size={ICON_MD} />
+            </button>
+            <div className="rail-spacer" />
+            <button className={`rail-btn${view === 'settings' ? ' is-on' : ''}`} onClick={() => setView('settings')}
+              aria-label="设置" title="设置：config.yaml 里的可配置项">
+              <SettingsIcon size={ICON_MD} />
+            </button>
+          </nav>
           {/* The sidebar's own top row: the app's name, and ONE button — search.
               The strip above stays empty on purpose (it is the traffic lights' room off macOS and
               the window's drag handle), so this is where the sidebar's own chrome begins.
@@ -3581,8 +3621,8 @@ function App() {
           <div className="sidebar-top">
             <span className="sidebar-brand">Tachi</span>
             <div className="sidebar-actions">
-              <button className="sidebar-search" aria-label="搜索会话" title="搜索会话（⌘K）"
-                onClick={() => { setPaletteOpen(false); setFilePaletteOpen(false); setModelPalette(null); setSessionPaletteOpen(true) }}>
+              <button className="sidebar-search" aria-label="搜索会话" title={`搜索会话（${MOD_KEY}K）`}
+                onClick={openSessionPalette}>
                 <Icon as={Search} size={ICON_MD} />
               </button>
               {/* The full page's other door. The popover in the composer is the quick look;
@@ -3819,7 +3859,7 @@ function App() {
               it is what the reader calls this conversation, and with the sidebar folded there was
               otherwise nothing on screen saying which one was open. */}
           <header className="titlebar drag-region">
-            <button className={`sidebar-toggle no-drag ${sidebarCollapsed ? 'is-collapsed' : ''}`} onClick={() => setSidebarCollapsed((v) => !v)} title={sidebarCollapsed ? '展开会话侧栏' : '收起会话侧栏'}>
+            <button className={`sidebar-toggle no-drag ${sidebarCollapsed ? 'is-collapsed' : ''}`} onClick={() => setSidebarCollapsed((v) => !v)} title={`${sidebarCollapsed ? '展开会话侧栏' : '收起会话侧栏'}（${MOD_KEY}B）`}>
               <Icon as={PanelLeft} size={ICON_MD} />
             </button>
             <div className="titlebar-title" title={sessionTitle || undefined}>{sessionTitle}</div>

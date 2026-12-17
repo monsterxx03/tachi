@@ -11,8 +11,8 @@
 //     sidebar is the column that gives way, not the one that takes;
 //   • the width has a CSS transition (folding and unfolding animate), so a drag has to turn it off —
 //     a transitioned width lags the pointer by its duration — which is what `.is-resizing` is for;
-//   • a COLLAPSED sidebar has no width at all (the CSS owns that state), so the hook hands back
-//     `null` and App leaves the element's style alone.
+//   • a COLLAPSED sidebar has no width of the reader's (the CSS owns that state — the narrow rail),
+//     so the hook hands back `null` and App leaves the element's style alone.
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { AgentService } from '../bindings/github.com/monsterxx03/tachi/desktop'
