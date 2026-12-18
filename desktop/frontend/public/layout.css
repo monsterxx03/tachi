@@ -17,7 +17,7 @@
   background: transparent;
   display: flex;
   flex-direction: column;
-  padding: 0 10px 10px;
+  padding: 0 8px 10px;
   overflow: hidden;
   transition: width 0.22s var(--ease), min-width 0.22s var(--ease), padding 0.22s var(--ease);
 }
@@ -591,36 +591,33 @@ body.is-resizing-y .jump-latest {
 .session-list {
   flex: 1;
   overflow-y: auto;
+  padding-bottom: 4px;
 }
 
-/* One conversation. ONE line — the title, the marks that say what is happening, and the time at the
-   far right. It used to be two (title above, time and state marks below), which cost ~53px per
-   conversation: a hundred conversations became a scroll hunt, and every row read as a small card
-   rather than as a line in a list. The time fits on the line now that it is short (fmtRowWhen: the
-   clock today, the date otherwise) and it sits at the END, so the times form one column down the
-   right edge however the marks in front of them differ. */
+/* One conversation. ONE line — full-width row pill with text aligned on the sidebar's 30px
+   reading rail (--group-indent), title in primary ink, quiet timestamp at the far right. */
 .session {
   position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 9px;
+  padding: 6px 8px 6px var(--group-indent);
   border-radius: var(--radius-sm);
   cursor: pointer;
   margin-bottom: 1px;
-  line-height: 1.35;
-  transition: background 0.15s var(--ease), box-shadow 0.15s var(--ease);
+  line-height: 1.38;
+  transition: background 0.15s var(--ease);
 }
 .session:hover { background: var(--hover); }
-/* Active session: elevated warm paper card on the frosted rail (Bear / Apple Notes style)
-   instead of a full-bleed blue bar. Keeps secondary metadata and status marks legible in
-   their own semantic colours without re-inking everything to white. */
+/* Active session: restrained flat macOS source-list selection fill without floating card shadow. */
 .session.active {
-  background: var(--active-row-bg);
-  box-shadow: var(--active-row-shadow);
+  background: var(--sidebar-active-bg);
+  box-shadow: none;
 }
-.session.active .session-title { color: var(--text); font-weight: 580; }
+.session.active:hover { background: var(--sidebar-active-bg); }
+.session.active .session-title { color: var(--text); font-weight: 500; }
 .session.active .session-marks { color: var(--text-dim); }
+.session.active .session-when { opacity: 0.85; }
 .session.active .session-pin,
 .session.active .session-cron { color: var(--accent-2); }
 .session.active .session-tag { color: var(--text-dim); border-color: var(--border-2); }
@@ -652,7 +649,8 @@ body.is-resizing-y .jump-latest {
   flex: 1 1 auto;
   min-width: 0;
   font-size: var(--fs-ui);
-  color: var(--text-dim);
+  font-weight: 400;
+  color: var(--text);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -702,35 +700,35 @@ body.is-resizing-y .jump-latest {
   flex: none;
   font-size: var(--fs-meta);
   color: var(--text-faint);
+  opacity: 0.72;
   font-variant-numeric: tabular-nums;
 }
 
 /* ── Project groups (design §7.1) ────────────────────────────────────────── */
-/* The sidebar's own top row, below the window strip: the app's name and the one entry point the
-   sidebar was missing (search, ⌘K). The name sits here rather than on the strip because the strip
-   is the window's — it carries the traffic lights off macOS and is the window's drag handle, and
-   nothing of the app's belongs in it. */
+/* The sidebar's own top row, sitting cleanly below the window strip and aligned with the
+   content canvas's titlebar horizon. */
 .sidebar-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 4px 8px 8px;
+  padding: 6px 2px 6px 8px;
+  margin-bottom: 2px;
 }
 .sidebar-brand {
-  font-size: var(--fs-body);
-  font-weight: 620;
+  font-size: var(--fs-ui);
+  font-weight: 600;
   letter-spacing: -0.01em;
-  color: var(--text-dim);
+  color: var(--text);
 }
 .sidebar-search {
   display: grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
   border: none;
   border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--text-faint);
+  color: var(--text-dim);
   cursor: pointer;
   transition: background 0.15s var(--ease), color 0.15s var(--ease);
 }
@@ -738,25 +736,21 @@ body.is-resizing-y .jump-latest {
 .sidebar-actions { display: flex; align-items: center; gap: 2px; }
 .sidebar-search.is-on { background: var(--accent-soft); color: var(--accent-2); }
 
-/* 新会话: a quiet line, not a card. It used to be a white rounded box with a shadow — the shape of
-   an input field, and the brightest thing in the panel, competing with the ACTIVE row (the one
-   element in the list that is supposed to stand out) for the eye. Filling in the whole width was
-   what made it read as a box to type into. What is left is the accent pencil, the label, and a wash
-   on hover: the most repeated action in the app, without a second card around it. */
+/* 新会话: full-width action row sharing the sidebar's 8px icon rail and 30px text rail. */
 .new-chat {
   display: flex;
   align-items: center;
   gap: 8px;
-  width: calc(100% - 4px);
-  margin: 0 2px 8px;
-  padding: 5px 8px;
+  width: 100%;
+  margin: 0 0 8px;
+  padding: 6px 8px;
   border: none;
   border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--text-dim);
+  color: var(--text);
   font-family: inherit;
   font-size: var(--fs-ui);
-  font-weight: 540;
+  font-weight: 500;
   text-align: left;
   cursor: pointer;
   transition: background 0.15s var(--ease), color 0.15s var(--ease);
@@ -764,20 +758,17 @@ body.is-resizing-y .jump-latest {
 .new-chat:hover { background: var(--hover); color: var(--text); }
 .new-chat svg { flex: none; color: var(--accent-2); }
 
-/* The sidebar's organising action, at the foot of the list: a quiet line, not a dashed box. It was
-   a box above the conversations — the most prominent thing on the first screen, for the action a
-   reader takes least often (a project is made once and then holds conversations for weeks). It keeps
-   the ＋ that every group header wears, so the two create gestures still read as siblings. */
+/* The sidebar's organising action, flush on the same left rail as every other sidebar control. */
 .new-project {
   display: flex;
   align-items: center;
-  gap: 7px;
-  width: auto;
-  padding: 5px 9px;
-  margin: 6px 0 0 var(--group-indent);
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  margin: 4px 0 0;
   background: transparent;
   border: none;
-  color: var(--text-faint);
+  color: var(--text-dim);
   border-radius: var(--radius-sm);
   font-size: var(--fs-ui);
   font-family: inherit;
@@ -785,65 +776,60 @@ body.is-resizing-y .jump-latest {
   cursor: pointer;
   transition: background 0.15s var(--ease), color 0.15s var(--ease);
 }
-.new-project:hover { background: var(--hover); color: var(--accent-2); }
+.new-project:hover { background: var(--hover); color: var(--text); }
 
-/* A group header: one row, no heavier than a session row. It used to be a taller box carrying a
-   bigger name — which read as a second kind of list, above the conversations, for what is only a
-   way of sorting them. The name is still larger than a row's title (see the note below) and the
-   whole header still toggles, but the header now competes with the rows for space instead of
-   standing over them. */
+/* A macOS source-list section header: quiet secondary label so the conversation titles beneath
+   carry the primary visual weight. */
 .proj-head {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 8px;
-  margin-top: 6px;
+  gap: 8px;
+  padding: 5px 4px 5px 8px;
+  margin-top: 12px;
   border-radius: var(--radius-sm);
+  transition: background 0.15s var(--ease);
 }
+.session-list > .proj-head:first-child { margin-top: 2px; }
 .proj-head:hover { background: var(--hover); }
 .proj-toggle {
   border: none;
   background: transparent;
   color: var(--text-faint);
-  /* The one control that says "these rows are a group": a <Caret>, centred in a fixed box so the
-     header's baseline does not move when the group opens. */
+  /* 14px slot matching every 14px sidebar row icon, so carets and icons share one vertical axis. */
   display: grid;
   place-items: center;
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
   padding: 0;
   cursor: pointer;
   font-family: inherit;
 }
+.proj-head:hover .proj-toggle { color: var(--text-dim); }
 .proj-toggle:hover { color: var(--accent-2); }
 .proj-name {
   flex: 1;
   min-width: 0;
-  /* A group heading, and the parent of the rows below it: it has to read LARGER than
-     .session-title (--fs-ui, 13px), or the sidebar looks like two levels of the same size. 14 vs
-     13.5 was that failure — true on paper, invisible on screen. The gap is one whole step of the
-     ladder (14 vs 13) because the header is no longer a card standing over the list; what has to
-     survive is that it reads as a level above, not that it reads as a different component.
-     `sidebar-text` asserts exactly this order. */
-  font-size: var(--fs-body);
-  font-weight: 600;
-  color: var(--text);
+  font-size: var(--fs-meta);
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  color: var(--text-dim);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  transition: color 0.15s var(--ease);
 }
-/* The header's count is a footnote: it says how many conversations are in there without asking for
-   the eye that the ＋ beside it needs. So it is the smallest step and it fades back until the header
-   is under the pointer — the number is still one gesture away, and a list of groups stops looking
-   like a spreadsheet. */
+.proj-head:hover .proj-name { color: var(--text); }
 .proj-count {
   flex-shrink: 0;
   font-size: var(--fs-meta);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
   color: var(--text-faint);
-  opacity: 0.6;
+  opacity: 0.55;
   transition: opacity 0.15s var(--ease);
 }
-.proj-head:hover .proj-count { opacity: 1; }
+.proj-head:hover .proj-count { opacity: 0.9; }
 /* "Your conversation is in this (collapsed) group": a compact tick, because the group's rows are
    not on screen to carry the highlight. It takes the active row's own accent pair, so the marker
    and the row it stands for read as one thing. */
@@ -939,20 +925,23 @@ body.is-resizing-y .jump-latest {
   border: none;
   background: transparent;
   color: var(--text-faint);
+  opacity: 0.55;
   font-size: var(--fs-ui);
   padding: 0;
   border-radius: var(--radius-sm);
   cursor: pointer;
   font-family: inherit;
-  transition: background 0.12s var(--ease), color 0.12s var(--ease);
+  transition: opacity 0.12s var(--ease), background 0.12s var(--ease), color 0.12s var(--ease);
 }
+.proj-head:hover .proj-add,
+.proj-add:focus-visible { opacity: 1; color: var(--text-dim); }
 .proj-add:hover { background: var(--hover-2); color: var(--text); }
 .project-rename {
   flex: 1;
   min-width: 0;
   font-family: inherit;
-  font-size: var(--fs-label);
-  font-weight: 600;
+  font-size: var(--fs-meta);
+  font-weight: 500;
   color: var(--text);
   background: var(--panel-solid);
   border: 1px solid var(--accent-line);
@@ -963,29 +952,20 @@ body.is-resizing-y .jump-latest {
 /* A refused rename (empty or duplicate name) is shown under its own header: the editor
    stays open, so the reason has to be attached to it rather than to a toast. */
 .proj-notice {
-  padding: 5px 10px 3px 24px;
+  padding: 4px 8px 2px var(--group-indent);
   font-size: var(--fs-meta);
   color: var(--red);
 }
-/* A group's rows are indented so their titles line up with the group's NAME, inside their own
-   container: a header-relative sibling selector would also indent whatever follows the group. EVERY
-   group has one of these — a project's and the 无项目 bucket's alike (that one carries is-loose, for
-   the two places that need to tell the groups apart: a driver's selector, and the docs).
-
-   The indent is the whole of it now. It used to also hang off a 2px RAIL, on the argument that
-   indentation alone does not say 「these rows are in that group」 — true in the abstract, but in a
-   list this dense the rail drew a second column of verticals down the whole sidebar, one per group,
-   competing with the rows it was supposed to group. The nesting is read from the header above it
-   (a name, a count, a ＋) and from every row being at the same step, which is what indentation is
-   for. The step itself is --group-indent: 12px left every title 9px to the left of the name above
-   it, so the rows lined up with nothing. */
+/* Group rows span the full sidebar width (no left margin cropping hover/active pills); indentation
+   lives inside each row's padding-left (--group-indent) so text aligns with the header above. */
 .proj-rows {
-  margin-left: var(--group-indent);
+  margin-left: 0;
+  margin-top: 2px;
 }
 /* A project with no sessions yet: the header above is where the first one is created, so the
    group says so instead of looking broken (and instead of being hidden, which is worse). */
 .proj-empty {
-  padding: 5px 8px 3px;
+  padding: 5px 8px 4px var(--group-indent);
   font-size: var(--fs-label);
   color: var(--text-faint);
 }
@@ -1004,7 +984,7 @@ body.is-resizing-y .jump-latest {
   display: flex;
   align-items: center;
   gap: 5px;
-  margin: 0 0 2px 10px;
+  margin: 1px 0 2px var(--group-indent);
   padding: 4px 8px;
   border-left: 2px solid var(--border-2);
   border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
@@ -1029,8 +1009,8 @@ body.is-resizing-y .jump-latest {
    ABOVE it. Its own click/scroll behaviour lives in the component. */
 .session-more {
   display: block;
-  width: calc(100% - 10px);
-  margin: 0 0 4px 10px;
+  width: calc(100% - var(--group-indent));
+  margin: 1px 0 4px var(--group-indent);
   padding: 4px 8px;
   border: none;
   border-left: 2px solid var(--border-2);
@@ -1046,8 +1026,8 @@ body.is-resizing-y .jump-latest {
 
 /* A session kept only as the pre-compaction half of a chain: indented under its successor, and
    its own meta says so — the title alone cannot tell the two apart. */
-.session.is-compacted { margin-left: 12px; }
-.session.is-compacted .session-title { font-size: var(--fs-label); color: var(--text-faint); }
+.session.is-compacted { padding-left: calc(var(--group-indent) + 12px); }
+.session.is-compacted .session-title { font-size: var(--fs-label); color: var(--text-dim); }
 /* A state chip in the row's meta line (压缩前 / 只读 · 某台机器). One line, always: it is a label,
    not a sentence — the sentence is the row's tooltip. `flex: 0 1 auto` + ellipsis means a long node
    name gives way to the timestamp rather than wrapping the row to five lines (which is exactly what
@@ -1174,8 +1154,8 @@ body.is-resizing-y .jump-latest {
    (新建项目, 快捷对话, 设置) read as one column instead of three sizes of grey. */
 .sidebar-footer {
   border-top: 1px solid var(--border);
-  margin-top: 8px;
-  padding: 8px 0 2px;
+  margin-top: 6px;
+  padding: 6px 0 0;
 }
 /* Real <button>s (keyboard reachable), styled flat into the footer. Entries
    whose feature does not exist yet are disabled rather than left as silent
@@ -1183,9 +1163,9 @@ body.is-resizing-y .jump-latest {
 .footer-item {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   width: 100%;
-  padding: 5px 9px;
+  padding: 6px 8px;
   border: none;
   background: transparent;
   font-family: inherit;

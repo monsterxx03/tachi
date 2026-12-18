@@ -72,6 +72,8 @@
   /* Active sidebar/rail selection card — soft elevated paper instead of loud full-bleed blue. */
   --active-row-bg: rgba(255, 255, 255, 0.88);
   --active-row-shadow: 0 1px 3px rgba(36, 28, 18, 0.08), 0 0 0 0.5px rgba(36, 28, 18, 0.07);
+  /* Native macOS source-list selection fill for the conversation sidebar: flat and calm, no card shadow. */
+  --sidebar-active-bg: rgba(42, 34, 24, 0.088);
 
   /* Warm neutral ink veils for borders, washes and hover surfaces. */
   --border: rgba(42, 34, 24, 0.085);
@@ -204,11 +206,10 @@
      small to make out"). .caret uses this number for its box. */
   --caret-size: 11px;
 
-  /* How far a group's rows sit from the sidebar's content edge: enough that a row's TITLE lines up
-     with its group's NAME (the header's 8px padding + its 16px caret box + the 6px gap = 30px, and
-     a row's own padding-left is 9px). Rows used to stop 12px in, which put every title 9px to the
-     LEFT of the name above it — aligned with neither the caret nor the name. */
-  --group-indent: 21px;
+  /* Leading inset for a group's rows inside full-width sidebar items: 8px row padding + 14px icon/caret
+     slot + 8px gap = 30px, so every session title sits on the same vertical reading rail as every
+     group name and sidebar action label while hover/active fills span the full row width. */
+  --group-indent: 30px;
 
   /* Disclosure caret for borderless <select>s — stroke mirrors --text-faint. */
   --icon-caret: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.6 4.6 6 8l3.4-3.4' fill='none' stroke='%23656058' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
@@ -327,6 +328,7 @@
 
   --active-row-bg: rgba(255, 248, 236, 0.10);
   --active-row-shadow: inset 0 0.5px 0 rgba(255, 250, 240, 0.11), 0 1px 3px rgba(0, 0, 0, 0.28);
+  --sidebar-active-bg: rgba(255, 248, 236, 0.115);
 
   --border: rgba(255, 245, 230, 0.08);
   --border-2: rgba(255, 245, 230, 0.14);

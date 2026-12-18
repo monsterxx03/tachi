@@ -49,31 +49,21 @@
       ? under.map((x) => `${x.px}px «${smoke.text(x.el).slice(0, 14)}»`).join(' / ')
       : `${allText.length} 处文字，最小 ${Math.min(...allText.map((x) => x.px))}px`)
 
-  // The hierarchy the complaint was about: a group heading must read as the PARENT of the rows
-  // below it, not as one more row. The bucket's heading is the same rule — it is a group heading
-  // like a project's, not a quieter caption.
-  smoke.check('组头严格大于行标题（层级看得出来）', sizes['组头 .proj-name'] > sizes['行标题 .session-title'],
-    `组头 ${sizes['组头 .proj-name']}px vs 行标题 ${sizes['行标题 .session-title']}px`)
+  // macOS source-list hierarchy: conversation titles carry the primary visual weight (13px) while
+  // group headers stay a quieter section label (12px). The 无项目 bucket uses the same header scale.
+  smoke.check('行标题大于组头（会话是主角，分组名保持克制）', sizes['行标题 .session-title'] > sizes['组头 .proj-name'],
+    `行标题 ${sizes['行标题 .session-title']}px vs 组头 ${sizes['组头 .proj-name']}px`)
   smoke.check('「无项目」的组头跟项目的组头同一档',
     sizes['桶组头 .proj-head.is-loose .proj-name'] === sizes['组头 .proj-name'],
     `${sizes['桶组头 .proj-head.is-loose .proj-name']}px vs ${sizes['组头 .proj-name']}px`)
 
-  // Which group a row belongs to is read from the INDENT, and nothing else: every group's rows sit
-  // one step inside their container, and the container is the only thing that says whose they are.
-  //
-  // There used to be a rail here as well (2px of --border-2 down the left of .proj-rows), on the
-  // argument that indentation alone is ambiguous. It was removed on 2026-10-17: in a dense list it
-  // drew a vertical line down the whole sidebar, one per group, which read as a second column of
-  // separators rather than as grouping. So what this pins is that the indent EXISTS and is a real
-  // step (not 1–2px), measured on the row's own parent — the rows themselves are the same box in
-  // every group, which is exactly why a margin-only difference was once called ambiguous.
-  const indentOf = (el) => {
-    const p = el.parentElement
-    return p ? parseFloat(getComputedStyle(p).marginLeft) : 0
-  }
+  // Full-width rows with inner text indent: the active/hover highlight spans the full sidebar width
+  // (no margin cropping on .proj-rows) while each row's padding-left aligns titles onto the shared
+  // reading rail with the group header above it.
+  const indentOf = (el) => parseFloat(getComputedStyle(el).paddingLeft) || 0
   const projRows = smoke.qa('.sidebar .proj-rows:not(.is-loose) .session')
-  smoke.check('项目组的行缩进了一档（读得出它属于这个组）', projRows.length > 0 && projRows.every((r) => indentOf(r) >= 8),
-    `${projRows.length} 行，缩进 ${projRows.map((r) => indentOf(r)).join('/')}px`)
+  smoke.check('项目组的行文字缩进对齐且整行铺满', projRows.length > 0 && projRows.every((r) => indentOf(r) >= 20),
+    `${projRows.length} 行，内边距 ${projRows.map((r) => indentOf(r)).join('/')}px`)
   smoke.check('组容器上没有竖线（2026-10-17 去掉了那条导轨）',
     projRows.length > 0 && (() => {
       const rail = getComputedStyle(smoke.qa('.sidebar .proj-rows')[0])
@@ -104,8 +94,8 @@
     }, '在「无项目」组里建出一条会话', 8000)
   smoke.check('桶的 ＋ 建出的行就落在桶里（那一组自己展开）',
     !!created, (created ? created.length + ' 行' : '没有那一行') + '，当前会话 ' + shownId())
-  smoke.check('无项目桶的行也缩进了一档（跟项目组是同一套壳）',
-    !!created && created.every((r) => indentOf(r) >= 8),
+  smoke.check('无项目桶的行也缩进对齐（跟项目组是同一套壳）',
+    !!created && created.every((r) => indentOf(r) >= 20),
     created ? created.map((r) => indentOf(r)).join('/') + 'px' : '(没有行)')
   smoke.check('一行挂的是它自己那组的容器（没串到别的组）',
     !!created && created.every((r) => r.closest('.proj-rows').classList.contains('is-loose')),

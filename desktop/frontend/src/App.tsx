@@ -3623,7 +3623,7 @@ function App() {
             <div className="sidebar-actions">
               <button className="sidebar-search" aria-label="搜索会话" title={`搜索会话（${MOD_KEY}K）`}
                 onClick={openSessionPalette}>
-                <Icon as={Search} size={ICON_MD} />
+                <Icon as={Search} size={ICON_SM} />
               </button>
               {/* The full page's other door. The popover in the composer is the quick look;
                   this one is where a reader goes to manage tasks — and it is beside search
@@ -3631,14 +3631,14 @@ function App() {
               <button className={`sidebar-search${view === 'cron' ? ' is-on' : ''}`}
                 aria-label="定时任务" title="定时任务（所有后台任务）"
                 onClick={() => openCronPage(null, false)}>
-                <Icon as={Clock} size={ICON_MD} />
+                <Icon as={Clock} size={ICON_SM} />
               </button>
               {/* 别的机器：一台跑在 NAS / VPS 上的无头宿主。它是同一个应用的第二块屏，能力收窄
                   （见 remote.tsx），所以给的是一个页面而不是第三条侧栏入口。 */}
               <button className={`sidebar-search${view === 'remote' ? ' is-on' : ''}`}
                 aria-label="远端机器" title="远端机器（连上一台无头宿主）"
                 onClick={() => setView('remote')}>
-                <Icon as={Server} size={ICON_MD} />
+                <Icon as={Server} size={ICON_SM} />
               </button>
             </div>
           </div>
@@ -3653,7 +3653,7 @@ function App() {
               and that project's own ＋. */}
           <button className="new-chat" onClick={() => { void newChat('') }}
             title="新建会话（⌘⇧N）">
-            <Icon as={PenLine} size={ICON_MD} />
+            <Icon as={PenLine} size={ICON_SM} />
             <span>新会话</span>
           </button>
           {/* The list, then the organising action under it: 新建项目 is how a reader groups
