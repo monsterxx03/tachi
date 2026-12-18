@@ -57,9 +57,10 @@
   background: transparent;
   color: var(--text-dim);
   cursor: pointer;
-  transition: background 0.15s var(--ease), color 0.15s var(--ease);
+  transition: background 0.14s var(--ease), color 0.14s var(--ease), transform 0.08s var(--ease);
 }
 .rail-btn:hover { background: var(--hover); color: var(--text); }
+.rail-btn:active { transform: scale(0.94); }
 /* The rail's active page (cron / remote / settings) reads the way the sidebar's own entry does. */
 .rail-btn.is-on { background: var(--accent-soft); color: var(--accent-2); }
 .rail-spacer { flex: 1; min-height: 6px; }
@@ -97,8 +98,12 @@
   position: relative; /* the resize handle is anchored to this edge */
   display: flex;
   flex-direction: column;
-  background: transparent;
+  background: var(--app-bg);
+  margin: 6px 6px 6px 0;
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-canvas);
   overflow: hidden;
+  animation: panel-slide-in 0.18s var(--ease) both;
 }
 
 /* The grab strip along the panel's left edge. It lives INSIDE the panel because the panel
@@ -150,8 +155,12 @@ body.is-resizing-y .jump-latest {
   position: relative;  /* 拖拽把手锚在这条边上 */
   display: flex;
   flex-direction: column;
-  background: transparent;
+  background: var(--app-bg);
+  margin: 6px 6px 6px 0;
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-canvas);
   overflow: hidden;
+  animation: panel-slide-in 0.18s var(--ease) both;
 }
 /* 与 .oneoff-resizer 同一套：把手在面板内（面板自己裁溢出），6px 是因为指针要落得上去。 */
 .filetree-resizer {
@@ -175,8 +184,12 @@ body.is-resizing-y .jump-latest {
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
-  padding: 12px 12px 10px;
+  height: var(--titlebar-h);
+  padding: 0 12px;
   border-bottom: 1px solid var(--border);
+  background: var(--titlebar-bg);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
 }
 .filetree-title {
   flex: 1;
@@ -197,9 +210,10 @@ body.is-resizing-y .jump-latest {
   color: var(--text-dim);
   font-size: var(--fs-label);
   cursor: pointer;
-  transition: background 0.15s var(--ease), color 0.15s var(--ease);
+  transition: background 0.14s var(--ease), color 0.14s var(--ease), transform 0.08s var(--ease);
 }
 .filetree-icon:hover { background: var(--accent-soft); color: var(--accent-2); }
+.filetree-icon:active { transform: scale(0.94); }
 /* The 「只看改动」 switch, while it is on: the accent colour is the state, because a toggle that
    only looks like a button is one the reader cannot tell is on (it also carries aria-pressed). */
 .filetree-icon.is-on { background: var(--accent-soft); color: var(--accent-2); }
@@ -230,7 +244,7 @@ body.is-resizing-y .jump-latest {
 }
 .filetree-row:hover { background: var(--hover); }
 /* 选中的东西 = 内容列正在显示它。 */
-.filetree-row.is-selected { background: var(--accent-soft); color: var(--text); }
+.filetree-row.is-selected { background: var(--sidebar-active-bg); color: var(--text); font-weight: 500; }
 /* 键盘所在的行是一道左侧竖条，不是第二层底色：选中与"光标在这儿"是两件不同的事，
    而它们可以同时成立（读者用方向键走过自己正在读的那个文件）。 */
 .filetree-row.is-cursor { box-shadow: inset 2px 0 0 var(--accent-2); }
@@ -341,6 +355,7 @@ body.is-resizing-y .jump-latest {
   /* 与 .app、.settings-view 同一张平面（--app-bg）：第三块不透明的面盖在内容列上，它跟旁边那块
      必须是同一个底色，否则一眼就能看出"这块是贴上去的"。 */
   background: var(--app-bg);
+  animation: page-fade-in 0.14s var(--ease) both;
 }
 .fileview-head {
   display: flex;
@@ -529,8 +544,12 @@ body.is-resizing-y .jump-latest {
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
-  padding: 12px 12px 10px;
+  height: var(--titlebar-h);
+  padding: 0 12px;
   border-bottom: 1px solid var(--border);
+  background: var(--titlebar-bg);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
 }
 
 .oneoff-title {
@@ -541,18 +560,24 @@ body.is-resizing-y .jump-latest {
   letter-spacing: 0.02em;
 }
 
-/* The switcher: one entry per run of this session. A native <select> because the
-   list is a menu of records, and the platform already knows how to present one. */
+/* The switcher: one entry per run of this session. Styled cleanly with our custom caret. */
 .oneoff-select {
+  -webkit-appearance: none;
+  appearance: none;
   flex: 1;
   min-width: 0;
-  padding: 4px 6px;
+  padding: 4px 22px 4px 8px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: var(--panel-solid);
+  background-color: var(--panel-solid);
+  background-image: var(--icon-caret);
+  background-repeat: no-repeat;
+  background-position: right 6px center;
+  background-size: 11px 11px;
   color: var(--text);
   font-family: inherit;
   font-size: var(--fs-meta);
+  cursor: pointer;
 }
 
 .oneoff-icon {
@@ -567,9 +592,10 @@ body.is-resizing-y .jump-latest {
   color: var(--text-dim);
   font-size: var(--fs-label);
   cursor: pointer;
-  transition: background 0.15s var(--ease), color 0.15s var(--ease);
+  transition: background 0.14s var(--ease), color 0.14s var(--ease), transform 0.08s var(--ease);
 }
 .oneoff-icon:hover { background: var(--accent-soft); color: var(--accent-2); }
+.oneoff-icon:active { transform: scale(0.94); }
 
 .sidebar-toggle {
   display: grid;
@@ -582,9 +608,10 @@ body.is-resizing-y .jump-latest {
   background: transparent;
   color: var(--text-dim);
   cursor: pointer;
-  transition: background 0.15s var(--ease), color 0.15s var(--ease);
+  transition: background 0.14s var(--ease), color 0.14s var(--ease), transform 0.08s var(--ease);
 }
 .sidebar-toggle:hover { background: var(--hover); color: var(--text); }
+.sidebar-toggle:active { transform: scale(0.94); }
 
 .new-chat-plus { display: inline-flex; align-items: center; font-size: var(--fs-ui); }
 
@@ -730,9 +757,10 @@ body.is-resizing-y .jump-latest {
   background: transparent;
   color: var(--text-dim);
   cursor: pointer;
-  transition: background 0.15s var(--ease), color 0.15s var(--ease);
+  transition: background 0.14s var(--ease), color 0.14s var(--ease), transform 0.08s var(--ease);
 }
 .sidebar-search:hover { background: var(--hover); color: var(--text); }
+.sidebar-search:active { transform: scale(0.94); }
 .sidebar-actions { display: flex; align-items: center; gap: 2px; }
 .sidebar-search.is-on { background: var(--accent-soft); color: var(--accent-2); }
 
@@ -1088,13 +1116,14 @@ body.is-resizing-y .jump-latest {
   margin-left: auto;
   flex-shrink: 0;
   padding: 3px 10px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-2);
   border-radius: var(--radius-sm);
-  background: var(--chrome-1);
+  background: var(--panel-solid);
   color: var(--text-dim);
   font: inherit;
   font-size: var(--fs-meta);
   cursor: pointer;
+  transition: color 0.14s var(--ease), border-color 0.14s var(--ease), background 0.14s var(--ease);
 }
 .managed-banner-stop:hover { color: var(--accent-2); border-color: var(--accent-line); }
 .managed-banner-stop-note { color: var(--text-dim); font-size: var(--fs-meta); }
@@ -1156,6 +1185,19 @@ body.is-resizing-y .jump-latest {
   border-top: 1px solid var(--border);
   margin-top: 6px;
   padding: 6px 0 0;
+}
+.sidebar-footer-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.sidebar-footer-row .footer-item {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.sidebar-rail .theme-toggle {
+  width: 30px;
+  height: 30px;
 }
 /* Real <button>s (keyboard reachable), styled flat into the footer. Entries
    whose feature does not exist yet are disabled rather than left as silent
@@ -1310,8 +1352,8 @@ body.is-resizing-y .jump-latest {
   position: relative;
   display: grid;
   place-items: center;
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   padding: 0;
   border: none;
   border-radius: var(--radius-sm);
@@ -1319,9 +1361,10 @@ body.is-resizing-y .jump-latest {
   color: var(--text-dim);
   cursor: pointer;
   flex-shrink: 0;
-  transition: background 0.15s var(--ease), color 0.15s var(--ease);
+  transition: background 0.14s var(--ease), color 0.14s var(--ease), transform 0.08s var(--ease);
 }
 .theme-toggle:hover { background: var(--hover); color: var(--text); }
+.theme-toggle:active { transform: scale(0.94); }
 .theme-ico {
   display: grid;
   place-items: center;

@@ -10,6 +10,7 @@
   z-index: var(--z-page);
   display: flex;
   background: var(--rail-veil);
+  animation: page-fade-in 0.14s var(--ease) both;
 }
 
 /* ── Left rail: categories and the way back ─────────────────────────────────── */
@@ -28,23 +29,22 @@
 .settings-back {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 7px 10px;
+  gap: 7px;
+  padding: 6px 8px;
   margin-bottom: 10px;
-  border: 1px solid var(--border);
-  background: var(--active-row-bg);
-  box-shadow: var(--active-row-shadow);
+  border: none;
+  background: transparent;
   font-family: inherit;
   font-size: var(--fs-ui);
-  font-weight: 520;
+  font-weight: 500;
   text-align: left;
-  color: var(--text);
+  color: var(--text-dim);
   border-radius: var(--radius-sm);
   cursor: pointer;
-  transition: background 0.14s var(--ease), border-color 0.14s var(--ease), transform 0.1s var(--ease);
+  transition: background 0.14s var(--ease), color 0.14s var(--ease), transform 0.08s var(--ease);
 }
-.settings-back:hover { background: var(--panel-solid); border-color: var(--border-2); }
-.settings-back:active { transform: scale(0.985); }
+.settings-back:hover { background: var(--hover); color: var(--text); }
+.settings-back:active { transform: scale(0.98); }
 
 /* Must stay strictly larger than .settings-cat (14px vs 13px) — pinned by settings smoke. */
 .settings-group-label {
@@ -73,12 +73,12 @@
   transition: background 0.14s var(--ease), color 0.14s var(--ease), box-shadow 0.14s var(--ease);
 }
 .settings-cat:hover { background: var(--hover); color: var(--text); }
-/* Selected category: elevated warm card matching the main sidebar's active session row. */
+/* Selected category: flat calm macOS source-list selection matching the main sidebar. */
 .settings-cat.is-active {
-  background: var(--active-row-bg);
-  box-shadow: var(--active-row-shadow);
+  background: var(--sidebar-active-bg);
+  box-shadow: none;
   color: var(--text);
-  font-weight: 580;
+  font-weight: 560;
 }
 .settings-cat-count { font-size: var(--fs-meta); color: var(--text-faint); font-weight: 400; font-variant-numeric: tabular-nums; }
 .settings-cat.is-active .settings-cat-count { color: var(--accent-2); font-weight: 540; }
@@ -95,6 +95,7 @@
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-canvas);
   overflow: hidden;
+  animation: canvas-rise-in 0.18s var(--ease) both;
 }
 
 .settings-head {

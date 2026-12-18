@@ -169,6 +169,7 @@
   --radius-lg: 11px;
   --radius-xl: 16px;
   --radius-pill: 999px;
+  --mono: "SF Mono", ui-monospace, Menlo, monospace;
 
   /* Stacking order, named. There were fourteen bare numbers across six files, which is how a
      menu ends up under the panel it was opened from and nobody notices until a screenshot.
@@ -477,16 +478,36 @@ html[data-platform='darwin'][data-theme='dark'] {
   --rail-veil: rgba(22, 21, 18, 0.54);
 }
 
-/* Native macOS inactive-window softening: when the window loses focus, selection cards and
+/* Native macOS inactive-window softening: when the window loses focus, selection rows and
    primary fills gently step back just like AppKit source lists. */
 html.is-window-inactive .session.active,
 html.is-window-inactive .settings-cat.is-active,
-html.is-window-inactive .cron-nav-row.is-active {
+html.is-window-inactive .cron-nav-row.is-active,
+html.is-window-inactive .remote-host.is-on,
+html.is-window-inactive .remote-session.is-on {
   opacity: 0.78;
 }
-html.is-window-inactive .send-btn,
+html.is-window-inactive .send-btn:not(:disabled),
 html.is-window-inactive .settings-save:not(:disabled) {
   filter: saturate(0.45);
+}
+
+/* Shared subtle motion primitives for view/panel transitions and expandable disclosures. */
+@keyframes page-fade-in {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+@keyframes canvas-rise-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to   { opacity: 1; transform: none; }
+}
+@keyframes panel-slide-in {
+  from { opacity: 0; transform: translateX(10px); }
+  to   { opacity: 1; transform: none; }
+}
+@keyframes reveal-in {
+  from { opacity: 0; transform: translateY(-3px); }
+  to   { opacity: 1; transform: none; }
 }
 
 /* ── Layout ──────────────────────────────────────────────────────────────── */

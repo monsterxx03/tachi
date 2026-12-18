@@ -171,8 +171,8 @@
   background: var(--user-fill);
   color: var(--user-ink);
   border: 1px solid var(--border);
-  padding: 9px 13px;
-  border-radius: 14px 14px 4px 14px;
+  padding: 9px 14px;
+  border-radius: 16px;
   font-size: var(--fs-bubble);
   line-height: 1.54;
   max-width: 540px;
@@ -362,6 +362,7 @@
   max-height: 260px;
   overflow-y: auto;
   scrollbar-gutter: stable;
+  animation: reveal-in 0.14s var(--ease) both;
 }
 /* A failed call's output IS the error, so it does not read as just another result block: red wash,
    a red edge on the left. (The card also always offers 查看错误 now — a short `exit status 1` used
@@ -537,7 +538,7 @@
   border: 1px solid transparent;
   border-radius: var(--radius-xl);
   /* The top padding holds the invisible 8px resize strip overlay without costing an extra row. */
-  padding: 9px 11px 9px 14px;
+  padding: 11px 12px 7px 15px;
   box-shadow: var(--shadow-dock);
   transition: border-color 0.18s var(--ease), box-shadow 0.18s var(--ease);
   /* Anchors the @-file picker, which floats above the input. */
@@ -657,10 +658,12 @@
   z-index: var(--z-selection);
   width: 340px;
   max-width: calc(100vw - 24px);
-  background: var(--panel-solid);
+  background: var(--surface-glass);
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
   border: 1px solid var(--border-2);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-2);
+  box-shadow: inset 0 0.5px 0 var(--sheen), var(--shadow-2);
   padding: 8px 10px;
   animation: panel-in 0.14s var(--ease) both;
 }
@@ -850,24 +853,28 @@ body.is-resizing-y .composer-resizer::after {
 .send-btn {
   display: flex;
   align-items: center;
-  gap: 6px;
+  justify-content: center;
+  gap: 5px;
   background: var(--accent-strong);
   color: var(--on-accent);
   border: none;
-  padding: 5px 14px;
-  height: 28px;
+  padding: 0 12px;
+  height: 30px;
   border-radius: var(--radius-pill);
+  font-family: inherit;
   font-size: var(--fs-label);
   font-weight: 560;
   cursor: pointer;
-  transition: background 0.15s var(--ease), transform 0.08s var(--ease);
+  transition: background 0.15s var(--ease), color 0.15s var(--ease), transform 0.08s var(--ease);
+}
+.send-btn.is-icon {
+  width: 30px;
+  padding: 0;
 }
 .send-btn:hover { background: var(--accent-strong-hover); }
-.send-btn:active { transform: translateY(1px) scale(0.96); }
-/* Disabled is a QUIET button, not a faded one: fading the whole element took the white label down
-   with it (white at 42% on a washed terracotta — about 1.9:1), so 「排队」/「发送」 was unreadable
-   exactly when the reader needs to know which of the two they are looking at. A neutral fill with
-   the dim ink keeps the word legible and stops the shape from promising a press it will not take. */
+.send-btn:active { transform: translateY(1px) scale(0.95); }
+/* Disabled is a QUIET button, not a faded one: neutral fill with dim ink keeps the state calm
+   and stops the shape from promising a press it will not take. */
 .send-btn:disabled {
   background: var(--wash-2);
   color: var(--text-faint);
@@ -879,19 +886,19 @@ body.is-resizing-y .composer-resizer::after {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
   padding: 0;
   flex-shrink: 0;
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: 50%;
   background: transparent;
   color: var(--text-dim);
   cursor: pointer;
-  transition: color 0.15s var(--ease), border-color 0.15s var(--ease), background 0.15s var(--ease);
+  transition: color 0.15s var(--ease), border-color 0.15s var(--ease), background 0.15s var(--ease), transform 0.08s var(--ease);
 }
-.mic-btn:hover { color: var(--text); border-color: var(--border-2); background: var(--hover); }
-.mic-btn:active { transform: scale(0.96); }
+.mic-btn:hover { color: var(--text); background: var(--hover); }
+.mic-btn:active { transform: scale(0.95); }
 /* Preparing and transcribing are WAITS, not actions: the click is ignored (the app is either
    asking for a system permission or running the recognizer), so the button reads as inert. */
 .mic-btn:disabled { opacity: 0.5; cursor: default; }
@@ -909,19 +916,30 @@ body.is-resizing-y .composer-resizer::after {
   50% { opacity: 0.55; }
 }
 
-/* One row, always — the bits that must never be cut (rings, throughput, the
-   MCP button) keep their size, and the flexible labels (working dir, provider
-   selection) clip instead. Wrapping here would push the status row into two or
-   three ragged lines. */
+/* One row, always — integrated into the bottom of the composer dock with a quiet hairline so the
+   input and its controls read as one composed surface rather than floating loose controls. */
 .composer-status {
   display: flex;
   align-items: center;
   flex-wrap: nowrap;
-  gap: 6px;
-  padding: 8px 6px 0;
+  gap: 4px;
+  margin-top: 8px;
+  padding: 6px 0 0;
+  border-top: 1px solid var(--border);
   font-size: var(--fs-meta);
   color: var(--text-dim);
   min-width: 0;
+}
+.composer-box .composer-status {
+  max-width: none;
+  margin-inline: 0;
+}
+.status-sep {
+  width: 1px;
+  height: 13px;
+  background: var(--border);
+  margin: 0 2px;
+  flex-shrink: 0;
 }
 /* Popovers anchored to their own trigger (the context ring in the titlebar, the
    MCP panel and the workspace panel in the status row) wrap that trigger in
@@ -1047,14 +1065,17 @@ button.work-dir {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: calc(100% + 6px);
+  bottom: calc(100% + 8px);
   z-index: var(--z-bar);
-  background: var(--panel-solid);
+  background: var(--surface-glass);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
   border: 1px solid var(--border-2);
-  border-radius: var(--radius-sm);
-  box-shadow: var(--shadow-2);
+  border-radius: var(--radius-lg);
+  box-shadow: inset 0 0.5px 0 var(--sheen), var(--shadow-2);
   overflow: hidden;
   font-size: var(--fs-label);
+  animation: panel-in 0.15s var(--ease) both;
 }
 .at-picker-head {
   display: flex;

@@ -9,12 +9,16 @@
   if (!(await smoke.waitFor('.composer-input', 'app 挂载（编辑器出现）'))) return smoke.finish()
   if (!(await smoke.waitForSession())) return smoke.finish()
 
-  const sel = () => smoke.q('.approval-select')
-  if (!sel()) return smoke.fail('状态栏里有审批模式下拉框', '找不到 .approval-select')
-  smoke.check('默认是「需要审批」（现状）', sel().value === 'ask', sel().value)
-  const options = Array.prototype.map.call(sel().options, (o) => o.textContent.trim())
+  const sel = () => smoke.q('button.approval-select')
+  if (!sel()) return smoke.fail('状态栏里有审批模式选择器', '找不到 button.approval-select')
+  smoke.check('默认是「需要审批」（现状）', sel().getAttribute('data-value') === 'ask', sel().getAttribute('data-value'))
+  smoke.click(sel())
+  if (!(await smoke.waitFor('.option-menu .option-menu-row', '打开审批模式菜单', 3000))) return smoke.finish()
+  const options = smoke.qa('.option-menu .option-menu-label').map((o) => o.textContent.trim())
   smoke.check('两个选项：需要审批 / 无需审批',
     options.length === 2 && options[0] === '需要审批' && options[1] === '无需审批', options.join(' | '))
+  smoke.key(document.body, 'Escape')
+  await smoke.waitGone('.option-menu', '关闭审批模式菜单', 3000)
 
   // 第一轮：默认模式下命中文件 ask 规则的读取确实会问 —— 这是第二轮那个对照的前提。卡片上那句话是
   // agent 写的预览（工具 + 路径），所以"这张卡说的是这次读"能一并断出来。
@@ -31,9 +35,12 @@
 
   // 切成「无需审批」：值变成 skip 说明后端收下了这次写入（前端只在 SetSkipApproval 返回 ok 之后才改
   // 自己的状态；被拒会重读，那读回来的还是 ask）。
-  smoke.pick('.approval-select', 'skip')
-  const off = await smoke.waitFor(() => sel() && sel().value === 'skip', '下拉框切到「无需审批」')
-  smoke.check('下拉框切到「无需审批」', !!off, sel() ? sel().value : '(没有下拉框)')
+  smoke.click(sel())
+  const skipOpt = await smoke.waitFor('.option-menu .option-menu-row[data-value="skip"]', '找到「无需审批」选项', 3000)
+  if (!skipOpt) return smoke.finish()
+  smoke.click(skipOpt)
+  const off = await smoke.waitFor(() => sel() && sel().getAttribute('data-value') === 'skip', '选择器切到「无需审批」')
+  smoke.check('选择器切到「无需审批」', !!off, sel() ? sel().getAttribute('data-value') : '(没有选择器)')
 
   // 第二轮：命令 + 读文件，两条各自命中一条 ask 规则。任何一条弹卡都会把这一轮挂在等人上，于是
   // 下面那句等待超时 —— 这正是"它还在问"的信号。

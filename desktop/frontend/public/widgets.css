@@ -22,18 +22,51 @@
   flex-direction: column;
   align-items: center;
   gap: var(--sp-3);
-  padding: 96px 0;
+  padding: 88px 0 72px;
   text-align: center;
-  animation: msg-in 0.5s var(--ease) both;
+  animation: msg-in 0.42s var(--ease) both;
 }
-.welcome-title { font-size: var(--fs-hero); color: var(--text); font-weight: 620; letter-spacing: 0.01em; }
+.welcome-mark {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 13px;
+  background: var(--panel-solid);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-1);
+  color: var(--accent);
+  margin-bottom: var(--sp-1);
+}
+.welcome-title { font-size: var(--fs-hero); color: var(--text); font-weight: 620; letter-spacing: -0.015em; }
 .welcome-sub { font-size: var(--fs-ui); color: var(--text-dim); max-width: 420px; line-height: 1.65; }
+.welcome-ctx {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: var(--sp-1);
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--wash);
+  border: 1px solid var(--border);
+  color: var(--text-dim);
+  font-family: var(--mono);
+  font-size: var(--fs-meta);
+}
+.welcome-ctx-branch {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding-left: 6px;
+  border-left: 1px solid var(--border-2);
+  color: var(--text-faint);
+}
 .welcome-hints {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
   gap: var(--sp-1) var(--sp-4);
-  margin-top: var(--sp-1);
+  margin-top: var(--sp-2);
   font-size: var(--fs-meta);
   color: var(--text-faint);
 }
@@ -44,10 +77,11 @@
   font: inherit;
   font-size: var(--fs-micro);
   line-height: 1.5;
-  padding: 0 var(--sp-1);
+  padding: 0 5px;
   border: 1px solid var(--border-2);
   border-radius: var(--radius-2xs);
   background: var(--panel-solid);
+  box-shadow: inset 0 -1px 0 var(--border);
   color: var(--text-dim);
 }
 
@@ -187,6 +221,7 @@
   max-height: 200px;
   overflow-y: auto;
   scrollbar-gutter: stable;
+  animation: reveal-in 0.14s var(--ease) both;
 }
 .thinking-line { font-size: var(--fs-label); line-height: 1.6; color: var(--text-dim); font-style: italic; white-space: pre-wrap; word-break: break-word; }
 .thinking-line:not(:last-child) { margin-bottom: 2px; }
@@ -323,6 +358,7 @@
   max-height: var(--process-timeline-max, 40vh);
   overflow-y: auto;
   scrollbar-gutter: stable;
+  animation: reveal-in 0.15s var(--ease) both;
 }
 
 /* Tool card expand/collapse */
@@ -529,11 +565,22 @@
   padding: var(--sp-0) var(--sp-2);
   border-radius: var(--radius-sm);
   cursor: pointer;
-  transition: background 0.12s var(--ease), color 0.12s var(--ease);
+  transition: background 0.12s var(--ease), color 0.12s var(--ease), opacity 0.16s var(--ease), transform 0.08s var(--ease);
 }
 .footer-btn:hover { background: var(--accent-soft); color: var(--accent-2); }
+.footer-btn:active:not(:disabled) { transform: scale(0.95); }
 .footer-btn:disabled { opacity: 0.45; cursor: default; }
 .footer-btn:disabled:hover { background: transparent; color: var(--text-faint); }
+/* Keep older turns quiet while scanning a long transcript; actions reveal cleanly on hover or focus. */
+.chat-content > .msg-assistant:not(:last-child) .msg-footer .footer-btn {
+  opacity: 0.34;
+}
+.chat-content > .msg-assistant:not(:last-child):hover .msg-footer .footer-btn,
+.chat-content > .msg-assistant:not(:last-child):focus-within .msg-footer .footer-btn,
+.chat-content > .msg-assistant:not(:last-child) .msg-footer .footer-btn[aria-expanded="true"],
+.chat-content > .msg-assistant:not(:last-child) .msg-footer .footer-copy-btn.is-copied {
+  opacity: 1;
+}
 /* Compact icon-only gestures in the turn footer (copy answer, fork from here). */
 .footer-icon-btn {
   width: 24px;
@@ -604,44 +651,83 @@
 .provider-picker {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 3px;
   margin-left: auto;
   /* Without this the picker is a plain block and its children fall back to
      inline flow — i.e. the whole status row wraps like a paragraph. */
   min-width: 0;
 }
-/* A status-row control that needs a word in front of it. The thinking level's options are bare
-   adjectives (默认 / 高 / 很高), which next to a model name read as something else entirely — the
-   label is what makes the row say what it is. It does not shrink: the word is two characters, and
-   the control it labels already gives way first (see .provider-select). */
-.status-field { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
-.status-label { font-size: var(--fs-meta); color: var(--text-faint); }
 .provider-select {
   -webkit-appearance: none;
   appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   background-color: transparent;
   background-image: var(--icon-caret);
   background-repeat: no-repeat;
-  background-position: right 4px center;
+  background-position: right 5px center;
   background-size: 11px 11px;
   border: none;
   border-radius: var(--radius-sm);
   color: var(--text-dim);
+  font-family: inherit;
   font-size: var(--fs-meta);
-  padding: 4px 18px 4px 6px;
+  padding: 4px 19px 4px 7px;
   cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   /* Shrinks before anything else, clipping its own text; the caret lives in
      the padding box, so it stays visible at any width. */
   flex: 0 1 auto;
   min-width: 0;
   max-width: 220px;
-  transition: background-color 0.15s, color 0.15s;
+  transition: background-color 0.14s var(--ease), color 0.14s var(--ease), transform 0.08s var(--ease);
 }
 .provider-select:hover,
-.provider-select:focus {
-  background-color: var(--accent-softer);
+.provider-select:focus-visible,
+.provider-select[aria-expanded="true"] {
+  background-color: var(--hover);
   color: var(--text);
 }
+.provider-select:active:not(:disabled) { transform: scale(0.98); }
+.provider-select:disabled { opacity: 0.48; cursor: default; }
+.provider-select.is-skip { color: var(--amber); }
+.status-select-prefix { color: var(--text-faint); }
+.status-select-val { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Compact frosted option menu for ThinkingSelect & ApprovalSelect. */
+.option-menu {
+  min-width: 176px;
+  padding: 5px;
+  z-index: var(--z-popover);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.option-menu-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 9px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: var(--fs-label);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s var(--ease), color 0.12s var(--ease);
+}
+.option-menu-row.is-selected { background: var(--hover-2); }
+.option-menu-row.is-active .option-menu-label { color: var(--accent-2); font-weight: 560; }
+.option-menu-main { display: flex; flex-direction: column; gap: 1px; flex: 1; min-width: 0; }
+.option-menu-label { font-size: var(--fs-label); color: var(--text); white-space: nowrap; }
+.option-menu-desc { font-size: var(--fs-micro); color: var(--text-faint); white-space: nowrap; }
+.option-menu-check { display: inline-flex; align-items: center; color: var(--accent-2); flex-shrink: 0; }
 /* The model menu (see ProviderPicker). The popover shell — position, border, shadow, the upward
    animation — is .popover-panel's; these are the parts only this menu has: a filter box on top, a
    bounded list below, and a hint at the foot.
@@ -998,10 +1084,12 @@
   align-items: center;
   gap: 4px;
   padding: 5px 8px;
-  background: var(--panel-solid);
+  background: var(--surface-glass);
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
   border: 1px solid var(--border-2);
   border-radius: var(--radius-pill);
-  box-shadow: var(--shadow-2);
+  box-shadow: inset 0 0.5px 0 var(--sheen), var(--shadow-2);
 }
 .viewer-btn {
   display: inline-flex;

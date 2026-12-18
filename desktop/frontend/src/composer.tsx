@@ -13,7 +13,7 @@ import { createPortal, flushSync } from 'react-dom'
 import { Events } from '@wailsio/runtime'
 import { AgentService } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import type { Question } from '../bindings/github.com/monsterxx03/tachi/agent/tools'
-import { ArrowRight, Mic, Pause, Pencil, Square, X } from 'lucide-react'
+import { ArrowUp, Mic, Pause, Pencil, Square, X } from 'lucide-react'
 import { Icon, ICON_MD, ICON_XS } from './icons'
 import {
   AT_MAX_RESULTS,
@@ -1811,9 +1811,15 @@ export function ComposerControls({ running, canSend, sendingNow, onSend, onStop,
           <Icon as={Square} className="stop-glyph" />
         </button>
       )}
-      <button className="send-btn" onClick={onSend} disabled={!canSend || sendingNow}>
-        <Icon as={ArrowRight} size={ICON_MD} />
-        <span>{running ? '排队' : '发送'}</span>
+      <button
+        className={`send-btn${running ? ' is-queue' : ' is-icon'}`}
+        onClick={onSend}
+        disabled={!canSend || sendingNow}
+        aria-label={running ? '排队发送' : '发送'}
+        title={running ? '加入待发送队列（Enter）' : '发送（Enter）'}
+      >
+        <Icon as={ArrowUp} size={ICON_MD} />
+        {running ? <span>排队</span> : null}
       </button>
     </div>
   )
@@ -1823,7 +1829,7 @@ export function ComposerControls({ running, canSend, sendingNow, onSend, onStop,
 // textarea, and the stop/send buttons. It owns no state — `api` is useComposer's return
 // value — so what is rendered and what is sent can never disagree. The <footer> around it
 // (and the status row that shares that footer) belongs to the caller.
-export function Composer({ api, running, cronRunning, onStop, onPageTurn }: { api: ComposerApi; running: boolean; cronRunning?: boolean; onStop: () => void; onPageTurn: (delta: number) => void }) {
+export function Composer({ api, running, cronRunning, onStop, onPageTurn, status }: { api: ComposerApi; running: boolean; cronRunning?: boolean; onStop: () => void; onPageTurn: (delta: number) => void; status?: ReactNode }) {
   const { isEmpty, canSend, composerRef, composingRef, syncFromEditor, saveCurrentRange, syncAtRef, closeAt, at, setAt, acceptAt, cmdOpen, cmdMatches, cmdIdx, setCmdIdx, setCmdDismissed, cmdQuery, acceptCommand, pending, dropPending, editPending, clearPending, sendPendingNow, sendingNow, send, focusTranscript, inputStyle, startHeightDrag, onHeightKey, nudgeHeight, onPaste, pasteError, attachments, removeAttachment, voiceState, voiceAvailable, voiceNotice, toggleVoice, inspected, setInspected, removeInspectedQuote } = api
   const [composing, setComposing] = useState(false)
 
@@ -2003,6 +2009,7 @@ export function Composer({ api, running, cronRunning, onStop, onPageTurn }: { ap
             )}
           </ComposerControls>
         </div>
+        {status}
       </div>
       {inspected && createPortal(
         <div

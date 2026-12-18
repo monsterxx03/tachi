@@ -14,6 +14,7 @@
   z-index: var(--z-page);
   display: flex;
   background: var(--rail-veil);
+  animation: page-fade-in 0.14s var(--ease) both;
 }
 
 /* ── Left column: machines, then that machine's conversations ──────────────── */
@@ -38,10 +39,20 @@
 .remote-back {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 5px 8px;
+  gap: 6px;
+  padding: 6px 8px;
+  border: none;
+  background: transparent;
+  color: var(--text-dim);
+  border-radius: var(--radius-sm);
+  font-family: inherit;
   font-size: var(--fs-ui);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.14s var(--ease), color 0.14s var(--ease), transform 0.08s var(--ease);
 }
+.remote-back:hover { background: var(--hover); color: var(--text); box-shadow: none; border-color: transparent; }
+.remote-back:active { transform: scale(0.98); }
 
 .remote-side-title {
   font-size: var(--fs-label);
@@ -88,11 +99,12 @@
   align-items: center;
   gap: 4px;
   border-radius: var(--radius-sm);
+  transition: background 0.14s var(--ease);
 }
 .remote-host:hover { background: var(--hover); }
 .remote-host.is-on {
-  background: var(--active-row-bg);
-  box-shadow: var(--active-row-shadow);
+  background: var(--sidebar-active-bg);
+  box-shadow: none;
 }
 
 .remote-host-pick {
@@ -225,12 +237,14 @@
   color: var(--text-dim);
   border-radius: var(--radius-sm);
   cursor: pointer;
+  transition: background 0.14s var(--ease), color 0.14s var(--ease);
 }
-.remote-session:hover { background: var(--hover); }
+.remote-session:hover { background: var(--hover); color: var(--text); }
 .remote-session.is-on {
-  background: var(--active-row-bg);
-  box-shadow: var(--active-row-shadow);
+  background: var(--sidebar-active-bg);
+  box-shadow: none;
   color: var(--text);
+  font-weight: 500;
 }
 
 .remote-session-title {
@@ -269,15 +283,20 @@
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-canvas);
   overflow: hidden;
+  animation: canvas-rise-in 0.18s var(--ease) both;
 }
 
 .remote-header {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 10px 18px;
+  padding: 0 18px;
   border-bottom: 1px solid var(--border);
-  min-height: var(--titlebar-h);
+  height: var(--titlebar-h);
+  flex-shrink: 0;
+  background: var(--titlebar-bg);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
 }
 
 .remote-head-text {

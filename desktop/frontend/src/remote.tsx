@@ -370,8 +370,7 @@ function RemoteTurn({ m, workDir, running, perm, questions, attachments, onDownl
     )
     : null
   return (
-    <div className="msg msg-assistant">
-      <div className="msg-avatar"><img src="/agent-avatar.png" alt="" draggable={false} /></div>
+    <div className={`msg msg-assistant${running ? ' is-running' : ''}`}>
       <div className="msg-content">
         <div className="turn-parts">
           {view.folded.length > 0 || running ? (
@@ -1622,55 +1621,56 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
                   </button>
                 </ComposerControls>
               </div>
+              <ComposerStatus>
+                <div className="provider-picker">
+                  <ProviderPicker providers={providers} value={model} onPick={(name) => void pickProvider(name)} />
+                  <ApprovalSelect skip={skipApproval} disabled={!openID || !!current?.readOnly}
+                    onChange={(skip) => void setRemoteSkipApproval(skip)} />
+                  <span className="status-sep" aria-hidden="true" />
+                  {/* 对面那台机器的三个面板，位置与原生状态栏一致：模型/审批之后。只读的两个
+                      （MCP、Agents）各自有一份小渲染；定时任务复用同一个 CronPanel。 */}
+                  <span className="popover-anchor" ref={agentsPop.anchorRef}>
+                    <button className="agents-btn" title="Agents（那台机器可委派的节点）"
+                      onClick={() => setOpenPanel((v) => (v === 'agents' ? '' : 'agents'))}>
+                      <span className="agents-ico"><AgentsIcon /></span>
+                      <span className="agents-count">
+                        {(panels?.agents.peers || []).filter((p) => p.reach === '可用').length || ''}
+                      </span>
+                    </button>
+                    {openPanel === 'agents' ? (
+                      <RemoteAgentsPanel panel={panels?.agents || null} loading={panelsLoading}
+                        onClose={() => setOpenPanel('')} floating={agentsPop} />
+                    ) : null}
+                  </span>
+                  <span className="popover-anchor" ref={mcpPop.anchorRef}>
+                    <button className="mcp-btn" title="MCP 服务器 / 工具（只读）"
+                      onClick={() => setOpenPanel((v) => (v === 'mcp' ? '' : 'mcp'))}>
+                      <span className="mcp-ico"><MCPIcon /></span>
+                      <span className="mcp-count">{(panels?.mcp || []).filter((r) => r.connected).length || ''}</span>
+                    </button>
+                    {openPanel === 'mcp' ? (
+                      <RemoteMCPPanel rows={panels?.mcp || []} loading={panelsLoading}
+                        onClose={() => setOpenPanel('')} floating={mcpPop} />
+                    ) : null}
+                  </span>
+                  <span className="popover-anchor" ref={cronPop.anchorRef}>
+                    <button className="cron-btn" title="定时任务（可跑一次 / 暂停 / 删除）"
+                      onClick={() => setOpenPanel((v) => (v === 'cron' ? '' : 'cron'))}>
+                      <span className="cron-ico"><Icon as={Clock} size={ICON_XS} /></span>
+                      {cronJobs.length ? <span className="cron-btn-count">{cronJobs.length}</span> : null}
+                    </button>
+                    {openPanel === 'cron' ? (
+                      <CronPanel jobs={cronJobs} loading={panelsLoading} scheduled notice={panelNotice}
+                        onClose={() => { setOpenPanel(''); setPanelNotice('') }}
+                        onTogglePaused={(j) => void toggleCronJob(j)}
+                        onRunNow={(j) => void runCronNow(j)}
+                        onDelete={(j) => void deleteCronJob(j)}
+                        floating={cronPop} readonly />
+                    ) : null}
+                  </span>
+                </div>
+              </ComposerStatus>
             </div>
-            <ComposerStatus>
-              <div className="provider-picker">
-                <ProviderPicker providers={providers} value={model} onPick={(name) => void pickProvider(name)} />
-                <ApprovalSelect skip={skipApproval} disabled={!openID || !!current?.readOnly}
-                  onChange={(skip) => void setRemoteSkipApproval(skip)} />
-                {/* 对面那台机器的三个面板，位置与原生状态栏一致：模型/审批之后。只读的两个
-                    （MCP、Agents）各自有一份小渲染；定时任务复用同一个 CronPanel。 */}
-                <span className="popover-anchor" ref={agentsPop.anchorRef}>
-                  <button className="agents-btn" title="Agents（那台机器可委派的节点）"
-                    onClick={() => setOpenPanel((v) => (v === 'agents' ? '' : 'agents'))}>
-                    <span className="agents-ico"><AgentsIcon /></span>
-                    <span className="agents-count">
-                      {(panels?.agents.peers || []).filter((p) => p.reach === '可用').length || ''}
-                    </span>
-                  </button>
-                  {openPanel === 'agents' ? (
-                    <RemoteAgentsPanel panel={panels?.agents || null} loading={panelsLoading}
-                      onClose={() => setOpenPanel('')} floating={agentsPop} />
-                  ) : null}
-                </span>
-                <span className="popover-anchor" ref={mcpPop.anchorRef}>
-                  <button className="mcp-btn" title="MCP 服务器 / 工具（只读）"
-                    onClick={() => setOpenPanel((v) => (v === 'mcp' ? '' : 'mcp'))}>
-                    <span className="mcp-ico"><MCPIcon /></span>
-                    <span className="mcp-count">{(panels?.mcp || []).filter((r) => r.connected).length || ''}</span>
-                  </button>
-                  {openPanel === 'mcp' ? (
-                    <RemoteMCPPanel rows={panels?.mcp || []} loading={panelsLoading}
-                      onClose={() => setOpenPanel('')} floating={mcpPop} />
-                  ) : null}
-                </span>
-                <span className="popover-anchor" ref={cronPop.anchorRef}>
-                  <button className="cron-btn" title="定时任务（可跑一次 / 暂停 / 删除）"
-                    onClick={() => setOpenPanel((v) => (v === 'cron' ? '' : 'cron'))}>
-                    <span className="cron-ico"><Icon as={Clock} size={ICON_XS} /></span>
-                    {cronJobs.length ? <span className="cron-btn-count">{cronJobs.length}</span> : null}
-                  </button>
-                  {openPanel === 'cron' ? (
-                    <CronPanel jobs={cronJobs} loading={panelsLoading} scheduled notice={panelNotice}
-                      onClose={() => { setOpenPanel(''); setPanelNotice('') }}
-                      onTogglePaused={(j) => void toggleCronJob(j)}
-                      onRunNow={(j) => void runCronNow(j)}
-                      onDelete={(j) => void deleteCronJob(j)}
-                      floating={cronPop} readonly />
-                  ) : null}
-                </span>
-              </div>
-            </ComposerStatus>
           </div>
         ) : null}
       </main>
@@ -1679,7 +1679,7 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
         const row = menu.kind === 'session' ? sessions.find((s) => s.id === menu.id) : undefined
         const knownNotify = menu.kind === 'session' && menu.id === openID && !!snapshot
         return (
-        <div className="ctx-menu" role="menu" style={{ left: menu.x, top: menu.y }} onMouseLeave={() => setMenu(null)}>
+        <div className="ctx-menu" role="menu" style={{ left: menu.x, top: menu.y }}>
           {menu.kind === 'session' ? (
             <>
               <button className="ctx-item" role="menuitem"

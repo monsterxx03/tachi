@@ -14,7 +14,7 @@ import { buildTurns, copyText, cronMarkLabel, fmtCredit, fmtDur, fmtRowWhen, fmt
 import { lastAssistantIndex, savedPlanPart, turnView, answerTextOf, processLiveText, type IndexedPart } from './transcript'
 import {
   AttentionPill, ContextMeter, CacheRing, ProcessStrip, UserBubble, TurnMenu, MCPPanel, AgentsPanel, AskForm, PermissionForm,
-  ProviderPicker, ApprovalSelect,
+  ProviderPicker, ThinkingSelect, ApprovalSelect,
   SettingsIcon, MCPIcon, AgentsIcon, PinIcon, ThemeToggle, RootsPanel, Caret, MoreRows, WorktreeForm, BranchIcon,
   type AttentionItem, type TurnMenuItem, type WorktreeFormState,
 } from './components'
@@ -350,8 +350,7 @@ const AssistantBubble = memo(function AssistantBubble({ m, sessionId, workDir, o
     onFoldToggle?.()
   }, [processOpen])
   return (
-    <div className="msg msg-assistant">
-      <div className="msg-avatar"><img src="/agent-avatar.png" alt="" draggable={false} /></div>
+    <div className={`msg msg-assistant${m.running ? ' is-running' : ''}`}>
       <div className="msg-content">
         <div className="turn-parts">
           {/* The strip renders for the whole turn: while it RUNS it is the turn's one status line
@@ -3606,6 +3605,7 @@ function App() {
               <Icon as={Server} size={ICON_MD} />
             </button>
             <div className="rail-spacer" />
+            <ThemeToggle theme={theme} onToggle={toggleTheme} />
             <button className={`rail-btn${view === 'settings' ? ' is-on' : ''}`} onClick={() => setView('settings')}
               aria-label="设置" title="设置：config.yaml 里的可配置项">
               <SettingsIcon size={ICON_MD} />
@@ -3829,18 +3829,20 @@ function App() {
             <span className="new-chat-plus"><Icon as={Plus} size={ICON_SM} /></span> 新建项目
           </button>
           <footer className="sidebar-footer">
-            {/* 设置 opens the settings page (a whole view, not a panel — see view in App). The footer
-                used to also carry a 用量 entry, disabled: a dimmed row that names a feature which does
-                not exist yet is a promise the sidebar cannot keep, so it is gone rather than greyed. */}
+            {/* 设置 opens the settings page (a whole view, not a panel — see view in App). Theme
+                switching lives beside it so the conversation titlebar stays calm and uncluttered. */}
             <button className={`footer-item${showQuick ? ' is-on' : ''}`}
               onClick={() => setShowQuick((v) => !v)}
               title="在列表里显示快捷对话（启动器里按 Tab 发起、还没搬到主窗口的那些）">
               <span className="footer-ico"><Icon as={Sparkles} size={ICON_SM} /></span> 快捷对话
             </button>
-            <button className="footer-item" onClick={() => setView('settings')}
-              title="设置：config.yaml 里的可配置项">
-              <span className="footer-ico"><SettingsIcon /></span> 设置
-            </button>
+            <div className="sidebar-footer-row">
+              <button className="footer-item" onClick={() => setView('settings')}
+                title="设置：config.yaml 里的可配置项">
+                <span className="footer-ico"><SettingsIcon /></span> 设置
+              </button>
+              <ThemeToggle theme={theme} onToggle={toggleTheme} />
+            </div>
           </footer>
           {/* The grab strip along the sidebar's right edge — inside it, like the panel's, because the
               sidebar clips its own overflow and a handle hanging outside would be cut off. A real
@@ -3900,7 +3902,6 @@ function App() {
                 title={oneoffOpen ? '收起旁路面板' : '展开旁路面板（评审 / 提交的过程）'}>
                 <Icon as={PanelRight} size={ICON_MD} />
               </button>
-              <ThemeToggle theme={theme} onToggle={toggleTheme} />
             </div>
           </header>
 
@@ -3953,15 +3954,28 @@ function App() {
             {loading ? <div className="chat-loading">加载会话…</div> : (
               <>
                 {messages.length === 0 && (
-                  // An empty conversation says what this thing is and what it can be asked to do,
-                  // in the order a newcomer needs them: one sentence, then the three gestures that
-                  // are otherwise only discoverable by remembering a shortcut. No ornament — the
-                  // mark that used to sit here (a gradient ◆) was the SECOND thing claiming to be
-                  // this app's face, beside the agent's avatar in every reply; the greeting does
-                  // not need a logo, and a page with nothing on it does not need a second body.
                   <div className="welcome">
+                    <div className="welcome-mark" aria-hidden="true">
+                      <svg width="26" height="26" viewBox="0 0 26 26" fill="none">
+                        <rect x="2.5" y="2.5" width="21" height="21" rx="6.5" stroke="currentColor" strokeWidth="1.6" opacity="0.32" />
+                        <path d="M8.5 9.5H17.5M13 9.5V17.5" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
+                        <circle cx="17.5" cy="16.5" r="1.5" fill="currentColor" />
+                      </svg>
+                    </div>
                     <div className="welcome-title">你好，我是 Tachi</div>
                     <div className="welcome-sub">读代码、跑命令、改文件——把要做的事说出来就行。</div>
+                    {workDir ? (
+                      <div className="welcome-ctx" title={workDir}>
+                        <Icon as={Folder} size={ICON_XS} />
+                        <span>{workDir.split('/').filter(Boolean).pop()}</span>
+                        {rootsFor === currentId && roots?.primaryBranch ? (
+                          <span className="welcome-ctx-branch">
+                            <BranchIcon />
+                            <span>{roots.primaryBranch}</span>
+                          </span>
+                        ) : null}
+                      </div>
+                    ) : null}
                     <div className="welcome-hints">
                       <span className="welcome-hint"><kbd>@</kbd>引用文件</span>
                       <span className="welcome-hint"><kbd>#</kbd>引用会话或节点</span>
@@ -4009,201 +4023,185 @@ function App() {
           </div>
 
           <footer className="composer">
-            {managedSession ? (
-              <div className="composer-readonly" role="note">
-                <span className="composer-readonly-title">只读</span>
-                <span className="composer-readonly-note">{managedReadOnlyNote(managedSession.kind!, managedSession.sourceNodeId, managedSession.sourceNode)}</span>
-              </div>
-            ) : (
-              <Composer api={composer} running={isCurrentRunning}
-                cronRunning={!!cronRunningSessions[currentId]}
-                onStop={stopChat} onPageTurn={scrollByHalfPage} />
-            )}
-            <ComposerStatus>
-              <div className="work-dir-wrap popover-anchor" ref={rootsPopover.anchorRef}>
-                {rootsOpen ? (
-                  <RootsPanel roots={roots} error={rootsError} busy={rootsBusy}
-                    onPickPrimary={() => pickWorkDir(currentId)}
-                    onAdd={() => addRoots(currentId)}
-                    onRemove={(p) => removeRoot(currentId, p)}
-                    onRestore={() => void restoreFromProject(currentId)}
-                    onWorktree={() => void openWorktree(currentId)}
-                    canWorktree={!!roots?.canWorktree}
-                    onClose={() => setRootsOpen(false)} floating={rootsPopover} />
-                ) : null}
-                <button type="button" className="work-dir" aria-expanded={rootsOpen}
-                  title={workDir ? `工作区目录：${workDir}（点击管理）` : '工作区目录（点击管理）'}
-                  onClick={() => { setRootsError(''); setRootsOpen((v) => !v) }}>
-                  <span className="work-dir-ico"><Icon as={Folder} size={ICON_XS} /></span>
-                  {/* The chip names the DIRECTORY, not the project: the directory is the session's
-                      own now, and two sessions of one project routinely stand in different trees
-                      (one of them may be in a worktree). The full path is the chip's title. */}
-                  {workDir
-                    ? <span className="work-dir-name" title={workDir}>{workDir.split('/').filter(Boolean).pop()}</span>
-                    : '未设置工作目录'}
-                  {/* The branch is on the chip, not only behind the popover: this application edits
-                      files, so "which branch am I about to send into" is something a reader checks
-                      before pressing Enter — one click deeper is a click nobody makes. It is read
-                      from the same GetSessionRoots answer, guarded by rootsFor so a session switch
-                      never leaves the previous conversation's branch on screen. */}
-                  {rootsFor === currentId && roots?.primaryBranch ? (
-                    <span className="work-dir-branch"
-                      title={roots.primaryDetached ? `游离 HEAD，不在任何分支上（${roots.primaryBranch}）` : `git 分支：${roots.primaryBranch}`}>
-                      <BranchIcon /><span className="work-dir-branch-name">{roots.primaryBranch}</span>
-                    </span>
+            {(() => {
+              const statusBar = (
+                <ComposerStatus>
+                  <div className="work-dir-wrap popover-anchor" ref={rootsPopover.anchorRef}>
+                    {rootsOpen ? (
+                      <RootsPanel roots={roots} error={rootsError} busy={rootsBusy}
+                        onPickPrimary={() => pickWorkDir(currentId)}
+                        onAdd={() => addRoots(currentId)}
+                        onRemove={(p) => removeRoot(currentId, p)}
+                        onRestore={() => void restoreFromProject(currentId)}
+                        onWorktree={() => void openWorktree(currentId)}
+                        canWorktree={!!roots?.canWorktree}
+                        onClose={() => setRootsOpen(false)} floating={rootsPopover} />
+                    ) : null}
+                    <button type="button" className="work-dir" aria-expanded={rootsOpen}
+                      title={workDir ? `工作区目录：${workDir}（点击管理）` : '工作区目录（点击管理）'}
+                      onClick={() => { setRootsError(''); setRootsOpen((v) => !v) }}>
+                      <span className="work-dir-ico"><Icon as={Folder} size={ICON_XS} /></span>
+                      {/* The chip names the DIRECTORY, not the project: the directory is the session's
+                          own now, and two sessions of one project routinely stand in different trees
+                          (one of them may be in a worktree). The full path is the chip's title. */}
+                      {workDir
+                        ? <span className="work-dir-name" title={workDir}>{workDir.split('/').filter(Boolean).pop()}</span>
+                        : '未设置工作目录'}
+                      {/* The branch is on the chip, not only behind the popover: this application edits
+                          files, so "which branch am I about to send into" is something a reader checks
+                          before pressing Enter — one click deeper is a click nobody makes. It is read
+                          from the same GetSessionRoots answer, guarded by rootsFor so a session switch
+                          never leaves the previous conversation's branch on screen. */}
+                      {rootsFor === currentId && roots?.primaryBranch ? (
+                        <span className="work-dir-branch"
+                          title={roots.primaryDetached ? `游离 HEAD，不在任何分支上（${roots.primaryBranch}）` : `git 分支：${roots.primaryBranch}`}>
+                          <BranchIcon /><span className="work-dir-branch-name">{roots.primaryBranch}</span>
+                        </span>
+                      ) : null}
+                      {extraRootCount > 0 ? <span className="work-dir-count" title={`${extraRootCount} 个附加目录`}>+{extraRootCount}</span> : null}
+                    </button>
+                  </div>
+                  {/* The plan (P1). Only present when this session has saved one: an always-
+                      visible chip that usually says "no plan" is a chip that trains you to
+                      ignore it. */}
+                  {plan?.steps?.length ? (
+                    <div className="plan-wrap popover-anchor" ref={planPopover.anchorRef}>
+                      {planOpen ? <PlanPanel plan={plan} workDir={workDir}
+                        onSelect={(p) => void refreshPlan(p)} onDelete={deletePlan}
+                        onClose={() => setPlanOpen(false)} floating={planPopover} /> : null}
+                      <PlanChip plan={plan} open={planOpen} onToggle={() => setPlanOpen((v) => !v)} />
+                    </div>
                   ) : null}
-                  {extraRootCount > 0 ? <span className="work-dir-count" title={`${extraRootCount} 个附加目录`}>+{extraRootCount}</span> : null}
-                </button>
-              </div>
-              {/* The plan (P1). Only present when this session has saved one: an always-
-                  visible chip that usually says "no plan" is a chip that trains you to
-                  ignore it. */}
-              {plan?.steps?.length ? (
-                <div className="plan-wrap popover-anchor" ref={planPopover.anchorRef}>
-                  {planOpen ? <PlanPanel plan={plan} workDir={workDir}
-                    onSelect={(p) => void refreshPlan(p)} onDelete={deletePlan}
-                    onClose={() => setPlanOpen(false)} floating={planPopover} /> : null}
-                  <PlanChip plan={plan} open={planOpen} onToggle={() => setPlanOpen((v) => !v)} />
-                </div>
-              ) : null}
-              <div className="provider-picker">
-                {/* The picker is a menu with a filter box, not a <select>: this config holds dozens of
-                    models and a native dropdown cannot be typed into (see ProviderPicker). Names only
-                    in the rows — the model string is long and often the same word twice; the tooltip,
-                    and the filter box, are what keep it reachable. */}
-                <ProviderPicker providers={providers} value={providerName} model={currentProviderModel}
-                  onPick={(name) => { void switchProvider(name) }} />
-                {/* 思考级别：它的选项是「默认 / 高」这类光秃秃的词，挨着模型名读不出是什么，所以前面
-                    有一枚标签；选项画成中文，值仍是后端和 API 认的那几个。 */}
-                <label className="status-field">
-                  <span className="status-label">思考</span>
-                  <select className="provider-select" value={thinkingLevel} title="思考级别（推理强度）" aria-label="思考级别" onChange={async (e) => {
-                    const lv = e.target.value
-                    // A level the backend refuses (an endpoint that rejects it) is
-                    // NOT shown as if it were set: re-read, which puts the select
-                    // back on the level the session actually has.
-                    const res = await (AgentService as any).SetThinkingLevel?.(lv)
-                    if (res && res !== 'ok') { refreshProvider(); return }
-                    setThinkingLevel(lv)
-                  }}>
-                    {/* The current level is always drawn, even when the provider's
-                        set excludes it (a level chosen before the session moved
-                        to this endpoint): a select whose value has no option
-                        renders blank, which would hide what is actually set. */}
-                    {(thinkingLevels.includes(thinkingLevel) ? thinkingLevels : [thinkingLevel, ...thinkingLevels]).map((l) => <option key={l} value={l}>{THINKING_LEVEL_LABEL[l] || l}</option>)}
-                  </select>
-                </label>
-                {/* 权限审批：bash 与文件工具命中 ask 规则时要不要先弹卡。默认「需要审批」（现状），
-                    另外一个选项直接放行这类询问 —— 它翻的就是会话级放行那个开关（agent 侧
-                    SetAllowAllAsksForSession 的两个读者），deny 规则照旧先生效。这个选择
-                    住在会话记录里，所以换个会话、重启应用都跟着它；压缩出来的新会话不带过去。
-                    被拒时就重读（跟旁边那个思考级别选择器同一条规矩），免得控件显示一个并不
-                    生效的模式。 */}
-                <ApprovalSelect skip={skipApproval} disabled={!currentId}
-                  onChange={async (skip) => {
-                    const res = await (AgentService as any).SetSkipApproval?.(skip)
-                    if (res && res !== 'ok') { refreshProvider(); return }
-                    setSkipApproval(skip)
-                  }} />
-                <span className="popover-anchor" ref={agentsPopover.anchorRef}>
-                  <button className="agents-btn" title="Agents（可委派的节点）" onClick={() => setAgentsOpen((v) => !v)}>
-                    <span className="agents-ico"><AgentsIcon /></span>
-                    {/* The count is the number of nodes that ANSWERED the last probe, not the number
-                        configured: a machine that cannot delegate to anybody should read as an empty
-                        badge, not as "2". It moves when the BACKEND says the reading moved — and one of
-                        those moments is a machine entering the directory, which probes for it right
-                        then (desktop/peerboard.go peerDiscovered), so a node discovered while this
-                        badge is on screen counts as soon as it has answered. */}
-                    <span className="agents-count">{(agentsBoard?.peers || []).filter((p) => p.reachable).length || ''}</span>
-                  </button>
-                  {agentsOpen && (
-                    <AgentsPanel
-                      board={agentsBoard}
-                      busy={agentsBusy}
-                      onClose={() => setAgentsOpen(false)}
-                      onRefresh={() => void refreshAgents()}
-                      floating={agentsPopover}
+                  <div className="provider-picker">
+                    {/* The picker is a menu with a filter box, not a <select>: this config holds dozens of
+                        models and a native dropdown cannot be typed into (see ProviderPicker). */}
+                    <ProviderPicker providers={providers} value={providerName} model={currentProviderModel}
+                      onPick={(name) => { void switchProvider(name) }} />
+                    <ThinkingSelect
+                      levels={thinkingLevels}
+                      labels={THINKING_LEVEL_LABEL}
+                      value={thinkingLevel}
+                      onChange={async (lv) => {
+                        const res = await (AgentService as any).SetThinkingLevel?.(lv)
+                        if (res && res !== 'ok') { refreshProvider(); return }
+                        setThinkingLevel(lv)
+                      }}
                     />
-                  )}
-                </span>
-                <span className="popover-anchor" ref={mcpPopover.anchorRef}>
-                  <button className="mcp-btn" title="MCP 服务器 / 工具" onClick={() => setMcpOpen((v) => !v)}>
-                    <span className="mcp-ico"><MCPIcon /></span>
-                    <span className="mcp-count">{mcpServers.filter((s) => s.connected).length || ''}</span>
-                  </button>
-                  {/* Anchored to the button itself (see .popover-panel), like the
-                      ring's breakdown: the status row's right end is where the
-                      triggers are, so the panel hangs off its own trigger and
-                      stays attached to the thing that opened it. */}
-                  {mcpOpen && (
-                    <MCPPanel
-                      servers={mcpServers}
-                      loading={mcpLoading}
-                      profile={mcpProfile}
-                      auth={mcpAuth}
-                      onClose={() => setMcpOpen(false)}
-                      onToggleServer={toggleServer}
-                      onToggleTool={toggleTool}
-                      onToggleProfile={toggleProfile}
-                      onAuthorize={authorizeServer}
-                      onCompleteAuth={completeMCPAuth}
-                      floating={mcpPopover}
-                    />
-                  )}
-                </span>
-                <span className="popover-anchor" ref={cronPopover.anchorRef}>
-                  <button className="cron-btn"
-                    title={currentCronCount > 0 ? `定时任务（本会话 ${currentCronCount} 个）` : '定时任务'}
-                    aria-label="定时任务" onClick={() => setCronOpen((v) => !v)}>
-                    <span className="cron-ico">
-                      <Icon as={Clock} size={ICON_XS} />
+                    <ApprovalSelect skip={skipApproval} disabled={!currentId}
+                      onChange={async (skip) => {
+                        const res = await (AgentService as any).SetSkipApproval?.(skip)
+                        if (res && res !== 'ok') { refreshProvider(); return }
+                        setSkipApproval(skip)
+                      }} />
+                    <span className="status-sep" aria-hidden="true" />
+                    <span className="popover-anchor" ref={agentsPopover.anchorRef}>
+                      <button className="agents-btn" title="Agents（可委派的节点）" onClick={() => setAgentsOpen((v) => !v)}>
+                        <span className="agents-ico"><AgentsIcon /></span>
+                        <span className="agents-count">{(agentsBoard?.peers || []).filter((p) => p.reachable).length || ''}</span>
+                      </button>
+                      {agentsOpen && (
+                        <AgentsPanel
+                          board={agentsBoard}
+                          busy={agentsBusy}
+                          onClose={() => setAgentsOpen(false)}
+                          onRefresh={() => void refreshAgents()}
+                          floating={agentsPopover}
+                        />
+                      )}
                     </span>
-                    {currentCronCount > 0 ? <span className="cron-btn-count">{currentCronCount}</span> : null}
-                  </button>
-                  {cronOpen ? (
-                    <CronPanel
-                      jobs={cronJobs}
-                      loading={cronLoading}
-                      scheduled={cronScheduled}
-                      notice={cronNotice || undefined}
-                      onClose={() => { setCronOpen(false); setCronNotice('') }}
-                      onNew={() => openCronPage(null, true)}
-                      onEdit={(job) => openCronPage(job.id, false)}
-                      onOpenPage={() => openCronPage(null, false)}
-                      onTogglePaused={(job) => void toggleCronJob(job)}
-                      onRunNow={(job) => void runCronNow(job)}
-                      onDelete={(job) => void deleteCronJob(job)}
-                      floating={cronPopover}
-                    />
-                  ) : null}
-                </span>
-                <span className="popover-anchor" ref={tasksPopover.anchorRef}>
-                  <button
-                    className={`tasks-btn ${bgTasks.length > 0 ? 'is-active' : ''}`}
-                    title={bgTasks.length > 0 ? `后台任务（${bgTasks.length} 个运行中）` : '后台任务'}
-                    aria-label="后台任务"
-                    onClick={() => setTasksOpen((v) => !v)}
-                  >
-                    <span className="tasks-ico">
-                      <Icon as={Activity} size={ICON_XS} />
+                    <span className="popover-anchor" ref={mcpPopover.anchorRef}>
+                      <button className="mcp-btn" title="MCP 服务器 / 工具" onClick={() => setMcpOpen((v) => !v)}>
+                        <span className="mcp-ico"><MCPIcon /></span>
+                        <span className="mcp-count">{mcpServers.filter((s) => s.connected).length || ''}</span>
+                      </button>
+                      {mcpOpen && (
+                        <MCPPanel
+                          servers={mcpServers}
+                          loading={mcpLoading}
+                          profile={mcpProfile}
+                          auth={mcpAuth}
+                          onClose={() => setMcpOpen(false)}
+                          onToggleServer={toggleServer}
+                          onToggleTool={toggleTool}
+                          onToggleProfile={toggleProfile}
+                          onAuthorize={authorizeServer}
+                          onCompleteAuth={completeMCPAuth}
+                          floating={mcpPopover}
+                        />
+                      )}
                     </span>
-                    {bgTasks.length > 0 ? <span className="tasks-btn-count">{bgTasks.length}</span> : null}
-                  </button>
-                  {tasksOpen ? (
-                    <TasksPanel
-                      tasks={bgTasks}
-                      stopping={stoppingTasks}
-                      stoppingAll={stoppingAllTasks}
-                      notice={tasksNotice || undefined}
-                      onStop={(task) => void stopBackgroundTask(task)}
-                      onStopAll={() => void stopAllBackgroundTasks()}
-                      onClose={() => { setTasksOpen(false); setTasksNotice('') }}
-                      floating={tasksPopover}
-                    />
-                  ) : null}
-                </span>
-              </div>
-            </ComposerStatus>
+                    <span className="popover-anchor" ref={cronPopover.anchorRef}>
+                      <button className="cron-btn"
+                        title={currentCronCount > 0 ? `定时任务（本会话 ${currentCronCount} 个）` : '定时任务'}
+                        aria-label="定时任务" onClick={() => setCronOpen((v) => !v)}>
+                        <span className="cron-ico">
+                          <Icon as={Clock} size={ICON_XS} />
+                        </span>
+                        {currentCronCount > 0 ? <span className="cron-btn-count">{currentCronCount}</span> : null}
+                      </button>
+                      {cronOpen ? (
+                        <CronPanel
+                          jobs={cronJobs}
+                          loading={cronLoading}
+                          scheduled={cronScheduled}
+                          notice={cronNotice || undefined}
+                          onClose={() => { setCronOpen(false); setCronNotice('') }}
+                          onNew={() => openCronPage(null, true)}
+                          onEdit={(job) => openCronPage(job.id, false)}
+                          onOpenPage={() => openCronPage(null, false)}
+                          onTogglePaused={(job) => void toggleCronJob(job)}
+                          onRunNow={(job) => void runCronNow(job)}
+                          onDelete={(job) => void deleteCronJob(job)}
+                          floating={cronPopover}
+                        />
+                      ) : null}
+                    </span>
+                    <span className="popover-anchor" ref={tasksPopover.anchorRef}>
+                      <button
+                        className={`tasks-btn ${bgTasks.length > 0 ? 'is-active' : ''}`}
+                        title={bgTasks.length > 0 ? `后台任务（${bgTasks.length} 个运行中）` : '后台任务'}
+                        aria-label="后台任务"
+                        onClick={() => setTasksOpen((v) => !v)}
+                      >
+                        <span className="tasks-ico">
+                          <Icon as={Activity} size={ICON_XS} />
+                        </span>
+                        {bgTasks.length > 0 ? <span className="tasks-btn-count">{bgTasks.length}</span> : null}
+                      </button>
+                      {tasksOpen ? (
+                        <TasksPanel
+                          tasks={bgTasks}
+                          stopping={stoppingTasks}
+                          stoppingAll={stoppingAllTasks}
+                          notice={tasksNotice || undefined}
+                          onStop={(task) => void stopBackgroundTask(task)}
+                          onStopAll={() => void stopAllBackgroundTasks()}
+                          onClose={() => { setTasksOpen(false); setTasksNotice('') }}
+                          floating={tasksPopover}
+                        />
+                      ) : null}
+                    </span>
+                  </div>
+                </ComposerStatus>
+              )
+              if (managedSession) {
+                return (
+                  <>
+                    <div className="composer-readonly" role="note">
+                      <span className="composer-readonly-title">只读</span>
+                      <span className="composer-readonly-note">{managedReadOnlyNote(managedSession.kind!, managedSession.sourceNodeId, managedSession.sourceNode)}</span>
+                    </div>
+                    {statusBar}
+                  </>
+                )
+              }
+              return (
+                <Composer api={composer} running={isCurrentRunning}
+                  cronRunning={!!cronRunningSessions[currentId]}
+                  onStop={stopChat} onPageTurn={scrollByHalfPage}
+                  status={statusBar} />
+              )
+            })()}
           </footer>
           </div>
           {/* The file view covers the conversation (CSS), and it is rendered INSIDE the column it

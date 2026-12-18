@@ -1892,6 +1892,168 @@ function AgentsPanel({ board, busy, onClose, onRefresh, floating }: {
   )
 }
 
+// OptionPicker is a compact frosted popover selector used by status-bar switches
+// (ThinkingSelect, ApprovalSelect) so they match ProviderPicker's glass surface
+// instead of opening raw OS <select> popups.
+interface PickerOption {
+  value: string
+  label: string
+  desc?: string
+}
+
+function OptionPicker({
+  options,
+  value,
+  display,
+  prefix,
+  ariaLabel,
+  title,
+  className,
+  disabled,
+  onPick,
+}: {
+  options: PickerOption[]
+  value: string
+  display?: string
+  prefix?: string
+  ariaLabel: string
+  title?: string
+  className?: string
+  disabled?: boolean
+  onPick: (value: string) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [idx, setIdx] = useState(0)
+  const pos = usePopoverPosition(open)
+
+  useEffect(() => {
+    if (!open) return
+    const cur = options.findIndex((o) => o.value === value)
+    setIdx(cur >= 0 ? cur : 0)
+  }, [open, options, value])
+
+  useEffect(() => {
+    if (!open) return
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as HTMLElement | null
+      if (!t || pos.isInside(t)) return
+      setOpen(false)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        setOpen(false)
+        return
+      }
+      const step = listNav(e)
+      if (step !== 0 && options.length > 0) {
+        e.preventDefault()
+        setIdx((i) => (i + step + options.length) % options.length)
+        return
+      }
+      if (e.key === 'Enter' && options.length > 0) {
+        e.preventDefault()
+        const opt = options[Math.min(idx, options.length - 1)]
+        if (opt) {
+          setOpen(false)
+          onPick(opt.value)
+        }
+      }
+    }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [open, pos.isInside, options, idx, onPick])
+
+  const active = options.find((o) => o.value === value)
+  const text = display ?? active?.label ?? value
+
+  return (
+    <span className="popover-anchor" ref={pos.anchorRef}>
+      {open ? (
+        <div className="popover-panel option-menu" role="listbox" aria-label={ariaLabel}
+          ref={pos.panelRef} style={pos.style}>
+          {options.map((opt, i) => {
+            const isActive = opt.value === value
+            const isHover = i === idx
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                role="option"
+                aria-selected={isActive}
+                data-value={opt.value}
+                className={`option-menu-row${isHover ? ' is-selected' : ''}${isActive ? ' is-active' : ''}`}
+                onMouseEnter={() => setIdx(i)}
+                onClick={() => { setOpen(false); onPick(opt.value) }}
+              >
+                <span className="option-menu-main">
+                  <span className="option-menu-label">{opt.label}</span>
+                  {opt.desc ? <span className="option-menu-desc">{opt.desc}</span> : null}
+                </span>
+                {isActive ? <span className="option-menu-check"><Icon as={Check} size={ICON_XS} /></span> : null}
+              </button>
+            )
+          })}
+        </div>
+      ) : null}
+      <button
+        type="button"
+        className={`provider-select${className ? ' ' + className : ''}`}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label={ariaLabel}
+        data-value={value}
+        disabled={disabled}
+        title={title}
+        onClick={() => setOpen((v) => !v)}
+      >
+        {prefix ? <span className="status-select-prefix">{prefix}</span> : null}
+        <span className="status-select-val">{text}</span>
+      </button>
+    </span>
+  )
+}
+
+// ThinkingSelect lets the reader adjust reasoning effort from a frosted popover menu.
+function ThinkingSelect({
+  levels,
+  labels,
+  value,
+  onChange,
+}: {
+  levels: readonly string[]
+  labels: Record<string, string>
+  value: string
+  onChange: (level: string) => void
+}) {
+  const list = useMemo(() => {
+    const raw = levels.includes(value) ? [...levels] : [value, ...levels]
+    return raw.map((l) => ({ value: l, label: labels[l] || l }))
+  }, [levels, labels, value])
+
+  return (
+    <OptionPicker
+      options={list}
+      value={value}
+      prefix="思考"
+      ariaLabel="思考级别"
+      title="思考级别（推理强度）"
+      className="thinking-select"
+      onPick={onChange}
+    />
+  )
+}
+
+const APPROVAL_OPTIONS: PickerOption[] = [
+  { value: 'ask', label: '需要审批', desc: '敏感操作执行前先确认' },
+  { value: 'skip', label: '无需审批', desc: '本会话自动放行询问规则' },
+]
+
 // ApprovalSelect is 「命中 ask 规则时要不要先问你」— one switch, two readers (the agent's
 // session-level allow and the card). It is its own component because the remote view shows the
 // SAME switch for a conversation on another machine: one control, one wording, in both footers.
@@ -1902,13 +2064,15 @@ function ApprovalSelect({ skip, disabled, title, onChange }: {
   onChange: (skip: boolean) => void
 }) {
   return (
-    <select className="provider-select approval-select" value={skip ? 'skip' : 'ask'} disabled={disabled}
-      aria-label="权限审批"
+    <OptionPicker
+      options={APPROVAL_OPTIONS}
+      value={skip ? 'skip' : 'ask'}
+      ariaLabel="权限审批"
       title={title || '命中 ask 规则时是否先问你'}
-      onChange={(e) => onChange(e.target.value === 'skip')}>
-      <option value="ask">需要审批</option>
-      <option value="skip">无需审批</option>
-    </select>
+      className={`approval-select${skip ? ' is-skip' : ''}`}
+      disabled={disabled}
+      onPick={(v) => onChange(v === 'skip')}
+    />
   )
 }
 
@@ -2054,4 +2218,4 @@ function AttentionPill({ waiting, unseen, running, currentId, onPick, onJumpNext
   )
 }
 
-export { AttentionPill, ContextMeter, ContextRing, CacheRing, ProcessStrip, RollingLine, ThinkingPart, ThinkingBlock, NoticePart, UserBubble, TurnMenu, CommandPicker, CopyIcon, ToolCard, MCPPanel, AgentsPanel, RootsPanel, WorktreeForm, BranchIcon, AtFilePicker, AskForm, PermissionForm, SettingsIcon, MCPIcon, AgentsIcon, PinIcon, ThemeToggle, Caret, EyeIcon, MoreRows, ProviderPicker, ApprovalSelect }
+export { AttentionPill, ContextMeter, ContextRing, CacheRing, ProcessStrip, RollingLine, ThinkingPart, ThinkingBlock, NoticePart, UserBubble, TurnMenu, CommandPicker, CopyIcon, ToolCard, MCPPanel, AgentsPanel, RootsPanel, WorktreeForm, BranchIcon, AtFilePicker, AskForm, PermissionForm, SettingsIcon, MCPIcon, AgentsIcon, PinIcon, ThemeToggle, Caret, EyeIcon, MoreRows, ProviderPicker, ThinkingSelect, ApprovalSelect }
