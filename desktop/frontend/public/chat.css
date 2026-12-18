@@ -572,12 +572,22 @@
   contain: layout style;
 }
 .composer-input::placeholder { color: var(--text-faint); }
-.composer-input.is-empty::before {
-  content: attr(data-placeholder);
+.composer-input-wrap { flex: 1 1 auto; min-width: 0; position: relative; }
+/* 占位文字盖在输入框上、不吃点击：contenteditable 里的 ::before 会让 WebKit 把光标
+   放到占位文字后面。 */
+.composer-placeholder {
+  position: absolute;
+  inset: 0 0 auto 0;
   color: var(--text-faint);
+  font-size: var(--fs-body);
+  line-height: 1.55;
+  font-family: inherit;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   pointer-events: none;
+  user-select: none;
 }
-.composer-input-wrap { flex: 1 1 auto; min-width: 0; }
 
 /* 行内缩略引用块：跟周围文字混排，能整块删除、点开看全文，也可以在块之间插话。 */
 .composer-quote {

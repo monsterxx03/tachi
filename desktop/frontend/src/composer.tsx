@@ -1875,15 +1875,17 @@ export function Composer({ api, running, cronRunning, onStop, onPageTurn }: { ap
         {/* One row: the text + inline quote chips, and the controls beside it (bottom-aligned). */}
         <div className="composer-row">
           <div className="composer-input-wrap">
+            {/* 占位文字是叠在输入框上的独立元素，不是 contenteditable 里的 ::before 伪元素——
+                WebKit 会把伪元素当成可编辑内容的一部分，点进空输入框时光标偶尔落在它后面。 */}
+            {isEmpty && !composing && <span className="composer-placeholder" aria-hidden="true">{placeholder}</span>}
             <div
-              className={`composer-input${isEmpty && !composing ? ' is-empty' : ''}`}
+              className="composer-input"
               ref={composerRef}
               contentEditable
               suppressContentEditableWarning
               role="textbox"
               aria-multiline="true"
               aria-label="发送消息给 Tachi"
-              data-placeholder={placeholder}
               style={inputStyle}
               onInput={() => {
                 if (composingRef.current) return
