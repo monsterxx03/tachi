@@ -105,13 +105,6 @@ func (l *launcher) quickCandidate() string {
 	return newestID
 }
 
-// isQuick reports whether the panel is showing this conversation right now.
-func (l *launcher) isQuick(id string) bool {
-	l.quickMu.Lock()
-	defer l.quickMu.Unlock()
-	return id != "" && l.quickID == id
-}
-
 func (l *launcher) setQuickID(id string) {
 	l.quickMu.Lock()
 	l.quickID = id

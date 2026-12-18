@@ -14,10 +14,6 @@ import (
 	"github.com/monsterxx03/tachi/session"
 )
 
-// InitPromptTemplate is the prompt sent to LLM to generate .tachi.md.
-// Deprecated: use cmds.InitPromptTemplate instead.
-var InitPromptTemplate = cmds.InitPromptTemplate
-
 type Command struct {
 	Name        string
 	Description string
