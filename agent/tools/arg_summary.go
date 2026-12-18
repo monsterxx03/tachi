@@ -88,6 +88,10 @@ func ToolArgsSummary(name, argsJSON string) string {
 		if m, ok := args["message"].(string); ok {
 			return m
 		}
+	case ToolNameSavePlan:
+		if t, ok := args["title"].(string); ok && strings.TrimSpace(t) != "" {
+			return strings.TrimSpace(t)
+		}
 	}
 	// Fallback: format all top-level arguments for unknown tools.
 	return formatFullArgs(args)

@@ -116,6 +116,7 @@ type switchProviderMsg struct {
 type Model struct {
 	statusbar StatusBar
 	chatview  ChatView
+	planView  PlanView
 	input     InputArea
 
 	width  int
@@ -262,6 +263,7 @@ func NewModel(cfg ModelConfig) *Model {
 	m := &Model{
 		statusbar:        NewStatusBar(cfg.ProviderInfo, cfg.ContextWindow),
 		chatview:         NewChatView(),
+		planView:         NewPlanView(),
 		input:            NewInputArea(inputHistoryMax(cfg.Config), inputHistoryFilePath(), cfg.Agent.Logger()),
 		agent:            cfg.Agent,
 		systemPrompt:     cfg.SystemPrompt,
@@ -277,6 +279,7 @@ func NewModel(cfg ModelConfig) *Model {
 	if len(cfg.InitialHistory) > 0 {
 		m.history = cfg.InitialHistory
 		m.chatview.LoadHistory(cfg.InitialSessionMsgs)
+		m.planView.LoadHistory(cfg.InitialSessionMsgs)
 		m.rebuildTotalUsage(cfg.InitialSessionMsgs)
 	}
 
@@ -949,6 +952,9 @@ func (m *Model) handleCtrlC() (tea.Model, tea.Cmd) {
 		m.statusbar.SetPendingCount(0)
 		// Immediate visual feedback: mark in-progress tool calls as interrupted.
 		m.chatview.MarkPendingToolsInterrupted()
+		if m.planView.CancelPending() {
+			m.layout()
+		}
 		// Clear modals — the review fork's toolset includes Bash, which can
 		// trigger a permission confirmation modal; the error branch does not
 		// clear modals, so leaving them would leave the UI dirty until the
@@ -976,6 +982,9 @@ func (m *Model) handleCtrlC() (tea.Model, tea.Cmd) {
 		m.statusbar.SetPendingCount(0)
 		// Immediate visual feedback: mark in-progress tool calls as interrupted.
 		m.chatview.MarkPendingToolsInterrupted()
+		if m.planView.CancelPending() {
+			m.layout()
+		}
 		// Dismiss any modal waiting on the agent (confirmation prompt,
 		// AskUserQuestion form) — the turn is being cancelled and the
 		// agent is about to emit AgentEventError.
@@ -1139,7 +1148,16 @@ func (m *Model) layout() {
 		inputHeight = m.input.Height()
 	}
 
-	chatHeight := max(m.height-inputHeight-dividerHeight-statusHeight, minChatHeight)
+	avail := m.height - inputHeight - dividerHeight - statusHeight
+	planHeight := 0
+	if m.planView.Active() && avail >= minChatHeight+planCardMinHeight {
+		maxPlanH := min(avail-minChatHeight, max(m.height/3, 5))
+		planHeight = m.planView.SetLayout(m.width, maxPlanH)
+	} else {
+		m.planView.SetLayout(m.width, 0)
+	}
+
+	chatHeight := max(avail-planHeight, minChatHeight)
 
 	m.chatview.SetSize(m.width, chatHeight)
 }
@@ -1223,6 +1241,10 @@ func (m *Model) View() tea.View {
 		content.WriteString(tvOut)
 	} else {
 		content.WriteString(m.chatview.View())
+	}
+	if planCard := m.planView.View(); planCard != "" {
+		content.WriteByte('\n')
+		content.WriteString(planCard)
 	}
 	content.WriteByte('\n')
 	content.WriteString(m.renderInputDivider())

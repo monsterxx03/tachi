@@ -233,9 +233,10 @@ func runTUI(ctx context.Context, cmd *cli.Command) error {
 		PermissionMode: agent.PermissionModeTUI,
 		// The terminal can start a turn on its own when a task finishes (tui/taskwake.go),
 		// so background-capable tools may return immediately instead of blocking the turn.
-		WakeCapable:  true,
-		FullConfig:   cfg,
-		SystemConfig: agent.SystemConfigFromConfig(cfg),
+		WakeCapable:     true,
+		PlanToolEnabled: true,
+		FullConfig:      cfg,
+		SystemConfig:    agent.SystemConfigFromConfig(cfg),
 	})
 	if err != nil {
 		return err

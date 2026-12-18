@@ -138,6 +138,7 @@ func (m *Model) handleAgentEvent(event agent.AgentEvent) tea.Cmd {
 	case agent.AgentEventToolCallStart:
 		m.setState(stateStreaming)
 		m.chatview.AddToolCall(event.ToolName, event.ToolID)
+		m.planView.MarkToolStart(event.ToolName, event.ToolID)
 		// Reset thinking view: thinking for this turn is complete when
 		// tool calls start. The next turn (after tool results) will
 		// accumulate fresh thinking.
@@ -149,6 +150,9 @@ func (m *Model) handleAgentEvent(event agent.AgentEvent) tea.Cmd {
 
 	case agent.AgentEventToolCallArgs:
 		m.chatview.UpdateToolArgs(event.ToolID, event.ToolArgs)
+		if m.planView.ApplyArgs(event.ToolID, event.ToolName, event.ToolArgs) {
+			m.layout()
+		}
 		return m.nextEvent()
 
 	case agent.AgentEventUsage:
@@ -207,6 +211,15 @@ func (m *Model) handleAgentEvent(event agent.AgentEvent) tea.Cmd {
 
 	case agent.AgentEventToolResult:
 		m.chatview.UpdateToolResult(event.ToolID, event.ToolResult, event.ToolIsError, event.ToolDuration)
+		if m.planView.ApplyResult(event.ToolID, event.ToolIsError) {
+			m.layout()
+		}
+		return m.nextEvent()
+
+	case agent.AgentEventPlanUpdated:
+		if m.planView.ApplyUpdate(event.ToolArgs) {
+			m.layout()
+		}
 		return m.nextEvent()
 
 	case agent.AgentEventSubagentStart:

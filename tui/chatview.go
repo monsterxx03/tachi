@@ -174,12 +174,28 @@ func (c *ChatView) hasRunningTool() bool {
 	return false
 }
 
+func isHiddenPlanTool(tc toolCallDisplay) bool {
+	return tc.Name == tools.ToolNameSavePlan && !tc.IsError
+}
+
+func (c *ChatView) hasVisibleCurrentTools() bool {
+	for _, tc := range c.currentTools {
+		if !isHiddenPlanTool(tc) {
+			return true
+		}
+	}
+	return false
+}
+
 // LiveActivity returns a concise status phrase describing what the agent is
 // currently doing, used by the input divider bar during active turns.
 func (c *ChatView) LiveActivity() string {
 	for i := len(c.currentTools) - 1; i >= 0; i-- {
 		tc := c.currentTools[i]
 		if !tc.Done {
+			if tc.Name == tools.ToolNameSavePlan {
+				return "更新计划…"
+			}
 			label := tc.Name
 			if tc.Preview != "" {
 				label += "(" + strutil.TruncateFitted(tc.Preview, 36) + ")"
@@ -509,20 +525,27 @@ func (c *ChatView) flushTurn() {
 		return
 	}
 
-	hasTools := len(c.currentTools) > 0
+	var visibleTools []toolCallDisplay
+	for _, tc := range c.currentTools {
+		if !isHiddenPlanTool(tc) {
+			visibleTools = append(visibleTools, tc)
+		}
+	}
+
+	hasTools := len(visibleTools) > 0
 	hasText := c.currentText.Len() > 0
 
 	// When a segment has tools and NO assistant text, keep thinking + tools
 	// together inside one process_group so multi-round tool loops fold cleanly.
 	if hasTools && !hasText {
-		steps := make([]processStep, 0, len(c.currentTools)+1)
+		steps := make([]processStep, 0, len(visibleTools)+1)
 		if c.currentThinking.Len() > 0 {
 			steps = append(steps, processStep{Thinking: c.currentThinking.String()})
 			c.currentThinking.Reset()
 			c.currentThinkingLines = 0
 		}
-		for i := range c.currentTools {
-			tc := c.currentTools[i]
+		for i := range visibleTools {
+			tc := visibleTools[i]
 			steps = append(steps, processStep{Tool: &tc})
 		}
 		c.appendProcessSteps(steps)
@@ -566,15 +589,15 @@ func (c *ChatView) flushTurn() {
 	}
 
 	if hasTools {
-		steps := make([]processStep, 0, len(c.currentTools))
-		for i := range c.currentTools {
-			tc := c.currentTools[i]
+		steps := make([]processStep, 0, len(visibleTools))
+		for i := range visibleTools {
+			tc := visibleTools[i]
 			steps = append(steps, processStep{Tool: &tc})
 		}
 		c.appendProcessSteps(steps)
-		c.currentTools = nil
 	}
 
+	c.currentTools = nil
 	c.resetStreamMDCache()
 }
 
@@ -664,6 +687,9 @@ func (c *ChatView) LoadHistory(sessionMsgs []session.Message) {
 			if hasResult {
 				tc.Result = agent.StripToolMarkers(result.Result)
 				tc.IsError = result.IsError
+			}
+			if isHiddenPlanTool(tc) {
+				continue
 			}
 			c.appendProcessSteps([]processStep{{Tool: &tc}})
 		case session.MessageTypeToolResult, session.MessageTypeConfirm:
@@ -859,7 +885,7 @@ func (c *ChatView) streamVisible() bool {
 	if c.currentText.Len() > 0 {
 		return true
 	}
-	return len(c.currentTools) > 0
+	return c.hasVisibleCurrentTools()
 }
 
 func (c *ChatView) renderItemCached(m *messageCacheItem) (string, int) {
@@ -986,6 +1012,9 @@ func (c *ChatView) renderStreamBlock() string {
 		}
 	}
 	for _, tc := range c.currentTools {
+		if isHiddenPlanTool(tc) {
+			continue
+		}
 		if b.Len() > 0 {
 			b.WriteString("\n")
 		}

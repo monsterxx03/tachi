@@ -214,6 +214,7 @@ func (m *Model) loadSession(idx int) (tea.Model, tea.Cmd) {
 	m.history = llmMsgs
 	m.chatview.Clear()
 	m.chatview.LoadHistory(sessionMsgs)
+	m.planView.LoadHistory(sessionMsgs)
 
 	// Rebuild provider to match the session's original provider/model.
 	providerInfo, providerRestored := m.restoreSessionProvider(s)

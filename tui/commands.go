@@ -30,6 +30,8 @@ var commandHandlers = map[string]func(*Model) tea.Cmd{
 		m.cancelBtw()
 		m.history = nil
 		m.chatview.Clear()
+		m.planView.Clear()
+		m.layout()
 		m.agent.ClearSession()
 		// Reset usage so statusbar shows clean state.
 		m.totalUsage = llm.Usage{}

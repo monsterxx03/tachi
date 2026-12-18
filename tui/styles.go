@@ -195,6 +195,47 @@ var (
 				Foreground(lipgloss.Color(colorPeach)).
 				Bold(true)
 
+	// --- Plan card styles ---
+
+	planCardStyle = lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(lipgloss.Color(colorSurface2)).
+			Padding(0, 1)
+
+	planTitleStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorText)).
+			Bold(true)
+
+	planIconStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorSapphire)).
+			Bold(true)
+
+	planBarFillStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorGreen))
+
+	planBarEmptyStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorSurface1))
+
+	planStepDoneIconStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorGreen))
+
+	planStepDoneTextStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorOverlay0))
+
+	planStepActiveIconStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorSapphire)).
+				Bold(true)
+
+	planStepActiveTextStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(colorText)).
+				Bold(true)
+
+	planStepPendingIconStyle = lipgloss.NewStyle().
+					Foreground(lipgloss.Color(colorOverlay0))
+
+	planStepPendingTextStyle = lipgloss.NewStyle().
+					Foreground(lipgloss.Color(colorSubtext0))
+
 	diffDeletedStyle = lipgloss.NewStyle().
 				Foreground(lipgloss.Color(colorRed)).
 				Background(lipgloss.Color(colorDiffDelBg))
