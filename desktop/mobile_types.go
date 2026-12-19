@@ -177,7 +177,10 @@ const (
 	// mobileEvBtw is a /btw side question: one event stream of its own, carrying kind =
 	// start | text | tool | done | error and a btwId that ties them together. It is NOT part of
 	// the conversation — the phone draws it as a note and never sends it back.
-	mobileEvBtw          = "btw"
+	mobileEvBtw = "btw"
+	// mobileEvOneOff reports a side-channel one-off run's lifecycle (today /commit) so the
+	// phone can display its final outcome without rendering the desktop's side panel.
+	mobileEvOneOff       = "oneoff"
 	mobileEvState        = "state"
 	mobileEvTps          = "tps"
 	mobileEvUsage        = "usage"

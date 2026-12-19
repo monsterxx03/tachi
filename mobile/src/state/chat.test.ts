@@ -238,4 +238,36 @@ describe('applyEvent —— 即时命令输出不因快照重读而消失', () =
     st = applyEvent(st, { type: 'snapshot', snapshot: other }, 'mobile').state;
     expect(st.notices).toHaveLength(0);
   });
+
+  it('oneoff /commit 结束事件会显示结果便签（忽略 start）', () => {
+    let st = applyEvent(emptyChat, { type: 'snapshot', snapshot: snap() }, 'mobile').state;
+    st = applyEvent(st, { type: 'oneoff', kind: 'commit', phase: 'start' }, 'mobile').state;
+    expect(st.notices).toHaveLength(0);
+
+    st = applyEvent(st, {
+      type: 'oneoff',
+      kind: 'commit',
+      phase: 'end',
+      commit: { committed: true, hash: 'abc1234', subject: 'fix: mobile commit' },
+    }, 'mobile').state;
+    expect(st.notices).toHaveLength(1);
+    expect(st.notices[0].title).toBe('/commit');
+    expect(st.notices[0].text).toBe('已提交 abc1234 · fix: mobile commit');
+
+    st = applyEvent(st, {
+      type: 'oneoff',
+      kind: 'commit',
+      phase: 'end',
+      commit: { committed: false },
+    }, 'mobile').state;
+    expect(st.notices[1].text).toContain('没有产生新提交');
+
+    st = applyEvent(st, {
+      type: 'oneoff',
+      kind: 'commit',
+      phase: 'error',
+      interrupted: true,
+    }, 'mobile').state;
+    expect(st.notices[2].text).toBe('提交已停止');
+  });
 });

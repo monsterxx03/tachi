@@ -218,9 +218,8 @@ func (d *desktopApp) mobileDeleteSession(id string) (int, string) {
 //
 // The parse is the desktop composer's own (parseCommand), so what counts as a command cannot drift
 // between the two screens. What differs is only WHICH commands may run here: the ones whose output
-// IS the conversation. A one-off (/review, /commit, /dream) writes its content to the desktop's
-// side panel, which this screen does not have — running one from the phone would leave an anchor
-// line with nothing behind it, so those are refused by name instead of silently doing half the job.
+// IS the conversation, plus /commit (whose outcome travels via mobileEvOneOff as a single line).
+// Other one-off runs (/review, /dream) belong to the desktop's side panel, so they stay refused.
 // mobileSessionCommands returns the built-in slash commands that mobile can run plus this
 // session's enabled skills — the phone's equivalent of desktop's ListCommands + ListSkillCommands.
 func (d *desktopApp) mobileSessionCommands(sessionID string) ([]CommandVO, []CommandVO, int, string) {
@@ -233,8 +232,8 @@ func (d *desktopApp) mobileSessionCommands(sessionID string) ([]CommandVO, []Com
 		if _, ok := desktopCommandHandlers[def.Name]; !ok {
 			continue
 		}
-		// Only advertise commands mobile actually handles (one-off side-panel commands stay desktop-only).
-		if def.Name != commandModel && def.Name != commandBtw && def.Name != commandStopAll && laneFor(def.Name) != laneTranscript {
+		// Only advertise commands mobile actually handles (other one-off side-panel commands stay desktop-only).
+		if def.Name != commandModel && def.Name != commandBtw && def.Name != commandStopAll && def.Name != commandCommit && laneFor(def.Name) != laneTranscript {
 			continue
 		}
 		builtins = append(builtins, CommandVO{
@@ -293,6 +292,18 @@ func (d *desktopApp) mobileRunCommandWithReply(id, text string) (string, int, st
 			}
 			return "", 0, ""
 		}
+	}
+	if name == commandCommit {
+		if running, _ := d.mobileRunState(id); running {
+			return "", http.StatusConflict, "turn_running"
+		}
+		if _, refusal := d.resolveCommitRoots(id, args); refusal != "" {
+			return refusal, 0, ""
+		}
+		if refusal := d.startCommand(id, name, args, reviewScope{}, "", laneFor(name), desktopCommandHandlers[name]); refusal != "" {
+			return "", http.StatusConflict, "command_refused"
+		}
+		return "", 0, ""
 	}
 	if laneFor(name) != laneTranscript {
 		return "", http.StatusConflict, "command_desktop_only"

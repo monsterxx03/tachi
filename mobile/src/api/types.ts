@@ -264,8 +264,36 @@ export interface CommandNotice {
   text: string;
 }
 
+export interface RootCommitOutcome {
+  label: string;
+  committed: boolean;
+  hash?: string;
+  subject?: string;
+}
+
+export interface CommitOutcome {
+  committed: boolean;
+  hash?: string;
+  subject?: string;
+  roots?: RootCommitOutcome[];
+}
+
 export type ServerEvent =
   | { type: 'snapshot'; snapshot: Snapshot }
+  /**
+   * 旁路一次性命令（目前是 /commit）的生命周期事件。
+   */
+  | {
+      type: 'oneoff';
+      kind: string;
+      phase: 'start' | 'end' | 'error';
+      findings?: number;
+      durationMs?: number;
+      iterations?: number;
+      commit?: CommitOutcome;
+      error?: string;
+      interrupted?: boolean;
+    }
   /**
    * /btw 旁注的一条事件。kind = start | text | tool | done | error；同一个 btwId 串起来。
    * 它不是对话内容：不要用它改快照，也不要指望重载后还能看到。

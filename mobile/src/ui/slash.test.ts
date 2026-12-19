@@ -65,9 +65,12 @@ describe('slash command helpers', () => {
     expect(isStopAllCommand('/stopall')).toBe(true);
     expect(isSkillReloadCommand('/skill reload')).toBe(true);
     expect(skipsLocalEcho('/btw hi')).toBe(true);
+    expect(skipsLocalEcho('/commit')).toBe(true);
+    expect(skipsLocalEcho('/commit all')).toBe(true);
     expect(skipsLocalEcho('/skill list')).toBe(true);
     expect(skipsLocalEcho('/skill deploy')).toBe(false);
     expect(skipsLocalEcho('/deploy')).toBe(false);
     expect(skipsLocalEcho('hello')).toBe(false);
+    expect(FALLBACK_MOBILE_COMMANDS.map((c) => c.name)).toContain('commit');
   });
 });

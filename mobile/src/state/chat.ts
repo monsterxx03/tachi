@@ -1,6 +1,6 @@
 import { Platform } from 'react-native';
 import { ApiError } from '../api/client';
-import type { BtwNote, CommandNotice, ServerEvent, SessionMessage, Snapshot } from '../api/types';
+import type { BtwNote, CommandNotice, CommitOutcome, ServerEvent, SessionMessage, Snapshot } from '../api/types';
 
 /** 正在跑的这一轮：文字在流、工具在转。轮次一结束就清掉，改用记录（记录是权威的）。 */
 export interface ToolRun {
@@ -83,6 +83,29 @@ function ephemeralLiveText(st: ChatState, nextSnap: Snapshot): string {
     if (m.role === 'assistant' && m.content.trim() === text) return '';
   }
   return text;
+}
+
+function formatCommitOutcome(
+  phase: 'end' | 'error',
+  commit?: CommitOutcome,
+  error?: string,
+  interrupted?: boolean,
+): string {
+  if (interrupted) return '提交已停止';
+  if (phase === 'error') return `提交失败：${error || '见电脑日志'}`;
+  if (commit?.committed) {
+    if (commit.roots && commit.roots.length > 0) {
+      const committed = commit.roots.filter((r) => r.committed);
+      const idle = commit.roots.filter((r) => !r.committed).map((r) => r.label);
+      const parts = committed.map((r) => `${r.label} ${r.hash || ''}${r.subject ? ` · ${r.subject}` : ''}`.trim());
+      let line = committed.length === 1 ? `已提交 ${parts[0]}` : `已提交 ${committed.length} 个工作区：${parts.join('；')}`;
+      if (idle.length > 0) line += `（${idle.join('、')} 没有新提交）`;
+      return line;
+    }
+    return `已提交 ${commit.hash || ''}${commit.subject ? ` · ${commit.subject}` : ''}`.trim();
+  }
+  if (commit) return '没有产生新提交（没有可提交的改动，或这次运行没有提交）';
+  return '提交已完成';
 }
 
 /**
@@ -222,6 +245,19 @@ export function applyEvent(
       return same({ ...st, snapshot: { ...st.snapshot, messages: [...st.snapshot.messages, m] } });
     }
 
+    case 'oneoff': {
+      if (ev.kind !== 'commit' || ev.phase === 'start') return same(st);
+      const prevNotices = st.notices ?? [];
+      const text = formatCommitOutcome(ev.phase, ev.commit, ev.error, ev.interrupted);
+      return same({
+        ...st,
+        notices: [
+          ...prevNotices,
+          { id: `commit-${Date.now()}-${prevNotices.length}`, title: '/commit', text },
+        ],
+      });
+    }
+
     // 这几样都要重读一次快照：记录是权威的，实时流只负责延长尾巴
     case 'turn':
     case 'error':
@@ -285,7 +321,7 @@ export function messageOfError(e: unknown): string {
       case 'unknown_command':
         return '没有这个命令';
       case 'command_desktop_only':
-        // 一次性命令（/review、/commit…）的输出在电脑那块侧面板里，手机上无处可看
+        // 仅在电脑侧面板展示的一次性命令（/review、/dream…）
         return '这类命令要在电脑上运行';
       case 'command_refused':
         return '这条命令没能执行，在电脑上试试';

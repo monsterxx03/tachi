@@ -490,11 +490,19 @@ func (s *AgentService) nothingToReview(sessionID string, scope reviewScope) stri
 // its own record file as it goes, and the panel reads that. One source of truth, and no
 // second streaming implementation to keep in step with the transcript's.
 func (d *desktopApp) emitOneOff(id string, payload map[string]any) {
-	if !d.hasUI() {
-		return
+	if d.hasUI() {
+		payload["sessionId"] = id
+		d.emit("agent:oneoff", payload)
 	}
-	payload["sessionId"] = id
-	d.emit("agent:oneoff", payload)
+	mobilePayload := make(map[string]any, len(payload)+1)
+	for k, v := range payload {
+		if k == "sessionId" {
+			continue
+		}
+		mobilePayload[k] = v
+	}
+	mobilePayload["type"] = mobileEvOneOff
+	d.mobileNotify(id, mobilePayload)
 }
 
 // startCommand starts a command run for ONE session. The id is explicit rather than read from

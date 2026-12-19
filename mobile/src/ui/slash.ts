@@ -7,6 +7,7 @@ import type { CommandDef } from '../api/types';
  */
 export const FALLBACK_MOBILE_COMMANDS: CommandDef[] = [
   { name: 'model', description: '切换模型', inputHint: '[name]' },
+  { name: 'commit', description: '总结当前改动并提交到 git', inputHint: '[工作区 | all]' },
   { name: 'compact', description: '压缩对话历史为摘要' },
   { name: 'trim', description: '裁剪旧的工具输出以释放上下文' },
   { name: 'skill', description: '列出、重载或激活技能', inputHint: 'list | reload | <name>' },
@@ -126,7 +127,7 @@ export function skipsLocalEcho(text: string): boolean {
   if (!trimmed.startsWith('/')) return false;
   const parts = trimmed.slice(1).trim().split(/\s+/);
   const cmd = (parts[0] ?? '').toLowerCase();
-  if (cmd === 'btw' || cmd === 'stopall' || cmd === 'compact' || cmd === 'trim' || cmd === 'sh') {
+  if (cmd === 'btw' || cmd === 'stopall' || cmd === 'compact' || cmd === 'trim' || cmd === 'sh' || cmd === 'commit') {
     return true;
   }
   if (cmd === 'skill') {

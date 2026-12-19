@@ -25,12 +25,14 @@ func TestMobileSlashCommandRouting(t *testing.T) {
 	if code, got := d.mobileSend(s.ID, "/nope", "send", nil); code != http.StatusBadRequest || got != "unknown_command" {
 		t.Fatalf("unknown command = (%d,%s), want (400,unknown_command)", code, got)
 	}
-	// A one-off command's output goes to the desktop's side panel, which the phone does not have.
-	// Refusing by name beats running half of it and leaving an anchor line with nothing behind.
-	for _, text := range []string{"/review", "/commit"} {
-		if code, got := d.mobileSend(s.ID, text, "send", nil); code != http.StatusConflict || got != "command_desktop_only" {
-			t.Fatalf("%s = (%d,%s), want (409,command_desktop_only)", text, code, got)
-		}
+	// Side-panel-only commands (/review) stay refused on mobile until they have a phone view.
+	if code, got := d.mobileSend(s.ID, "/review", "send", nil); code != http.StatusConflict || got != "command_desktop_only" {
+		t.Fatalf("/review = (%d,%s), want (409,command_desktop_only)", code, got)
+	}
+	// /commit now reaches the command dispatcher (and fails with command_refused here because
+	// this sandbox has no model provider).
+	if code, got := d.mobileSend(s.ID, "/commit", "send", nil); code != http.StatusConflict || got != "command_refused" {
+		t.Fatalf("/commit = (%d,%s), want (409,command_refused)", code, got)
 	}
 	// A command takes no @-references: dropping the attachment silently would lose the file.
 	if code, got := d.mobileSend(s.ID, "/sh ls", "send", []string{"a.png"}); code != http.StatusBadRequest || got != "bad_request" {
@@ -73,12 +75,12 @@ func TestMobileSessionCommands(t *testing.T) {
 	for _, c := range builtins {
 		names[c.Name] = true
 	}
-	for _, want := range []string{"model", "compact", "trim", "skill", "sh", "btw", "stopall"} {
+	for _, want := range []string{"model", "compact", "trim", "skill", "sh", "btw", "stopall", "commit"} {
 		if !names[want] {
 			t.Errorf("mobileSessionCommands missing /%s", want)
 		}
 	}
-	for _, forbid := range []string{"commit", "review", "dream"} {
+	for _, forbid := range []string{"review", "dream"} {
 		if names[forbid] {
 			t.Errorf("mobileSessionCommands should not advertise desktop-only /%s", forbid)
 		}
