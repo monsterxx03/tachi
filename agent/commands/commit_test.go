@@ -20,3 +20,15 @@ func TestCommitUserPrompt(t *testing.T) {
 	assert.Contains(t, prompt, "--no-verify")
 	assert.NotContains(t, prompt, "Fix null pointer in config loader")
 }
+
+func TestCommitUserPromptForRoots(t *testing.T) {
+	prompt := CommitUserPromptForRoots("Main-Model-X", []CommitRoot{
+		{Dir: "/repos/alpha", Label: "主目录"},
+		{Dir: "/repos/beta"},
+	})
+	assert.Contains(t, prompt, "- 主目录: /repos/alpha")
+	assert.Contains(t, prompt, "- /repos/beta: /repos/beta")
+	assert.Contains(t, prompt, "git -C <dir>")
+	assert.Contains(t, prompt, "Co-authored-by: Main-Model-X <main-model-x@tachi>")
+	assert.Contains(t, prompt, "--no-verify")
+}

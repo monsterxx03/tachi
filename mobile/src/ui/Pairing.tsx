@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import type { Pairing as PairingInfo } from '../api/client';
 import { normalizeAddresses, probePairing } from '../api/addresses';
@@ -10,9 +10,9 @@ import Animated from 'react-native-reanimated';
 import { useTheme } from '../theme/ThemeContext';
 import { ScanPairing } from './ScanPairing';
 
-/** 开发期的默认值，省得每次手输；换机器就改这两个 */
-const DEV_URL = 'http://192.168.71.173:8787';
-const DEV_TOKEN = 'dev-token';
+/** 开发期的默认值，方便调试；正式包默认留空 */
+const DEV_URL = __DEV__ ? 'http://192.168.71.173:8787' : '';
+const DEV_TOKEN = __DEV__ ? 'dev-token' : '';
 
 /** 配对页交给上层的东西：名字与地址表都是探测顺手带回来的，探测失败时它们就不在 */
 interface PairedMeta {
@@ -100,7 +100,12 @@ export function Pairing({
   };
 
   return (
-      <Animated.View style={[styles.root, back.style]}>
+    <Animated.View style={[styles.root, { backgroundColor: t.bg }, back.style]}>
+      <ScrollView
+        contentContainerStyle={styles.body}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+      >
       {onClose ? (
         <Pressable
           onPress={onClose}
@@ -188,13 +193,15 @@ export function Pairing({
         链路是明文 HTTP：走局域网时同一个 Wi-Fi 下的人能看见，走 Tailscale 时那段包在 Tailscale 的加密隧道里。
         两种情况下，拿到令牌的人都能让那台电脑执行命令。
       </Text>
-        <EdgeBackZone gesture={back.gesture} />
-      </Animated.View>
+      </ScrollView>
+      <EdgeBackZone gesture={back.gesture} />
+    </Animated.View>
   );
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, paddingHorizontal: 22, paddingTop: 28 },
+  root: { flex: 1 },
+  body: { paddingHorizontal: 22, paddingTop: 28, paddingBottom: 32 },
   back: { width: 34, height: 34, borderRadius: 7, alignItems: 'center', justifyContent: 'center', marginBottom: 6 },
   title: { fontSize: 26, fontWeight: '600', letterSpacing: -0.4 },
   sub: { fontSize: 13, lineHeight: 20, marginTop: 8, marginBottom: 18 },

@@ -251,6 +251,13 @@ func (s *AgentService) RunCommand(text string) string {
 		}
 	}
 	// A typed command has no turn behind it: the review it starts covers the whole tree.
+	if name == commandCommit {
+		// A multi-root session must say which roots to commit — refuse here so the
+		// reason shows as a notice instead of starting a run that does nothing.
+		if _, refusal := s.desk.resolveCommitRoots(id, args); refusal != "" {
+			return refusal
+		}
+	}
 	return s.desk.startCommand(id, name, args, reviewScope{}, "", laneFor(name), desktopCommandHandlers[name])
 }
 
@@ -832,20 +839,31 @@ func runReviewCommand(c *commandRun) error {
 //
 // "What happened" is read from git, not from the run's last words: HEAD before the
 // run against HEAD after it is the same rule the note the next turn reads uses (see
-// agent.ReadCommitOutcome). The facts travel with the end payload so the anchor line
+// agent.ReadCommitBaseline). The facts travel with the end payload so the anchor line
 // can name the commit — for /commit the panel holds the PROCESS only, and the panel
 // is not even opened for it (see the frontend's auto-open rule).
+//
+// In a multi-root session the arguments name which roots to commit (resolved by
+// resolveCommitRoots; RunCommand already refused a bare /commit there); a single-root
+// session keeps the old path — no argument, the primary root only.
 func runCommitCommand(c *commandRun) error {
-	dir := c.desk.sessionWorkDir(c.id)
-	before, _, tracked := shutil.GitHead(c.ctx, dir)
-	stream := c.run.agent.RunCommitOneOff(c.ctx, c.desk.systemPromptFor(c.id), c.id, c.desk.config().MaxTokens, "")
+	roots, refusal := c.desk.resolveCommitRoots(c.id, c.args)
+	if refusal != "" {
+		return errors.New(refusal)
+	}
+	// The baseline covers what the run will cover; the single-root default is the
+	// session's primary directory, the same one wdctx gives the tools.
+	baselineRoots := roots
+	if len(baselineRoots) == 0 {
+		baselineRoots = []cmds.CommitRoot{{Dir: c.desk.sessionWorkDir(c.id)}}
+	}
+	baseline := agent.ReadCommitBaseline(c.ctx, baselineRoots)
+	stream := c.run.agent.RunCommitOneOffRoots(c.ctx, c.desk.systemPromptFor(c.id), c.id, c.desk.config().MaxTokens, "", roots)
 	for ev := range stream {
 		c.ech <- ev
 	}
-	if tracked {
-		if out, ok := agent.ReadCommitOutcome(c.ctx, dir, before); ok {
-			c.commit = &out
-		}
+	if out, ok := baseline.Outcome(c.ctx); ok {
+		c.commit = out
 	}
 	return nil
 }

@@ -738,6 +738,7 @@
 .provider-menu {
   width: 320px;
   padding: 6px;
+  z-index: var(--z-popover);
   display: flex;
   flex-direction: column;
   gap: 4px;

@@ -31,7 +31,7 @@ function snap(partial: Partial<Snapshot> = {}): Snapshot {
 }
 
 function withSnapshot(partial: Partial<Snapshot> = {}): ChatState {
-  return { snapshot: snap(partial), live: emptyChat.live, btw: [] };
+  return { snapshot: snap(partial), live: emptyChat.live, btw: [], notices: [] };
 }
 
 describe('applyEvent —— 增量怎么落到界面上', () => {
@@ -219,5 +219,23 @@ describe('normalizeSnapshot —— 空数组不能变 null', () => {
     expect(fixed.attachments).toEqual([]);
     expect(fixed.workspace.additional).toEqual([]);
     expect(fixed.context.parts).toEqual([]);
+  });
+});
+
+describe('applyEvent —— 即时命令输出不因快照重读而消失', () => {
+  it('未落盘的纯文本命令输出（如 /skill list）在同会话快照刷新后保留为便签，切换会话时清空', () => {
+    let st = applyEvent(emptyChat, { type: 'snapshot', snapshot: snap({ state: { status: 'busy', label: '执行', detail: '/skill', waiting: '' } }) }, 'mobile').state;
+    st = applyEvent(st, { type: 'text', text: '可用技能：pdf-reader' }, 'mobile').state;
+    // 同会话重读快照，磁盘消息里没有这段输出 -> 保留为便签
+    st = applyEvent(st, { type: 'snapshot', snapshot: snap() }, 'mobile').state;
+    expect(st.notices).toHaveLength(1);
+    expect(st.notices[0].title).toBe('/skill');
+    expect(st.notices[0].text).toBe('可用技能：pdf-reader');
+
+    // 切换到另一段会话 -> 清空便签
+    const other = snap();
+    other.session = { ...other.session, id: 's2' };
+    st = applyEvent(st, { type: 'snapshot', snapshot: other }, 'mobile').state;
+    expect(st.notices).toHaveLength(0);
   });
 });

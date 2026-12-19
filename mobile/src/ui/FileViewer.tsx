@@ -20,6 +20,8 @@ import Animated, {
 import { api, type Pairing } from '../api/client';
 import type { AttachmentRef } from '../api/types';
 import { useTheme } from '../theme/ThemeContext';
+import { MONO_FONT } from '../theme/tokens';
+import { EdgeBackZone, useEdgeBack } from './edgeBack';
 import { fileKind } from './fileKind';
 import { Markdown } from './Markdown';
 import { ZoomableImage } from './Zoomable';
@@ -117,6 +119,8 @@ export function FileViewer({
   const kind = fileKind(file);
   const isImage = kind === 'image';
   const isMarkdown = kind === 'markdown';
+  // 图片横向手势留给缩放平移；文档与文本页支持左缘右滑返回
+  const back = useEdgeBack(isImage ? undefined : onClose);
   // markdown 也是取回来的一段文本，只是拿去渲染而不是摊开
   const isText = kind === 'text' || isMarkdown;
   const [text, setText] = useState<string | null>(null);
@@ -152,7 +156,7 @@ export function FileViewer({
   const remote = api.file(pairing, sessionId, file);
 
   return (
-    <View style={[styles.root, { backgroundColor: t.bg }]}>
+    <Animated.View style={[styles.root, { backgroundColor: t.bg }, back.style]}>
       <View style={[styles.header, { borderBottomColor: t.border, backgroundColor: t.bgTop }]}>
         <Pressable onPress={onClose} style={({ pressed }) => [styles.back, pressed && { backgroundColor: t.wash }]}>
           <Feather name="chevron-left" size={22} color={t.dim} />
@@ -205,7 +209,8 @@ export function FileViewer({
           </Text>
         </View>
       )}
-    </View>
+      {!isImage ? <EdgeBackZone gesture={back.gesture} /> : null}
+    </Animated.View>
   );
 }
 
@@ -230,7 +235,7 @@ const styles = StyleSheet.create({
     padding: 14,
     fontSize: 13,
     lineHeight: 21,
-    fontFamily: 'monospace',
+    fontFamily: MONO_FONT,
   },
   /** 渲染出来的 markdown：同一张卡片，但里面是正文样式，所以不要 monospace、不要行高。 */
   docCard: { borderWidth: 1, borderRadius: 11, padding: 14, overflow: 'hidden' },

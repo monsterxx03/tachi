@@ -7,6 +7,7 @@ import type { ProjectRef } from '../api/types';
 import Animated from 'react-native-reanimated';
 import { useTheme } from '../theme/ThemeContext';
 import { EdgeBackZone, useEdgeBack } from './edgeBack';
+import { hapticLight, hapticSelect } from './haptics';
 import { machineColor } from './machineColor';
 
 /**
@@ -32,15 +33,18 @@ export function NewSession({
 }) {
   const { tokens: t, isDark } = useTheme();
   const back = useEdgeBack(onClose);
-  // 每次都要先选建在哪台：几台机器各有各的项目和目录，默认一个很容易建错地方
-  const [deviceIndex, setDeviceIndex] = useState<number | null>(null);
+  // 只有一台电脑时直接默认选中，省去多余一步点击；多台时仍要求手选，避免建错机器
+  const [deviceIndex, setDeviceIndex] = useState<number | null>(() => (devices.length === 1 ? 0 : null));
   const [projects, setProjects] = useState<ProjectRef[]>([]);
   const [loadingProjects, setLoadingProjects] = useState(false);
   // '' = 无项目（普通会话），否则就是项目 id
   const [projectId, setProjectId] = useState('');
   const [workingDir, setWorkingDir] = useState('~/workspace');
 
-  const pick = (id: string) => setProjectId(id);
+  const pick = (id: string) => {
+    hapticSelect();
+    setProjectId(id);
+  };
 
   // 换了一台电脑，项目列表也换了 —— 拿着上一台的项目 id 去建，在那边根本不存在
   useEffect(() => {
@@ -81,6 +85,7 @@ export function NewSession({
                 hint={dead ? '现在连不上，建的时候要它在线' : d.baseUrl.replace(/^https?:\/\//, '')}
                 on={deviceIndex === i}
                 onPress={() => {
+                  hapticSelect();
                   setDeviceIndex(i);
                   // 换机器时把「无项目 + 默认目录」重置一次，避免把上一台的输入带过去
                   setWorkingDir('~/workspace');
@@ -145,13 +150,14 @@ export function NewSession({
 
         <Pressable
           disabled={busy || deviceIndex == null}
-          onPress={() =>
-            deviceIndex != null &&
+          onPress={() => {
+            if (deviceIndex == null) return;
+            hapticLight();
             onCreate(
               deviceIndex,
               projectId === '' ? { workingDir: workingDir.trim() } : { projectId },
-            )
-          }
+            );
+          }}
           style={({ pressed }) => [
             styles.btn,
             {

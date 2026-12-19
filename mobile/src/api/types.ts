@@ -246,6 +246,24 @@ export interface BtwNote {
   error?: string;
 }
 
+/** 斜杠命令条目（内置命令或本会话启用的技能），与桌面端 CommandVO 同形 */
+export interface CommandDef {
+  name: string;
+  description: string;
+  inputHint?: string;
+  kind?: 'skill' | '';
+}
+
+/**
+ * 即时命令结果便签（如 /skill list、/skill reload、/stopall、/trim 的输出）。
+ * 这些命令不写入对话磁盘记录，挂在这里避免快照重读后一闪而逝；切会话自动清空。
+ */
+export interface CommandNotice {
+  id: string;
+  title: string;
+  text: string;
+}
+
 export type ServerEvent =
   | { type: 'snapshot'; snapshot: Snapshot }
   /**

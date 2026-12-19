@@ -25,7 +25,7 @@ import {
   type PermissionRequest,
 } from './types'
 import type { SteerVisual } from './useTranscript'
-import type { AgentMatchVO, CommandVO, SessionMatchVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
+import type { AgentMatchVO, CommandVO, SessionMatchVO, SessionRootsVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import { oneOffRunFrom, type OneOffRun } from './agentEvents'
 import {
   HASH_REF_MARK,
@@ -40,7 +40,7 @@ import {
 } from './lib'
 import { isMod } from './platform'
 import { finishNotice } from './transcript'
-import { AtFilePicker, CommandPicker } from './components'
+import { AtFilePicker, CommandPicker, CommitRootPicker, type CommitRootItem } from './components'
 import { oneOffDoneLabel, oneOffKindLabel } from './oneoff'
 import {
   type ChipCallbacks,
@@ -100,6 +100,100 @@ const SKILL_SUBCOMMANDS: CommandVO[] = [
   { name: 'skill list', description: '列出当前会话可用的技能' },
   { name: 'skill reload', description: '重新扫描技能目录' },
 ]
+
+// ── /commit's workspace argument ───────────────────────────────────────────
+// A session can declare several workspace roots (primary + additional). In a
+// multi-root session the backend refuses a bare /commit instead of guessing
+// which repositories to write commits into, so the composer completes the
+// argument right after "/commit ": one row per root plus "所有工作区". Tab (or
+// a click) toggles a row so several roots can be picked; the chosen roots are
+// written into the draft as space-separated tokens — the backend resolves
+// paths, labels and 1-based positions alike.
+const COMMIT_COMMAND = 'commit'
+const COMMIT_ALL_TOKEN = 'all'
+// COMMIT_PRIMARY_LABEL is the word the roots panel and the diff panel use for
+// the session's primary directory (diff.tsx's PRIMARY_ROOT_LABEL).
+const COMMIT_PRIMARY_LABEL = '主目录'
+
+type CommitChoice = {
+  key: string   // stable identity: the root's path, or '__all__'
+  token: string // what is written into the draft argument
+  label: string // display name
+  desc: string  // secondary line (path + branch, or the count for 所有)
+  all?: boolean
+}
+
+// commitChoices builds the picker's rows, or [] when the session is not
+// multi-root (then /commit has nothing to choose and behaves as before). The
+// roots are taken exactly as GetSessionRoots returns them — existence is NOT
+// filtered here, so the frontend and the backend count roots the same way.
+function commitChoices(roots: SessionRootsVO | null): CommitChoice[] {
+  if (!roots) return []
+  const rows: CommitChoice[] = []
+  if (roots.primary) {
+    rows.push({ key: roots.primary, token: roots.primary, label: COMMIT_PRIMARY_LABEL, desc: roots.primary })
+  }
+  for (const r of roots.additional || []) {
+    const label = r.label || baseName(r.path)
+    rows.push({ key: r.path, token: r.path, label, desc: r.branch ? `${r.path} · ${r.branch}` : r.path })
+  }
+  if (rows.length < 2) return []
+  return [
+    { key: '__all__', token: COMMIT_ALL_TOKEN, label: '所有工作区', desc: `全部 ${rows.length} 个工作区`, all: true },
+    ...rows,
+  ]
+}
+
+// parseCommitRest splits what was typed after "/commit ": the complete tokens
+// (double quotes honoured, like the backend's splitCommitArgs) and the token
+// still being typed — the trailing one when the text does not end in whitespace.
+function parseCommitRest(rest: string): { tokens: string[]; query: string } {
+  const tokens: string[] = []
+  let cur = ''
+  let inQuote = false
+  let hasToken = false
+  for (const ch of rest) {
+    if (ch === '"') {
+      inQuote = !inQuote
+      hasToken = true
+      continue
+    }
+    if (!inQuote && /\s/.test(ch)) {
+      if (hasToken) {
+        tokens.push(cur)
+        cur = ''
+        hasToken = false
+      }
+      continue
+    }
+    cur += ch
+    hasToken = true
+  }
+  // hasToken is true only for an unfinished last token (whitespace resets it
+  // after pushing), which is the query being typed rather than a selection.
+  return { tokens, query: hasToken ? cur : '' }
+}
+
+// commitChoiceForToken resolves one draft token the way the backend resolves
+// an argument: "all"/"所有", a root's path, its label or base name
+// (case-insensitive), or its 1-based position (the list's index is the
+// position because "all" sits at 0).
+function commitChoiceForToken(choices: CommitChoice[], tok: string): CommitChoice | null {
+  const t = tok.trim()
+  if (!t) return null
+  if (t.toLowerCase() === COMMIT_ALL_TOKEN || t === '所有' || t === '所有工作区') {
+    return choices.find((c) => c.all) || null
+  }
+  if (/^\d+$/.test(t)) {
+    const n = Number(t)
+    if (n >= 1 && n < choices.length) return choices[n]
+  }
+  const bare = t.replace(/\/+$/, '')
+  const byPath = choices.find((c) => !c.all && c.key.replace(/\/+$/, '') === bare)
+  if (byPath) return byPath
+  const lower = t.toLowerCase()
+  return choices.find((c) => !c.all && (c.label.toLowerCase() === lower || baseName(c.key).toLowerCase() === lower)) || null
+}
 
 // matchSlashCommands filters commands case-insensitively: prefix matches first, then substring
 // matches, preserving order within each tier. `keyOf` extracts the portion matched against `query`
@@ -315,10 +409,13 @@ export type ComposerDeps = {
   chatRef: RefObject<HTMLDivElement | null>
   // /model opens the searchable model-picker modal directly instead of running a backend turn.
   onOpenModelPalette?: (initialQuery: string) => void
+  // The session's workspace roots (GetSessionRoots), used to complete /commit's
+  // workspace argument in a multi-root session; null while unknown/loading.
+  roots?: SessionRootsVO | null
 }
 
 export function useComposer(deps: ComposerDeps) {
-  const { currentId, running, transcript, scrollToBottom, chatRef, onOpenModelPalette } = deps
+  const { currentId, running, transcript, scrollToBottom, chatRef, onOpenModelPalette, roots } = deps
   const { updateSession, applyToSession, injectSteerVisual, retractSteerVisual, sealRunningSegment, markRunning, refreshRunning,
     holdLocal, releaseLocal } = transcript
 
@@ -377,6 +474,16 @@ export function useComposer(deps: ComposerDeps) {
   const skillCmdSeqRef = useRef(0)
   const [cmdDismissed, setCmdDismissed] = useState<string | null>(null)
   const [cmdIdx, setCmdIdx] = useState(0)
+  // /commit workspace picker: its own highlight and its own dismissal key (the
+  // draft text it was dismissed for, so typing again brings it back).
+  const [commitIdx, setCommitIdx] = useState(0)
+  const [commitDismissed, setCommitDismissed] = useState<string | null>(null)
+  // One transient line above the box for a composer-side hint (today: a
+  // multi-root /commit pressed with no workspace chosen).
+  const [slashHint, setSlashHint] = useState('')
+  // The /commit workspace choices of the session on screen; empty unless it is
+  // multi-root. Defined here because send() consults it for the bare-/commit guard.
+  const commitChoicesList = useMemo(() => commitChoices(roots || null), [roots])
   // Query of the last scheduled search — null (not "") means "none yet": the empty query is a
   // real query (it lists the working directory), so "" cannot double as the sentinel or the
   // very first "@" would never be searched.
@@ -1190,6 +1297,14 @@ export function useComposer(deps: ComposerDeps) {
     return () => window.clearTimeout(t)
   }, [voiceNotice])
 
+  // A composer hint (bare /commit in a multi-root session) is transient like
+  // the voice notice: the picker that just opened is the real explanation.
+  useEffect(() => {
+    if (!slashHint) return
+    const t = window.setTimeout(() => setSlashHint(''), VOICE_NOTICE_MS)
+    return () => window.clearTimeout(t)
+  }, [slashHint])
+
   // send is the composer's own entry point: it owns the text box and the attachment strip, so it
   // folds them together and clears both first.
   //
@@ -1200,6 +1315,14 @@ export function useComposer(deps: ComposerDeps) {
   const send = useCallback(() => {
     const segs = segmentsRef.current
     const plain = plainTextFromSegments(segs).trim()
+    // Multi-root /commit with no workspace chosen: the run must not guess which
+    // repositories to write commits in, so open the picker instead of sending.
+    // The backend refuses the same thing as a backstop (desktop/commit_roots.go).
+    if (commitChoicesList.length > 0 && !segmentsHaveQuotes(segs) && plain === `/${COMMIT_COMMAND}`) {
+      applySegments([{ type: 'text', text: `/${COMMIT_COMMAND} ` }], true)
+      setSlashHint('先选择要提交的工作区')
+      return
+    }
     const isCmd = !segmentsHaveQuotes(segs) && isKnownCommand(plain, cmdList, skillCmdList)
     const carried = isCmd ? [] : attachments
     const out = composeMessage(segs, carried)
@@ -1208,7 +1331,7 @@ export function useComposer(deps: ComposerDeps) {
     applySegments([])
     if (carried.length) setAttachments([])
     route(out)
-  }, [attachments, closeAt, applySegments, route, cmdList, skillCmdList])
+  }, [attachments, closeAt, applySegments, route, cmdList, skillCmdList, commitChoicesList])
 
   // acceptCommand completes the palette's highlighted name into the input, leaving a trailing
   // space so arguments follow naturally. Completing rather than sending is deliberate:
@@ -1626,6 +1749,80 @@ export function useComposer(deps: ComposerDeps) {
   )
   const cmdOpen = cmdQuery !== null && cmdDismissed !== cmdQuery && !cmdExact
 
+  // The /commit workspace picker. It owns the text after "/commit " while the
+  // session is multi-root: the complete tokens are the chosen roots, the
+  // trailing partial token is the query being typed. Mutually exclusive with
+  // the "/" command palette (which closes once whitespace follows the name).
+  const commitRest = !hasQuotes && input.startsWith(`/${COMMIT_COMMAND} `) && commitChoicesList.length > 0
+    ? input.slice(COMMIT_COMMAND.length + 2)
+    : null
+  const commitParse = commitRest !== null ? parseCommitRest(commitRest) : null
+  const commitSelectedKeys = new Set<string>()
+  if (commitParse) {
+    for (const tok of commitParse.tokens) {
+      const c = commitChoiceForToken(commitChoicesList, tok)
+      if (c) commitSelectedKeys.add(c.key)
+    }
+  }
+  const commitItems: CommitRootItem[] = useMemo(() => {
+    if (!commitParse) return []
+    const q = commitParse.query.trim().toLowerCase()
+    const rows = q
+      ? [
+          ...commitChoicesList.filter((c) => c.label.toLowerCase().startsWith(q) || c.key.toLowerCase().startsWith(q)),
+          ...commitChoicesList.filter((c) => !c.label.toLowerCase().startsWith(q) && !c.key.toLowerCase().startsWith(q) &&
+            (c.label.toLowerCase().includes(q) || c.desc.toLowerCase().includes(q))),
+        ]
+      : commitChoicesList
+    return rows.map((c) => ({ key: c.key, label: c.label, desc: c.desc, selected: commitSelectedKeys.has(c.key) }))
+    // commitSelectedKeys is rebuilt each render from commitParse; the two strings
+    // it derives from are the real inputs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [commitParse?.query, commitParse?.tokens.join(' '), commitChoicesList])
+  const commitOpen = commitParse !== null && commitDismissed !== input
+
+  // toggleCommitChoice adds or removes one root in the draft argument (the
+  // "all" row replaces the lot and closes the picker — it is complete).
+  const toggleCommitChoice = useCallback((choice: CommitChoice) => {
+    const cur = segmentsRef.current
+    const plain = cur.length > 0 && !segmentsHaveQuotes(cur) ? plainTextFromSegments(cur) : ''
+    const prevTokens = plain.startsWith(`/${COMMIT_COMMAND} `)
+      ? parseCommitRest(plain.slice(COMMIT_COMMAND.length + 2)).tokens
+      : []
+    let nextTokens: string[]
+    if (choice.all) {
+      nextTokens = [choice.token]
+    } else {
+      const sel = new Set<string>()
+      for (const tok of prevTokens) {
+        const c = commitChoiceForToken(commitChoicesList, tok)
+        if (c && !c.all) sel.add(c.key)
+      }
+      if (sel.has(choice.key)) sel.delete(choice.key)
+      else sel.add(choice.key)
+      nextTokens = commitChoicesList.filter((c) => !c.all && sel.has(c.key)).map((c) => c.token)
+    }
+    const text = nextTokens.length > 0
+      ? `/${COMMIT_COMMAND} ${nextTokens.join(' ')} `
+      : `/${COMMIT_COMMAND} `
+    setCommitIdx(0)
+    applySegments([{ type: 'text', text }], true)
+    if (choice.all) setCommitDismissed(text)
+  }, [commitChoicesList, applySegments])
+
+  // commitChoiceAt maps a picker row index back to its choice.
+  const commitChoiceAt = useCallback((i: number): CommitChoice | null => {
+    const item = commitItems[i]
+    if (!item) return null
+    return commitChoicesList.find((c) => c.key === item.key) || null
+  }, [commitItems, commitChoicesList])
+
+  // dismissCommitPicker closes the picker for the draft text it was showing.
+  const dismissCommitPicker = useCallback(() => {
+    const segs = segmentsRef.current
+    setCommitDismissed(segs.length > 0 ? plainTextFromSegments(segs) : '')
+  }, [])
+
   const removeInspectedQuote = useCallback(() => {
     if (!inspected) return
     chipCallbacks.onRemove(inspected.quote.id, inspected.chipEl)
@@ -1644,6 +1841,8 @@ export function useComposer(deps: ComposerDeps) {
     inputStyle, startHeightDrag, onHeightKey, nudgeHeight,
     // @-picker + "/" palette
     at, setAt, acceptAt, cmdOpen, cmdMatches, cmdIdx, setCmdIdx, cmdQuery, setCmdDismissed, acceptCommand,
+    // /commit workspace picker (multi-root sessions only)
+    commitOpen, commitItems, commitIdx, setCommitIdx, commitChoiceAt, toggleCommitChoice, dismissCommitPicker,
     // queue
     pending: pending[currentId] || [], dropPending: (i: number) => dropPending(currentId, i),
     editPending: (i: number) => editPending(currentId, i),
@@ -1658,6 +1857,8 @@ export function useComposer(deps: ComposerDeps) {
     onPaste, pasteError, attachments, removeAttachment,
     // voice input (the microphone button; the backend owns the state, this reads it)
     voiceState, voiceAvailable, voiceNotice, toggleVoice,
+    // transient composer hint (bare /commit in a multi-root session)
+    slashHint,
   }
 }
 
@@ -1830,12 +2031,12 @@ export function ComposerControls({ running, canSend, sendingNow, onSend, onStop,
 // value — so what is rendered and what is sent can never disagree. The <footer> around it
 // (and the status row that shares that footer) belongs to the caller.
 export function Composer({ api, running, cronRunning, onStop, onPageTurn, status }: { api: ComposerApi; running: boolean; cronRunning?: boolean; onStop: () => void; onPageTurn: (delta: number) => void; status?: ReactNode }) {
-  const { isEmpty, canSend, composerRef, composingRef, syncFromEditor, saveCurrentRange, syncAtRef, closeAt, at, setAt, acceptAt, cmdOpen, cmdMatches, cmdIdx, setCmdIdx, setCmdDismissed, cmdQuery, acceptCommand, pending, dropPending, editPending, clearPending, sendPendingNow, sendingNow, send, focusTranscript, inputStyle, startHeightDrag, onHeightKey, nudgeHeight, onPaste, pasteError, attachments, removeAttachment, voiceState, voiceAvailable, voiceNotice, toggleVoice, inspected, setInspected, removeInspectedQuote } = api
+  const { isEmpty, canSend, composerRef, composingRef, syncFromEditor, saveCurrentRange, syncAtRef, closeAt, at, setAt, acceptAt, cmdOpen, cmdMatches, cmdIdx, setCmdIdx, setCmdDismissed, cmdQuery, acceptCommand, commitOpen, commitItems, commitIdx, setCommitIdx, commitChoiceAt, toggleCommitChoice, dismissCommitPicker, pending, dropPending, editPending, clearPending, sendPendingNow, sendingNow, send, focusTranscript, inputStyle, startHeightDrag, onHeightKey, nudgeHeight, onPaste, pasteError, attachments, removeAttachment, voiceState, voiceAvailable, voiceNotice, slashHint, toggleVoice, inspected, setInspected, removeInspectedQuote } = api
   const [composing, setComposing] = useState(false)
 
   // ONE line above the box, because a paste failure and a recording's complaint can never both be
   // news at the same moment — and two stacked notices would push the conversation up twice.
-  const notice = pasteError ? `⚠ ${pasteError}` : voiceNotice
+  const notice = pasteError ? `⚠ ${pasteError}` : voiceNotice ? voiceNotice : slashHint
   const voiceLabel = voiceButtonLabel(voiceState)
   const placeholder = running ? '正在运行…Enter 加入待发送' : '发送消息给 Tachi…（@ 文件，# 会话/节点）'
 
@@ -1860,6 +2061,14 @@ export function Composer({ api, running, cronRunning, onStop, onPageTurn, status
             selected={Math.min(cmdIdx, Math.max(0, cmdMatches.length - 1))}
             onPick={(i) => acceptCommand(cmdMatches[i], true)}
             onHover={(i) => setCmdIdx(i)}
+          />
+        )}
+        {commitOpen && (
+          <CommitRootPicker
+            items={commitItems}
+            selected={Math.min(commitIdx, Math.max(0, commitItems.length - 1))}
+            onToggle={(i) => { const c = commitChoiceAt(i); if (c) toggleCommitChoice(c) }}
+            onHover={(i) => setCommitIdx(i)}
           />
         )}
         {at && (
@@ -1952,6 +2161,34 @@ export function Composer({ api, running, cronRunning, onStop, onPageTurn, status
                     if (e.key === 'Tab') { e.preventDefault(); closeAt(); return }
                   }
                   if (e.key === 'Escape') { e.preventDefault(); closeAt(); return }
+                }
+                // The /commit workspace picker owns the keys while it is open:
+                // Tab toggles the highlighted row; Enter sends once a root is
+                // chosen (or toggles the highlighted row while none is); Esc
+                // dismisses it for this draft text.
+                if (!ime && commitOpen) {
+                  const delta = listNav(e)
+                  if (delta) {
+                    e.preventDefault()
+                    setCommitIdx((i) => Math.max(0, Math.min(commitItems.length - 1, i + delta)))
+                    return
+                  }
+                  if (e.key === 'Tab') {
+                    e.preventDefault()
+                    const c = commitChoiceAt(Math.min(commitIdx, Math.max(0, commitItems.length - 1)))
+                    if (c) toggleCommitChoice(c)
+                    return
+                  }
+                  if (e.key === 'Escape') { e.preventDefault(); dismissCommitPicker(); return }
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault()
+                    if (commitItems.length > 0 && commitItems.some((it) => it.selected)) { send(); return }
+                    const c = commitChoiceAt(Math.min(commitIdx, Math.max(0, commitItems.length - 1)))
+                    if (c) { toggleCommitChoice(c); return }
+                    // Nothing matches the typed text and nothing is chosen: let the
+                    // backend answer (it names the unknown workspace as a refusal).
+                    if (commitItems.length === 0) { send(); return }
+                  }
                 }
                 // The "/" palette owns the navigation keys while it is open.
                 if (!ime && cmdOpen) {

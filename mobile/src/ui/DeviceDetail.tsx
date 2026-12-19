@@ -9,8 +9,10 @@ import { addressList } from '../api/deviceUrls';
 import type { AddressSaveResult } from '../state/mobile';
 import type { AwakeState } from '../api/types';
 import { useTheme } from '../theme/ThemeContext';
+import { MONO_FONT } from '../theme/tokens';
 import { machineColor } from './machineColor';
 import { Switch } from './controls';
+import { hapticSelect } from './haptics';
 import { PairingQR } from './PairingQR';
 import { EdgeBackZone, useEdgeBack } from './edgeBack';
 
@@ -318,7 +320,7 @@ export function DeviceDetail({
                           style={{
                             color: on ? t.accent2 : t.text,
                             fontSize: 13,
-                            fontFamily: 'monospace',
+                            fontFamily: MONO_FONT,
                             fontWeight: on ? '600' : '400',
                           }}
                           numberOfLines={1}
@@ -420,7 +422,10 @@ export function DeviceDetail({
                     <Pressable
                       key={m}
                       disabled={awakeBusy}
-                      onPress={() => void applyAwake(awake.on, m)}
+                      onPress={() => {
+                        hapticSelect();
+                        void applyAwake(awake.on, m);
+                      }}
                       style={[
                         styles.segItem,
                         on && { backgroundColor: t.accentSoft, borderColor: t.accentLine },

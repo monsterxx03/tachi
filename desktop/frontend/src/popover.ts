@@ -45,7 +45,7 @@ export type PopoverPosition = {
  * (the panel is unmounted when closed, so there is nothing to place); callers may pass `true`.
  */
 export function usePopoverPosition(open = true): PopoverPosition {
-  const { refs, floatingStyles } = useFloating({
+  const { refs, floatingStyles, isPositioned } = useFloating({
     open,
     placement: 'top-end',
     strategy: 'absolute',
@@ -77,9 +77,11 @@ export function usePopoverPosition(open = true): PopoverPosition {
     anchorRef: refs.setReference,
     panelRef: refs.setFloating,
     isInside,
-    // right/bottom are what the old rule set; a top/left from floating-ui alongside them would
-    // stretch the panel between two anchors instead of placing it.
-    style: { ...floatingStyles, right: 'auto', bottom: 'auto' },
+    // Before floating-ui's first async measurement finishes on the initial open, floatingStyles
+    // defaults to left:0/top:0 (which pushes upward panels below the toolbar and causes a jump).
+    // Omit inline coordinates until isPositioned is true so the CSS fallback (right: -6px;
+    // bottom: calc(100% + 10px)) anchors it in place from frame 1 without hiding/flickering.
+    style: isPositioned ? { ...floatingStyles, right: 'auto', bottom: 'auto' } : {},
   }
 }
 

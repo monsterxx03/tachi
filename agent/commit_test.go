@@ -59,3 +59,28 @@ func TestRunCommitOneOff_UsesMainModelForCoAuthor(t *testing.T) {
 	assert.Contains(t, last.Content, "Co-authored-by: Main-Session-Model <main-session-model@tachi>")
 	assert.NotContains(t, last.Content, "Commit-Flash-Model")
 }
+
+func TestRunCommitOneOffRoots_PromptNamesEveryRoot(t *testing.T) {
+	prov := &commitModelTestProvider{name: "main", model: "Main-Model"}
+	a, _, err := NewAIAgentWithConfig(t.Context(), AgentConfig{
+		Resolved:       &llm.ResolvedProvider{Name: "main", Provider: prov},
+		PermissionMode: PermissionModeSkip,
+		SkipConfigure:  true,
+		Logger:         logger.New("test"),
+		UsageRecorder:  llm.NewUsageRecorder(t.TempDir()),
+	})
+	require.NoError(t, err)
+	t.Cleanup(a.Close)
+
+	for range a.RunCommitOneOffRoots(t.Context(), "sys", "", 0, "", []CommitRoot{
+		{Dir: "/repos/alpha", Label: "主目录"},
+		{Dir: "/repos/beta", Label: "beta"},
+	}) {
+	}
+
+	require.Len(t, prov.captured, 1)
+	last := prov.captured[0][len(prov.captured[0])-1]
+	assert.Contains(t, last.Content, "/repos/alpha")
+	assert.Contains(t, last.Content, "/repos/beta")
+	assert.Contains(t, last.Content, "git -C <dir>")
+}

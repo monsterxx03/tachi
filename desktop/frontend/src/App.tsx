@@ -1495,6 +1495,10 @@ function App() {
     scrollToBottom,
     chatRef,
     onOpenModelPalette: openModelPalette,
+    // The session's workspace roots, guarded by rootsFor so a switched session
+    // never completes /commit with the previous session's roots. Used by the
+    // /commit workspace picker in a multi-root session.
+    roots: rootsFor === currentId ? roots : null,
   })
 
   const closeModelPalette = useCallback(() => {

@@ -87,6 +87,16 @@ function commitDoneLabel(run: OneOffRun): string {
   if (run.phase === 'error') return `⚠ 提交失败：${run.error || '见日志'}`
   const c = run.commit
   if (c?.committed) {
+    // Multi-root: name each workspace (a root with nothing to commit is named
+    // as such rather than hidden). Single root keeps the short hash + subject.
+    if (c.roots && c.roots.length > 0) {
+      const committed = c.roots.filter((r) => r.committed)
+      const idle = c.roots.filter((r) => !r.committed).map((r) => r.label)
+      const parts = committed.map((r) => `${r.label} ${r.hash || ''}${r.subject ? ' · ' + r.subject : ''}`.trim())
+      let line = committed.length === 1 ? `⤴ 已提交 ${parts[0]}` : `⤴ 已提交 ${committed.length} 个工作区：${parts.join('；')}`
+      if (idle.length > 0) line += `（${idle.join('、')} 没有新提交）`
+      return line
+    }
     return `⤴ 已提交 ${c.hash || ''}${c.subject ? ' · ' + c.subject : ''}`.trim()
   }
   if (c) return '⚠ 没有产生新提交（没有可提交的改动，或这次运行没有提交）'

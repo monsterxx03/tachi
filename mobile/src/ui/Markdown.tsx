@@ -1,30 +1,26 @@
+import { Feather } from '@expo/vector-icons';
 import MarkdownView, {
   type MarkdownStyleMap,
   type RenderRules,
 } from '@ronradtke/react-native-markdown-display';
 import { Highlight, type PrismTheme } from 'prism-react-renderer';
-import { memo } from 'react';
-import { ScrollView, StyleSheet, Text as RNText, View, type TextProps, type TextStyle } from 'react-native';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text as RNText, View, type TextProps, type TextStyle } from 'react-native';
 import { useTheme } from '../theme/ThemeContext';
-import type { ThemeTokens } from '../theme/tokens';
+import { MONO_FONT, type ThemeTokens } from '../theme/tokens';
+import { copyText } from './clipboard';
+import { hapticSuccess } from './haptics';
+import { splitMarkdownBlocks } from './markdownSplit';
 import { Mermaid } from './Mermaid';
 
 /**
- * 正文的 markdown 交给成熟库渲染（markdown-it 解析，表格 / 列表 / 代码块都是它自己的规则），
- * 我们自己补三件事：
- *
- *   1. 围栏里的 `mermaid` 换成 WebView 那张图。
- *   2. 围栏代码块整个自己画（见 `fence`）：库自带的那一套用的是 Prism 的 oneLight / oneDark，
- *      冷色、和暖纸不搭，而且它的 token 颜色**盖在**我们的 `fence_token` 之上 —— 我们写什么
- *      颜色都不算。桌面的代码块是暖色语法高亮（`widgets.css` 的 `.hljs-*` + `--syn-*`），这里
- *      用同一份色、同一种分类。
- *   3. 所有文字都能长按选中 —— 手机上没有别的办法复制 agent 的输出。
+ * 所有正文节点均支持原生选区（Android/iOS 可拖选择柄只复制局部）。
  */
 function SelectableText(props: TextProps) {
   return <RNText selectable {...props} />;
 }
 
-/** 桌面的 `--syn-*` 那一套，分类照着 `widgets.css` 的 `.hljs-*` 规则来。 */
+/** 桌面的 `--syn-*` 暖色语法高亮，分类照着 `widgets.css` 的 `.hljs-*` 规则来。 */
 function prismTheme(t: ThemeTokens): PrismTheme {
   return {
     plain: { color: t.text, backgroundColor: 'transparent' },
@@ -40,6 +36,130 @@ function prismTheme(t: ThemeTokens): PrismTheme {
   };
 }
 
+/**
+ * 围栏代码块：独立 memo 组件，带一键复制按钮与暖色语法高亮。
+ * 只在 code / lang / theme 变化时重新高亮。
+ */
+const CodeBlock = memo(function CodeBlock({
+  code,
+  lang,
+  t,
+  theme,
+  styles,
+}: {
+  code: string;
+  lang: string;
+  t: ThemeTokens;
+  theme: PrismTheme;
+  styles: Record<string, any>;
+}) {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  const onCopy = useCallback(() => {
+    void copyText(code).then((ok) => {
+      if (!ok) return;
+      hapticSuccess();
+      setCopied(true);
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => setCopied(false), 1600);
+    });
+  }, [code]);
+
+  return (
+    <View style={styles._VIEW_SAFE_fence}>
+      <View style={[styles._VIEW_SAFE_fence_header, codeStyles.headerRow]}>
+        <RNText style={styles.fence_language_label} numberOfLines={1}>
+          {lang || 'code'}
+        </RNText>
+        <Pressable
+          onPress={onCopy}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel="复制代码"
+          style={({ pressed }) => [
+            codeStyles.copyBtn,
+            pressed && { backgroundColor: t.washStrong },
+          ]}
+        >
+          <Feather
+            name={copied ? 'check' : 'copy'}
+            size={12}
+            color={copied ? t.green : t.faint}
+          />
+          <RNText style={[codeStyles.copyText, { color: copied ? t.green : t.faint }]}>
+            {copied ? '已复制' : '复制'}
+          </RNText>
+        </Pressable>
+      </View>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+        <Highlight theme={theme} code={code} language={lang || 'text'}>
+          {({ tokens, getTokenProps }) => (
+            <View style={styles._VIEW_SAFE_fence_code}>
+              {tokens.map((line, lineIndex) => {
+                const runs: {
+                  text: string;
+                  color?: string;
+                  fontStyle?: TextStyle['fontStyle'];
+                  fontWeight?: TextStyle['fontWeight'];
+                }[] = [];
+                for (const token of line) {
+                  if (token.empty) continue;
+                  const props = getTokenProps({ token });
+                  const s = props.style ?? {};
+                  const color = s.color != null ? String(s.color) : undefined;
+                  const fontStyle = s.fontStyle != null ? (s.fontStyle as TextStyle['fontStyle']) : undefined;
+                  const fontWeight =
+                    s.fontWeight != null ? (String(s.fontWeight) as TextStyle['fontWeight']) : undefined;
+                  const text = typeof props.children === 'string' ? props.children : String(props.children ?? '');
+                  const last = runs[runs.length - 1];
+                  if (last && last.color === color && last.fontStyle === fontStyle && last.fontWeight === fontWeight) {
+                    last.text += text;
+                  } else {
+                    runs.push({ text, color, fontStyle, fontWeight });
+                  }
+                }
+                return (
+                  <View key={lineIndex} style={CODE_LINE}>
+                    {runs.length === 0 ? (
+                      <SelectableText style={styles.fence_token}>{' '}</SelectableText>
+                    ) : (
+                      <SelectableText style={styles.fence_token}>
+                        {runs.map((r, tokenIndex) =>
+                          r.color == null && r.fontStyle == null && r.fontWeight == null ? (
+                            r.text
+                          ) : (
+                            <RNText
+                              key={tokenIndex}
+                              style={[
+                                r.color != null ? { color: r.color } : null,
+                                r.fontStyle != null ? { fontStyle: r.fontStyle } : null,
+                                r.fontWeight != null ? { fontWeight: r.fontWeight } : null,
+                              ]}
+                            >
+                              {r.text}
+                            </RNText>
+                          ),
+                        )}
+                      </SelectableText>
+                    )}
+                  </View>
+                );
+              })}
+            </View>
+          )}
+        </Highlight>
+      </ScrollView>
+    </View>
+  );
+});
+
 function rulesOf(t: ThemeTokens): RenderRules {
   const theme = prismTheme(t);
   return {
@@ -47,85 +167,42 @@ function rulesOf(t: ThemeTokens): RenderRules {
       const lang =
         typeof node.sourceInfo === 'string' ? (node.sourceInfo.trim().split(/\s+/)[0] ?? '') : '';
       if (lang === 'mermaid') return <Mermaid key={node.key} source={node.content.trim()} />;
-      // 围栏的最后一行是空的（``` 前面那个换行），去掉它代码块才不多一个空行
       const code = node.content.replace(/\n$/, '');
       return (
-        <View key={node.key} style={styles._VIEW_SAFE_fence}>
-          {lang ? (
-            <View style={styles._VIEW_SAFE_fence_header}>
-              <SelectableText style={styles.fence_language_label}>{lang}</SelectableText>
-            </View>
-          ) : null}
-          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-            <Highlight theme={theme} code={code} language={lang || 'text'}>
-              {({ tokens, getTokenProps }) => (
-                <View style={styles._VIEW_SAFE_fence_code}>
-                  {tokens.map((line, lineIndex) => {
-                    const runs: {
-                      text: string;
-                      color?: string;
-                      fontStyle?: TextStyle['fontStyle'];
-                      fontWeight?: TextStyle['fontWeight'];
-                    }[] = [];
-                    for (const token of line) {
-                      if (token.empty) continue;
-                      const props = getTokenProps({ token });
-                      const s = props.style ?? {};
-                      const color = s.color != null ? String(s.color) : undefined;
-                      const fontStyle = s.fontStyle != null ? (s.fontStyle as TextStyle['fontStyle']) : undefined;
-                      const fontWeight =
-                        s.fontWeight != null ? (String(s.fontWeight) as TextStyle['fontWeight']) : undefined;
-                      const text = typeof props.children === 'string' ? props.children : String(props.children ?? '');
-                      const last = runs[runs.length - 1];
-                      if (last && last.color === color && last.fontStyle === fontStyle && last.fontWeight === fontWeight) {
-                        last.text += text;
-                      } else {
-                        runs.push({ text, color, fontStyle, fontWeight });
-                      }
-                    }
-                    return (
-                      <View key={lineIndex} style={CODE_LINE}>
-                        {runs.length === 0 ? (
-                          // 空行在 Prism 里只有一个 empty token；直接滤掉会让整行高度塌成 0
-                          <SelectableText style={styles.fence_token}>{' '}</SelectableText>
-                        ) : (
-                          <SelectableText style={styles.fence_token}>
-                            {runs.map((r, tokenIndex) =>
-                              r.color == null && r.fontStyle == null && r.fontWeight == null ? (
-                                r.text
-                              ) : (
-                                <RNText
-                                  key={tokenIndex}
-                                  style={[
-                                    r.color != null ? { color: r.color } : null,
-                                    r.fontStyle != null ? { fontStyle: r.fontStyle } : null,
-                                    r.fontWeight != null ? { fontWeight: r.fontWeight } : null,
-                                  ]}
-                                >
-                                  {r.text}
-                                </RNText>
-                              ),
-                            )}
-                          </SelectableText>
-                        )}
-                      </View>
-                    );
-                  })}
-                </View>
-              )}
-            </Highlight>
-          </ScrollView>
-        </View>
+        <CodeBlock
+          key={node.key}
+          code={code}
+          lang={lang}
+          t={t}
+          theme={theme}
+          styles={styles}
+        />
       );
     },
   };
 }
 
-/** 一行代码：token 横着排（库自带那份也是这么画的） */
 const CODE_LINE = { flexDirection: 'row' } as const;
 
+const codeStyles = StyleSheet.create({
+  headerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  copyBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 5,
+  },
+  copyText: { fontSize: 11 },
+});
+
 function styleOf(t: ThemeTokens, color: string, inUser?: boolean): MarkdownStyleMap {
-  const mono = { fontFamily: 'monospace' };
+  const mono = { fontFamily: MONO_FONT };
   const heading = (size: number) => ({
     color: t.title,
     fontSize: size,
@@ -155,7 +232,6 @@ function styleOf(t: ThemeTokens, color: string, inUser?: boolean): MarkdownStyle
     s: { textDecorationLine: 'line-through' },
     link: { color: t.accent2, textDecorationLine: 'underline' },
     hr: { backgroundColor: t.borderStrong, height: StyleSheet.hairlineWidth, marginVertical: 12 },
-    // 引用块：桌面 `.assistant-text blockquote` —— 左边一条强调色的线 + 最淡的强调色底
     blockquote: {
       backgroundColor: t.accentSofter,
       borderColor: t.accentLine,
@@ -169,8 +245,6 @@ function styleOf(t: ThemeTokens, color: string, inUser?: boolean): MarkdownStyle
     bullet_list_icon: { color: t.accent, marginLeft: 8, marginRight: 8 },
     ordered_list_icon: { color: t.accent, marginLeft: 8, marginRight: 8 },
     code_inline: {
-      // 用户气泡里按桌面 `--user-code-bg / --user-code-ink`：气泡本身已是暖亚麻底，
-      // 再用 --panel-2 会和气泡底几乎同色，改用 washStrong 才看得出边界。
       color: inUser ? t.userInk : t.codeInk,
       backgroundColor: inUser ? t.washStrong : t.inputBg,
       paddingHorizontal: 5,
@@ -187,7 +261,6 @@ function styleOf(t: ThemeTokens, color: string, inUser?: boolean): MarkdownStyle
       backgroundColor: t.codeBg,
       marginVertical: 8,
     },
-    // 头和代码是同一块（桌面 `.code-head`：--code-head 的底、11px 的上圆角）
     fence_header: {
       backgroundColor: t.codeHead,
       borderBottomColor: t.border,
@@ -197,17 +270,8 @@ function styleOf(t: ThemeTokens, color: string, inUser?: boolean): MarkdownStyle
     },
     fence_language_label: { color: t.faint, fontSize: 11, ...mono },
     fence_copy_text: { color: t.faint, fontSize: 11 },
-    // 底色只画在 fence 这一层。库把代码放进一个横向 ScrollView，里面那层 fence_code 的宽度
-    // 跟着内容走 —— 两层都涂 codeBg 的话，右半边就只剩一层，看起来是一道竖着的浅色缝（缝的
-    // 位置随最长那行漂）。半透明的 codeBg 叠两次只会更深，不会看不出来。
-    //
-    // 必须显式写 transparent：外层 MarkdownView 开了 mergeStyle，样式是「库默认 + 我们的」
-    // 合并出来的 —— 这个键不写，落回来的不是「不上色」，而是库默认的 #f5f5f5，缝一样在。
     fence_code: { backgroundColor: 'transparent', padding: 12 },
-    // 颜色由主题的 token 逐个给（见 prismTheme）；这里只是字号与等宽
     fence_token: { color: t.text, fontSize: 12.5, lineHeight: 19, ...mono },
-    // 缩进式代码块（四个空格）走的是另一条规则，样式表里没有它就落回库的默认浅灰 + 冷色边框，
-    // 和围栏站在一起是两种灰。给它同一套：一种底色、一条边框、圆角、等宽。
     code_block: {
       color: t.text,
       backgroundColor: t.codeBg,
@@ -218,7 +282,6 @@ function styleOf(t: ThemeTokens, color: string, inUser?: boolean): MarkdownStyle
       marginVertical: 8,
       ...mono,
     },
-    // 表格：等宽的列 + 细网格。默认样式没有竖线，窄屏上两列会黏在一起。
     table: {
       borderColor: t.border,
       borderWidth: StyleSheet.hairlineWidth,
@@ -286,5 +349,20 @@ export const Markdown = memo(function Markdown({ text, ink }: { text: string; in
     <MarkdownView style={style} rules={rules} textcomponent={SelectableText} mergeStyle>
       {text}
     </MarkdownView>
+  );
+});
+
+/**
+ * 流式回复专用：已写完的段落与代码块按块 memo 冻结，只实时解析正在写的最后一段。
+ */
+export const StreamingMarkdown = memo(function StreamingMarkdown({ text }: { text: string }) {
+  const { stable, tail } = useMemo(() => splitMarkdownBlocks(text), [text]);
+  return (
+    <View>
+      {stable.map((block, i) => (
+        <Markdown key={i} text={block} />
+      ))}
+      {tail ? <Markdown text={tail} /> : null}
+    </View>
   );
 });

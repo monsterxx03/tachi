@@ -4,6 +4,7 @@ import type { PickedFile } from './pick';
 import type {
   AttachmentRef,
   AwakeState,
+  CommandDef,
   Panels,
   PermissionDecision,
   ProjectRef,
@@ -310,7 +311,7 @@ export const api = {
    * @-引用（它从不接受路径），展开、图片多模态都是既有的那条路。
    */
   send: (c: Pairing, id: string, text: string, mode: SendMode, attachments?: string[]) =>
-    req<{ accepted: boolean }>(c, `/v1/sessions/${encodeURIComponent(id)}/messages`, {
+    req<{ accepted: boolean; message?: string }>(c, `/v1/sessions/${encodeURIComponent(id)}/messages`, {
       method: 'POST',
       body: JSON.stringify({ text, mode, attachments: attachments ?? [] }),
     }),
@@ -367,6 +368,10 @@ export const api = {
   /** 这段对话的三个只读面板（MCP / agent / 定时任务） */
   panels: (c: Pairing, id: string) =>
     req<{ panels: Panels }>(c, `/v1/sessions/${encodeURIComponent(id)}/panels`),
+
+  /** 这段对话可用的斜杠命令（内置 + 本会话启用的技能） */
+  commands: (c: Pairing, id: string) =>
+    req<{ commands: CommandDef[]; skills: CommandDef[] }>(c, `/v1/sessions/${encodeURIComponent(id)}/commands`),
 
   /** 定时任务：立刻跑一次 / 暂停或恢复 / 删除。三条都走桌面同一条写入路径。 */
   cronRun: (c: Pairing, id: string) =>

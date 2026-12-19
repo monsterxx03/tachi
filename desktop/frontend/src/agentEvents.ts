@@ -578,6 +578,10 @@ export function useAgentStream(deps: AgentStreamDeps) {
 // conversation's one-line anchor needs — never its content: the run writes its own record
 // file, and the panel reads that. One source of truth, and no second streaming path to keep
 // in step with the transcript's. Design §4.2.
+// CommitRootOutcome is what a /commit run left in ONE workspace root of a
+// multi-root session (agent.RootCommitOutcome); absent for a single-root run.
+export type CommitRootOutcome = { label: string; committed: boolean; hash?: string; subject?: string }
+
 export type OneOffRun = {
   // sessionId is the conversation the run belongs to. The end event is reported for whatever
   // run just finished — not only the displayed one — so the placeholder it closes is addressed
@@ -596,7 +600,7 @@ export type OneOffRun = {
   // the hash it read before it): the commit is that run's RESULT, and the transcript's line
   // names it — the panel would only show the process. Absent outside a repository, where
   // there is no commit story to tell.
-  commit?: { committed: boolean; hash?: string; subject?: string }
+  commit?: { committed: boolean; hash?: string; subject?: string; roots?: CommitRootOutcome[] }
   // at distinguishes two runs of the same kind: the payload carries no run id, and the
   // effects that react to a result must fire once per run.
   at: number
@@ -607,7 +611,7 @@ export type OneOffRun = {
 type OneOffPayload = {
   sessionId?: string; kind?: string; phase?: string; findings?: number
   durationMs?: number; iterations?: number; interrupted?: boolean; error?: string
-  commit?: { committed?: boolean; hash?: string; subject?: string }
+  commit?: { committed?: boolean; hash?: string; subject?: string; roots?: CommitRootOutcome[] }
 }
 
 // oneOffRunFrom parses that payload. Two readers need it — the panel's stream (which keeps only
@@ -630,6 +634,12 @@ export function oneOffRunFrom(data: unknown): OneOffRun | null {
       committed: !!d.commit.committed,
       hash: d.commit.hash || '',
       subject: d.commit.subject || '',
+      roots: d.commit.roots?.map((r) => ({
+        label: r.label || '',
+        committed: !!r.committed,
+        hash: r.hash || '',
+        subject: r.subject || '',
+      })),
     } : undefined,
     at: Date.now(),
   }

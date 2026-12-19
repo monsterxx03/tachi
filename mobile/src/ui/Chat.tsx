@@ -8,6 +8,7 @@ import {
   Modal,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -19,6 +20,8 @@ import type {
   AgentPanelRow,
   AttachmentRef,
   BtwNote,
+  CommandDef,
+  CommandNotice,
   PendingAsk,
   PendingMessage,
   SendMode,
@@ -33,6 +36,8 @@ import { agentRef, hashQuery, hashRefAt, matchAgents, matchSessions, sessionRef,
 import { EdgeBackZone, useEdgeBack } from './edgeBack';
 import Animated, {
   Easing,
+  FadeInDown,
+  FadeOutDown,
   runOnJS,
   useAnimatedStyle,
   useSharedValue,
@@ -40,11 +45,22 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../theme/ThemeContext';
-import type { ThemeTokens } from '../theme/tokens';
+import { MONO_FONT, TABULAR_NUMS, type ThemeTokens } from '../theme/tokens';
+import { PulseDot, ThinkingDots } from './controls';
+import { hapticLight, hapticMedium, hapticSelect } from './haptics';
 import { MessageView, Thinking, ToolCard } from './Message';
-import { Markdown } from './Markdown';
+import { Markdown, StreamingMarkdown } from './Markdown';
+import { ModelPicker } from './ModelPicker';
 import { RenameDialog } from './RenameDialog';
+import {
+  FALLBACK_MOBILE_COMMANDS,
+  isSkillReloadCommand,
+  isStopAllCommand,
+  parseModelCommand,
+  slashPickerState,
+} from './slash';
 
 /**
  * 离底部多远才算「滚上去读历史了」。一屏的一半上下：比这更近时往回滑两下就到底了，
@@ -79,20 +95,20 @@ const MetaStrip = memo(function MetaStrip({
     <View style={[styles.strip, { borderBottomColor: t.border }]}>
       {/* 指标收进一个轻量药丸里（桌面把它们收进顶栏的 `.titlebar-metrics`），而不是一条通栏的底色 */}
       <View style={[styles.metrics, { backgroundColor: t.wash }]}>
-        <Text style={[styles.money, { color: t.dim }]}>¥{usage.cost.toFixed(3)}</Text>
+        <Text style={[styles.money, TABULAR_NUMS, { color: t.dim }]}>¥{usage.cost.toFixed(3)}</Text>
         <Text style={[styles.sep, { color: t.faint }]}>·</Text>
         <View style={[styles.tps, { opacity: streaming ? 1 : 0.62 }]}>
-          <View style={[styles.tpsDot, { backgroundColor: streaming ? t.green : t.faint }]} />
-          <Text style={{ color: streaming ? t.dim : t.faint, fontSize: 11.5 }}>
+          <PulseDot color={streaming ? t.green : t.faint} size={5} active={streaming} />
+          <Text style={[TABULAR_NUMS, { color: streaming ? t.dim : t.faint, fontSize: 11.5 }]}>
             {tps ? `${Math.round(tps)} tok/s` : '—'}
           </Text>
         </View>
         <Text style={[styles.sep, { color: t.faint }]}>·</Text>
         <Pressable onPress={onOpenInfo} style={styles.ctx}>
           <View style={[styles.ctxBar, { backgroundColor: t.borderStrong }]}>
-            <View style={[styles.ctxFill, { width: `${Math.round(ratio * 100)}%`, backgroundColor: ctxColor }]} />
+            <View style={[styles.ctxFill, { width: `${Math.min(100, Math.round(ratio * 100))}%`, backgroundColor: ctxColor }]} />
           </View>
-          <Text style={{ color: ctxColor, fontSize: 11.5 }}>{Math.round(ratio * 100)}%</Text>
+          <Text style={[TABULAR_NUMS, { color: ctxColor, fontSize: 11.5 }]}>{Math.round(ratio * 100)}%</Text>
         </Pressable>
       </View>
 
@@ -185,6 +201,7 @@ const PendingRow = memo(function PendingRow({
   const ty = useSharedValue(0);
   // -1 = 往上是「发」，1 = 往下是「删」，0 = 没动
   const dir = useSharedValue(0);
+  const crossed = useSharedValue(false);
 
   const pan = useMemo(
     () =>
@@ -192,20 +209,30 @@ const PendingRow = memo(function PendingRow({
         // 竖着 10px 才认领；横着先动 16px 就放弃（这里没有横向的事要做）
         .activeOffsetY([-10, 10])
         .failOffsetX([-16, 16])
+        .onBegin(() => {
+          crossed.value = false;
+        })
         .onUpdate((e) => {
           ty.value = e.translationY;
           dir.value = e.translationY < 0 ? -1 : 1;
+          const over = Math.abs(e.translationY) > PENDING_SWIPE;
+          if (over !== crossed.value) {
+            crossed.value = over;
+            if (over) runOnJS(hapticLight)();
+          }
         })
         .onEnd((e) => {
           const send = ty.value < -PENDING_SWIPE || e.velocityY < -700;
           const drop = ty.value > PENDING_SWIPE || e.velocityY > 700;
           if (send) {
+            if (!crossed.value) runOnJS(hapticMedium)();
             ty.value = withTiming(-64, { duration: 150, easing: Easing.out(Easing.quad) }, () => {
               runOnJS(onSendNow)();
             });
             return;
           }
           if (drop) {
+            if (!crossed.value) runOnJS(hapticLight)();
             ty.value = withTiming(64, { duration: 150, easing: Easing.out(Easing.quad) }, () => {
               runOnJS(onDrop)();
             });
@@ -216,11 +243,12 @@ const PendingRow = memo(function PendingRow({
         })
         // 被别处接管：归位，别停在半路
         .onFinalize((_e, success) => {
+          crossed.value = false;
           if (success) return;
           ty.value = withTiming(0, { duration: 120, easing: Easing.out(Easing.cubic) });
           dir.value = 0;
         }),
-    [dir, onDrop, onSendNow, ty],
+    [crossed, dir, onDrop, onSendNow, ty],
   );
 
   const style = useAnimatedStyle(() => ({
@@ -284,6 +312,10 @@ const Composer = memo(function Composer({
   sessions,
   currentId,
   loadAgents,
+  loadCommands,
+  providers,
+  onPickModel,
+  onOpenModelPicker,
 }: {
   running: boolean;
   waiting: string;
@@ -303,8 +335,14 @@ const Composer = memo(function Composer({
   currentId: string;
   /** `#a:` 的候选：向那台电脑要一次节点面板（一次会话里不会变） */
   loadAgents: () => Promise<AgentPanelRow[]>;
+  /** `/` 命令面板的候选：内置命令 + 当前会话启用的技能 */
+  loadCommands: () => Promise<{ commands: CommandDef[]; skills: CommandDef[] }>;
+  providers: string[];
+  onPickModel: (name: string) => void;
+  onOpenModelPicker: (initialQuery: string) => void;
 }) {
   const { tokens: t } = useTheme();
+  const insets = useSafeAreaInsets();
   const [text, setText] = useState('');
   // 输入岛聚焦时换成赤陶的边（桌面 `.composer-box:focus-within` 那圈 --shadow-dock-focus）
   const [focused, setFocused] = useState(false);
@@ -326,6 +364,66 @@ const Composer = memo(function Composer({
   const ready = files.filter((f): f is Attach & { file: UploadedFile } => !!f.file);
   // 能发的东西：一句话，或者至少一个传完的文件（只发一张图、什么也不说是合法的）
   const canSend = !!text.trim() || ready.length > 0;
+
+  // ── `/` 斜杠命令补全（与桌面端同款：内置命令 + 会话技能 + `/skill ` 子命令）──
+  const [cmdList, setCmdList] = useState<CommandDef[]>(FALLBACK_MOBILE_COMMANDS);
+  const [skillCmdList, setSkillCmdList] = useState<CommandDef[]>([]);
+  const [cmdDismissed, setCmdDismissed] = useState<string | null>(null);
+  const cmdSeqRef = useRef(0);
+
+  const refreshCommands = useCallback(() => {
+    const seq = ++cmdSeqRef.current;
+    void loadCommands().then((res) => {
+      if (seq !== cmdSeqRef.current) return;
+      setCmdList(res.commands.length > 0 ? res.commands : FALLBACK_MOBILE_COMMANDS);
+      setSkillCmdList(res.skills);
+    });
+  }, [loadCommands]);
+
+  useEffect(() => {
+    setCmdDismissed(null);
+    refreshCommands();
+  }, [currentId, refreshCommands]);
+
+  const slash = useMemo(
+    () => slashPickerState(text, cmdList, skillCmdList),
+    [text, cmdList, skillCmdList],
+  );
+  const slashOpen = slash.query !== null && cmdDismissed !== slash.query;
+
+  // 每次刚敲出 `/` 时刷新一次技能清单，确保刚新增或重载的技能立刻出现
+  const prevSlashOpenRef = useRef(false);
+  useEffect(() => {
+    const active = slash.query !== null;
+    if (active && !prevSlashOpenRef.current) {
+      refreshCommands();
+    }
+    prevSlashOpenRef.current = active;
+  }, [slash.query, refreshCommands]);
+
+  const acceptCommand = useCallback(
+    (cmd: CommandDef) => {
+      hapticSelect();
+      if (cmd.name === 'model') {
+        textRef.current = '';
+        caretRef.current = 0;
+        setText('');
+        setCmdDismissed(null);
+        onOpenModelPicker('');
+        return;
+      }
+      const next = `/${cmd.name} `;
+      textRef.current = next;
+      caretRef.current = next.length;
+      setText(next);
+      setCmdDismissed(null);
+      requestAnimationFrame(() => {
+        inputRef.current?.focus();
+        inputRef.current?.setNativeProps({ selection: { start: next.length, end: next.length } });
+      });
+    },
+    [onOpenModelPicker],
+  );
 
   // ── `#s:` 补全 ────────────────────────────────────────────────────────────
   // 一条对话引用就是一段文本 `#s:<id>`：展开发生在桌面那一侧（agent/atfile），手机只负责
@@ -461,22 +559,62 @@ const Composer = memo(function Composer({
       return;
     }
     retried.current = false;
-    const sent = ready.map((f) => f.file);
+    hapticLight();
+
+    // `/model [关键词]` 直接在手机端打开可搜索模型弹窗（精准命中则直接切换），运行中也可用
+    const modelQuery = parseModelCommand(v);
+    if (modelQuery !== null) {
+      textRef.current = '';
+      caretRef.current = 0;
+      setText('');
+      setRefPick(null);
+      setCmdDismissed(null);
+      const exact = modelQuery
+        ? providers.find((p) => p.toLowerCase() === modelQuery.toLowerCase())
+        : undefined;
+      if (exact) {
+        onPickModel(exact);
+      } else {
+        onOpenModelPicker(modelQuery);
+      }
+      return;
+    }
+
+    // `/stopall` 在运行中也要直接生效，不进待发送队列
+    if (isStopAllCommand(v)) {
+      void onSend(v, 'send').then((ok) => {
+        if (ok) {
+          textRef.current = '';
+          caretRef.current = 0;
+          setText('');
+          setRefPick(null);
+          setCmdDismissed(null);
+        }
+      });
+      return;
+    }
+
+    const isSlash = v.startsWith('/');
+    const sent = isSlash ? [] : ready.map((f) => f.file);
     if (running) {
       onQueue(v, sent);
       textRef.current = '';
       setText('');
       setRefPick(null);
-      setFiles([]);
+      if (!isSlash) setFiles([]);
       return;
     }
+    const reloadSkillsAfter = isSkillReloadCommand(v);
     // 不在跑：服务端没收下就把字还给读者（拒绝的原因在顶部横幅里）—— 文件也留着，重发还是那几个
     void onSend(v, 'send', sent).then((ok) => {
       if (ok) {
         textRef.current = '';
+        caretRef.current = 0;
         setText('');
         setRefPick(null);
-        setFiles([]);
+        setCmdDismissed(null);
+        if (!isSlash) setFiles([]);
+        if (reloadSkillsAfter) setTimeout(refreshCommands, 400);
       }
     });
   };
@@ -565,7 +703,14 @@ const Composer = memo(function Composer({
           if (source) void openPicker(source);
         }}
       >
-        <Pressable style={[styles.menuBackdrop, styles.column, { backgroundColor: t.scrim }]} onPress={() => setMenu(false)}>
+        <Pressable
+          style={[
+            styles.menuBackdrop,
+            styles.column,
+            { backgroundColor: t.scrim, paddingBottom: Math.max(20, insets.bottom + 14) },
+          ]}
+          onPress={() => setMenu(false)}
+        >
           <View style={[styles.menuSheet, { backgroundColor: t.panel, borderColor: t.border, shadowColor: t.shadow }]}>
             <AttachItem icon="image" label="照片" onPress={() => pick('library')} />
             <AttachItem icon="camera" label="拍照" onPress={() => pick('camera')} />
@@ -576,15 +721,88 @@ const Composer = memo(function Composer({
 
       {running ? (
         <View style={[styles.runHint, styles.column]}>
-          <View style={[styles.runDot, { backgroundColor: t.amber }]} />
+          <PulseDot color={short ? t.amber : t.accent} size={5} active />
           <Text style={{ color: t.faint, fontSize: 11.5 }} numberOfLines={1}>
             {short ? `停在这里${short}` : '正在跑 · 发送会排队'}
           </Text>
         </View>
       ) : null}
+      {/* `/` 斜杠命令补全面板（内置命令 + 本会话技能 + `/skill ` 子命令） */}
+      {slashOpen ? (
+        <View
+          style={[
+            styles.slashBar,
+            styles.column,
+            { borderColor: t.borderStrong, backgroundColor: t.panel, shadowColor: t.shadow },
+          ]}
+        >
+          <View style={[styles.slashHead, { borderBottomColor: t.border }]}>
+            <Text style={{ color: t.faint, fontSize: 11, fontWeight: '600' }}>
+              <Text style={{ color: t.accent2, fontFamily: MONO_FONT }}>
+                {slash.isSkillSub ? '/skill' : '/'}
+              </Text>
+              {slash.isSkillSub ? ' 子命令与技能' : ' 命令'}
+            </Text>
+            <Pressable
+              onPress={() => setCmdDismissed(slash.query)}
+              hitSlop={10}
+              accessibilityRole="button"
+              accessibilityLabel="收起命令列表"
+            >
+              <Feather name="x" size={13} color={t.faint} />
+            </Pressable>
+          </View>
+          {slash.items.length === 0 ? (
+            <Text style={[styles.slashEmpty, { color: t.faint }]}>没有匹配的命令</Text>
+          ) : (
+            <ScrollView
+              style={styles.slashList}
+              keyboardShouldPersistTaps="always"
+              nestedScrollEnabled
+            >
+              {slash.items.map((cmd) => (
+                <Pressable
+                  key={cmd.name}
+                  onPress={() => acceptCommand(cmd)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`选择命令 /${cmd.name}`}
+                  style={({ pressed }) => [
+                    styles.slashRow,
+                    pressed && { backgroundColor: t.wash },
+                  ]}
+                >
+                  <View style={styles.slashRowMain}>
+                    <View style={styles.slashNameLine}>
+                      <Text style={[styles.slashName, { color: t.accent2 }]} numberOfLines={1}>
+                        /{cmd.name}
+                      </Text>
+                      {cmd.kind === 'skill' ? (
+                        <View style={[styles.slashTag, { backgroundColor: t.accentSofter, borderColor: t.accentLineSoft }]}>
+                          <Text style={[styles.slashTagText, { color: t.accent2 }]}>skill</Text>
+                        </View>
+                      ) : cmd.inputHint ? (
+                        <View style={[styles.slashTag, { backgroundColor: t.wash, borderColor: t.border }]}>
+                          <Text style={[styles.slashTagText, { color: t.faint }]} numberOfLines={1}>
+                            {cmd.inputHint}
+                          </Text>
+                        </View>
+                      ) : null}
+                    </View>
+                    {cmd.description ? (
+                      <Text style={{ color: t.dim, fontSize: 11.5, marginTop: 2 }} numberOfLines={1}>
+                        {cmd.description}
+                      </Text>
+                    ) : null}
+                  </View>
+                </Pressable>
+              ))}
+            </ScrollView>
+          )}
+        </View>
+      ) : null}
       {/* `#s:` 的候选。它挂在输入行上面而不是浮成一个覆盖层：手机上覆盖层会把正在写的那句话
           挡住，而读者做选择时正需要看那句话。 */}
-      {sessionRows.length > 0 || agentRows.length > 0 ? (
+      {!slashOpen && (sessionRows.length > 0 || agentRows.length > 0) ? (
         <View style={[styles.refBar, styles.column, { borderColor: t.border, backgroundColor: t.inputBg }]}>
           <Text style={{ color: t.faint, fontSize: 10.5 }}>
             {agentRows.length > 0 ? '引用一台节点（派活用）' : '引用另一段对话'}
@@ -634,7 +852,10 @@ const Composer = memo(function Composer({
       >
         <View style={styles.inputRow}>
           <Pressable
-            onPress={() => setMenu((m) => !m)}
+            onPress={() => {
+              hapticSelect();
+              setMenu((m) => !m);
+            }}
             accessibilityRole="button"
             accessibilityLabel="发送文件"
             style={({ pressed }) => [styles.attachBtn, pressed && { backgroundColor: t.wash }]}
@@ -663,7 +884,7 @@ const Composer = memo(function Composer({
                 caretRef.current = caret;
                 syncPick(textRef.current, caret);
               }}
-              placeholder="补一句…"
+              placeholder="补一句…（/ 命令，# 引用）"
               placeholderTextColor={t.faint}
               style={[styles.input, { color: t.text }]}
               multiline
@@ -679,7 +900,14 @@ const Composer = memo(function Composer({
           {/* 运行中、又没有话要发：这颗按钮的意思就是「停」。它长成桌面那个转动的红环，
               而不是一个方块 + 上面一行「打断」—— 那个字在手机上是纯解释，形状本身已经说明白了。 */}
           {running && !canSend ? (
-            <Pressable onPress={onStop} accessibilityRole="button" accessibilityLabel="停止">
+            <Pressable
+              onPress={() => {
+                hapticMedium();
+                onStop();
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="停止"
+            >
               <StopRing t={t} />
             </Pressable>
           ) : (
@@ -757,7 +985,10 @@ const ProcessFold = memo(function ProcessFold({ steps, running }: { steps: Proce
     // transparent、无边框、无阴影）。手机上跟着去掉那圈边框和底色，按下去时给一层最淡的强调色。
     <View style={styles.tool}>
       <Pressable
-        onPress={() => setOpen((v) => !v)}
+        onPress={() => {
+          hapticSelect();
+          setOpen((v) => !v);
+        }}
         style={({ pressed }) => [styles.toolHead, pressed && { backgroundColor: t.accentSofter }]}
       >
         <Feather name={open ? 'chevron-up' : 'chevron-down'} size={13} color={t.faint} style={{ marginTop: 1 }} />
@@ -799,11 +1030,14 @@ const ProcessFold = memo(function ProcessFold({ steps, running }: { steps: Proce
  * 活气泡：这一轮**正在写的那一段话**。之前写的已经由 items.ts 折成过程那一行了 ——
  * 两边各画一套的话，跑着的时候正文一段段堆在外面、停下来才折，画面会在轮次结束时整段跳。
  */
-const LiveBubble = memo(function LiveBubble({ text }: { text: string }) {
-  if (!text) return null;
+const LiveBubble = memo(function LiveBubble({ text, waiting }: { text: string; waiting?: boolean }) {
+  const { tokens: t } = useTheme();
+  if (!text) {
+    return waiting ? <ThinkingDots t={t} /> : null;
+  }
   return (
     <View style={styles.live}>
-      <Markdown text={text} />
+      <StreamingMarkdown text={text} />
     </View>
   );
 });
@@ -845,10 +1079,44 @@ const BtwNoteView = memo(function BtwNoteView({ note }: { note: BtwNote }) {
   );
 });
 
+/** 即时斜杠命令的回显便签（/skill list、/skill reload、/stopall、/trim 等） */
+const CommandNoticeView = memo(function CommandNoticeView({
+  notice,
+  onDismiss,
+}: {
+  notice: CommandNotice;
+  onDismiss: (id: string) => void;
+}) {
+  const { tokens: t } = useTheme();
+  return (
+    <View style={[styles.cmdNotice, { backgroundColor: t.panel, borderColor: t.border }]}>
+      <View style={styles.cmdNoticeHead}>
+        <Text style={[styles.cmdNoticeTitle, { color: t.accent2 }]}>{notice.title}</Text>
+        <Pressable
+          onPress={() => onDismiss(notice.id)}
+          hitSlop={10}
+          accessibilityRole="button"
+          accessibilityLabel="收起命令输出"
+        >
+          <Feather name="x" size={13} color={t.faint} />
+        </Pressable>
+      </View>
+      <View style={styles.cmdNoticeBody}>
+        <Markdown text={notice.text} />
+      </View>
+    </View>
+  );
+});
+
 export const Chat = memo(function Chat({
   snapshot,
   live,
   btw,
+  notices,
+  onDismissNotice,
+  providers,
+  onPickModel,
+  loadCommands,
   fileSource,
   onBack,
   onToggleList,
@@ -881,6 +1149,14 @@ export const Chat = memo(function Chat({
   sessions: SessionSummary[];
   /** `#a:` 的候选：节点身份只在那台电脑上，所以要问一次（见 `loadPanels`） */
   loadAgents: () => Promise<AgentPanelRow[]>;
+  /** `/` 斜杠命令候选（内置 + 会话技能） */
+  loadCommands: () => Promise<{ commands: CommandDef[]; skills: CommandDef[] }>;
+  /** 可切换的模型列表（`/model` 弹窗用） */
+  providers: string[];
+  onPickModel: (name: string) => void;
+  /** 即时命令回显便签 */
+  notices: CommandNotice[];
+  onDismissNotice: (id: string) => void;
   /**
    * 这一段在哪台电脑上（手机上给它起的名字）。
    *
@@ -1007,25 +1283,30 @@ export const Chat = memo(function Chat({
       ) : undefined,
     [olderLoading, snapshot.hasMore, wantOlder, t.faint],
   );
+  const showWaiting = s.running && !s.waiting && asks.length === 0 && liveTail.every((it) => it.kind !== 'live' || !it.text);
   const listHeader = useMemo(
     () =>
-      liveTail.length || asks.length || btw.length ? (
+      liveTail.length || asks.length || btw.length || notices.length || showWaiting ? (
         <View>
+          {notices.map((n) => (
+            <CommandNoticeView key={n.id} notice={n} onDismiss={onDismissNotice} />
+          ))}
           {btw.map((n) => (
             <BtwNoteView key={n.btwId} note={n} />
           ))}
           {liveTail.map((it) => {
-            if (it.kind === 'live') return <LiveBubble key={it.key} text={it.text} />;
+            if (it.kind === 'live') return <LiveBubble key={it.key} text={it.text} waiting={showWaiting} />;
             if (it.kind === 'process') return <ProcessFold key={it.key} steps={it.steps} running={it.running} />;
             // 剩下的是这一轮交出来的文件卡：用和历史同一个渲染，附件信息在环境里
             return <View key={it.key}>{renderBody(it)}</View>;
           })}
+          {showWaiting && !liveTail.some((it) => it.kind === 'live') ? <ThinkingDots t={t} /> : null}
           {asks.map((it) => (
             <View key={it.key}>{renderBody(it)}</View>
           ))}
         </View>
       ) : undefined,
-    [btw, liveTail, asks, renderBody],
+    [notices, onDismissNotice, btw, liveTail, asks, showWaiting, renderBody, t],
   );
 
   const back = useEdgeBack(onEdgeBack);
@@ -1061,6 +1342,13 @@ export const Chat = memo(function Chat({
   // 顶栏：双击回到底部、长按改名。两件事挂在同一个 Pressable 上不会互相误伤 ——
   // RN 里长按触发之后 onPress 就不再来了。
   const [renaming, setRenaming] = useState<{ id: string; title: string } | null>(null);
+  // `/model` 或点击顶部模型药丸打开的可搜索模型选择弹窗（null = 关闭）
+  const [modelPickerQuery, setModelPickerQuery] = useState<string | null>(null);
+  const openModelPicker = useCallback((initialQuery = '') => setModelPickerQuery(initialQuery), []);
+  const openModelsBar = useCallback(() => {
+    if (providers.length > 0) setModelPickerQuery('');
+    else onOpenModels();
+  }, [providers.length, onOpenModels]);
   const tapAt = useRef(0);
   const onPressTitle = useCallback(() => {
     const now = Date.now();
@@ -1085,7 +1373,10 @@ export const Chat = memo(function Chat({
             单击不做任何事，所以这两个手势不会盖掉谁的点击。 */}
         <Pressable
           onPress={onPressTitle}
-          onLongPress={() => setRenaming({ id: s.id, title: s.title })}
+          onLongPress={() => {
+            hapticLight();
+            setRenaming({ id: s.id, title: s.title });
+          }}
           delayLongPress={400}
           accessibilityHint="双击回到底部，长按改名"
           style={styles.headInfo}
@@ -1113,7 +1404,7 @@ export const Chat = memo(function Chat({
         <StatePill session={s} t={t} />
       </View>
 
-      <MetaStrip snapshot={snapshot} live={live} onOpenInfo={onOpenInfo} onOpenModels={onOpenModels} />
+      <MetaStrip snapshot={snapshot} live={live} onOpenInfo={onOpenInfo} onOpenModels={openModelsBar} />
 
       <View style={styles.listWrap}>
       <FlatList
@@ -1126,7 +1417,7 @@ export const Chat = memo(function Chat({
         // 往上翻出来的一页接在数组末尾（视觉上是顶部），画面一动不动 —— 不用去补偿滚动位置。
         inverted
         onScroll={onScroll}
-        scrollEventThrottle={16}
+        scrollEventThrottle={64}
         initialNumToRender={12}
         maxToRenderPerBatch={8}
         windowSize={9}
@@ -1147,23 +1438,33 @@ export const Chat = memo(function Chat({
       {/* 滚上去读历史时，最新那条在屏幕外面 —— 这一段对话还在跑也好、刚跑完也好，
           滑回去要滑很久。胶囊只在真滚远了才出现（判据见 STAY_AWAY）。 */}
       {away ? (
-        <Pressable
-          onPress={toBottom}
-          accessibilityRole="button"
-          accessibilityLabel="回到底部"
-          style={({ pressed }) => [
-            styles.jump,
-            {
-              backgroundColor: pressed ? t.washStrong : t.panel,
-              borderColor: t.borderStrong,
-              shadowColor: t.shadow,
-            },
-          ]}
+        <Animated.View
+          entering={FadeInDown.duration(160)}
+          exiting={FadeOutDown.duration(120)}
+          style={styles.jumpWrap}
+          pointerEvents="box-none"
         >
-          <Feather name="arrow-down" size={13} color={t.dim} />
-          <Text style={{ color: t.dim, fontSize: 11.5 }}>回到底部</Text>
-          {s.running ? <View style={[styles.jumpDot, { backgroundColor: t.amber }]} /> : null}
-        </Pressable>
+          <Pressable
+            onPress={() => {
+              hapticLight();
+              toBottom();
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="回到底部"
+            style={({ pressed }) => [
+              styles.jump,
+              {
+                backgroundColor: pressed ? t.washStrong : t.panel,
+                borderColor: t.borderStrong,
+                shadowColor: t.shadow,
+              },
+            ]}
+          >
+            <Feather name="arrow-down" size={13} color={t.dim} />
+            <Text style={{ color: t.dim, fontSize: 11.5 }}>回到底部</Text>
+            {s.running ? <PulseDot color={t.amber} size={5} active /> : null}
+          </Pressable>
+        </Animated.View>
       ) : null}
       </View>
 
@@ -1187,8 +1488,23 @@ export const Chat = memo(function Chat({
           sessions={sessions}
           currentId={s.id}
           loadAgents={loadAgents}
+          loadCommands={loadCommands}
+          providers={providers}
+          onPickModel={onPickModel}
+          onOpenModelPicker={openModelPicker}
         />
       )}
+
+      {modelPickerQuery !== null ? (
+        <ModelPicker
+          providers={providers}
+          current={snapshot.model}
+          initialQuery={modelPickerQuery}
+          readOnly={s.readOnly}
+          onPick={onPickModel}
+          onClose={() => setModelPickerQuery(null)}
+        />
+      ) : null}
 
       {/* 长按顶栏标题打开它。和列表里长按一行是同一个写入方 —— 改完 sessions_changed
           回来，这一段的标题跟着换，桌面上那一行也换。 */}
@@ -1224,8 +1540,10 @@ function StatePill({ session, t }: { session: Snapshot['session']; t: ThemeToken
       : session.running
         ? { color: t.accent2, borderColor: t.accentLine, backgroundColor: t.accentSoft }
         : { color: t.faint, borderColor: t.border };
+  const isLive = !session.readOnly && session.waiting === '' && session.running;
   return (
     <View style={[styles.statePill, tone]}>
+      {isLive ? <PulseDot color={t.accent} size={5} active /> : null}
       <Text style={{ color: tone.color, fontSize: 11 }}>{label}</Text>
     </View>
   );
@@ -1248,7 +1566,17 @@ const styles = StyleSheet.create({
   headTag: { borderWidth: 1, borderRadius: 20, paddingHorizontal: 6, paddingVertical: 1 },
   headTagText: { fontSize: 10.5 },
   headSub: { fontSize: 11.5, marginTop: 2 },
-  statePill: { borderWidth: 1, borderColor: 'transparent', borderRadius: 20, paddingHorizontal: 9, paddingVertical: 3, marginRight: 4 },
+  statePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    borderWidth: 1,
+    borderColor: 'transparent',
+    borderRadius: 20,
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    marginRight: 4,
+  },
 
   strip: {
     flexDirection: 'row',
@@ -1278,24 +1606,28 @@ const styles = StyleSheet.create({
   ctxFill: { height: 4, borderRadius: 2 },
   skipChip: { borderWidth: 1, borderRadius: 20, paddingHorizontal: 7, paddingVertical: 2 },
   spacer: { flex: 1 },
-  chip: { fontSize: 11.5, borderWidth: 1, borderRadius: 20, paddingHorizontal: 9, paddingVertical: 3 },
-  chipBtn: { borderWidth: 1, borderRadius: 20, paddingHorizontal: 9, paddingVertical: 3 },
+  chip: { fontSize: 11.5, borderWidth: 1, borderRadius: 20, paddingHorizontal: 9, paddingVertical: 3, maxWidth: 132, flexShrink: 1 },
+  chipBtn: { borderWidth: 1, borderRadius: 20, paddingHorizontal: 9, paddingVertical: 3, maxWidth: 132, flexShrink: 1 },
   iconBtn: { width: 26, height: 26, borderRadius: 7, alignItems: 'center', justifyContent: 'center' },
 
   messages: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 20 },
   // 列表与那个浮出的胶囊共用一块：胶囊绝对定位在它的底部（= 输入框上方）
   listWrap: { flex: 1 },
   list: { flex: 1 },
-  jump: {
+  jumpWrap: {
     position: 'absolute',
+    left: 0,
+    right: 0,
     bottom: 10,
-    alignSelf: 'center',
+    alignItems: 'center',
+  },
+  jump: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
     borderWidth: StyleSheet.hairlineWidth,
     borderRadius: 20,
-    paddingHorizontal: 11,
+    paddingHorizontal: 12,
     paddingVertical: 6,
     shadowOpacity: 0.14,
     shadowRadius: 12,
@@ -1319,13 +1651,29 @@ const styles = StyleSheet.create({
   btwTool: { fontSize: 11 },
   btwBody: { marginTop: 8 },
   btwError: { marginTop: 8, fontSize: 13 },
+  cmdNotice: {
+    borderWidth: 1,
+    borderRadius: 11,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    marginVertical: 8,
+  },
+  cmdNoticeHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginBottom: 4,
+  },
+  cmdNoticeTitle: { fontSize: 12, fontWeight: '600', fontFamily: MONO_FONT },
+  cmdNoticeBody: { marginTop: 2 },
   liveText: { fontSize: 15, lineHeight: 25 },
   think: { borderLeftWidth: 2, paddingLeft: 10, marginVertical: 6, opacity: 0.9 },
   // 过程那一行：没有边框、没有底色（桌面的 `.tool-card`），按下时才有最淡的一层强调色
   tool: { marginVertical: 3 },
   toolHead: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 6, paddingVertical: 6, borderRadius: 7 },
   toolName: { fontSize: 12.5, fontWeight: '600' },
-  toolSum: { flex: 1, fontSize: 12, fontFamily: 'monospace' },
+  toolSum: { flex: 1, fontSize: 12, fontFamily: MONO_FONT },
   toolBody: { borderTopWidth: StyleSheet.hairlineWidth, padding: 10 },
 
   // 输入区：没有通栏底栏、没有顶线 —— 整块浮在纸上（桌面 `.composer` transparent + `.composer-box`）
@@ -1363,6 +1711,38 @@ const styles = StyleSheet.create({
   inputRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   refBar: { marginBottom: 8, paddingVertical: 6, paddingHorizontal: 10, borderWidth: 1, borderRadius: 12, gap: 2 },
   refRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 5, paddingHorizontal: 2, borderRadius: 8 },
+  slashBar: {
+    marginBottom: 8,
+    borderWidth: 1,
+    borderRadius: 12,
+    overflow: 'hidden',
+    shadowOpacity: 0.1,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 4,
+  },
+  slashHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  slashList: { maxHeight: 230 },
+  slashRow: { paddingHorizontal: 12, paddingVertical: 9 },
+  slashRowMain: { flex: 1, minWidth: 0 },
+  slashNameLine: { flexDirection: 'row', alignItems: 'center', gap: 7 },
+  slashName: { fontSize: 13, fontWeight: '600', fontFamily: MONO_FONT, flexShrink: 1 },
+  slashTag: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    maxWidth: 150,
+  },
+  slashTagText: { fontSize: 10.5, fontFamily: MONO_FONT },
+  slashEmpty: { fontSize: 12, textAlign: 'center', paddingVertical: 14 },
   attachBtn: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
   attachBar: { paddingBottom: 6, gap: 5 },
   fileChip: {
@@ -1374,20 +1754,21 @@ const styles = StyleSheet.create({
     paddingHorizontal: 9,
     paddingVertical: 5,
   },
-  menuBackdrop: { flex: 1, justifyContent: 'flex-end', paddingBottom: 20 },
+  menuBackdrop: { flex: 1, justifyContent: 'flex-end', paddingHorizontal: 14 },
   menuSheet: {
     flexDirection: 'row',
-    gap: 6,
+    justifyContent: 'space-around',
+    gap: 8,
     borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 14,
-    padding: 8,
+    borderRadius: 16,
+    padding: 10,
     // 浮在输入框之下那一块之上的阴影：不与页面的其它层共用，只有它自己会浮起来
     shadowOpacity: 0.16,
-    shadowRadius: 14,
+    shadowRadius: 16,
     shadowOffset: { width: 0, height: 6 },
     elevation: 6,
   },
-  attachItem: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 7, borderRadius: 10 },
+  attachItem: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 10, borderRadius: 10 },
   inputWrap: { flex: 1, paddingHorizontal: 4, paddingVertical: 6 },
   input: { fontSize: 14, padding: 0, maxHeight: 90 },
   sendBtn: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },

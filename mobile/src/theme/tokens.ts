@@ -1,3 +1,5 @@
+import { Platform } from 'react-native';
+
 /**
  * 与桌面同一份配色 token —— 镜的是 `desktop/frontend/public/base.css` 的**当前**值：
  * 浅色是暖纸（#fcfbf8）配赤陶强调色（#c45d3b），深色是暖炭黑（#1e1d1a）配顶边微高光。
@@ -182,6 +184,12 @@ export const light: ThemeTokens = {
   scrim: 'rgba(26,22,16,0.16)',
   switchKnob: '#ffffff',
 };
+
+/** 平台原生等宽字体：iOS 用 Menlo，避免落回松散的默认字体 */
+export const MONO_FONT = Platform.select({ ios: 'Menlo', android: 'monospace', default: 'monospace' });
+
+/** 等宽数字，防止实时跳动时数字宽度变化导致抖动 */
+export const TABULAR_NUMS = { fontVariant: ['tabular-nums'] as ['tabular-nums'] };
 
 /** 用户可选的三种外观；`system` 跟随手机设置。 */
 export type ThemeMode = 'system' | 'light' | 'dark';

@@ -1,12 +1,20 @@
-import { Pressable, StyleSheet, View } from 'react-native';
+import { memo, useEffect } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import Animated, {
+  Easing,
+  useAnimatedStyle,
+  useSharedValue,
+  withDelay,
+  withRepeat,
+  withSequence,
+  withSpring,
+  withTiming,
+} from 'react-native-reanimated';
 import type { useTheme } from '../theme/ThemeContext';
+import { hapticSelect } from './haptics';
 
 /**
- * 开关。规格只有一份：会话信息页（审批、保持唤醒）和设置页画的是同一个东西 ——
- * 两处各写一个的话，圆角、滑块位置和禁用态迟早会分叉。
- *
- * 颜色跟着桌面那个 macOS 开关（`settings.css` 的 `.set-check`）：开着是赤陶实心 + 白滑块，
- * 关着是 wash-2 的底 + 一条 border-2。桌面原来那版是琥珀色，那是重构前的配色。
+ * 开关：与桌面端同一套赤陶配色，滑块在 UI 线程带轻微弹性滑动并配轻触觉反馈。
  */
 export function Switch({
   on,
@@ -19,10 +27,29 @@ export function Switch({
   onPress: () => void;
   t: ReturnType<typeof useTheme>['tokens'];
 }) {
+  const pos = useSharedValue(on ? 1 : 0);
+
+  useEffect(() => {
+    pos.value = withSpring(on ? 1 : 0, {
+      damping: 18,
+      stiffness: 260,
+      mass: 0.7,
+    });
+  }, [on, pos]);
+
+  const knobStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: pos.value * 19 }],
+  }));
+
   return (
     <Pressable
       disabled={disabled}
-      onPress={onPress}
+      onPress={() => {
+        hapticSelect();
+        onPress();
+      }}
+      accessibilityRole="switch"
+      accessibilityState={{ checked: on, disabled }}
       style={[
         styles.switch,
         {
@@ -32,21 +59,109 @@ export function Switch({
         },
       ]}
     >
-      <View
+      <Animated.View
         style={[
           styles.knob,
-          { left: on ? 21 : 2, backgroundColor: t.switchKnob, shadowColor: t.shadow },
+          { backgroundColor: t.switchKnob, shadowColor: t.shadow },
+          knobStyle,
         ]}
       />
     </Pressable>
   );
 }
 
+/**
+ * 呼吸状态点：用于「正在跑」「流式生成」等活跃态，缓慢柔和地明暗呼吸。
+ */
+export const PulseDot = memo(function PulseDot({
+  color,
+  size = 5,
+  active = true,
+}: {
+  color: string;
+  size?: number;
+  active?: boolean;
+}) {
+  const op = useSharedValue(1);
+
+  useEffect(() => {
+    if (!active) {
+      op.value = 1;
+      return;
+    }
+    op.value = withRepeat(
+      withSequence(
+        withTiming(0.32, { duration: 680, easing: Easing.inOut(Easing.quad) }),
+        withTiming(1, { duration: 680, easing: Easing.inOut(Easing.quad) }),
+      ),
+      -1,
+      false,
+    );
+  }, [active, op]);
+
+  const animStyle = useAnimatedStyle(() => ({ opacity: op.value }));
+
+  return (
+    <Animated.View
+      style={[
+        { width: size, height: size, borderRadius: size / 2, backgroundColor: color },
+        animStyle,
+      ]}
+    />
+  );
+});
+
+function SingleDot({ color, delay }: { color: string; delay: number }) {
+  const op = useSharedValue(0.3);
+  useEffect(() => {
+    op.value = withDelay(
+      delay,
+      withRepeat(
+        withSequence(
+          withTiming(1, { duration: 420, easing: Easing.inOut(Easing.quad) }),
+          withTiming(0.28, { duration: 420, easing: Easing.inOut(Easing.quad) }),
+        ),
+        -1,
+        false,
+      ),
+    );
+  }, [delay, op]);
+  const style = useAnimatedStyle(() => ({ opacity: op.value }));
+  return <Animated.View style={[styles.thinkDot, { backgroundColor: color }, style]} />;
+}
+
+/**
+ * 刚发出消息、首字尚未吐出时的柔和等待提示，避免聊天区完全静止。
+ */
+export const ThinkingDots = memo(function ThinkingDots({
+  t,
+  label = '正在思考',
+}: {
+  t: ReturnType<typeof useTheme>['tokens'];
+  label?: string;
+}) {
+  return (
+    <View style={styles.thinkingRow}>
+      <View style={styles.dots}>
+        <SingleDot color={t.accent} delay={0} />
+        <SingleDot color={t.accent} delay={160} />
+        <SingleDot color={t.accent} delay={320} />
+      </View>
+      <Text style={{ color: t.faint, fontSize: 12 }}>{label}</Text>
+    </View>
+  );
+});
+
 const styles = StyleSheet.create({
-  switch: { width: 44, height: 26, borderRadius: 13, borderWidth: 1, justifyContent: 'center' },
-  // 滑块自己带一点投影：桌面的 knob 是 `0 1px 3px rgba(0,0,0,.22)`，没有它白滑块在浅底上只是一团
+  switch: {
+    width: 44,
+    height: 26,
+    borderRadius: 13,
+    borderWidth: 1,
+    justifyContent: 'center',
+    paddingHorizontal: 2,
+  },
   knob: {
-    position: 'absolute',
     width: 20,
     height: 20,
     borderRadius: 10,
@@ -54,5 +169,21 @@ const styles = StyleSheet.create({
     shadowRadius: 3,
     shadowOffset: { width: 0, height: 1 },
     elevation: 2,
+  },
+  thinkingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 10,
+  },
+  dots: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  thinkDot: {
+    width: 5,
+    height: 5,
+    borderRadius: 2.5,
   },
 });

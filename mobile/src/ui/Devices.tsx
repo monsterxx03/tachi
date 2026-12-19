@@ -6,9 +6,10 @@ import { recentRequests, type ReqRecord } from '../api/client';
 import { hostOf } from '../api/label';
 import { type Device, deviceKey } from '../api/storage';
 import { useTheme } from '../theme/ThemeContext';
+import { MONO_FONT, type ThemeMode } from '../theme/tokens';
 import { machineColor } from './machineColor';
-import type { ThemeMode } from '../theme/tokens';
 import { EdgeBackZone, useEdgeBack } from './edgeBack';
+import { hapticSelect } from './haptics';
 
 const MODES: { value: ThemeMode; label: string }[] = [
   { value: 'system', label: '跟随系统' },
@@ -43,10 +44,20 @@ export function Devices({
 }) {
   const { tokens: t, isDark, mode, setMode } = useTheme();
   const back = useEdgeBack(onBack);
-  // 诊断：最近几次请求的去向与结果。手机上没有控制台，这一行是唯一能读到的证据。
-  const [reqs, setReqs] = useState<ReqRecord[]>([]);
+  // 诊断：最近几次请求的去向与结果。只在数据真的变化时才更新 state，避免停在这一页每秒空转重渲染。
+  const [reqs, setReqs] = useState<ReqRecord[]>(() => recentRequests());
   useEffect(() => {
-    const timer = setInterval(() => setReqs(recentRequests()), 1000);
+    let lastSig = '';
+    const sync = () => {
+      const next = recentRequests();
+      const first = next[0];
+      const sig = `${next.length}:${first?.at ?? 0}:${first?.path ?? ''}:${first?.outcome ?? ''}`;
+      if (sig === lastSig) return;
+      lastSig = sig;
+      setReqs(next);
+    };
+    sync();
+    const timer = setInterval(sync, 1500);
     return () => clearInterval(timer);
   }, []);
 
@@ -104,7 +115,7 @@ export function Devices({
                     {d.label || d.baseUrl}
                   </Text>
                   <Text
-                    style={{ color: t.faint, fontSize: 11, marginTop: 3, fontFamily: 'monospace' }}
+                    style={{ color: t.faint, fontSize: 11, marginTop: 3, fontFamily: MONO_FONT }}
                     numberOfLines={1}
                   >
                     {hostOf(d.baseUrl)}
@@ -135,7 +146,10 @@ export function Devices({
                 return (
                   <Pressable
                     key={m.value}
-                    onPress={() => setMode(m.value)}
+                    onPress={() => {
+                      hapticSelect();
+                      setMode(m.value);
+                    }}
                     style={[
                       styles.segItem,
                       on && { backgroundColor: t.accentSoft, borderColor: t.accentLine },
@@ -160,7 +174,7 @@ export function Devices({
               <Text
                 // 同一毫秒里可能连着两条同样的请求：只用 at+path 会撞 key，React 每次都警告
                 key={`${i}-${q.at}-${q.path}`}
-                style={{ color: q.outcome === 'ok' ? t.faint : t.red, fontSize: 10, fontFamily: 'monospace' }}
+                style={{ color: q.outcome === 'ok' ? t.faint : t.red, fontSize: 10, fontFamily: MONO_FONT }}
                 numberOfLines={1}
               >
                 {q.path.replace('/v1', '')} · {q.base.replace(/^https?:\/\//, '')} · {q.outcome} · {q.ms}ms

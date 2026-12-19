@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	cmds "github.com/monsterxx03/tachi/agent/commands"
 	"github.com/monsterxx03/tachi/agent/tools"
 	"github.com/monsterxx03/tachi/llm"
 	"github.com/monsterxx03/tachi/session"
@@ -70,24 +71,30 @@ func (d *desktopApp) loadSessionForRemote(id string) (*sessionRun, error) {
 // multi-modal part, anything else into "read it with your tools". There is no second way for a file
 // to reach the model, which is why this layer only has to name one.
 func (d *desktopApp) mobileSend(id, text, mode string, attachments []string) (int, string) {
+	_, status, code := d.mobileSendWithReply(id, text, mode, attachments)
+	return status, code
+}
+
+func (d *desktopApp) mobileSendWithReply(id, text, mode string, attachments []string) (string, int, string) {
 	if text == "" && len(attachments) == 0 {
-		return http.StatusBadRequest, "bad_request"
+		return "", http.StatusBadRequest, "bad_request"
 	}
 	ss := d.sessionRecord(id)
 	if ss == nil {
-		return http.StatusNotFound, "no_session"
+		return "", http.StatusNotFound, "no_session"
 	}
 	if ss.Kind != "" {
-		return http.StatusConflict, "read_only"
+		return "", http.StatusConflict, "read_only"
 	}
 	if d.busySessions()[id] {
-		return http.StatusConflict, "held_by_task"
+		return "", http.StatusConflict, "held_by_task"
 	}
 	// A conversation a channel owns is driven by THAT runtime, not by this one: the two keep
 	// separate in-memory histories over the same session, so this side may speak but must not write.
 	// See channel_mirror.go.
 	if ss.ThreadID != "" {
-		return d.mobileSendToChannel(ss, id, text, mode, attachments)
+		status, code := d.mobileSendToChannel(ss, id, text, mode, attachments)
+		return "", status, code
 	}
 	// A leading "/" is a SLASH COMMAND, not something to say to the model — the same rule the
 	// desktop composer applies when a message is committed (composer.tsx's route). Without this the
@@ -99,13 +106,13 @@ func (d *desktopApp) mobileSend(id, text, mode string, attachments []string) (in
 	if mode == "send" && strings.HasPrefix(strings.TrimSpace(text), "/") {
 		if len(attachments) > 0 {
 			// The attachments would vanish silently: a command takes no @-references.
-			return http.StatusBadRequest, "bad_request"
+			return "", http.StatusBadRequest, "bad_request"
 		}
-		return d.mobileRunCommand(id, text)
+		return d.mobileRunCommandWithReply(id, text)
 	}
 	refs, status, code := d.mobileUploadRefs(id, attachments)
 	if code != "" {
-		return status, code
+		return "", status, code
 	}
 	// full goes to the model, shown to the transcript (see mobileMessageWithFiles).
 	full, shown := mobileMessageWithFiles(text, refs, attachments)
@@ -113,48 +120,48 @@ func (d *desktopApp) mobileSend(id, text, mode string, attachments []string) (in
 	switch mode {
 	case "send":
 		if running, _ := d.mobileRunState(id); running {
-			return http.StatusConflict, "turn_running"
+			return "", http.StatusConflict, "turn_running"
 		}
 		// Restore the context BEFORE the turn starts: see loadSessionForRemote.
 		if _, err := d.loadSessionForRemote(id); err != nil {
 			if errors.Is(err, errMobileNoSession) {
-				return http.StatusNotFound, "no_session"
+				return "", http.StatusNotFound, "no_session"
 			}
-			return http.StatusConflict, "agent_unavailable"
+			return "", http.StatusConflict, "agent_unavailable"
 		}
 		switch d.startTurnFrom(id, text, shown, originMobile) {
 		case "ok":
-			return 0, ""
+			return "", 0, ""
 		case refuseTurnRunning:
-			return http.StatusConflict, "turn_running"
+			return "", http.StatusConflict, "turn_running"
 		case refuseNoSession:
-			return http.StatusNotFound, "no_session"
+			return "", http.StatusNotFound, "no_session"
 		default:
-			return http.StatusConflict, "send_refused"
+			return "", http.StatusConflict, "send_refused"
 		}
 	case "steer":
 		running, hasSteer := d.mobileRunState(id)
 		if !running {
-			return http.StatusConflict, "not_running"
+			return "", http.StatusConflict, "not_running"
 		}
 		// A scheduled turn deliberately has no steer channel: its message queue waits for the
 		// job to finish (see the cron section of desktop.md). Saying "not running" here would
 		// send the reader looking for a turn that is very much running.
 		if !hasSteer {
-			return http.StatusConflict, "steer_unsupported"
+			return "", http.StatusConflict, "steer_unsupported"
 		}
 		switch d.steerFrom(id, text, shown, originMobile) {
 		case steerOK:
-			return 0, ""
+			return "", 0, ""
 		case steerNotRunning:
-			return http.StatusConflict, "not_running"
+			return "", http.StatusConflict, "not_running"
 		case steerMissed:
 			// The loop is past that steer point (the answer raced the tool boundary). Not a
 			// failure: the phone puts the text back in its queue and sends it as the next
 			// message when the turn ends — see docs/agents/mobile-protocol.md.
-			return http.StatusConflict, "steer_missed"
+			return "", http.StatusConflict, "steer_missed"
 		default:
-			return http.StatusConflict, "steer_failed"
+			return "", http.StatusConflict, "steer_failed"
 		}
 	case "interrupt":
 		// Nothing is running, so this is really a plain send: the context still has to be
@@ -162,23 +169,23 @@ func (d *desktopApp) mobileSend(id, text, mode string, attachments []string) (in
 		if running, _ := d.mobileRunState(id); !running {
 			if _, err := d.loadSessionForRemote(id); err != nil {
 				if errors.Is(err, errMobileNoSession) {
-					return http.StatusNotFound, "no_session"
+					return "", http.StatusNotFound, "no_session"
 				}
-				return http.StatusConflict, "agent_unavailable"
+				return "", http.StatusConflict, "agent_unavailable"
 			}
 		}
 		switch d.stopAndSendFrom(id, text, shown, originMobile) {
 		case "ok":
-			return 0, ""
+			return "", 0, ""
 		case "empty":
-			return http.StatusBadRequest, "bad_request"
+			return "", http.StatusBadRequest, "bad_request"
 		case refuseTurnRunning:
-			return http.StatusConflict, "turn_running"
+			return "", http.StatusConflict, "turn_running"
 		default:
-			return http.StatusConflict, "send_refused"
+			return "", http.StatusConflict, "send_refused"
 		}
 	}
-	return http.StatusBadRequest, "bad_request"
+	return "", http.StatusBadRequest, "bad_request"
 }
 
 // mobileStop cancels the named session's turn. It is addressed by id, not by "whatever the
@@ -214,58 +221,91 @@ func (d *desktopApp) mobileDeleteSession(id string) (int, string) {
 // IS the conversation. A one-off (/review, /commit, /dream) writes its content to the desktop's
 // side panel, which this screen does not have — running one from the phone would leave an anchor
 // line with nothing behind it, so those are refused by name instead of silently doing half the job.
-func (d *desktopApp) mobileRunCommand(id, text string) (int, string) {
+// mobileSessionCommands returns the built-in slash commands that mobile can run plus this
+// session's enabled skills — the phone's equivalent of desktop's ListCommands + ListSkillCommands.
+func (d *desktopApp) mobileSessionCommands(sessionID string) ([]CommandVO, []CommandVO, int, string) {
+	if _, status, code := d.mobileSessionByID(sessionID); code != "" {
+		return nil, nil, status, code
+	}
+	defs := cmds.MatchPrefixForMode("", cmds.ModeDesktop)
+	builtins := make([]CommandVO, 0, len(defs))
+	for _, def := range defs {
+		if _, ok := desktopCommandHandlers[def.Name]; !ok {
+			continue
+		}
+		// Only advertise commands mobile actually handles (one-off side-panel commands stay desktop-only).
+		if def.Name != commandModel && def.Name != commandBtw && def.Name != commandStopAll && laneFor(def.Name) != laneTranscript {
+			continue
+		}
+		builtins = append(builtins, CommandVO{
+			Name:        def.Name,
+			Description: def.Description,
+			InputHint:   def.InputHint,
+		})
+	}
+	skills := (&AgentService{desk: d}).ListSkillCommands(sessionID)
+	if skills == nil {
+		skills = []CommandVO{}
+	}
+	return builtins, skills, 0, ""
+}
+
+func (d *desktopApp) mobileRunCommandWithReply(id, text string) (string, int, string) {
 	name, args, refusal := parseCommand(text)
 	if refusal != "" {
 		if skillName, extraArgs, ok := d.matchSkillCommand(id, text); ok {
 			if running, _ := d.mobileRunState(id); running {
-				return http.StatusConflict, "turn_running"
+				return "", http.StatusConflict, "turn_running"
 			}
 			if r := d.startSkillTurn(id, skillName, extraArgs, strings.TrimSpace(text), originMobile); r != "" {
-				return http.StatusConflict, "command_refused"
+				return "", http.StatusConflict, "command_refused"
 			}
-			return 0, ""
+			return "", 0, ""
 		}
-		return http.StatusBadRequest, "unknown_command"
+		return "", http.StatusBadRequest, "unknown_command"
+	}
+	// /stopall works while a turn is running — identical to desktop's RunCommand.
+	if name == commandStopAll {
+		return d.stopAllTasks(id), 0, ""
 	}
 	// A side question is the one command whose output is NOT the transcript of a turn: it has
 	// its own event stream (see mobileEvBtw) and writes nothing, so it skips both the lane rule
 	// and the turn machinery below.
 	if name == commandBtw {
 		if running, _ := d.mobileRunState(id); running {
-			return http.StatusConflict, "turn_running"
+			return "", http.StatusConflict, "turn_running"
 		}
 		if refusal := d.startBtw(id, args); refusal != "" {
-			return http.StatusConflict, "command_refused"
+			return "", http.StatusConflict, "command_refused"
 		}
-		return 0, ""
+		return "", 0, ""
 	}
 	if name == commandModel {
-		return http.StatusConflict, "command_desktop_only"
+		return "", http.StatusConflict, "command_desktop_only"
 	}
 	if name == commandSkill {
 		if sub, extraArgs, isActivate := parseSkillSubcommand(args); isActivate {
 			if running, _ := d.mobileRunState(id); running {
-				return http.StatusConflict, "turn_running"
+				return "", http.StatusConflict, "turn_running"
 			}
 			if r := d.startSkillTurn(id, sub, extraArgs, strings.TrimSpace(text), originMobile); r != "" {
-				return http.StatusConflict, "command_refused"
+				return "", http.StatusConflict, "command_refused"
 			}
-			return 0, ""
+			return "", 0, ""
 		}
 	}
 	if laneFor(name) != laneTranscript {
-		return http.StatusConflict, "command_desktop_only"
+		return "", http.StatusConflict, "command_desktop_only"
 	}
 	// Checked before startCommand so the phone gets the code that tells it what to do (send later or
 	// interrupt), rather than a generic refusal.
 	if running, _ := d.mobileRunState(id); running {
-		return http.StatusConflict, "turn_running"
+		return "", http.StatusConflict, "turn_running"
 	}
 	if refusal := d.startCommand(id, name, args, reviewScope{}, "", laneFor(name), desktopCommandHandlers[name]); refusal != "" {
-		return http.StatusConflict, "command_refused"
+		return "", http.StatusConflict, "command_refused"
 	}
-	return 0, ""
+	return "", 0, ""
 }
 
 // mobileRunState reads a session's turn state WITHOUT creating a run entry: a lookup that

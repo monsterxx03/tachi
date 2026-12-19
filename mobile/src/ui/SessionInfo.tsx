@@ -6,7 +6,9 @@ import { cronPlanText, cronWhenText } from './cronSchedule';
 import type { Live } from '../state/chat';
 import Animated from 'react-native-reanimated';
 import { useTheme } from '../theme/ThemeContext';
+import { MONO_FONT } from '../theme/tokens';
 import { Switch } from './controls';
+import { hapticSelect } from './haptics';
 import { humanTokens } from './num';
 import { EdgeBackZone, useEdgeBack } from './edgeBack';
 
@@ -173,7 +175,10 @@ export function SessionInfo({
           return (
             <Pressable
               key={x.key}
-              onPress={() => setTab(x.key)}
+              onPress={() => {
+                hapticSelect();
+                setTab(x.key);
+              }}
               style={[
                 styles.tab,
                 { borderColor: on ? t.accentLine : 'transparent', backgroundColor: on ? t.accentSoft : 'transparent' },
@@ -324,7 +329,10 @@ export function SessionInfo({
               <Pressable
                 key={name}
                 disabled={readOnly}
-                onPress={() => onPickModel(name)}
+                onPress={() => {
+                  hapticSelect();
+                  onPickModel(name);
+                }}
                 style={[
                   styles.modelRow,
                   {
@@ -560,7 +568,7 @@ const styles = StyleSheet.create({
   kv: { flexDirection: 'row', alignItems: 'baseline', gap: 12, paddingTop: 10 },
   k: { fontSize: 12, width: 52 },
   v: { fontSize: 12.5, flex: 1, lineHeight: 18 },
-  mono: { fontFamily: 'monospace', fontSize: 11.5 },
+  mono: { fontFamily: MONO_FONT, fontSize: 11.5 },
   hint: { fontSize: 11.5, lineHeight: 17, marginTop: 8 },
   tabs: { flexDirection: 'row', gap: 6, paddingHorizontal: 12, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth },
   tab: { borderWidth: 1, borderRadius: 7, paddingHorizontal: 11, paddingVertical: 6 },

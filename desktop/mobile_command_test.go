@@ -54,3 +54,43 @@ func TestMobileSlashCommandRouting(t *testing.T) {
 		t.Fatalf(`plain message = (%q), want the message path, not a command refusal`, got)
 	}
 }
+
+func TestMobileSessionCommands(t *testing.T) {
+	d, sm := newMobileApp(t)
+	s, err := sm.New("p", t.TempDir())
+	if err != nil {
+		t.Fatalf("new session: %v", err)
+	}
+
+	builtins, skills, status, code := d.mobileSessionCommands(s.ID)
+	if status != 0 || code != "" {
+		t.Fatalf("mobileSessionCommands failed: (%d,%s)", status, code)
+	}
+	if skills == nil {
+		t.Fatal("skills should be non-nil slice")
+	}
+	names := make(map[string]bool, len(builtins))
+	for _, c := range builtins {
+		names[c.Name] = true
+	}
+	for _, want := range []string{"model", "compact", "trim", "skill", "sh", "btw", "stopall"} {
+		if !names[want] {
+			t.Errorf("mobileSessionCommands missing /%s", want)
+		}
+	}
+	for _, forbid := range []string{"commit", "review", "dream"} {
+		if names[forbid] {
+			t.Errorf("mobileSessionCommands should not advertise desktop-only /%s", forbid)
+		}
+	}
+
+	if _, _, status, code := d.mobileSessionCommands("missing"); status != http.StatusNotFound || code != "no_session" {
+		t.Fatalf("missing session = (%d,%s), want (404,no_session)", status, code)
+	}
+
+	// /stopall answers directly without requiring a free turn or model provider.
+	msg, status, code := d.mobileSendWithReply(s.ID, "/stopall", "send", nil)
+	if status != 0 || code != "" || msg == "" {
+		t.Fatalf("/stopall = (%q,%d,%s), want non-empty message and no error", msg, status, code)
+	}
+}

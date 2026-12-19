@@ -15,8 +15,9 @@ import { deviceKey, loadDevices, saveDevices, type Device } from '../api/storage
 import { deviceLabel } from '../api/label';
 import { parseDeepLink } from '../api/link';
 import type { PickedFile } from '../api/pick';
-import type { AwakeState, Panels, PendingMessage, ProjectRef, SessionSummary, UploadedFile } from '../api/types';
+import type { AwakeState, CommandDef, Panels, PendingMessage, ProjectRef, SessionSummary, UploadedFile } from '../api/types';
 import { MobileSocket, type WsStatus } from '../api/ws';
+import { commandTitle, FALLBACK_MOBILE_COMMANDS, skipsLocalEcho } from '../ui/slash';
 import { displayOf } from './attach';
 import { applyEvent, emptyChat, messageOfError, type ChatState } from './chat';
 import { buildOverview, waitingCount, type OverviewRow } from './overview';
@@ -41,6 +42,10 @@ const REFRESH_MS = 15_000;
 const REFRESH_TIMEOUT_MS = 6_000;
 /** 会话缓存落盘的节流：一次刷新会把每台都写一遍，没必要每条都碰磁盘 */
 const CACHE_SAVE_MS = 2_000;
+/** 流式文字合批间隔：~20fps 肉眼流畅，同时把长回复的重排压力降到约三分之一 */
+const STREAM_FLUSH_MS = 48;
+/** 稳定的空数组引用，避免每次渲染新建 [] 击穿子组件 memo */
+const EMPTY_PENDING: PendingMessage[] = [];
 
 // 这一层只管副作用（连接、存储、请求）；事件的归并是纯函数，在 ./chat 里，单独测
 export { applyEvent, emptyChat, emptyLive, messageOfError } from './chat';
@@ -198,6 +203,10 @@ export interface MobileApi {
    * error —— 面板读不到是这一屏的事，不该在顶上挂一条红色横幅，更不该触发重试风暴。
    */
   loadPanels: () => Promise<{ panels: Panels | null; error: string | null }>;
+  /** 当前对话可用的斜杠命令（内置 + 技能）；旧版服务端无此端点时自动回退内置列表 */
+  loadCommands: () => Promise<{ commands: CommandDef[]; skills: CommandDef[] }>;
+  /** 收起一条即时命令结果便签 */
+  dismissNotice: (id: string) => void;
   /**
    * **当前这一台**的「保持唤醒」开关。null = 还没读到（没配对、那台电脑是旧版本，或者还没请求）。
    * 它是一台机器的值，和「打开着哪段对话」无关。
@@ -581,26 +590,25 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
         // 同上：没有项目可选时「无项目」那条路照样能用
       });
 
-    // 流式文字按帧合并。一条 delta 一次 setState 的话，服务端发多快就渲染多快（一秒
-    // 几十次很常见），而一帧的可见结果只取决于这一帧攒下的全部文字 —— 攒到下一帧一次性
-    // 吐出去，渲染次数就从「跟服务端同速」变成「跟屏幕同速」。
+    // 流式文字按 48ms 合批。首段立即挂起定时器，非文本事件（快照、工具边界、回合结束）
+    // 到来前强制 flush，既保证边界零延迟，又把长回复期间的重排开销降低约三分之二。
     const streamBuf = { text: '', thinking: '' };
-    let streamFrame: number | null = null;
+    let streamTimer: ReturnType<typeof setTimeout> | null = null;
     // 攒着的字属于哪一段对话。换了会话（或从列表进另一段）之后，上一段没吐完的字
     // 绝不能落到新画面上——那会凭空长出一段没发生过的正文。
     let streamOwner: string | null = null;
     const dropStream = () => {
-      if (streamFrame !== null) {
-        cancelAnimationFrame(streamFrame);
-        streamFrame = null;
+      if (streamTimer !== null) {
+        clearTimeout(streamTimer);
+        streamTimer = null;
       }
       streamBuf.text = '';
       streamBuf.thinking = '';
     };
     const flushStream = () => {
-      if (streamFrame !== null) {
-        cancelAnimationFrame(streamFrame);
-        streamFrame = null;
+      if (streamTimer !== null) {
+        clearTimeout(streamTimer);
+        streamTimer = null;
       }
       const { text, thinking } = streamBuf;
       if (!text && !thinking) return;
@@ -619,11 +627,11 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
         streamOwner = openIdRef.current;
       }
       streamBuf[kind] += text;
-      if (streamFrame !== null) return;
-      streamFrame = requestAnimationFrame(() => {
-        streamFrame = null;
+      if (streamTimer !== null) return;
+      streamTimer = setTimeout(() => {
+        streamTimer = null;
         flushStream();
-      });
+      }, STREAM_FLUSH_MS);
     };
 
     const sock = new MobileSocket(pairing, {
@@ -1210,15 +1218,26 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
 
   const send = useCallback(
     async (text: string, mode: 'send' | 'steer' | 'interrupt', files: UploadedFile[] = []): Promise<boolean> => {
-      let ok = false
+      let ok = false;
       await withError(async () => {
         const id = openIdRef.current;
-        if (!pairing || !id) return
-        await api.send(pairing, id, text, mode, files.map((f) => f.name));
-        ok = true
-        echoLocal(text, files);
-      })
-      return ok
+        if (!pairing || !id) return;
+        const res = await api.send(pairing, id, text, mode, files.map((f) => f.name));
+        ok = true;
+        if (res.message) {
+          const title = commandTitle(text) || '命令结果';
+          setChat((st) => ({
+            ...st,
+            notices: [
+              ...(st.notices ?? []),
+              { id: `cmd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, title, text: res.message! },
+            ],
+          }));
+        } else if (!skipsLocalEcho(text)) {
+          echoLocal(text, files);
+        }
+      });
+      return ok;
     },
     [pairing, withError, echoLocal],
   );
@@ -1576,6 +1595,27 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
     }
   }, [pairing]);
 
+  const loadCommands = useCallback(async (): Promise<{ commands: CommandDef[]; skills: CommandDef[] }> => {
+    const id = openIdRef.current;
+    if (!pairing || !id) return { commands: FALLBACK_MOBILE_COMMANDS, skills: [] };
+    try {
+      const r = await api.commands(pairing, id);
+      return {
+        commands: r.commands?.length ? r.commands : FALLBACK_MOBILE_COMMANDS,
+        skills: r.skills ?? [],
+      };
+    } catch {
+      return { commands: FALLBACK_MOBILE_COMMANDS, skills: [] };
+    }
+  }, [pairing]);
+
+  const dismissNotice = useCallback((id: string) => {
+    setChat((st) => ({
+      ...st,
+      notices: (st.notices ?? []).filter((n) => n.id !== id),
+    }));
+  }, []);
+
   /** 当前这一台的开关（其余代码用；详情页用 awakeOf 按 key 取） */
   const awake = useMemo(() => {
     const d = devices[activeDevice];
@@ -1641,7 +1681,7 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
     handleLink,
     send,
     uploadFile,
-    pending: openId ? pending[openId] ?? [] : [],
+    pending: openId ? pending[openId] ?? EMPTY_PENDING : EMPTY_PENDING,
     queueMessage,
     dropPending,
     clearPending,
@@ -1656,6 +1696,8 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
     setNotifyOff,
     renameSession,
     loadPanels,
+    loadCommands,
+    dismissNotice,
     awake,
     awakeOf,
     loadAwake,

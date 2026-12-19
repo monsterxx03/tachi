@@ -147,3 +147,33 @@ func TestReadCommitOutcome(t *testing.T) {
 	_, ok = ReadCommitOutcome(ctx, t.TempDir(), before)
 	assert.False(t, ok, "outside a repository there is no commit story to tell")
 }
+
+// A multi-root /commit run reports each workspace by name, and a root that got
+// no commit is named as such rather than hidden.
+func TestRunCommitOneOffRoots_ReportsEveryRoot(t *testing.T) {
+	primary := newCommitRepo(t)
+	second := newCommitRepo(t)
+	provider := &commitRunProvider{dir: second, committed: true, subject: "feat(fake): second repo commit"}
+	a := commitTestAgent(t, provider)
+
+	roots := []CommitRoot{{Dir: primary, Label: "主目录"}, {Dir: second, Label: "beta"}}
+	baseline := ReadCommitBaseline(t.Context(), roots)
+	for range a.RunCommitOneOffRoots(wdctx.WithDir(t.Context(), primary), "sys", "", 0, "", roots) {
+	}
+
+	notes := a.notices.Take("")
+	require.Len(t, notes, 1)
+	assert.Contains(t, notes[0], "committed 1 workspaces")
+	assert.Contains(t, notes[0], "beta as ")
+	assert.Contains(t, notes[0], "feat(fake): second repo commit")
+	assert.Contains(t, notes[0], "No new commit in: 主目录")
+
+	out, ok := baseline.Outcome(t.Context())
+	require.True(t, ok)
+	assert.True(t, out.Committed)
+	require.Len(t, out.Roots, 2)
+	assert.False(t, out.Roots[0].Committed, "primary root had no commit")
+	assert.Equal(t, "主目录", out.Roots[0].Label)
+	assert.True(t, out.Roots[1].Committed, "second root got the commit")
+	assert.Equal(t, "beta", out.Roots[1].Label)
+}

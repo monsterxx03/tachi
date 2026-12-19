@@ -3,6 +3,7 @@ import { memo, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -10,9 +11,12 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import type { FileSource } from '../api/client';
 import type { AgentQuestion, AttachmentRef, PendingAsk, SessionMessage } from '../api/types';
 import { useTheme } from '../theme/ThemeContext';
+import { MONO_FONT } from '../theme/tokens';
+import { hapticLight, hapticMedium, hapticSelect } from './haptics';
 import { formatMessageTime } from './time';
 import { Markdown } from './Markdown';
 import { stripReminders } from './reminder';
@@ -77,7 +81,10 @@ export const ToolCard = memo(function ToolCard({
     // `.tool-card`：transparent、无边框、无阴影），状态在行尾；展开后才是参数 / 结果那两块。
     <View style={styles.tool}>
       <Pressable
-        onPress={() => setOpen((v) => !v)}
+        onPress={() => {
+          hapticSelect();
+          setOpen((v) => !v);
+        }}
         style={({ pressed }) => [styles.toolHead, pressed && { backgroundColor: t.accentSofter }]}
       >
         <Feather
@@ -160,7 +167,10 @@ function PermissionCard({
       {rule ? <Text style={[styles.cardNote, { color: t.faint }]}>{rule}</Text> : null}
       <View style={[styles.cardActions, { backgroundColor: t.wash, borderTopColor: t.border }]}>
         <Pressable
-          onPress={() => onDecide(false)}
+          onPress={() => {
+            hapticMedium();
+            onDecide(false);
+          }}
           style={({ pressed }) => [
             styles.btnGhost,
             { borderColor: t.redLine, backgroundColor: pressed ? t.redWash : 'transparent' },
@@ -169,7 +179,10 @@ function PermissionCard({
           <Text style={{ color: t.red, fontSize: 13, fontWeight: '600' }}>拒绝</Text>
         </Pressable>
         <Pressable
-          onPress={() => onDecide(true)}
+          onPress={() => {
+            hapticMedium();
+            onDecide(true);
+          }}
           style={({ pressed }) => [
             styles.btnPrimary,
             { backgroundColor: pressed ? t.accentHover : t.accentStrong },
@@ -242,7 +255,10 @@ function QuestionCard({
               return (
                 <Pressable
                   key={opt}
-                  onPress={() => toggle(q, opt)}
+                  onPress={() => {
+                    hapticSelect();
+                    toggle(q, opt);
+                  }}
                   style={[
                     styles.option,
                     {
@@ -286,7 +302,10 @@ function QuestionCard({
         </Pressable>
         <Pressable
           disabled={!complete}
-          onPress={submit}
+          onPress={() => {
+            hapticLight();
+            submit();
+          }}
           style={({ pressed }) => [
             styles.btnPrimary,
             {
@@ -316,25 +335,49 @@ const FileCard = memo(function FileCard({
   const source = useMemo(() => fileSource?.(file), [fileSource, file]);
   const isImage = file.mimeType.startsWith('image/');
   const sizeText = file.size > 1024 * 1024 ? `${(file.size / 1048576).toFixed(1)} MB` : `${Math.round(file.size / 1024)} KB`;
+  const [imgState, setImgState] = useState<'loading' | 'ok' | 'err'>('loading');
+  const fade = useSharedValue(0);
+  const fadeStyle = useAnimatedStyle(() => ({ opacity: fade.value }));
 
   if (isImage)
     return (
       <Pressable
         onPress={() => onOpen(file.id)}
-        style={[styles.imageCard, { borderColor: t.borderStrong, backgroundColor: t.panel }]}
+        style={({ pressed }) => [
+          styles.imageCard,
+          { borderColor: t.borderStrong, backgroundColor: t.panel, opacity: pressed ? 0.9 : 1 },
+        ]}
       >
-        {source ? (
-          <Image
-            source={{ uri: source.url, headers: source.headers }}
-            style={[styles.thumb, { backgroundColor: t.wash }]}
-            resizeMode="cover"
-          />
+        {source && imgState !== 'err' ? (
+          <View style={[styles.thumb, { backgroundColor: t.wash }]}>
+            {imgState === 'loading' ? (
+              <View style={[StyleSheet.absoluteFill, styles.imagePh]}>
+                <ActivityIndicator size="small" color={t.faint} />
+              </View>
+            ) : null}
+            <Animated.View style={[StyleSheet.absoluteFill, fadeStyle]}>
+              <Image
+                source={{
+                  uri: source.url,
+                  headers: source.headers,
+                  ...(Platform.OS === 'ios' ? { cache: 'force-cache' as const } : {}),
+                }}
+                style={styles.thumb}
+                resizeMode="cover"
+                onLoad={() => {
+                  setImgState('ok');
+                  fade.value = withTiming(1, { duration: 180 });
+                }}
+                onError={() => setImgState('err')}
+              />
+            </Animated.View>
+          </View>
         ) : (
           <View style={[styles.imagePh, { backgroundColor: t.wash }]}>
-            <Feather name="image" size={26} color={t.faint} />
+            <Feather name="image" size={24} color={t.faint} />
           </View>
         )}
-        <View style={styles.fileMeta}>
+        <View style={styles.imageMeta}>
           <Text style={[styles.fileName, { color: t.text }]} numberOfLines={1}>
             {file.name}
           </Text>
@@ -348,7 +391,10 @@ const FileCard = memo(function FileCard({
   return (
     <Pressable
       onPress={() => onOpen(file.id)}
-      style={[styles.fileCard, { borderColor: t.borderStrong, backgroundColor: t.panel }]}
+      style={({ pressed }) => [
+        styles.fileCard,
+        { borderColor: t.borderStrong, backgroundColor: pressed ? t.wash : t.panel },
+      ]}
     >
       {/* 桌面的 `.file-card`：一个素图标 + 等宽的文件名 + 大小，没有套底的色块 */}
       <Feather name="file-text" size={17} color={t.dim} />
@@ -535,10 +581,10 @@ const styles = StyleSheet.create({
   tool: { marginVertical: 2 },
   toolHead: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 6, paddingVertical: 6, borderRadius: 7 },
   toolName: { fontSize: 12.5, fontWeight: '600' },
-  toolSum: { flex: 1, fontSize: 12, fontFamily: 'monospace' },
+  toolSum: { flex: 1, fontSize: 12, fontFamily: MONO_FONT },
   toolBody: { paddingHorizontal: 6, paddingBottom: 6, gap: 6 },
   // 参数 / 结果：桌面的 `.tool-summary` —— 一块 wash 的底、7px 的圆角；失败时左边加一条红边
-  block: { fontFamily: 'monospace', fontSize: 12, lineHeight: 18, padding: 9, borderRadius: 7 },
+  block: { fontFamily: MONO_FONT, fontSize: 12, lineHeight: 18, padding: 9, borderRadius: 7 },
   blockErr: { borderLeftWidth: 2 },
 
   // 授权卡 / 提问卡共用一个壳（桌面 `.perm-form` / `.ask-form`：浮起的卡片，头 / 正文 / 动作条）
@@ -566,7 +612,7 @@ const styles = StyleSheet.create({
   cardNote: { fontSize: 11.5, paddingHorizontal: 14, paddingBottom: 10 },
   // 命令摊在正文里：等宽、不换行、一行太长就横着滚（桌面 `.perm-preview` 的 white-space: pre）
   cmdScroll: { paddingHorizontal: 14, paddingVertical: 12 },
-  cmd: { fontFamily: 'monospace', fontSize: 12, lineHeight: 18 },
+  cmd: { fontFamily: MONO_FONT, fontSize: 12, lineHeight: 18 },
   cardActions: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -604,9 +650,10 @@ const styles = StyleSheet.create({
     paddingVertical: 9,
     marginVertical: 8,
   },
-  fileName: { fontFamily: 'monospace', fontSize: 12.5 },
+  fileName: { fontFamily: MONO_FONT, fontSize: 12.5 },
   fileMeta: { flex: 1, minWidth: 0 },
-  imageCard: { borderWidth: 1, borderRadius: 7, overflow: 'hidden', marginVertical: 8, maxWidth: 320 },
+  imageMeta: { paddingHorizontal: 10, paddingVertical: 8 },
+  imageCard: { borderWidth: 1, borderRadius: 10, overflow: 'hidden', marginVertical: 8, maxWidth: 320 },
   thumb: { width: '100%', height: 170 },
   imagePh: { height: 130, alignItems: 'center', justifyContent: 'center' },
 });

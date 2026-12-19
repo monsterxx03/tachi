@@ -7,22 +7,29 @@ import { WebView } from 'react-native-webview';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../theme/ThemeContext';
 import type { ThemeTokens } from '../theme/tokens';
+import { hapticLight } from './haptics';
 
-/**
- * 回复里的 ```mermaid 围栏。
- *
- * 送进 WebView 的只有围栏里的**原文**，页面上那棵 SVG 是渲染器自己画出来的 ——
- * 和桌面的 markdown / HTML 沙箱同一条规矩：模型写的 HTML/SVG 永远不当页面内容插进去。
- * 用 strict 模式，图里内联的脚本与交互都关掉。
- *
- * mermaid 本身随 App 打包（`assets/mermaid.min.txt`），不在线取：手机上是离线可用的，
- * 第一次画图不该卡在网络上。
- *
- * **点一下这张图会铺满整屏并允许缩放**：对话里的那一份是按宽度等比缩过的，节点里的字在手机上
- * 常常小到看不清。放大那一份是同一个渲染器、同一份原文，只是 viewport 放开了缩放 —— 图是 SVG，
- * 放大是矢量级的清晰，不是把一张位图拉大。
- */
 let cachedJS: string | null = null;
+/**
+ * 渲染过的 SVG 缓存（键为 主题色签名 + 源码）：
+ * 1. 来回滚动消息列表时直接展示缓存的矢量图，不再重复执行 5MB 的 mermaid.min.txt；
+ * 2. 点击全屏放大时秒开同一份 SVG，省内存且无加载闪烁。
+ */
+const MAX_SVG_CACHE = 30;
+const svgCache = new Map<string, { svg: string; height: number }>();
+
+function cacheKey(theme: ThemeTokens, source: string): string {
+  return `${theme.bg}|${theme.accent}|${source}`;
+}
+
+function putCache(key: string, entry: { svg: string; height: number }) {
+  if (svgCache.has(key)) svgCache.delete(key);
+  svgCache.set(key, entry);
+  if (svgCache.size > MAX_SVG_CACHE) {
+    const oldest = svgCache.keys().next().value;
+    if (oldest !== undefined) svgCache.delete(oldest);
+  }
+}
 
 async function loadMermaidJS(): Promise<string> {
   if (cachedJS) return cachedJS;
@@ -36,19 +43,37 @@ function escapeHtml(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-/** 行内那份的 viewport：不允许缩放（整张图就嵌在消息里，缩放归放大那一份） */
 const INLINE_VIEWPORT = 'width=device-width,initial-scale=1,maximum-scale=1';
-/** 放大那份：允许捏合。上限 6 倍够看节点里的字，再大就只剩手指在屏幕上打滑 */
 const ZOOM_VIEWPORT = 'width=device-width,initial-scale=1,user-scalable=yes,maximum-scale=6';
-/** 放大那份图四周留的空（页面内边距与竖直居中时的下限），px */
 const ZOOM_PADDING = 16;
 
-/**
- * 同一段 HTML 的两个尺寸。
- *
- * zoom=false：按宽度铺满、背景透明（衬在消息那张卡上），画完把真实高度报回 RN。
- * zoom=true：铺满整屏、背景是页面底色、允许缩放；不报高度 —— 它自己就是整屏。
- */
+/** 直接展示已缓存的 SVG（不需要再加载和执行 mermaid.js） */
+function buildCachedSvgHtml(svg: string, theme: ThemeTokens, zoom: boolean): string {
+  const background = zoom ? theme.bg : 'transparent';
+  const wrapPadding = zoom ? `${ZOOM_PADDING}px` : '8px';
+  const svgSize = zoom ? 'width:100%;height:auto' : 'max-width:100%;height:auto';
+  return `<!doctype html>
+<html><head><meta charset="utf-8">
+<meta name="viewport" content="${zoom ? ZOOM_VIEWPORT : INLINE_VIEWPORT}">
+<style>
+  html,body{margin:0;padding:0;background:${background}}
+  .wrap{display:flex;align-items:center;justify-content:center;padding:${wrapPadding}}
+  svg{${svgSize}}
+</style></head>
+<body>
+<div class="wrap">${svg}</div>
+<script>
+  if (${zoom}) (function () {
+    var svg = document.querySelector('.wrap svg');
+    if (!svg) return;
+    var h = svg.getBoundingClientRect().height;
+    var top = Math.max(${ZOOM_PADDING}, Math.round((window.innerHeight - h) / 2));
+    document.querySelector('.wrap').style.paddingTop = top + 'px';
+  })();
+</script>
+</body></html>`;
+}
+
 function buildMermaidHtml(
   js: string | null,
   source: string,
@@ -90,14 +115,15 @@ function buildMermaidHtml(
     flowchart: { curve: 'basis', useMaxWidth: true }
   });
 
-  // 画完把真实高度报回 RN（mermaid 是异步渲染的，所以轮询等它出现）
   if (${reportHeight}) (function () {
     var tries = 0;
     function report() {
       var svg = document.querySelector('.wrap svg');
       if (svg) {
         var h = Math.ceil(svg.getBoundingClientRect().height) + 24;
-        if (window.ReactNativeWebView) window.ReactNativeWebView.postMessage(String(h));
+        if (window.ReactNativeWebView) {
+          window.ReactNativeWebView.postMessage(JSON.stringify({ h: h, svg: svg.outerHTML }));
+        }
         return;
       }
       if (tries++ < 60) setTimeout(report, 100);
@@ -105,8 +131,6 @@ function buildMermaidHtml(
     report();
   })();
 
-  // 放大那一份：图比屏幕短就竖直居中（贴着顶上，刘海机和状态栏会把图头吃掉一块）；
-  // 比屏幕长就维持贴着上边 —— 居中的话上半截会跑到滚不到的地方去。
   if (${zoom}) (function () {
     var tries = 0;
     function center() {
@@ -128,29 +152,49 @@ function buildMermaidHtml(
 export const Mermaid = memo(function Mermaid({ source, height = 220 }: { source: string; height?: number }) {
   const { tokens: t } = useTheme();
   const insets = useSafeAreaInsets();
+  const key = cacheKey(t, source);
+  const initialHit = svgCache.get(key) ?? null;
+
   const [js, setJs] = useState<string | null>(cachedJS);
-  // 图有多高只有画完才知道。写死一个高度就会把下半张裁掉，而 WebView 里又滚不动
-  // （scrollEnabled=false），所以让页面量完把高度报回来。
-  const [boxHeight, setBoxHeight] = useState(height);
+  // inline 视图是否直接走缓存：初次无缓存时跑完 mermaid.js 只写缓存不替换当前 inline WebView 的 html，
+  // 避免刚画完就闪一次；后续重新挂载或点击全屏放大则直接秒开缓存 SVG。
+  const [inlineCached, setInlineCached] = useState<{ svg: string; height: number } | null>(initialHit);
+  const [zoomCached, setZoomCached] = useState<string | null>(initialHit?.svg ?? null);
+  const [boxHeight, setBoxHeight] = useState(initialHit?.height ?? height);
   const [zoomed, setZoomed] = useState(false);
 
   useEffect(() => {
-    if (js) return;
+    const hit = svgCache.get(key) ?? null;
+    setInlineCached(hit);
+    setZoomCached(hit?.svg ?? null);
+    if (hit) setBoxHeight(hit.height);
+  }, [key]);
+
+  useEffect(() => {
+    if (inlineCached || js) return;
     let alive = true;
     void loadMermaidJS()
       .then((s) => {
         if (alive) setJs(s);
       })
       .catch(() => {
-        // 读不出来就停在占位上，别把整条消息拖垮
+        // 读不出来就停在占位上
       });
     return () => {
       alive = false;
     };
-  }, [js]);
+  }, [js, inlineCached]);
 
-  const html = useMemo(() => buildMermaidHtml(js, source, t, false), [js, source, t]);
-  const zoomHtml = useMemo(() => (zoomed ? buildMermaidHtml(js, source, t, true) : null), [zoomed, js, source, t]);
+  const html = useMemo(() => {
+    if (inlineCached) return buildCachedSvgHtml(inlineCached.svg, t, false);
+    return buildMermaidHtml(js, source, t, false);
+  }, [inlineCached, js, source, t]);
+
+  const zoomHtml = useMemo(() => {
+    if (!zoomed) return null;
+    if (zoomCached) return buildCachedSvgHtml(zoomCached, t, true);
+    return buildMermaidHtml(js, source, t, true);
+  }, [zoomed, zoomCached, js, source, t]);
 
   return (
     <>
@@ -163,18 +207,33 @@ export const Mermaid = memo(function Mermaid({ source, height = 220 }: { source:
               style={{ height: boxHeight, backgroundColor: 'transparent' }}
               scrollEnabled={false}
               onMessage={(e) => {
-                const h = Number(e.nativeEvent.data);
-                // 只接受合理的高度：太小是量到了没画完的盒子，太大是异常
-                if (Number.isFinite(h) && h > 60) {
-                  const next = Math.min(Math.ceil(h), 1600);
-                  setBoxHeight((prev) => (prev === next ? prev : next));
+                const raw = e.nativeEvent.data;
+                try {
+                  const parsed = JSON.parse(raw) as { h?: number; svg?: string };
+                  const h = Number(parsed.h);
+                  if (Number.isFinite(h) && h > 60) {
+                    const next = Math.min(Math.ceil(h), 1600);
+                    setBoxHeight((prev) => (prev === next ? prev : next));
+                    if (typeof parsed.svg === 'string' && parsed.svg.startsWith('<svg')) {
+                      putCache(key, { svg: parsed.svg, height: next });
+                      setZoomCached(parsed.svg);
+                    }
+                  }
+                } catch {
+                  const h = Number(raw);
+                  if (Number.isFinite(h) && h > 60) {
+                    const next = Math.min(Math.ceil(h), 1600);
+                    setBoxHeight((prev) => (prev === next ? prev : next));
+                  }
                 }
               }}
             />
-            {/* WebView 自己会吃掉点击，所以放大这一下来自盖在它上面的一层透明 Pressable */}
             <Pressable
               style={StyleSheet.absoluteFill}
-              onPress={() => setZoomed(true)}
+              onPress={() => {
+                hapticLight();
+                setZoomed(true);
+              }}
               accessibilityRole="button"
               accessibilityLabel="放大这张图"
             />
@@ -189,7 +248,6 @@ export const Mermaid = memo(function Mermaid({ source, height = 220 }: { source:
       <Modal
         visible={zoomed}
         animationType="fade"
-        // 安卓的返回键 = 关掉，和点空白处同一条路
         onRequestClose={() => setZoomed(false)}
       >
         <View
@@ -197,7 +255,6 @@ export const Mermaid = memo(function Mermaid({ source, height = 220 }: { source:
             styles.zoomRoot,
             {
               backgroundColor: t.bg,
-              // 整屏的 Modal 从 y=0 开始，刘海和状态栏会把图头吃掉：让出安全区。
               paddingTop: insets.top,
               paddingBottom: insets.bottom,
               paddingLeft: insets.left,
@@ -210,7 +267,6 @@ export const Mermaid = memo(function Mermaid({ source, height = 220 }: { source:
               originWhitelist={['*']}
               source={{ html: zoomHtml }}
               style={{ flex: 1, backgroundColor: t.bg }}
-              // 安卓要显式打开内置缩放，iOS 靠页面里那个 viewport 就够了
               setBuiltInZoomControls
               setDisplayZoomControls={false}
             />
@@ -229,7 +285,6 @@ export const Mermaid = memo(function Mermaid({ source, height = 220 }: { source:
             accessibilityRole="button"
             accessibilityLabel="关闭"
           >
-            {/* 图标而不是「✕」这个字形：桌面的重构把散落的 Unicode 符号都换成了同一套矢量图标 */}
             <Feather name="x" size={17} color={t.text} />
           </Pressable>
         </View>
@@ -243,7 +298,6 @@ const styles = StyleSheet.create({
   placeholder: { alignItems: 'center', justifyContent: 'center' },
   zoomRoot: { flex: 1 },
   closeBtn: {
-    // top / right 由安全区决定（见上面那个 Pressable）
     position: 'absolute',
     width: 34,
     height: 34,

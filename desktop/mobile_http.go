@@ -125,11 +125,16 @@ func (m *mobileServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 		mobileFail(w, http.StatusBadRequest, "bad_request")
 		return
 	}
-	if status, code := m.desk.mobileSend(r.PathValue("id"), req.Text, req.Mode, req.Attachments); code != "" {
+	msg, status, code := m.desk.mobileSendWithReply(r.PathValue("id"), req.Text, req.Mode, req.Attachments)
+	if code != "" {
 		mobileFail(w, status, code)
 		return
 	}
-	mobileWriteJSON(w, map[string]any{"accepted": true})
+	resp := map[string]any{"accepted": true}
+	if msg != "" {
+		resp["message"] = msg
+	}
+	mobileWriteJSON(w, resp)
 }
 
 func (m *mobileServer) handleStop(w http.ResponseWriter, r *http.Request) {
@@ -399,6 +404,16 @@ func (m *mobileServer) handlePanels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mobileWriteJSON(w, map[string]any{"panels": panels})
+}
+
+// handleCommands answers the slash commands mobile supports plus this session's enabled skills.
+func (m *mobileServer) handleCommands(w http.ResponseWriter, r *http.Request) {
+	commands, skills, status, code := m.desk.mobileSessionCommands(r.PathValue("id"))
+	if code != "" {
+		mobileFail(w, status, code)
+		return
+	}
+	mobileWriteJSON(w, map[string]any{"commands": commands, "skills": skills})
 }
 
 type mobilePauseReq struct {

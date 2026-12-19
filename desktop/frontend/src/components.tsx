@@ -300,13 +300,25 @@ function ProviderMenu({ list, value, onPick, onClose, floating }: {
     ? Math.min(remembered.idx, Math.max(0, shown.length - 1))
     : 0
 
-  // Keep the highlighted row in view while arrowing through a long list (the @-file picker's rule).
+  // Keep the highlighted row in view inside the menu's own scroll box only — calling
+  // el.scrollIntoView() in WKWebView can scroll outer layout ancestors when the popover mounts.
   useEffect(() => {
-    const el = listRef.current?.children[idx] as HTMLElement | undefined
-    el?.scrollIntoView({ block: 'nearest' })
+    const box = listRef.current
+    const el = box?.children[idx] as HTMLElement | undefined
+    if (!box || !el) return
+    const boxRect = box.getBoundingClientRect()
+    const elRect = el.getBoundingClientRect()
+    if (elRect.top < boxRect.top) {
+      box.scrollTop -= boxRect.top - elRect.top
+    } else if (elRect.bottom > boxRect.bottom) {
+      box.scrollTop += elRect.bottom - boxRect.bottom
+    }
   }, [idx, shown])
 
-  useEffect(() => { inputRef.current?.focus() }, [])
+  // Focus without scrolling outer layout ancestors in WKWebView.
+  useEffect(() => {
+    inputRef.current?.focus({ preventScroll: true })
+  }, [])
 
   const onKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
     // A composition owns the keyboard while it is live: its Enter commits a candidate and its
@@ -1477,6 +1489,57 @@ function CommandPicker({ items, selected, onPick, onHover }: { items: CommandVO[
   )
 }
 
+// CommitRootItem is one row of the /commit workspace picker. label is what the
+// reader calls the root (主目录 or the backend's label), desc its path/branch,
+// selected whether the draft already names it (picking toggles it).
+export type CommitRootItem = {
+  key: string
+  label: string
+  desc: string
+  selected: boolean
+}
+
+// CommitRootPicker completes /commit's workspace argument: a multi-root session
+// must say which roots to commit, and this list is the completion. It shares
+// the @-file / command picker shell. Tab (or a click) toggles a row so several
+// roots can be picked before the command is sent; Enter is the composer's send.
+function CommitRootPicker({ items, selected, onToggle, onHover }: { items: CommitRootItem[]; selected: number; onToggle: (i: number) => void; onHover: (i: number) => void }) {
+  const listRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const el = listRef.current?.children[selected] as HTMLElement | undefined
+    el?.scrollIntoView({ block: 'nearest' })
+  }, [selected, items])
+
+  return (
+    <div className="at-picker">
+      <div className="at-picker-head">
+        <span className="at-picker-title"><span className="at-picker-query">/commit</span> 选择要提交的工作区</span>
+        <span className="at-picker-hint">↑↓ 选择 · Tab 添加/取消 · Enter 发送</span>
+      </div>
+      {items.length === 0 ? (
+        <div className="at-picker-empty">没有匹配的工作区</div>
+      ) : (
+        <div className="at-picker-list" ref={listRef}>
+          {items.map((c, i) => (
+            <div
+              key={c.key}
+              className={`at-picker-item${i === selected ? ' is-selected' : ''}`}
+              onMouseDown={(e) => { e.preventDefault(); onToggle(i) }}
+              onMouseEnter={() => onHover(i)}
+              role="option"
+              aria-selected={i === selected}
+            >
+              <span className="at-picker-path">{c.selected ? '✓ ' : ''}{c.label}</span>
+              <span className="cmd-desc">{c.desc}</span>
+              {c.selected ? <span className="at-picker-tag">已选</span> : null}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
 function AskForm({ questions, onSubmit, onCancel }: {
   questions: Question[]
   onSubmit: (answers: Record<string, string>) => void
@@ -2218,4 +2281,4 @@ function AttentionPill({ waiting, unseen, running, currentId, onPick, onJumpNext
   )
 }
 
-export { AttentionPill, ContextMeter, ContextRing, CacheRing, ProcessStrip, RollingLine, ThinkingPart, ThinkingBlock, NoticePart, UserBubble, TurnMenu, CommandPicker, CopyIcon, ToolCard, MCPPanel, AgentsPanel, RootsPanel, WorktreeForm, BranchIcon, AtFilePicker, AskForm, PermissionForm, SettingsIcon, MCPIcon, AgentsIcon, PinIcon, ThemeToggle, Caret, EyeIcon, MoreRows, ProviderPicker, ThinkingSelect, ApprovalSelect }
+export { AttentionPill, ContextMeter, ContextRing, CacheRing, ProcessStrip, RollingLine, ThinkingPart, ThinkingBlock, NoticePart, UserBubble, TurnMenu, CommandPicker, CommitRootPicker, CopyIcon, ToolCard, MCPPanel, AgentsPanel, RootsPanel, WorktreeForm, BranchIcon, AtFilePicker, AskForm, PermissionForm, SettingsIcon, MCPIcon, AgentsIcon, PinIcon, ThemeToggle, Caret, EyeIcon, MoreRows, ProviderPicker, ThinkingSelect, ApprovalSelect }

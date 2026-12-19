@@ -1,6 +1,6 @@
 import { Platform } from 'react-native';
 import { ApiError } from '../api/client';
-import type { BtwNote, ServerEvent, SessionMessage, Snapshot } from '../api/types';
+import type { BtwNote, CommandNotice, ServerEvent, SessionMessage, Snapshot } from '../api/types';
 
 /** 正在跑的这一轮：文字在流、工具在转。轮次一结束就清掉，改用记录（记录是权威的）。 */
 export interface ToolRun {
@@ -60,9 +60,30 @@ export interface ChatState {
    * 换会话都会失去它 —— 那就是「便签」的意思。
    */
   btw: BtwNote[];
+  /** 即时斜杠命令的回显便签（不写入历史记录，同会话重读快照时保留） */
+  notices: CommandNotice[];
 }
 
-export const emptyChat: ChatState = { snapshot: null, live: emptyLive, btw: [] };
+export const emptyChat: ChatState = { snapshot: null, live: emptyLive, btw: [], notices: [] };
+
+/** 判断上一轮实时流出的纯文本是否未落盘（典型如 /skill list、/trim、/stopall 的输出） */
+function ephemeralLiveText(st: ChatState, nextSnap: Snapshot): string {
+  if (!st.snapshot || st.snapshot.session.id !== nextSnap.session.id) return '';
+  if (st.live.parts.length === 0) return '';
+  if (st.live.parts.some((p) => p.type === 'tool')) return '';
+  const text = st.live.parts
+    .filter((p): p is Extract<LivePart, { type: 'text' }> => p.type === 'text')
+    .map((p) => p.text)
+    .join('\n\n')
+    .trim();
+  if (!text) return '';
+  // 如果磁盘快照最后几条助手消息里已经包含了这段文本，说明是正常落盘的回复，无需另挂便签
+  for (let i = nextSnap.messages.length - 1; i >= Math.max(0, nextSnap.messages.length - 4); i--) {
+    const m = nextSnap.messages[i];
+    if (m.role === 'assistant' && m.content.trim() === text) return '';
+  }
+  return text;
+}
 
 /**
  * 一条事件怎么落到界面上。**纯函数**：好单测，也和连接、存储那些副作用分开。
@@ -78,15 +99,27 @@ export function applyEvent(
   const same = (s: ChatState) => ({ state: s, needsReload: false });
 
 	  switch (ev.type) {
-    case 'snapshot':
-      // 快照是整个会话的权威状态，实时那一轮要清掉 —— 但最后一次实测速度留着：
-      // 它就是这段对话最近的速度，清掉的话每轮结束都退回「—」。
-      // 旁注也跟着会话走：换了会话就没有它（同一会话重读快照时保留）。
+    case 'snapshot': {
+      const sameSession = st.snapshot?.session.id === ev.snapshot.session.id;
+      const prevNotices = sameSession ? (st.notices ?? []) : [];
+      const extraText = ephemeralLiveText(st, ev.snapshot);
+      const nextNotices = extraText
+        ? [
+            ...prevNotices,
+            {
+              id: `cmd-${Date.now()}-${prevNotices.length}`,
+              title: st.snapshot?.state.detail?.startsWith('/') ? st.snapshot.state.detail : '命令输出',
+              text: extraText,
+            },
+          ]
+        : prevNotices;
       return same({
         snapshot: mergeSnapshot(st.snapshot, ev.snapshot),
         live: { ...emptyLive, lastTps: st.live.lastTps },
-        btw: st.snapshot?.session.id === ev.snapshot.session.id ? st.btw : [],
+        btw: sameSession ? st.btw : [],
+        notices: nextNotices,
       });
+    }
 
     // /btw 旁注：一条自己的流，不进快照、不进 live。一个 btwId 串起一次旁注。
     case 'btw': {

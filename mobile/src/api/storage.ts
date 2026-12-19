@@ -15,6 +15,8 @@ import { hostOf } from './label';
 const KEY = 'tachi.devices';
 /** 单台时代的键：读到就迁进列表，然后删掉（否则每次启动都会多出一条） */
 const LEGACY_KEY = 'tachi.pairing';
+/** 外观偏好（system / light / dark） */
+const THEME_KEY = 'tachi.theme';
 
 export interface Device extends Pairing {
   /** 给人看的名字：配对时取那台机器自报的名字，之后可以在设置页改（只存在这台手机上） */
@@ -83,6 +85,20 @@ export async function saveDevices(devices: Device[], active: number): Promise<vo
     return;
   }
   await writeRaw(KEY, JSON.stringify({ devices, active }));
+}
+
+export async function loadThemeMode(): Promise<'system' | 'light' | 'dark'> {
+  const raw = await readRaw(THEME_KEY);
+  if (raw === 'light' || raw === 'dark' || raw === 'system') return raw;
+  return 'system';
+}
+
+export async function saveThemeMode(mode: 'system' | 'light' | 'dark'): Promise<void> {
+  try {
+    await writeRaw(THEME_KEY, mode);
+  } catch {
+    // 忽略存储异常
+  }
 }
 
 async function readRaw(key: string): Promise<string | null> {
