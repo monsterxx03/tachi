@@ -72,6 +72,13 @@ func (rb *RingBuf) Len() int {
 	return min(rb.written, len(rb.buf))
 }
 
+// Written returns the total number of bytes written to the buffer since creation.
+func (rb *RingBuf) Written() int {
+	rb.mu.Lock()
+	defer rb.mu.Unlock()
+	return rb.written
+}
+
 // String returns the buffer contents in order (oldest first). NUL bytes
 // written by the process are preserved — only unwritten tail slots are
 // excluded, via the exact written count.

@@ -17,6 +17,7 @@ import (
 	"github.com/monsterxx03/tachi/agent/hooks"
 	"github.com/monsterxx03/tachi/agent/mcp"
 	"github.com/monsterxx03/tachi/agent/permission"
+	"github.com/monsterxx03/tachi/agent/systemreminder"
 	"github.com/monsterxx03/tachi/agent/tools"
 	"github.com/monsterxx03/tachi/agent/wdctx"
 	"github.com/monsterxx03/tachi/config"
@@ -33,9 +34,11 @@ import (
 // and the turn's change summary still work), hooks, and the permission mode — an external
 // request_permission is answered by the SAME decision chain a local tool ask goes through.
 //
-// What does not apply, by construction: local tool schemas, reminders, auto-compaction (the
-// external agent owns its context), the vision fallback, and usage-ledger billing (Tachi sees
-// no per-request pricing for a foreign loop).
+// What does not apply, by construction: local tool schemas, periodic reminders, auto-compaction
+// (the external agent owns its context), the vision fallback, and usage-ledger billing (Tachi sees
+// no per-request pricing for a foreign loop). One-shot external notices (a.notices — e.g. /commit
+// or a user-stopped background task) ARE forwarded as a <system-reminder> prefix on the next
+// conversation turn, because they describe out-of-band actions Tachi itself performed.
 
 // acpBackend holds the lazily started external client of one agent.
 type acpBackend struct {
@@ -929,6 +932,12 @@ func (a *AIAgent) runACPLoop(ctx context.Context, rs *RunState, in *runInput, ch
 	}
 	if in.Params != nil && in.Params.acpInstruction != "" {
 		prefix += strings.TrimSpace(in.Params.acpInstruction) + "\n\n"
+	}
+	if noticeBlock := systemreminder.NewCollector(systemreminder.NoticeReminder{Box: &a.notices}).Collect(ctx, systemreminder.Context{
+		LogicalConversation: a.logicalConversation(),
+		IsOneOff:            isOneOff(ctx),
+	}); noticeBlock != "" {
+		prefix += noticeBlock + "\n\n"
 	}
 	userText := last.Content
 	if len(last.ContentParts) > 0 {

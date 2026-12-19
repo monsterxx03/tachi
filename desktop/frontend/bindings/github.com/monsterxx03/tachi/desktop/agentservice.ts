@@ -215,6 +215,14 @@ export function DeleteSession(id: string, alsoWorktree: boolean): $CancellablePr
 }
 
 /**
+ * DismissSessionTerminal removes a finished or stopped terminal tab from the
+ * session's archive so it no longer appears in the right-side terminal panel.
+ */
+export function DismissSessionTerminal(id: string, name: string): $CancellablePromise<string> {
+    return $Call.ByID(3070948420, id, name);
+}
+
+/**
  * EndSessionTask stops whatever is executing in one session, on this window's owner's orders, and
  * says what it did.
  * 
@@ -390,6 +398,14 @@ export function GetSkipApproval(): $CancellablePromise<boolean> {
  */
 export function GetState(): $CancellablePromise<$models.AgentState> {
     return $Call.ByID(637370013);
+}
+
+/**
+ * GetTerminalSnapshot returns the live or archived screen for terminal name in
+ * session id, or nil if no such terminal exists.
+ */
+export function GetTerminalSnapshot(id: string, name: string): $CancellablePromise<$models.TerminalSnapshotVO | null> {
+    return $Call.ByID(812928276, id, name);
 }
 
 /**
@@ -587,6 +603,14 @@ export function ListQuickSessions(): $CancellablePromise<$models.SessionInfo[] |
  */
 export function ListRemoteHosts(): $CancellablePromise<$models.RemoteHostVO[] | null> {
     return $Call.ByID(2996757789);
+}
+
+/**
+ * ListSessionTerminals returns running terminals first, then recently finished
+ * terminal snapshots of session id. Never returns nil.
+ */
+export function ListSessionTerminals(id: string): $CancellablePromise<$models.TerminalEntryVO[] | null> {
+    return $Call.ByID(573009137, id);
 }
 
 /**
@@ -988,6 +1012,13 @@ export function RenameRemoteHost(id: string, name: string): $CancellablePromise<
  */
 export function RenameSession(id: string, title: string): $CancellablePromise<string> {
     return $Call.ByID(1629291394, id, title);
+}
+
+/**
+ * ResizeSessionTerminal updates a live terminal's grid size (clamped safely).
+ */
+export function ResizeSessionTerminal(id: string, name: string, cols: number, rows: number): $CancellablePromise<string> {
+    return $Call.ByID(1835120840, id, name, cols, rows);
 }
 
 /**
@@ -1444,6 +1475,14 @@ export function SetSidebarWidth(px: number): $CancellablePromise<void> {
  */
 export function SetSkipApproval(skip: boolean): $CancellablePromise<string> {
     return $Call.ByID(3229788544, skip);
+}
+
+/**
+ * SetTerminalPanelWidth remembers the right-side terminal panel width in
+ * desktop_ui.json, refusing out-of-bounds values.
+ */
+export function SetTerminalPanelWidth(px: number): $CancellablePromise<void> {
+    return $Call.ByID(1425695534, px);
 }
 
 /**

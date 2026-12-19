@@ -32,6 +32,7 @@ export function TasksPanel({
   stopping,
   stoppingAll,
   notice,
+  onOpenTerminal,
   onStop,
   onStopAll,
   onClose,
@@ -41,6 +42,7 @@ export function TasksPanel({
   stopping: Record<string, boolean>
   stoppingAll: boolean
   notice?: string
+  onOpenTerminal?: (name: string) => void
   onStop: (task: BackgroundTaskVO) => void
   onStopAll: () => void
   onClose: () => void
@@ -117,6 +119,15 @@ export function TasksPanel({
                   </span>
                   <span className="tasks-name" title={t.name}>{t.name}</span>
                   <span className="tasks-uptime">{formatLiveUptime(t.startedAt, t.uptime, now)}</span>
+                  {!isSub && onOpenTerminal ? (
+                    <button
+                      className="tasks-open-term"
+                      onClick={() => onOpenTerminal(t.name)}
+                      aria-label={`查看 ${t.name} 终端`}
+                    >
+                      终端
+                    </button>
+                  ) : null}
                   <button
                     className="tasks-stop"
                     onClick={() => onStop(t)}

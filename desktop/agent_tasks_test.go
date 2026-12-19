@@ -145,8 +145,17 @@ func TestStopBackgroundTaskHandlesProcessSubagentAndErrors(t *testing.T) {
 
 	require.Equal(t, "已停止 worker", svc.StopBackgroundTask("s1", bgKindProcess, "worker"))
 	require.Empty(t, pm.List())
-	// Stopping again reports the manager's refusal rather than claiming success.
+	notes := r.agent.TakeNotices()
+	require.Len(t, notes, 1)
+	require.Contains(t, notes[0], "manually stopped")
+	require.Contains(t, notes[0], "worker")
+	require.Contains(t, notes[0], "sleep 30")
+	require.Empty(t, r.agent.TakeNotices())
+
+	// Stopping again reports the manager's refusal rather than claiming success,
+	// and must not queue another notice.
 	require.Contains(t, svc.StopBackgroundTask("s1", bgKindProcess, "worker"), "not found")
+	require.Empty(t, r.agent.TakeNotices())
 
 	require.Equal(t, "已停止子任务 sub-1", svc.StopBackgroundTask("s1", bgKindSubagent, "sub-1"))
 	require.Empty(t, lister.RunningSubagents())
@@ -190,9 +199,14 @@ func TestStopAllTasksStopsBothProcessesAndSubagentsAndPausesWake(t *testing.T) {
 	require.Empty(t, pm.List())
 	require.Empty(t, lister.RunningSubagents())
 	require.True(t, q.Paused(), "stopAll must hold automatic waking until the user speaks again")
+	notes := r.agent.TakeNotices()
+	require.Len(t, notes, 1)
+	require.Contains(t, notes[0], "manually stopped")
+	require.Contains(t, notes[0], "p1")
 
-	// Calling again when nothing is left reports cleanly.
+	// Calling again when nothing is left reports cleanly and posts no notice.
 	require.Equal(t, "没有在跑的后台任务", svc.StopAllBackgroundTasks(s.ID))
+	require.Empty(t, r.agent.TakeNotices())
 }
 
 func TestFormatUptime(t *testing.T) {

@@ -101,6 +101,8 @@ export type {
     SettingsPreviewVO,
     SettingsRemovalVO,
     SettingsSchemaVO,
+    TerminalEntryVO,
+    TerminalSnapshotVO,
     ToolCallVo,
     TurnChangesVO,
     TurnDiffVO,

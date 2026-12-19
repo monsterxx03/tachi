@@ -2340,6 +2340,41 @@ export interface SettingsSchemaVO {
 }
 
 /**
+ * TerminalEntryVO is one selectable terminal in a session's terminal panel.
+ */
+export interface TerminalEntryVO {
+    "name": string;
+    "command": string;
+    "status": string;
+    "running": boolean;
+    "exitCode": number;
+    "startedAt": string;
+    "finishedAt"?: string;
+    "title"?: string;
+    "echoOff"?: boolean;
+}
+
+/**
+ * TerminalSnapshotVO carries both styled HTML (for the desktop right panel)
+ * and clean plain text (for copying / asking the AI) of one terminal.
+ */
+export interface TerminalSnapshotVO {
+    "name": string;
+    "command": string;
+    "status": string;
+    "running": boolean;
+    "exitCode": number;
+    "startedAt": string;
+    "finishedAt"?: string;
+    "title"?: string;
+    "cols": number;
+    "rows": number;
+    "plain": string;
+    "html": string;
+    "echoOff"?: boolean;
+}
+
+/**
  * ToolCallVo is a minimal tool-call descriptor for rendering a tool card.
  */
 export interface ToolCallVo {
@@ -2453,6 +2488,7 @@ export interface UIStateVO {
      */
     "fileTreeOpen": boolean;
     "fileTreeWidth"?: number;
+    "terminalPanelWidth"?: number;
 }
 
 /**

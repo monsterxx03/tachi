@@ -64,6 +64,8 @@ type uiState struct {
 	// derived from the room there is, and the setter refuses a hand-edited value no layout could
 	// honour (validFileTreeWidth, filetree.go).
 	FileTreeWidth int `json:"fileTreeWidth,omitempty"`
+	// TerminalPanelWidth is the right-side terminal panel width in CSS pixels (0 = default).
+	TerminalPanelWidth int `json:"terminalPanelWidth,omitempty"`
 	// FileTreeMemo is the remembered expansion state, keyed by WORKSPACE rather than by session —
 	// the tree's identity is the trees, not the conversation, so every session of one project sees
 	// the same expansion (filetree.go's fileTreeKey). It carries a write time so the table can drop

@@ -794,3 +794,17 @@ export function useTasksChanged(onChanged: (sessionId: string) => void): void {
     return () => off?.()
   }, [])
 }
+
+// useTerminalUpdated subscribes to `agent:terminal_updated` (emitted when a
+// session's libghostty-vt terminal receives new output or exits).
+export function useTerminalUpdated(onUpdated: (sessionId: string, name: string) => void): void {
+  const ref = useRef(onUpdated)
+  ref.current = onUpdated
+  useEffect(() => {
+    const off = Events.On('agent:terminal_updated', (event) => {
+      const d = event.data as { sessionId?: string; name?: string } | null
+      ref.current(d?.sessionId || '', d?.name || '')
+    })
+    return () => off?.()
+  }, [])
+}

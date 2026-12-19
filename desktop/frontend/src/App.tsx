@@ -20,12 +20,13 @@ import {
 } from './components'
 import { clampMenu, usePopoverPosition } from './popover'
 import { Icon, ICON_MD, ICON_SM, ICON_XS } from './icons'
-import { Activity, ArrowDown, Check, Clock, Copy, FileDiff, FileText, Folder, GitFork, PanelLeft, PanelRight, PenLine, Plus, Search, Server, Sparkles, Square } from 'lucide-react'
+import { Activity, ArrowDown, Check, Clock, Copy, FileDiff, FileText, Folder, GitFork, PanelLeft, PanelRight, PenLine, Plus, Search, Server, Sparkles, Square, Terminal } from 'lucide-react'
 import { TurnPart } from './parts'
 import { MarkdownBlock, UserImageStrip } from './markdown'
 import { TurnDiffOverlay } from './diff'
 import { CronPage, CronPanel } from './cron'
 import { TasksPanel, taskKey } from './tasks'
+import { TerminalPanel, TERMINAL_PANEL_DEFAULT_WIDTH } from './terminal'
 import { OneOffPanel, useOneOffs, oneOffRunLabel, oneOffRunningLabel, ONE_OFF_PANEL_DEFAULT_WIDTH } from './oneoff'
 import { FileTreePanel, FILE_TREE_DEFAULT_WIDTH } from './filetree'
 import { FileView } from './fileview'
@@ -1209,6 +1210,9 @@ function App() {
   // makes the two titlebar toggles self-explaining (one lights up, the other goes out).
   const [fileTreeOpen, setFileTreeOpen] = useState(false)
   const [fileTreeWidth, setFileTreeWidth] = useState(FILE_TREE_DEFAULT_WIDTH)
+  const [terminalOpen, setTerminalOpen] = useState(false)
+  const [terminalWidth, setTerminalWidth] = useState(TERMINAL_PANEL_DEFAULT_WIDTH)
+  const [selectedTerminal, setSelectedTerminal] = useState('')
   // What the backend reports about the session's side-channel runs: `live` while one is
   // running, `result` once it ended (see agentEvents.ts). The panel needs the first, the
   // conversation's one-line anchor the second.
@@ -1234,6 +1238,7 @@ function App() {
         // the UI, so this only settles what a hand-edited file asked for.
         if (st?.fileTreeOpen) { setFileTreeOpen(true); setOneoffOpen(false) }
         if (st?.fileTreeWidth) setFileTreeWidth(st.fileTreeWidth)
+        if (st?.terminalPanelWidth) setTerminalWidth(st.terminalPanelWidth)
       })
       .catch(() => { /* an unreadable preference just means the defaults */ })
   }, [])
@@ -1244,6 +1249,7 @@ function App() {
     // the panel's position, nothing more.
     if (open) {
       setFileTreeOpen(false)
+      setTerminalOpen(false)
       AgentService.SetFileTreeOpen(false).catch(() => {})
     }
     AgentService.SetOneOffPanelOpen(open).catch(() => {})
@@ -1259,6 +1265,7 @@ function App() {
     setFileTreeOpen(open)
     if (open) {
       setOneoffOpen(false)
+      setTerminalOpen(false)
       AgentService.SetOneOffPanelOpen(false).catch(() => {})
     }
     AgentService.SetFileTreeOpen(open).catch(() => {})
@@ -1266,6 +1273,21 @@ function App() {
   const commitFileTreeWidth = useCallback((px: number) => {
     setFileTreeWidth(px)
     AgentService.SetFileTreeWidth(px).catch(() => {})
+  }, [])
+
+  const setTerminalVisible = useCallback((open: boolean, name?: string) => {
+    setTerminalOpen(open)
+    if (name !== undefined) setSelectedTerminal(name)
+    if (open) {
+      setFileTreeOpen(false)
+      setOneoffOpen(false)
+      AgentService.SetFileTreeOpen(false).catch(() => {})
+      AgentService.SetOneOffPanelOpen(false).catch(() => {})
+    }
+  }, [])
+  const commitTerminalWidth = useCallback((px: number) => {
+    setTerminalWidth(px)
+    AgentService.SetTerminalPanelWidth(px).catch(() => {})
   }, [])
   const [mcpServers, setMcpServers] = useState<any[]>([])
   const [mcpLoading, setMcpLoading] = useState<Record<string, boolean>>({})
@@ -2954,6 +2976,11 @@ function App() {
         e.preventDefault()
         setFileTreeVisible(!fileTreeOpen)
       }
+      // ⌘J toggles the right-side terminal panel (live background command output).
+      else if (e.key.toLowerCase() === 'j' && !e.shiftKey) {
+        e.preventDefault()
+        setTerminalVisible(!terminalOpen)
+      }
       // All palettes are the same box in the same place, so opening one closes the others —
       // and each is a toggle, so its own key closes it again.
       else if (e.key.toLowerCase() === 'p' && !e.shiftKey && !paletteUp) {
@@ -3012,8 +3039,8 @@ function App() {
     return () => window.removeEventListener('keydown', onKey)
   }, [newChat, newChatLikeCurrent, askDeleteCurrent, jumpToAttention, shortcutsOpen, confirmDel, menu, rewindMenu, rewindCard, reminderModal, chain, openChain, currentId, allSessions,
     projectMenu, projectForm, confirmDelProject, editingProject, paletteOpen, sessionPaletteOpen, filePaletteOpen, modelPalette, view,
-    // ⌘E carries the column's own state (it is a toggle), so both halves are dependencies.
-    fileTreeOpen, setFileTreeVisible,
+    // ⌘E and ⌘J carry their right-column states (both are toggles), so both halves are dependencies.
+    fileTreeOpen, setFileTreeVisible, terminalOpen, setTerminalVisible,
     // Listed because it is captured by value: availability arrives once, after mount, and a closure
     // from the first render would hold `false` forever (⌘⇧M would be a dead key). `composer` itself
     // is deliberately absent — every method this handler calls is a stable useCallback.
@@ -3901,6 +3928,11 @@ function App() {
                 title={fileTreeOpen ? '收起文件树' : `展开文件树（${MOD_KEY}E）`}>
                 <Icon as={FileText} size={ICON_MD} />
               </button>
+              <button className={`sidebar-toggle terminal-toggle no-drag ${terminalOpen ? '' : 'is-collapsed'} ${bgTasks.some((t) => t.kind === 'process') ? 'has-live' : ''}`}
+                onClick={() => setTerminalVisible(!terminalOpen)}
+                title={terminalOpen ? '收起终端面板' : `展开终端面板（${MOD_KEY}J）`}>
+                <Icon as={Terminal} size={ICON_MD} />
+              </button>
               <button className={`sidebar-toggle oneoff-toggle no-drag ${oneoffOpen ? '' : 'is-collapsed'}`}
                 onClick={() => setOneOffOpen(!oneoffOpen)}
                 title={oneoffOpen ? '收起旁路面板' : '展开旁路面板（评审 / 提交的过程）'}>
@@ -4178,6 +4210,11 @@ function App() {
                           stopping={stoppingTasks}
                           stoppingAll={stoppingAllTasks}
                           notice={tasksNotice || undefined}
+                          onOpenTerminal={(name) => {
+                            setTasksOpen(false)
+                            setTasksNotice('')
+                            setTerminalVisible(true, name)
+                          }}
                           onStop={(task) => void stopBackgroundTask(task)}
                           onStopAll={() => void stopAllBackgroundTasks()}
                           onClose={() => { setTasksOpen(false); setTasksNotice('') }}
@@ -4229,13 +4266,28 @@ function App() {
             onInsertRef={(path) => void insertTreeRef(path)}
             onClose={() => setFileTreeVisible(false)} />
         ) : null}
-        {oneoffOpen && !fileTreeOpen ? <OneOffPanel api={oneoff} workDir={workDir} busy={isCurrentRunning} width={oneoffWidth}
+        {oneoffOpen && !fileTreeOpen && !terminalOpen ? <OneOffPanel api={oneoff} workDir={workDir} busy={isCurrentRunning} width={oneoffWidth}
           onResizeCommit={commitOneOffWidth} onSend={sendFindings}
           /* The re-run asks the SAME question the record says was asked: a whole-tree run is
              re-run as a whole-tree run (re-reading the working tree, which is the point — the
              changes may have moved since), and a turn-scoped one over that turn's files. */
           onRerun={(turn, paths, msgId, whole) => void (whole ? startReviewAll(msgId) : startReview(turn, paths, msgId))}
           onClose={() => setOneOffOpen(false)} /> : null}
+        {terminalOpen && !fileTreeOpen && !oneoffOpen ? (
+          <TerminalPanel
+            sessionId={currentId}
+            selectedName={selectedTerminal}
+            onSelectName={setSelectedTerminal}
+            width={terminalWidth}
+            onResizeCommit={commitTerminalWidth}
+            onStopProcess={async (name) => {
+              if (!currentId) return
+              await AgentService.StopBackgroundTask(currentId, 'process', name)
+              await loadBgTasks(currentId)
+            }}
+            onClose={() => setTerminalVisible(false)}
+          />
+        ) : null}
       </div>
       {rewindMenu && (() => {
         // The menu is built here rather than inline so the target resolution reads in one
@@ -4558,6 +4610,7 @@ function App() {
               <div className="shortcut-row"><kbd>{MOD_KEY} ⇧ M</kbd><span>语音输入：开始 / 结束录音（文字进输入框，不自动发送）</span></div>
               <div className="shortcut-row"><kbd>{MOD_KEY} B</kbd><span>折叠 / 展开侧栏</span></div>
               <div className="shortcut-row"><kbd>{MOD_KEY} E</kbd><span>文件树（右侧的工作区目录；点一个文件就在会话这一列打开它）</span></div>
+              <div className="shortcut-row"><kbd>{MOD_KEY} J</kbd><span>终端面板（右侧的后台命令实时画面）</span></div>
               <div className="shortcut-row"><kbd>{MOD_KEY} ?</kbd><span>显示本快捷键列表</span></div>
               <div className="shortcut-section">旁路面板 / diff / 文件预览</div>
               <div className="shortcut-row"><kbd>{MOD_KEY} F</kbd><span>在本页查找（Enter / Shift+Enter 上下，Esc 关闭）</span></div>

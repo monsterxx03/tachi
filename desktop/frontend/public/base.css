@@ -129,6 +129,12 @@
   --code-ink: #a6462b;
   --code-bg: #f5f2eb;
   --code-head: #ede9e0;
+  /* Ghostty default terminal surface (background #282c34, foreground #ffffff, inverted selection). */
+  --term-bg: #282c34;
+  --term-ink: #ffffff;
+  --term-muted: #9da5b4;
+  --term-sel: #ffffff;
+  --term-sel-ink: #282c34;
   --syn-kw: #a6462b;
   --syn-fn: #365c85;
   --syn-str: #2f6d49;
@@ -374,6 +380,12 @@
   --code-ink: #e79476;
   --code-bg: #171613;
   --code-head: #22201c;
+  /* Ghostty default terminal surface (background #282c34, foreground #ffffff, inverted selection). */
+  --term-bg: #282c34;
+  --term-ink: #ffffff;
+  --term-muted: #9da5b4;
+  --term-sel: #ffffff;
+  --term-sel-ink: #282c34;
   --syn-kw: #e28769;
   --syn-fn: #8cb4de;
   --syn-str: #84c094;

@@ -13,6 +13,7 @@ import (
 	"github.com/monsterxx03/tachi/agent/tasks"
 	"github.com/monsterxx03/tachi/agent/wdctx"
 	"github.com/monsterxx03/tachi/pkg/container"
+	"github.com/monsterxx03/tachi/pkg/termvt"
 )
 
 // ProcessStatus represents the current state of a managed background process.
@@ -80,6 +81,13 @@ type ManagedProcess struct {
 	stdoutBuf *container.RingBuf
 	stderrBuf *container.RingBuf
 
+	// termSess is set when ProcessManager started this process in PTY/VT mode.
+	// finalSnap preserves the clean screen snapshot after exit or stop so the UI
+	// can still show the last screen once WASM resources are released.
+	termSess  *termvt.Session
+	snapMu    sync.Mutex
+	finalSnap *TerminalSnapshot
+
 	// pm is the manager that owns this process. It is what reports a natural exit
 	// to the conversation's task queue, and what forgets the process afterwards.
 	pm *ProcessManager
@@ -116,11 +124,15 @@ func (mp *ManagedProcess) toInfo() *ManagedProcessInfo {
 		info.Error = mp.ExitErr.Error()
 	}
 
-	if mp.stdoutBuf != nil {
-		info.RecentStdout = truncateRecent(mp.stdoutBuf)
-	}
-	if mp.stderrBuf != nil {
-		info.RecentStderr = truncateRecent(mp.stderrBuf)
+	if mp.termSess != nil {
+		info.RecentStdout = mp.livePlainOutput()
+	} else {
+		if mp.stdoutBuf != nil {
+			info.RecentStdout = truncateRecent(mp.stdoutBuf)
+		}
+		if mp.stderrBuf != nil {
+			info.RecentStderr = truncateRecent(mp.stderrBuf)
+		}
 	}
 
 	return info
@@ -174,6 +186,15 @@ type ProcessManager struct {
 	// belongs to whoever is showing the conversation right now.
 	changeMu sync.Mutex
 	onChange func()
+
+	// Optional libghostty-vt terminal backing (opted in by desktop sessions).
+	termMu       sync.Mutex
+	termEnabled  bool
+	termCols     uint16
+	termRows     uint16
+	onTermOutput func(name string)
+	termTimers   map[string]*time.Timer
+	termArchive  []*TerminalSnapshot
 }
 
 // BindChange points the manager at the callback fired whenever the set of
@@ -256,6 +277,9 @@ func (pm *ProcessManager) report(mp *ManagedProcess) {
 // Start launches a command in the background. If a process with the same name
 // already exists, an error is returned.
 func (pm *ProcessManager) Start(ctx context.Context, name, command string) (*ManagedProcessInfo, error) {
+	if enabled, cols, rows := pm.terminalConfig(); enabled {
+		return pm.startWithTerminal(ctx, name, command, cols, rows)
+	}
 	if _, loaded := pm.processes.Load(name); loaded {
 		return nil, fmt.Errorf("background process '%s' already exists; stop it first or use a different name", name)
 	}
@@ -329,6 +353,9 @@ func (pm *ProcessManager) Adopt(name, command string, cmd *exec.Cmd, startedAt t
 	if !pm.register(mp, false) {
 		return nil, fmt.Errorf("background process '%s' already exists; stop it first or use a different name", name)
 	}
+	if pm.terminalEnabled() {
+		pm.watchAdoptedOutput(mp)
+	}
 	return mp, nil
 }
 
@@ -367,6 +394,9 @@ func (mp *ManagedProcess) recordExit(err error) {
 			mp.ExitErr = err // surfaced via toInfo when status is _psError
 			to = int32(_psError)
 		}
+	}
+	if mp.pm != nil && mp.pm.terminalEnabled() {
+		mp.finalizeTerminal(psString(to), int(ec))
 	}
 	// Report BEFORE waking waiters: whoever observes "finished" then also finds
 	// the event queued and the process gone from the map, instead of a half
@@ -424,11 +454,24 @@ func (pm *ProcessManager) Stop(name string) (*ManagedProcessInfo, error) {
 // Wait goroutine from Start. Sets status to ProcessKilled if the process
 // was still running; otherwise the process has already exited naturally.
 func stopProcess(mp *ManagedProcess) {
-	pgid := mp.Cmd.Process.Pid
-
 	if !mp.setTerminal(_psKilled, -1, nil) {
 		return // already exited naturally — don't send signals
 	}
+
+	if mp.termSess != nil {
+		mp.finalizeTerminal(ProcessKilled, -1)
+		_ = mp.termSess.Close()
+		return
+	}
+
+	if mp.pm != nil && mp.pm.terminalEnabled() {
+		mp.finalizeTerminal(ProcessKilled, -1)
+	}
+
+	if mp.Cmd == nil || mp.Cmd.Process == nil {
+		return
+	}
+	pgid := mp.Cmd.Process.Pid
 
 	// Graceful termination — SIGTERM first, then SIGKILL after a grace period.
 	_ = syscall.Kill(-pgid, syscall.SIGTERM)

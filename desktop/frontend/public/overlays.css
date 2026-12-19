@@ -292,6 +292,21 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+.tasks-open-term {
+  flex-shrink: 0;
+  border: 1px solid var(--accent-line-soft);
+  background: var(--accent-softer);
+  color: var(--accent-2);
+  font-size: var(--fs-micro);
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+.tasks-open-term:hover {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
 .tasks-stop {
   flex-shrink: 0;
   border: 1px solid var(--border-2);

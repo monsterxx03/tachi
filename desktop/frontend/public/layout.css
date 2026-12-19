@@ -130,10 +130,12 @@ body.is-resizing { cursor: col-resize; user-select: none; -webkit-user-select: n
 body.is-resizing .chat-wrap,
 body.is-resizing .sidebar .session-list,
 body.is-resizing .filetree-list,
+body.is-resizing .terminal-screen,
 body.is-resizing .oneoff-body { pointer-events: none !important; }
 body.is-resizing .main,
 body.is-resizing .sidebar,
 body.is-resizing .filetree-panel,
+body.is-resizing .terminal-panel,
 body.is-resizing .oneoff-panel { transition: none !important; }
 body.is-resizing .titlebar,
 body.is-resizing .find-bar,
@@ -143,6 +145,239 @@ body.is-resizing-y .find-bar,
 body.is-resizing-y .jump-latest {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
+}
+
+/* ── Terminal panel（右列：实时后台终端与历史快照） ──────────────────────────── */
+.terminal-toggle.has-live { color: var(--accent-2); }
+.terminal-panel {
+  width: 440px;
+  min-width: 320px;
+  flex: 0 0 auto;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  background: var(--app-bg);
+  margin: 6px 6px 6px 0;
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-canvas);
+  overflow: hidden;
+  animation: panel-slide-in 0.18s var(--ease) both;
+}
+.terminal-resizer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  z-index: var(--z-above);
+  cursor: col-resize;
+  background: transparent;
+  transition: background 0.15s var(--ease);
+}
+.terminal-resizer:hover,
+.terminal-resizer:focus-visible,
+.terminal-resizer.is-dragging { background: var(--accent-line-soft); }
+.terminal-resizer:focus-visible { outline: none; }
+
+.terminal-panel-head {
+  height: var(--titlebar-h);
+  padding: 0 10px 0 14px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.terminal-panel-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  color: var(--text);
+  min-width: 0;
+}
+.terminal-panel-count {
+  font-size: var(--fs-meta);
+  font-weight: 500;
+  color: var(--text-faint);
+  background: var(--panel-2);
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+}
+.terminal-panel-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.terminal-head-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-dim);
+  font-size: var(--fs-meta);
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+.terminal-head-btn:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.terminal-head-btn.is-danger:hover:not(:disabled) {
+  border-color: var(--red-line);
+  background: var(--red-wash);
+  color: var(--red);
+}
+.terminal-head-btn:disabled { opacity: 0.55; cursor: wait; }
+
+.terminal-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--chrome-2);
+  overflow-x: auto;
+  flex-shrink: 0;
+}
+.terminal-tab-wrap {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  transition: background 0.15s;
+  flex-shrink: 0;
+}
+.terminal-tab-wrap:hover { background: var(--hover); }
+.terminal-tab-wrap.is-active {
+  background: var(--panel-solid);
+  border-color: var(--border-2);
+  box-shadow: var(--shadow-1);
+}
+.terminal-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border: none;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: var(--fs-meta);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.terminal-tab-wrap:hover .terminal-tab,
+.terminal-tab-wrap.is-active .terminal-tab { color: var(--text); }
+.terminal-tab-wrap.is-active .terminal-tab { font-weight: 500; }
+.terminal-tab-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-right: 3px;
+  border: none;
+  border-radius: var(--radius-2xs);
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.terminal-tab-close:hover { background: var(--hover-2); color: var(--text); }
+.terminal-tab-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.terminal-tab-dot.is-running { background: var(--green); }
+.terminal-tab-dot.is-ok { background: var(--text-faint); }
+.terminal-tab-dot.is-err { background: var(--red); }
+
+.terminal-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--chrome-2);
+  flex-shrink: 0;
+}
+.terminal-meta-cmd {
+  font-family: var(--mono);
+  font-size: var(--fs-meta);
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.terminal-status {
+  flex-shrink: 0;
+  font-size: var(--fs-meta);
+  font-weight: 500;
+  padding: 1px 8px;
+  border-radius: var(--radius-pill);
+  white-space: nowrap;
+}
+.terminal-status.is-running { background: var(--green-wash); color: var(--green); }
+.terminal-status.is-ok { background: var(--panel-2); color: var(--text-dim); }
+.terminal-status.is-stopped { background: var(--amber-wash); color: var(--amber); }
+.terminal-status.is-err { background: var(--red-wash); color: var(--red); }
+
+.terminal-screen {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 14px;
+  background: var(--term-bg);
+  color: var(--term-ink);
+  font-family: var(--mono);
+  font-size: var(--fs-meta);
+  line-height: 1.5;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.terminal-screen::selection,
+.terminal-screen *::selection {
+  background: var(--term-sel);
+  color: var(--term-sel-ink);
+}
+.terminal-html,
+.terminal-plain {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: var(--fs-meta);
+  line-height: 1.5;
+  white-space: pre;
+}
+
+.terminal-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 28px 24px;
+  gap: 8px;
+}
+.terminal-empty-title {
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  color: var(--text);
+}
+.terminal-empty-sub {
+  font-size: var(--fs-meta);
+  color: var(--text-dim);
+  line-height: 1.6;
+  max-width: 280px;
 }
 
 /* ── File tree（右列的另一位占用者） ────────────────────────────────────────

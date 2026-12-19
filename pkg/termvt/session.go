@@ -22,6 +22,7 @@ const (
 	ptyReadBufSize   = 4096
 	closeGracePeriod = 2 * time.Second
 	defaultTermEnv   = "xterm-256color"
+	defaultColorTerm = "truecolor"
 )
 
 // StartOptions configures a live PTY-backed terminal session.
@@ -117,14 +118,28 @@ func ensureTermEnv(env []string) []string {
 	if len(base) == 0 {
 		base = os.Environ()
 	}
+	out := make([]string, 0, len(base)+3)
+	hasColorTerm := false
+	hasCLIColor := false
 	for _, kv := range base {
-		if strings.HasPrefix(kv, "TERM=") {
-			return base
+		switch {
+		case strings.HasPrefix(kv, "TERM="):
+			// Always replace inherited TERM (GUI apps often inherit empty or "dumb").
+			continue
+		case strings.HasPrefix(kv, "COLORTERM="):
+			hasColorTerm = true
+		case strings.HasPrefix(kv, "CLICOLOR="):
+			hasCLIColor = true
 		}
+		out = append(out, kv)
 	}
-	out := make([]string, len(base)+1)
-	copy(out, base)
-	out[len(base)] = "TERM=" + defaultTermEnv
+	out = append(out, "TERM="+defaultTermEnv)
+	if !hasColorTerm {
+		out = append(out, "COLORTERM="+defaultColorTerm)
+	}
+	if !hasCLIColor {
+		out = append(out, "CLICOLOR=1")
+	}
 	return out
 }
 
@@ -221,6 +236,14 @@ func (s *Session) IsEchoOff() bool {
 // Done is closed once the process has exited and its output has been drained.
 func (s *Session) Done() <-chan struct{} {
 	return s.done
+}
+
+// PID returns the child process ID, or 0 if unavailable.
+func (s *Session) PID() int {
+	if s.cmd == nil || s.cmd.Process == nil {
+		return 0
+	}
+	return s.cmd.Process.Pid
 }
 
 // Wait blocks until the command finishes and returns its exit code and error.

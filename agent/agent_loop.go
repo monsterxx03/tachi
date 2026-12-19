@@ -1697,6 +1697,25 @@ func (a *AIAgent) logicalConversation() string {
 	return a.Config.SessionManager.Current().LogicalConversationID()
 }
 
+// PostNotice queues a one-shot note delivered to the model as a system
+// reminder on the conversation's next turn (see systemreminder.NoticeBox).
+// It never wakes an idle conversation on its own.
+func (a *AIAgent) PostNotice(note string) {
+	if a == nil || note == "" {
+		return
+	}
+	a.notices.Add(a.logicalConversation(), note)
+}
+
+// TakeNotices drains and returns any pending one-shot notices for the current
+// conversation. Intended for tests verifying external notice delivery.
+func (a *AIAgent) TakeNotices() []string {
+	if a == nil {
+		return nil
+	}
+	return a.notices.Take(a.logicalConversation())
+}
+
 // sessionID returns the current session's ID, or empty string if no session.
 func (a *AIAgent) sessionID() string {
 	if a.Config.SessionManager != nil && a.Config.SessionManager.Current() != nil {

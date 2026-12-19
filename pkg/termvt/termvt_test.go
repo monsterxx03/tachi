@@ -143,6 +143,26 @@ func TestSession_PasswordEchoOffDetection(t *testing.T) {
 	require.NotContains(t, snap.Plain, "topsecret")
 }
 
+func TestSession_ColorEnvOverridesDumbTerm(t *testing.T) {
+	sess, err := Start(context.Background(), StartOptions{
+		Command: "/bin/sh",
+		Args:    []string{"-c", `printf 'TERM=%s COLORTERM=%s CLICOLOR=%s\n' "$TERM" "$COLORTERM" "$CLICOLOR"`},
+		Env:     []string{"PATH=/usr/bin:/bin", "TERM=dumb"},
+		Cols:    80,
+		Rows:    24,
+	})
+	require.NoError(t, err)
+	defer sess.Close()
+
+	code, err := sess.Wait()
+	require.NoError(t, err)
+	require.Equal(t, 0, code)
+
+	snap, err := sess.Snapshot()
+	require.NoError(t, err)
+	require.Equal(t, "TERM=xterm-256color COLORTERM=truecolor CLICOLOR=1", strings.TrimSpace(snap.Plain))
+}
+
 func TestSession_CloseStopsRunningProcess(t *testing.T) {
 	sess, err := Start(context.Background(), StartOptions{
 		Command: "/bin/sh",

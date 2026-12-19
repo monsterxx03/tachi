@@ -442,9 +442,14 @@ func (d *desktopApp) stopAllTasks(id string) string {
 	}
 
 	stopped := 0
+	var stoppedProcs []tools.ManagedProcessInfo
 	if pm := a.Config.ProcessManager; pm != nil {
-		stopped += len(pm.List())
+		stoppedProcs = pm.List()
+		stopped += len(stoppedProcs)
 		a.KillBackgroundProcesses()
+	}
+	if note := manualStopProcessesNotice(stoppedProcs); note != "" {
+		a.PostNotice(note)
 	}
 	if lister, ok := a.Config.SubagentRunner.(tools.BackgroundSubagentLister); ok {
 		for _, sub := range lister.RunningSubagents() {

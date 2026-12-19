@@ -421,19 +421,21 @@ type UIStateVO struct {
 	// 0 means "never changed".
 	ReadingFontScale int `json:"readingFontScale,omitempty"`
 	// FileTreeOpen / FileTreeWidth are the file-tree column's half of the same preferences.
-	FileTreeOpen  bool `json:"fileTreeOpen"`
-	FileTreeWidth int  `json:"fileTreeWidth,omitempty"`
+	FileTreeOpen       bool `json:"fileTreeOpen"`
+	FileTreeWidth      int  `json:"fileTreeWidth,omitempty"`
+	TerminalPanelWidth int  `json:"terminalPanelWidth,omitempty"`
 }
 
 func (s *AgentService) GetUIState() UIStateVO {
 	st := loadUIState()
 	return UIStateVO{
-		OneOffPanelOpen:  st.OneOffPanelOpen,
-		OneOffPanelWidth: st.OneOffPanelWidth,
-		SidebarWidth:     st.SidebarWidth,
-		ReadingFontScale: st.ReadingFontScale,
-		FileTreeOpen:     st.FileTreeOpen,
-		FileTreeWidth:    st.FileTreeWidth,
+		OneOffPanelOpen:    st.OneOffPanelOpen,
+		OneOffPanelWidth:   st.OneOffPanelWidth,
+		SidebarWidth:       st.SidebarWidth,
+		ReadingFontScale:   st.ReadingFontScale,
+		FileTreeOpen:       st.FileTreeOpen,
+		FileTreeWidth:      st.FileTreeWidth,
+		TerminalPanelWidth: st.TerminalPanelWidth,
 	}
 }
 

@@ -16,8 +16,10 @@ package main
 // list — a task that finished between two reads simply is not in the next one.
 
 import (
+	"fmt"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/monsterxx03/tachi/agent"
@@ -128,9 +130,15 @@ func (s *AgentService) StopBackgroundTask(id, kind, name string) string {
 		if a.Config.ProcessManager == nil {
 			return "没有在跑的后台任务"
 		}
-		if _, err := a.Config.ProcessManager.Stop(name); err != nil {
+		info, err := a.Config.ProcessManager.Stop(name)
+		if err != nil {
 			return err.Error()
 		}
+		cmd := ""
+		if info != nil {
+			cmd = info.Command
+		}
+		a.PostNotice(manualStopProcessNotice(name, cmd))
 		return "已停止 " + name
 	case bgKindSubagent:
 		lister, ok := a.Config.SubagentRunner.(tools.BackgroundSubagentLister)
@@ -177,9 +185,35 @@ func (d *desktopApp) bindTaskChange(a *agent.AIAgent, sm *session.Manager, fallb
 	if pm := a.Config.ProcessManager; pm != nil {
 		pm.BindChange(notify)
 	}
+	d.bindTerminalUpdates(a, sm, fallbackID)
 	if lister, ok := a.Config.SubagentRunner.(tools.BackgroundSubagentLister); ok {
 		lister.BindChange(notify)
 	}
+}
+
+func manualStopProcessNotice(name, command string) string {
+	if command != "" {
+		return fmt.Sprintf("The user manually stopped background task %q (%s). It is no longer running; do not restart it unless the user asks.", name, command)
+	}
+	return fmt.Sprintf("The user manually stopped background task %q. It is no longer running; do not restart it unless the user asks.", name)
+}
+
+func manualStopProcessesNotice(procs []tools.ManagedProcessInfo) string {
+	if len(procs) == 0 {
+		return ""
+	}
+	if len(procs) == 1 {
+		return manualStopProcessNotice(procs[0].Name, procs[0].Command)
+	}
+	parts := make([]string, 0, len(procs))
+	for _, p := range procs {
+		if p.Command != "" {
+			parts = append(parts, fmt.Sprintf("%q (%s)", p.Name, p.Command))
+		} else {
+			parts = append(parts, fmt.Sprintf("%q", p.Name))
+		}
+	}
+	return fmt.Sprintf("The user manually stopped %d background tasks: %s. They are no longer running; do not restart them unless the user asks.", len(procs), strings.Join(parts, "; "))
 }
 
 // formatUptime renders a duration the way the panel shows it: whole seconds

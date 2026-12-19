@@ -1044,3 +1044,51 @@ func TestRunBtwStream_ACPCarriesHistoryAndInstruction(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, msgs, "/btw should write nothing to the session")
 }
+
+func TestRunACPLoop_DeliversOneShotNoticesAndSkipsOneOff(t *testing.T) {
+	srv := newMockExternalACPAgent()
+	client := newPipeACPClient(t, srv)
+
+	store, err := session.NewFileStore(t.TempDir())
+	require.NoError(t, err)
+	sm := session.NewManagerWithStore(store, nil)
+	_, err = sm.New("alpha", t.TempDir())
+	require.NoError(t, err)
+
+	a := newTestACPAgent(t, client, sm, PermissionModeSkip, nil)
+
+	// Queue an out-of-band notice (e.g. /commit or user-stopped background task).
+	a.PostNotice("The user ran /commit and committed abc123.")
+
+	// A one-off run (/btw, /review, /commit) must NOT consume the notice.
+	res, _ := drainAgentEvents(a.RunOneOffStream(t.Context(), nil, "side check", "", llm.ChatOptions{}))
+	require.NotNil(t, res)
+	require.NoError(t, res.Error)
+
+	srv.mu.Lock()
+	require.Len(t, srv.prompts, 1)
+	assert.NotContains(t, srv.prompts[0], "abc123")
+	srv.mu.Unlock()
+
+	// The next real conversation turn receives the notice wrapped in <system-reminder>.
+	res, _ = drainAgentEvents(a.RunConversationStream(t.Context(), nil, "continue", "", llm.ChatOptions{}))
+	require.NotNil(t, res)
+	require.NoError(t, res.Error)
+
+	srv.mu.Lock()
+	require.Len(t, srv.prompts, 2)
+	assert.Contains(t, srv.prompts[1], "<system-reminder>")
+	assert.Contains(t, srv.prompts[1], "The user ran /commit and committed abc123.")
+	assert.Contains(t, srv.prompts[1], "continue")
+	srv.mu.Unlock()
+
+	// Notices are one-shot: a subsequent turn does not repeat it.
+	res, _ = drainAgentEvents(a.RunConversationStream(t.Context(), nil, "next", "", llm.ChatOptions{}))
+	require.NotNil(t, res)
+	require.NoError(t, res.Error)
+
+	srv.mu.Lock()
+	require.Len(t, srv.prompts, 3)
+	assert.NotContains(t, srv.prompts[2], "abc123")
+	srv.mu.Unlock()
+}
