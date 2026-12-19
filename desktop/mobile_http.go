@@ -31,8 +31,12 @@ const mobileVersion = "0.1"
 // It exists so the phone can SELF-HEAL: an address appears or disappears when a laptop joins a
 // different network or starts Tailscale, and a phone that paired yesterday would otherwise never
 // learn the new one. Ping is the one call every connection makes, so the list rides on it.
+//
+// It asks the same candidate list the pairing card does (desk.mobileCandidates), so the
+// embedded tailnet node's address — which is not on any OS interface — is in ping too, not
+// only in the QR.
 func (m *mobileServer) pairingURLs() []string {
-	cands := mobileLANCandidates(m.pairingPort())
+	cands := m.desk.mobileCandidates(m.pairingPort())
 	want := ""
 	if st, ok, _ := readMobileTokenFile(); ok {
 		want = st.Interface
