@@ -198,9 +198,10 @@ export function lastAssistantIndex(list: Message[]): number {
 // 30-step turn is 30 rows of skeleton. The noise is the ROW COUNT — every part is already
 // collapsed on its own (ThinkingPart defaults to collapsed, ToolCard to folded) — so the
 // conversation folds a turn's PROCESS into one strip and keeps its CONCLUSION visible.
-// What must never be hidden stays outside the fold: a failed call, the call a permission
-// card is parked on, the call an AskUserQuestion form is waiting on, the call that is
-// running right now, and notices.
+// What must never be hidden stays outside the fold: the call a permission card is parked on,
+// the call an AskUserQuestion form is waiting on, explicit user-requested expansions (`/sh`),
+// and notices. Failed calls stay folded inside the process timeline (while the strip surfaces
+// their count) so expanding the strip reveals which steps failed without cluttering the turn.
 //
 // A DELIVERED attachment is not process either, and unlike the rest it does not stay in its
 // own place: a call that handed a file over IS the file card, so it is pinned to the turn's
@@ -376,8 +377,7 @@ export function turnView(parts: Part[] | undefined, opts: TurnViewOptions = {}):
       (part.type === 'tool' && part.expand === true) ||
       index === conclusionIndex ||
       index === askIndex ||
-      parkedIndices.has(index) ||
-      (part.type === 'tool' && part.done && !part.ok)
+      parkedIndices.has(index)
     if (staysVisible) exposed.push({ part, index })
     else folded.push({ part, index })
   })
@@ -401,7 +401,7 @@ export function turnView(parts: Part[] | undefined, opts: TurnViewOptions = {}):
 }
 
 // savedPlanPart reports whether a part is an active or successful SavePlan call carrying args.
-// Failed SavePlan calls stay in the normal exposed error path so failures are never hidden.
+// Failed SavePlan calls stay in the normal process timeline as failed tool steps.
 export function savedPlanPart(part: Part): boolean {
   return part.type === 'tool' && part.name === 'SavePlan' && (!part.done || !!part.ok) && !!part.args
 }

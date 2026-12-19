@@ -3,10 +3,12 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/monsterxx03/tachi/agent/wdctx"
 	"github.com/stretchr/testify/require"
 )
 
@@ -176,4 +178,46 @@ func TestBashTool_DescriptionMentionsInteractiveTakeoverOnlyWhenEnabled(t *testi
 
 	btOn.SetACPMode(true)
 	require.NotContains(t, btOn.Description(), "Interactive terminal takeover")
+}
+
+func TestBashForegroundTerminal_GitLogDoesNotHangInPager(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	dir := t.TempDir()
+	setup := exec.Command("sh", "-c", `
+		set -e
+		git init -q
+		git config user.email test@example.com
+		git config user.name tester
+		git config core.pager less
+		for i in $(seq 1 35); do
+			git commit --allow-empty -q -m "commit-$i"
+		done
+	`)
+	setup.Dir = dir
+	out, err := setup.CombinedOutput()
+	require.NoError(t, err, string(out))
+
+	// Simulate a shell where user exported PAGER/GIT_PAGER=less.
+	t.Setenv("PAGER", "less")
+	t.Setenv("GIT_PAGER", "less")
+
+	pm := NewProcessManager()
+	pm.EnableTerminal(80, 24)
+	t.Cleanup(pm.KillAll)
+
+	bt := NewBashTool(BashToolConfig{ProcessManager: pm})
+	bt.foregroundWindow = 5 * time.Second
+
+	ctx := wdctx.WithDir(context.Background(), dir)
+	raw, err := bt.ExecuteContext(ctx, `{"command":"git log --oneline"}`)
+	require.NoError(t, err)
+
+	var res BashResult
+	require.NoError(t, json.Unmarshal([]byte(raw), &res))
+	require.Equal(t, 0, res.ExitCode)
+	require.False(t, res.Backgrounded, "git log must not hang in pager and auto-background")
+	require.Contains(t, res.Stdout, "commit-1")
+	require.Contains(t, res.Stdout, "commit-35")
 }

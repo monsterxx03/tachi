@@ -1,4 +1,4 @@
-import { splitMarkdownBlocks } from './markdownSplit';
+import { hasBlockMarkdown, splitMarkdownBlocks } from './markdownSplit';
 
 describe('splitMarkdownBlocks', () => {
   it('returns empty for empty text', () => {
@@ -34,5 +34,28 @@ describe('splitMarkdownBlocks', () => {
     const res = splitMarkdownBlocks(src);
     expect(res.stable).toEqual(['1. 第一项\n\n2. 第二项']);
     expect(res.tail).toBe('结论');
+  });
+});
+
+describe('hasBlockMarkdown', () => {
+  it('returns false for plain short or multi-paragraph text', () => {
+    expect(hasBlockMarkdown('')).toBe(false);
+    expect(hasBlockMarkdown('好的')).toBe(false);
+    expect(hasBlockMarkdown('继续修完清屏.\n\n顺便看看移动端')).toBe(false);
+    expect(hasBlockMarkdown('用 `ctrl+l` 清屏')).toBe(false);
+  });
+
+  it('detects bullet and ordered lists', () => {
+    expect(hasBlockMarkdown('继续修完清屏.\n\n- 去掉输入框\n- 自动切换输入法')).toBe(true);
+    expect(hasBlockMarkdown('1. 第一点\n2. 第二点')).toBe(true);
+    expect(hasBlockMarkdown('  * 嵌套列表')).toBe(true);
+  });
+
+  it('detects code fences, blockquotes, tables, headings, and rules', () => {
+    expect(hasBlockMarkdown('```sh\nls -la\n```')).toBe(true);
+    expect(hasBlockMarkdown('> 引用一段')).toBe(true);
+    expect(hasBlockMarkdown('| a | b |\n| --- | --- |\n| 1 | 2 |')).toBe(true);
+    expect(hasBlockMarkdown('## 标题')).toBe(true);
+    expect(hasBlockMarkdown('---')).toBe(true);
   });
 });

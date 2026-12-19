@@ -397,6 +397,8 @@ func main() {
 		// The scheduler must stop first: its handler owns the turn goroutines,
 		// and Stop cancels their context and waits for them.
 		desk.stopCron()
+		// Close user-opened auxiliary shells cleanly so no orphan shells survive quit.
+		desk.closeAllUserTerminals()
 		// The consolidation pass holds its own context (a run can take minutes);
 		// cancelling it here is what keeps a quit from leaving an LLM call writing
 		// topic files as the process goes away.

@@ -1,13 +1,15 @@
 // Right-side terminal panel: displays live colored output (rendered by
-// libghostty-vt on the backend) for running background commands and recently
-// finished terminal snapshots of the active session.
+// libghostty-vt on the backend) for running AI commands, user-opened auxiliary
+// shells, and recently finished terminal snapshots of the active session.
 //
-// Supports interactive keyboard takeover for live PTY commands, OS-level
-// password echo-off detection, manual AI privacy protection, waiting-for-input
-// prompts, copy/quote selection, stop, and dismissing finished tabs.
+// Supports direct click-to-type keyboard interaction on the terminal screen
+// (Tab completion, arrows, Ctrl+C/D/L/R, IME, clipboard paste, auto-resize),
+// OS-level canonical echo-off password detection with a dedicated masked bar,
+// manual AI privacy protection, waiting-for-input prompts, copy/quote
+// selection, stop, and dismissing finished tabs.
 
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ArrowDown, ArrowUp, Check, Copy, CornerDownLeft, Lock, Shield, Square, Terminal, X } from 'lucide-react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { Check, Copy, Lock, MessageSquarePlus, Plus, Shield, Square, Terminal, X } from 'lucide-react'
 import {
   AgentService,
   type TerminalEntryVO,
@@ -16,7 +18,9 @@ import {
 import { useTasksChanged, useTerminalUpdated } from './agentEvents'
 import { Icon, ICON_SM, ICON_XS } from './icons'
 import { clampPanelWidth as clampSharedWidth, copyText, imeActive, panelRoom as panelRoomFor } from './lib'
+import { IS_MAC, isMod, MOD_KEY } from './platform'
 import { SelectionAsk } from './selask'
+import { keyEventToTerminalBytes, normalizeTerminalPaste, shouldLetBrowserHandle } from './termkeys'
 import { CloseButton } from './viewer'
 
 // Width bounds mirrored by desktop/agent_terminal.go (terminalPanelMinWidth / MaxWidth).
@@ -24,16 +28,65 @@ export const TERMINAL_PANEL_DEFAULT_WIDTH = 440
 export const TERMINAL_PANEL_MIN_WIDTH = 320
 const TERMINAL_PANEL_MAX_WIDTH = 1000
 const TERMINAL_PANEL_KEY_STEP = 24
+const MAX_AI_QUOTE_LINES = 120
+const MAX_AI_QUOTE_CHARS = 8000
+const MIN_TERM_COLS = 20
+const MAX_TERM_COLS = 400
+const MIN_TERM_ROWS = 5
+const MAX_TERM_ROWS = 200
+const RESIZE_DEBOUNCE_MS = 80
+
+interface CellMetrics {
+  w: number
+  h: number
+  cols: number
+  rows: number
+  viewH: number
+}
 
 const panelRoom = () => panelRoomFor(TERMINAL_PANEL_MIN_WIDTH, TERMINAL_PANEL_MAX_WIDTH)
 const clampPanelWidth = (px: number, room: number) => clampSharedWidth(px, room, TERMINAL_PANEL_MIN_WIDTH)
+const clampInt = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v))
 
-function statusBadge(snap: TerminalSnapshotVO): { text: string; tone: string } {
-  if (snap.running && snap.waitingInput) return { text: snap.waitingReason || '等待输入', tone: 'is-waiting' }
-  if (snap.running) return { text: '运行中', tone: 'is-running' }
-  if (snap.status === 'killed') return { text: '已停止', tone: 'is-stopped' }
-  if (snap.exitCode === 0) return { text: '已完成', tone: 'is-ok' }
-  return { text: `退出 ${snap.exitCode}`, tone: 'is-err' }
+function trimTerminalQuote(plain: string): string {
+  const trimmed = plain.replace(/\s+$/, '')
+  if (!trimmed) return ''
+  const lines = trimmed.split('\n')
+  let out = lines.length > MAX_AI_QUOTE_LINES ? lines.slice(-MAX_AI_QUOTE_LINES).join('\n') : trimmed
+  if (out.length > MAX_AI_QUOTE_CHARS) {
+    out = out.slice(-MAX_AI_QUOTE_CHARS)
+  }
+  return out
+}
+
+function terminalSourceLabel(snap: Pick<TerminalSnapshotVO, 'name' | 'kind' | 'dir'>): string {
+  if (snap.kind === 'shell') {
+    return snap.dir ? `辅助终端 ${snap.name} (${snap.dir})` : `辅助终端 ${snap.name}`
+  }
+  return `终端 ${snap.name}`
+}
+
+// Wrap each newline-delimited row of libghostty-vt's HTML output in a fixed-height
+// block row so fallback fonts (symbols, CJK, emoji) never alter row heights or
+// cause scrollback lines to peek above the top after Ctrl+L / clear.
+function formatTerminalRowsHTML(html: string): string {
+  if (!html) return ''
+  const match = html.match(/^([\s\S]*?<\/style><div[^>]*>)([\s\S]*)(<\/div>)$/)
+  if (!match) return html
+  const [, prefix, body, suffix] = match
+  const rows = body
+    .split('\n')
+    .map((row) => `<div class="terminal-row">${row || '<br>'}</div>`)
+    .join('')
+  return `${prefix}${rows}${suffix}`
+}
+
+function statusLabel(entry: Pick<TerminalEntryVO, 'running' | 'waitingInput' | 'waitingReason' | 'status' | 'exitCode'>): string {
+  if (entry.running && entry.waitingInput) return entry.waitingReason || '等待输入'
+  if (entry.running) return '运行中'
+  if (entry.status === 'killed') return '已停止'
+  if (entry.exitCode === 0) return '已完成'
+  return `退出 ${entry.exitCode}`
 }
 
 export const TerminalPanel = memo(function TerminalPanel({
@@ -43,6 +96,7 @@ export const TerminalPanel = memo(function TerminalPanel({
   width,
   onResizeCommit,
   onStopProcess,
+  onQuoteToComposer,
   onClose,
 }: {
   sessionId: string
@@ -51,19 +105,36 @@ export const TerminalPanel = memo(function TerminalPanel({
   width: number
   onResizeCommit: (px: number) => void
   onStopProcess: (name: string) => Promise<void>
+  onQuoteToComposer?: (source: string, text: string) => void
   onClose: () => void
 }) {
   const [entries, setEntries] = useState<TerminalEntryVO[]>([])
+  const [listLoaded, setListLoaded] = useState(false)
   const [snapshot, setSnapshot] = useState<TerminalSnapshotVO | null>(null)
+  const [startingShell, setStartingShell] = useState(false)
   const [stopping, setStopping] = useState(false)
   const [copied, setCopied] = useState(false)
-  const [inputValue, setInputValue] = useState('')
+  const [sentToAI, setSentToAI] = useState(false)
   const [inputErr, setInputErr] = useState('')
+  const [termFocused, setTermFocused] = useState(false)
+  const [metrics, setMetrics] = useState<CellMetrics>({ w: 0, h: 0, cols: 0, rows: 0, viewH: 0 })
 
   const panelRef = useRef<HTMLElement>(null)
+  const tabstripRef = useRef<HTMLDivElement>(null)
   const screenRef = useRef<HTMLDivElement>(null)
-  const inputRef = useRef<HTMLInputElement>(null)
+  const rulerRef = useRef<HTMLSpanElement>(null)
+  const termInputRef = useRef<HTMLTextAreaElement>(null)
+  const composingRef = useRef(false)
   const stickBottomRef = useRef(true)
+  const writeQueueRef = useRef<Promise<void>>(Promise.resolve())
+  const lastResizedRef = useRef<{ name: string; cols: number; rows: number } | null>(null)
+  const selectedNameRef = useRef(selectedName)
+  selectedNameRef.current = selectedName
+  const entriesRef = useRef(entries)
+  entriesRef.current = entries
+  const onSelectNameRef = useRef(onSelectName)
+  onSelectNameRef.current = onSelectName
+  const snapReqRef = useRef(0)
   const [dragging, setDragging] = useState(false)
   const [room, setRoom] = useState(panelRoom)
 
@@ -73,54 +144,136 @@ export const TerminalPanel = memo(function TerminalPanel({
     return () => window.removeEventListener('resize', onWinResize)
   }, [])
 
+  // Switch to English input method as soon as the right-side terminal panel opens.
+  useEffect(() => {
+    void AgentService.SetInputMethod('en').catch(() => {})
+  }, [])
+
+  const handleNewShellRef = useRef<() => Promise<void>>(async () => {})
+
+  // Keyboard shortcuts while the terminal panel is open:
+  // - Cmd+T (Ctrl+Shift+T on non-Mac): open a new auxiliary terminal tab
+  // - Cmd+Shift+[ / ] (Ctrl+Shift+[ / ]): previous / next tab
+  // - Cmd+Shift+← / → and Cmd+1..9: previous / next / direct tab when panel has focus
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.altKey || !isMod(e)) return
+      if (IS_MAC ? e.ctrlKey : e.metaKey) return
+
+      const newShellChord = IS_MAC
+        ? (!e.shiftKey && e.key.toLowerCase() === 't')
+        : (e.shiftKey && e.key.toLowerCase() === 't')
+      if (newShellChord) {
+        e.preventDefault()
+        e.stopPropagation()
+        void handleNewShellRef.current()
+        return
+      }
+
+      if (entries.length < 2) return
+
+      const panel = panelRef.current
+      const inPanel = !!(panel && document.activeElement && panel.contains(document.activeElement))
+
+      let delta = 0
+      if (e.shiftKey) {
+        if (e.code === 'BracketLeft' || e.key === '[' || e.key === '{') delta = -1
+        else if (e.code === 'BracketRight' || e.key === ']' || e.key === '}') delta = 1
+        else if (inPanel && e.key === 'ArrowLeft') delta = -1
+        else if (inPanel && e.key === 'ArrowRight') delta = 1
+      }
+      if (delta !== 0) {
+        e.preventDefault()
+        e.stopPropagation()
+        const curIdx = entries.findIndex((item) => item.name === selectedNameRef.current)
+        const nextIdx = curIdx < 0 ? 0 : (curIdx + delta + entries.length) % entries.length
+        onSelectNameRef.current(entries[nextIdx].name)
+        return
+      }
+
+      if (inPanel && !e.shiftKey && e.code >= 'Digit1' && e.code <= 'Digit9') {
+        const idx = Number(e.code.slice(5)) - 1
+        if (idx >= 0 && idx < entries.length) {
+          e.preventDefault()
+          e.stopPropagation()
+          onSelectNameRef.current(entries[idx].name)
+        }
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [entries])
+
+  // Keep the active tab visible in the horizontal tabstrip after keyboard switching.
+  useEffect(() => {
+    const active = tabstripRef.current?.querySelector<HTMLElement>('.terminal-tab-wrap.is-active')
+    active?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [selectedName])
+
   const shownWidth = clampPanelWidth(width, room)
+
+  const focusTerminal = useCallback(() => {
+    termInputRef.current?.focus({ preventScroll: true })
+  }, [])
 
   const loadList = useCallback(async (sid: string) => {
     if (!sid) {
       setEntries([])
+      setListLoaded(true)
       return
     }
     try {
       const list = (await AgentService.ListSessionTerminals(sid)) || []
+      const prevEntries = entriesRef.current
       setEntries(list)
+      setListLoaded(true)
+      const curSelected = selectedNameRef.current
       if (list.length > 0) {
-        const stillThere = selectedName && list.some((e) => e.name === selectedName)
-        if (!stillThere) onSelectName(list[0].name)
+        const stillThere = curSelected && list.some((e) => e.name === curSelected)
+        if (!stillThere) {
+          const oldIdx = curSelected ? prevEntries.findIndex((e) => e.name === curSelected) : -1
+          const pickIdx = oldIdx >= 0 ? Math.min(oldIdx, list.length - 1) : 0
+          onSelectNameRef.current(list[pickIdx].name)
+        }
       } else {
-        if (selectedName) onSelectName('')
+        if (curSelected) onSelectNameRef.current('')
         setSnapshot(null)
       }
     } catch {
       /* backend unavailable — keep current list */
     }
-  }, [selectedName, onSelectName])
+  }, [])
 
   const loadSnapshot = useCallback(async (sid: string, name: string) => {
+    const reqId = ++snapReqRef.current
     if (!sid || !name) {
       setSnapshot(null)
       return
     }
     try {
       const snap = await AgentService.GetTerminalSnapshot(sid, name)
+      if (snapReqRef.current !== reqId) return
       setSnapshot(snap ?? null)
     } catch {
       /* transient error */
     }
   }, [])
 
-  // Initial load and reload on session switch.
+  // Initial load and reload on session switch only (never on tab switch).
   useEffect(() => {
     stickBottomRef.current = true
+    lastResizedRef.current = null
+    setListLoaded(false)
     setSnapshot(null)
-    setInputValue('')
     setInputErr('')
     void loadList(sessionId)
   }, [sessionId, loadList])
 
-  // Load snapshot whenever the selected terminal changes.
+  // Load snapshot whenever the selected terminal changes, keeping the prior
+  // screen visible until the new snapshot arrives to avoid empty-state flashes.
   useEffect(() => {
     stickBottomRef.current = true
-    setInputValue('')
+    lastResizedRef.current = null
     setInputErr('')
     if (!selectedName) {
       setSnapshot(null)
@@ -148,18 +301,93 @@ export const TerminalPanel = memo(function TerminalPanel({
     if (selectedName) void loadSnapshot(sessionId, selectedName)
   })
 
+  // Measure monospace cell dimensions and available grid cols/rows whenever
+  // the screen container resizes or font scale changes.
+  const measureGrid = useCallback(() => {
+    const screen = screenRef.current
+    const ruler = rulerRef.current
+    if (!screen || !ruler) return
+    const rect = ruler.getBoundingClientRect()
+    const cellW = rect.width / 10
+    const cellH = Math.ceil(rect.height)
+    if (cellW <= 0 || cellH <= 0) return
+    const style = getComputedStyle(screen)
+    const padX = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0)
+    const padY = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0)
+    const innerW = Math.max(0, screen.clientWidth - padX)
+    const innerH = Math.max(0, screen.clientHeight - padY)
+    const cols = clampInt(Math.floor(innerW / cellW), MIN_TERM_COLS, MAX_TERM_COLS)
+    const rows = clampInt(Math.floor(innerH / cellH), MIN_TERM_ROWS, MAX_TERM_ROWS)
+    setMetrics((prev) => {
+      if (
+        Math.abs(prev.w - cellW) < 0.05 &&
+        Math.abs(prev.h - cellH) < 0.05 &&
+        prev.cols === cols &&
+        prev.rows === rows &&
+        prev.viewH === innerH
+      ) {
+        return prev
+      }
+      return { w: cellW, h: cellH, cols, rows, viewH: innerH }
+    })
+  }, [])
+
+  useEffect(() => {
+    const screen = screenRef.current
+    if (!screen) return
+    measureGrid()
+    const ro = new ResizeObserver(() => measureGrid())
+    ro.observe(screen)
+    // Font scale adjustments mutate attributes on <html>; re-measure when they change.
+    const mo = new MutationObserver(() => measureGrid())
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class', 'data-font-scale'] })
+    void document.fonts?.ready?.then(() => measureGrid())
+    return () => {
+      ro.disconnect()
+      mo.disconnect()
+    }
+  }, [measureGrid, snapshot?.name])
+
+  // Sync live PTY grid size to the measured panel dimensions (debounced).
+  useEffect(() => {
+    if (!sessionId || !snapshot?.name || !snapshot.interactive) return
+    if (metrics.cols <= 0 || metrics.rows <= 0) return
+    const prev = lastResizedRef.current
+    if (
+      (snapshot.cols === metrics.cols && snapshot.rows === metrics.rows) ||
+      (prev && prev.name === snapshot.name && prev.cols === metrics.cols && prev.rows === metrics.rows)
+    ) {
+      return
+    }
+    const termName = snapshot.name
+    const targetCols = metrics.cols
+    const targetRows = metrics.rows
+    const timer = window.setTimeout(async () => {
+      lastResizedRef.current = { name: termName, cols: targetCols, rows: targetRows }
+      try {
+        const res = await AgentService.ResizeSessionTerminal(sessionId, termName, targetCols, targetRows)
+        if (res === 'ok') {
+          void loadSnapshot(sessionId, termName)
+        }
+      } catch {
+        /* ignore transient resize failures */
+      }
+    }, RESIZE_DEBOUNCE_MS)
+    return () => window.clearTimeout(timer)
+  }, [sessionId, snapshot?.name, snapshot?.interactive, snapshot?.cols, snapshot?.rows, metrics.cols, metrics.rows, loadSnapshot])
+
   // Auto-scroll to bottom when new output arrives unless the user scrolled up.
   useLayoutEffect(() => {
     const el = screenRef.current
     if (!el || !stickBottomRef.current) return
     el.scrollTop = el.scrollHeight
-  }, [snapshot?.html, snapshot?.plain])
+  }, [snapshot?.html, snapshot?.plain, snapshot?.scrollbackRows, metrics.h, metrics.viewH])
 
-  // Auto-focus the input box when a terminal enters waiting-for-input state.
+  // Auto-focus direct terminal input when the panel opens, switches to an
+  // interactive terminal, or a terminal starts waiting for user input.
   useEffect(() => {
-    if (snapshot?.interactive && snapshot.waitingInput) {
-      inputRef.current?.focus()
-    }
+    if (!snapshot?.interactive) return
+    termInputRef.current?.focus({ preventScroll: true })
   }, [snapshot?.name, snapshot?.interactive, snapshot?.waitingInput])
 
   const onScreenScroll = useCallback(() => {
@@ -209,55 +437,81 @@ export const TerminalPanel = memo(function TerminalPanel({
     }
   }, [shownWidth, onResizeCommit])
 
-  const sendRawInput = useCallback(async (data: string) => {
-    if (!sessionId || !snapshot?.name || !snapshot.interactive) return
+  // Serialize writes in strict FIFO order so rapid typing never reorders bytes.
+  const sendRawInput = useCallback((data: string, refreshNow = false) => {
+    if (!sessionId || !snapshot?.name || !snapshot.interactive || !data) return Promise.resolve()
+    const sid = sessionId
+    const termName = snapshot.name
+    stickBottomRef.current = true
     setInputErr('')
-    const res = await AgentService.WriteSessionTerminal(sessionId, snapshot.name, data)
-    if (res && res !== 'ok') {
-      setInputErr(res)
-      return
-    }
-    void loadSnapshot(sessionId, snapshot.name)
-    void loadList(sessionId)
+    const next = writeQueueRef.current.then(async () => {
+      const res = await AgentService.WriteSessionTerminal(sid, termName, data)
+      if (res && res !== 'ok') {
+        setInputErr(res)
+        return
+      }
+      if (refreshNow) {
+        void loadSnapshot(sid, termName)
+        void loadList(sid)
+      }
+    })
+    writeQueueRef.current = next.catch(() => {})
+    return next
   }, [sessionId, snapshot?.name, snapshot?.interactive, loadSnapshot, loadList])
 
-  const handleSubmitLine = useCallback(async () => {
-    const text = inputValue
-    setInputValue('')
-    await sendRawInput(text + '\r')
-    inputRef.current?.focus()
-  }, [inputValue, sendRawInput])
-
-  const handleInputKeyDown = useCallback((e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (imeActive(e)) return
-    if (e.key === 'Enter') {
+  // Direct typing handlers on the hidden <textarea> anchored at the terminal cursor.
+  const handleTermKeyDown = useCallback((e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (imeActive(e) || composingRef.current) return
+    if (shouldLetBrowserHandle(e)) return
+    const seq = keyEventToTerminalBytes(e)
+    if (seq !== null) {
       e.preventDefault()
-      void handleSubmitLine()
+      e.stopPropagation()
+      void sendRawInput(seq)
       return
     }
-    if (e.ctrlKey && !e.metaKey && !e.altKey) {
-      const k = e.key.toLowerCase()
-      if (k === 'c') {
-        e.preventDefault()
-        setInputValue('')
-        void sendRawInput('\x03')
-        return
-      }
-      if (k === 'd') {
-        e.preventDefault()
-        void sendRawInput('\x04')
-        return
-      }
+    // Keep printable keys out of window-level listeners while letting <textarea>
+    // collect text and IME compositions cleanly.
+    e.stopPropagation()
+  }, [sendRawInput])
+
+  const handleTermChange = useCallback((e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    if (composingRef.current) return
+    const text = e.currentTarget.value
+    if (!text) return
+    e.currentTarget.value = ''
+    void sendRawInput(text)
+  }, [sendRawInput])
+
+  const handleTermCompositionStart = useCallback(() => {
+    composingRef.current = true
+  }, [])
+
+  const handleTermCompositionEnd = useCallback((e: React.CompositionEvent<HTMLTextAreaElement>) => {
+    composingRef.current = false
+    const text = e.currentTarget.value || e.data || ''
+    e.currentTarget.value = ''
+    if (text) {
+      void sendRawInput(text)
     }
-    if (!inputValue) {
-      if (e.key === 'ArrowUp') { e.preventDefault(); void sendRawInput('\x1b[A'); return }
-      if (e.key === 'ArrowDown') { e.preventDefault(); void sendRawInput('\x1b[B'); return }
-      if (e.key === 'ArrowRight') { e.preventDefault(); void sendRawInput('\x1b[C'); return }
-      if (e.key === 'ArrowLeft') { e.preventDefault(); void sendRawInput('\x1b[D'); return }
-      if (e.key === 'Tab') { e.preventDefault(); void sendRawInput('\t'); return }
-      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); void sendRawInput('\x1b'); return }
+  }, [sendRawInput])
+
+  const handleTermPaste = useCallback((e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    e.preventDefault()
+    e.stopPropagation()
+    const raw = e.clipboardData?.getData('text') || ''
+    if (raw) {
+      void sendRawInput(normalizeTerminalPaste(raw))
     }
-  }, [handleSubmitLine, inputValue, sendRawInput])
+  }, [sendRawInput])
+
+  // Click on the screen focuses direct input unless the user dragged a selection.
+  const handleScreenMouseUp = useCallback(() => {
+    if (!snapshot?.interactive) return
+    const sel = window.getSelection()
+    if (sel && !sel.isCollapsed && sel.toString().length > 0) return
+    focusTerminal()
+  }, [snapshot?.interactive, focusTerminal])
 
   const handleTogglePrivacy = useCallback(async () => {
     if (!sessionId || !snapshot?.name || !snapshot.running) return
@@ -268,6 +522,37 @@ export const TerminalPanel = memo(function TerminalPanel({
       void loadList(sessionId)
     }
   }, [sessionId, snapshot, loadSnapshot, loadList])
+
+  const handleNewShell = useCallback(async () => {
+    if (!sessionId || startingShell) return
+    setStartingShell(true)
+    setInputErr('')
+    try {
+      const res = await AgentService.StartSessionShell(sessionId)
+      if (res?.error) {
+        setInputErr(res.error)
+        return
+      }
+      if (res?.name) {
+        onSelectName(res.name)
+        await loadList(sessionId)
+        await loadSnapshot(sessionId, res.name)
+        window.setTimeout(() => termInputRef.current?.focus({ preventScroll: true }), 30)
+      }
+    } finally {
+      setStartingShell(false)
+    }
+  }, [sessionId, startingShell, onSelectName, loadList, loadSnapshot])
+  handleNewShellRef.current = handleNewShell
+
+  const handleSendToAI = useCallback(() => {
+    if (!snapshot || !onQuoteToComposer || snapshot.privacy || snapshot.echoOff) return
+    const text = trimTerminalQuote(snapshot.plain || '')
+    if (!text) return
+    onQuoteToComposer(terminalSourceLabel(snapshot), text)
+    setSentToAI(true)
+    window.setTimeout(() => setSentToAI(false), 1500)
+  }, [snapshot, onQuoteToComposer])
 
   const handleCopyPlain = useCallback(() => {
     if (!snapshot?.plain) return
@@ -292,11 +577,13 @@ export const TerminalPanel = memo(function TerminalPanel({
     if (!sessionId || !name) return
     const res = await AgentService.DismissSessionTerminal(sessionId, name)
     if (res !== 'ok') return
+    const oldIdx = entries.findIndex((e) => e.name === name)
     const nextList = entries.filter((e) => e.name !== name)
     setEntries(nextList)
     if (selectedName === name) {
       if (nextList.length > 0) {
-        onSelectName(nextList[0].name)
+        const pickIdx = oldIdx >= 0 ? Math.min(oldIdx, nextList.length - 1) : 0
+        onSelectName(nextList[pickIdx].name)
       } else {
         onSelectName('')
         setSnapshot(null)
@@ -304,7 +591,36 @@ export const TerminalPanel = memo(function TerminalPanel({
     }
   }, [sessionId, entries, selectedName, onSelectName])
 
-  const activeBadge = snapshot ? statusBadge(snapshot) : null
+  const formattedHtml = useMemo(
+    () => (snapshot?.html ? formatTerminalRowsHTML(snapshot.html) : ''),
+    [snapshot?.html],
+  )
+
+  const canSendToAI = !!(onQuoteToComposer && snapshot && trimTerminalQuote(snapshot.plain || ''))
+  const sendBlockedByPrivacy = !!(snapshot?.privacy || snapshot?.echoOff)
+
+  const showCursor = !!(
+    snapshot?.running &&
+    snapshot.interactive &&
+    snapshot.cursorVisible &&
+    metrics.w > 0 &&
+    metrics.h > 0
+  )
+  const cursorLeft = showCursor ? snapshot.cursorX * metrics.w : 0
+  const cursorTop = showCursor ? (snapshot.scrollbackRows + snapshot.cursorY) * metrics.h : 0
+  // Reserve exact viewport height below scrollback so Ctrl+L / clear pushes
+  // every prior scrollback line cleanly above the top edge with zero peeking.
+  const canvasMinHeight =
+    snapshot?.running && metrics.h > 0 && metrics.viewH > 0
+      ? snapshot.scrollbackRows * metrics.h + metrics.viewH
+      : undefined
+  const canvasStyle: CSSProperties | undefined =
+    metrics.h > 0 || canvasMinHeight
+      ? ({
+          ...(metrics.h > 0 ? { '--term-line-h': `${metrics.h}px` } : {}),
+          ...(canvasMinHeight ? { minHeight: `${canvasMinHeight}px` } : {}),
+        } as CSSProperties)
+      : undefined
 
   return (
     <aside
@@ -324,109 +640,142 @@ export const TerminalPanel = memo(function TerminalPanel({
       />
 
       <header className="terminal-panel-head">
-        <div className="terminal-panel-title">
-          <Icon as={Terminal} size={ICON_SM} />
-          <span>终端</span>
-          {entries.length > 0 ? <span className="terminal-panel-count">{entries.length}</span> : null}
-        </div>
+        {entries.length > 0 ? (
+          <div ref={tabstripRef} className="terminal-tabstrip" role="tablist" aria-label="本会话终端列表">
+            {entries.map((entry) => {
+              const active = entry.name === selectedName
+              const dotClass = entry.running
+                ? (entry.waitingInput ? 'is-waiting' : 'is-running')
+                : entry.exitCode === 0 ? 'is-ok' : 'is-err'
+              const detail = entry.kind === 'shell' && entry.dir
+                ? `辅助终端 · ${entry.command} · ${entry.dir}`
+                : entry.command
+              const tabTitle = `${statusLabel(entry)} · ${detail}`
+              return (
+                <div
+                  key={entry.name}
+                  className={`terminal-tab-wrap ${active ? 'is-active' : ''}`}
+                >
+                  <button
+                    role="tab"
+                    aria-selected={active}
+                    className="terminal-tab"
+                    onClick={() => {
+                      if (active) focusTerminal()
+                      else onSelectName(entry.name)
+                    }}
+                    title={tabTitle}
+                  >
+                    <span className={`terminal-tab-dot ${dotClass}`} />
+                    <span className="terminal-tab-name">{entry.name}</span>
+                  </button>
+                  {!entry.running || entry.kind === 'shell' ? (
+                    <button
+                      className="terminal-tab-close"
+                      onClick={() => void handleDismiss(entry.name)}
+                      title={entry.running ? `停止并关闭 ${entry.name}` : `关闭 ${entry.name}`}
+                      aria-label={`关闭 ${entry.name}`}
+                    >
+                      <Icon as={X} size={ICON_XS} />
+                    </button>
+                  ) : null}
+                </div>
+              )
+            })}
+            {sessionId ? (
+              <button
+                className="terminal-icon-btn"
+                onClick={() => void handleNewShell()}
+                disabled={startingShell}
+                title={`在当前会话目录新建辅助终端（${IS_MAC ? `${MOD_KEY}T` : `${MOD_KEY}+Shift+T`}）`}
+                aria-label="新建辅助终端"
+              >
+                <Icon as={Plus} size={ICON_SM} />
+              </button>
+            ) : null}
+          </div>
+        ) : (
+          <div className="terminal-panel-title">
+            <Icon as={Terminal} size={ICON_SM} />
+            <span>终端</span>
+          </div>
+        )}
+
         <div className="terminal-panel-actions">
-          {snapshot?.running && snapshot.interactive ? (
+          {snapshot ? (
+            <>
+              {canSendToAI ? (
+                <button
+                  className="terminal-icon-btn is-accent"
+                  onClick={handleSendToAI}
+                  disabled={sendBlockedByPrivacy}
+                  title={sendBlockedByPrivacy
+                    ? '隐私保护或密码输入期间无法发给 AI'
+                    : sentToAI ? '已放入输入框' : '把当前终端画面发给 AI'}
+                  aria-label="发给 AI"
+                >
+                  <Icon as={sentToAI ? Check : MessageSquarePlus} size={ICON_SM} />
+                </button>
+              ) : null}
+              {snapshot.plain ? (
+                <button
+                  className="terminal-icon-btn"
+                  onClick={handleCopyPlain}
+                  title={copied ? '已复制' : '复制终端纯文本'}
+                  aria-label="复制终端纯文本"
+                >
+                  <Icon as={copied ? Check : Copy} size={ICON_SM} />
+                </button>
+              ) : null}
+              {snapshot.running && snapshot.interactive ? (
+                <button
+                  className={`terminal-icon-btn ${snapshot.privacy ? 'is-privacy' : ''}`}
+                  onClick={() => void handleTogglePrivacy()}
+                  title={snapshot.privacy
+                    ? '隐私保护已开启：AI 暂时看不到此终端内容（点击关闭）'
+                    : '开启隐私保护：让 AI 暂时看不到此终端内容'}
+                  aria-label={snapshot.privacy ? '关闭隐私保护' : '开启隐私保护'}
+                >
+                  <Icon as={Shield} size={ICON_SM} />
+                </button>
+              ) : null}
+              {snapshot.running && snapshot.kind !== 'shell' ? (
+                <button
+                  className="terminal-icon-btn is-danger"
+                  onClick={() => void handleStop()}
+                  disabled={stopping}
+                  title={`停止 ${snapshot.name}`}
+                  aria-label={`停止 ${snapshot.name}`}
+                >
+                  <Icon as={Square} size={ICON_XS} />
+                </button>
+              ) : null}
+              <span className="terminal-head-sep" aria-hidden="true" />
+            </>
+          ) : sessionId ? (
             <button
-              className={`terminal-head-btn ${snapshot.privacy ? 'is-privacy' : ''}`}
-              onClick={() => void handleTogglePrivacy()}
-              title={snapshot.privacy ? '隐私保护已开启：AI 暂时看不到此终端内容（点击关闭）' : '开启隐私保护：让 AI 暂时看不到此终端内容'}
+              className="terminal-icon-btn"
+              onClick={() => void handleNewShell()}
+              disabled={startingShell}
+              title={`在当前会话目录新建辅助终端（${IS_MAC ? `${MOD_KEY}T` : `${MOD_KEY}+Shift+T`}）`}
+              aria-label="新建辅助终端"
             >
-              <Icon as={Shield} size={ICON_XS} />
-              <span>{snapshot.privacy ? '隐私中' : '隐私'}</span>
-            </button>
-          ) : null}
-          {snapshot?.plain ? (
-            <button
-              className="terminal-head-btn"
-              onClick={handleCopyPlain}
-              title="复制整理后的纯文本输出"
-            >
-              <Icon as={copied ? Check : Copy} size={ICON_XS} />
-              <span>{copied ? '已复制' : '复制'}</span>
-            </button>
-          ) : null}
-          {snapshot?.running ? (
-            <button
-              className="terminal-head-btn is-danger"
-              onClick={() => void handleStop()}
-              disabled={stopping}
-              title={`停止 ${snapshot.name}`}
-            >
-              <Icon as={Square} size={ICON_XS} />
-              <span>{stopping ? '停止中…' : '停止'}</span>
-            </button>
-          ) : snapshot ? (
-            <button
-              className="terminal-head-btn"
-              onClick={() => void handleDismiss(snapshot.name)}
-              title={`关闭已结束的终端 ${snapshot.name}`}
-            >
-              <Icon as={X} size={ICON_XS} />
-              <span>关闭标签</span>
+              <Icon as={Plus} size={ICON_SM} />
             </button>
           ) : null}
           <CloseButton onClose={onClose} />
         </div>
       </header>
 
-      {entries.length > 1 ? (
-        <div className="terminal-tabs" role="tablist" aria-label="本会话终端列表">
-          {entries.map((entry) => {
-            const active = entry.name === selectedName
-            const dotClass = entry.running
-              ? (entry.waitingInput ? 'is-waiting' : 'is-running')
-              : entry.exitCode === 0 ? 'is-ok' : 'is-err'
-            return (
-              <div
-                key={entry.name}
-                className={`terminal-tab-wrap ${active ? 'is-active' : ''}`}
-              >
-                <button
-                  role="tab"
-                  aria-selected={active}
-                  className="terminal-tab"
-                  onClick={() => onSelectName(entry.name)}
-                  title={entry.waitingInput ? `${entry.waitingReason || '等待输入'} · ${entry.command}` : entry.command}
-                >
-                  <span className={`terminal-tab-dot ${dotClass}`} />
-                  <span className="terminal-tab-name">{entry.name}</span>
-                </button>
-                {!entry.running ? (
-                  <button
-                    className="terminal-tab-close"
-                    onClick={() => void handleDismiss(entry.name)}
-                    title={`关闭 ${entry.name}`}
-                    aria-label={`关闭 ${entry.name}`}
-                  >
-                    <Icon as={X} size={ICON_XS} />
-                  </button>
-                ) : null}
-              </div>
-            )
-          })}
-        </div>
-      ) : null}
-
       {snapshot ? (
         <>
-          <div className="terminal-meta">
-            <span className="terminal-meta-cmd" title={snapshot.command}>{snapshot.command}</span>
-            {activeBadge ? (
-              <span className={`terminal-status ${activeBadge.tone}`}>{activeBadge.text}</span>
-            ) : null}
-          </div>
 
           {snapshot.running && (snapshot.echoOff || snapshot.privacy) ? (
             <div className="terminal-banner is-privacy" role="status">
               <Icon as={Lock} size={ICON_XS} />
               <span className="terminal-banner-text">
                 {snapshot.echoOff
-                  ? '检测到密码输入：内容已自动隐藏，不会回显或进入 AI 上下文'
+                  ? '检测到密码输入：直接输入即可，内容已自动隐藏，不会回显或进入 AI 上下文'
                   : '隐私保护已开启：AI 暂时看不到此终端内容'}
               </span>
               {snapshot.privacy ? (
@@ -438,98 +787,97 @@ export const TerminalPanel = memo(function TerminalPanel({
           ) : snapshot.running && snapshot.waitingInput ? (
             <div className="terminal-banner is-waiting" role="status">
               <span className="terminal-banner-text">
-                需要你操作：{snapshot.waitingReason || '等待输入'}，在下方输入后按回车继续
+                需要你操作：{snapshot.waitingReason || '等待输入'}，直接输入即可
               </span>
             </div>
           ) : null}
-
-          <div
-            ref={screenRef}
-            className="terminal-screen"
-            onScroll={onScreenScroll}
-          >
-            <SelectionAsk hostRef={screenRef} source={`终端 ${snapshot.name}`} />
-            {snapshot.html ? (
-              <div
-                className="terminal-html"
-                dangerouslySetInnerHTML={{ __html: snapshot.html }}
-              />
-            ) : (
-              <pre className="terminal-plain">{snapshot.plain || '（暂无输出）'}</pre>
-            )}
-          </div>
-
-          {snapshot.interactive ? (
-            <div className="terminal-input-dock">
-              <div className="terminal-quick-keys">
-                <button
-                  type="button"
-                  className="terminal-key-btn"
-                  onClick={() => void sendRawInput('\x03')}
-                  title="发送 Ctrl+C 中止当前操作"
-                >
-                  Ctrl+C
-                </button>
-                <button
-                  type="button"
-                  className="terminal-key-btn"
-                  onClick={() => void sendRawInput('\x1b[A')}
-                  title="发送上方向键"
-                  aria-label="上方向键"
-                >
-                  <Icon as={ArrowUp} size={ICON_XS} />
-                </button>
-                <button
-                  type="button"
-                  className="terminal-key-btn"
-                  onClick={() => void sendRawInput('\x1b[B')}
-                  title="发送下方向键"
-                  aria-label="下方向键"
-                >
-                  <Icon as={ArrowDown} size={ICON_XS} />
-                </button>
-                <button
-                  type="button"
-                  className="terminal-key-btn"
-                  onClick={() => void sendRawInput('\r')}
-                  title="发送回车键"
-                >
-                  <Icon as={CornerDownLeft} size={ICON_XS} />
-                  <span>回车</span>
-                </button>
-                {inputErr ? <span className="terminal-input-err">{inputErr}</span> : null}
-              </div>
-              <div className="terminal-input-row">
-                <input
-                  ref={inputRef}
-                  className="terminal-input"
-                  type={snapshot.echoOff ? 'password' : 'text'}
-                  value={inputValue}
-                  onChange={(e) => setInputValue(e.target.value)}
-                  onKeyDown={handleInputKeyDown}
-                  placeholder={snapshot.echoOff ? '输入密码后按回车（自动隐藏）…' : '向终端输入内容后按回车（空框支持方向键 / Ctrl+C）…'}
-                  autoComplete="off"
-                  spellCheck={false}
-                />
-                <button
-                  type="button"
-                  className="terminal-send-btn"
-                  onClick={() => void handleSubmitLine()}
-                  title="发送到终端"
-                >
-                  发送
-                </button>
-              </div>
+          {inputErr ? (
+            <div className="terminal-banner is-error" role="alert">
+              <span className="terminal-banner-text">{inputErr}</span>
             </div>
           ) : null}
-        </>
-      ) : (
-        <div className="terminal-empty">
-          <div className="terminal-empty-title">当前会话还没有终端输出</div>
-          <div className="terminal-empty-sub">
-            AI 运行后台服务或耗时较长的命令时，实时彩色画面会显示在这里；需要你确认或输密码时可直接接管输入。
+
+          <div className={`terminal-screen-wrap ${snapshot.interactive ? 'is-interactive' : ''} ${termFocused ? 'is-focused' : ''}`}>
+            <div
+              ref={screenRef}
+              className="terminal-screen"
+              onScroll={onScreenScroll}
+              onMouseUp={handleScreenMouseUp}
+            >
+              <SelectionAsk hostRef={screenRef} source={terminalSourceLabel(snapshot)} />
+              <div
+                className="terminal-canvas"
+                style={canvasStyle}
+              >
+                <span ref={rulerRef} className="terminal-ruler" aria-hidden="true">0000000000</span>
+                {snapshot.interactive ? (
+                  <textarea
+                    ref={termInputRef}
+                    className="terminal-capture"
+                    style={{ left: `${cursorLeft}px`, top: `${cursorTop}px` }}
+                    aria-label={`终端 ${snapshot.name} 键盘输入`}
+                    autoCapitalize="off"
+                    autoComplete="off"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    rows={1}
+                    onFocus={() => {
+                      setTermFocused(true)
+                      void AgentService.SetInputMethod('en').catch(() => {})
+                    }}
+                    onBlur={() => setTermFocused(false)}
+                    onKeyDown={handleTermKeyDown}
+                    onChange={handleTermChange}
+                    onCompositionStart={handleTermCompositionStart}
+                    onCompositionEnd={handleTermCompositionEnd}
+                    onPaste={handleTermPaste}
+                  />
+                ) : null}
+                {formattedHtml ? (
+                  <div
+                    className="terminal-html"
+                    dangerouslySetInnerHTML={{ __html: formattedHtml }}
+                  />
+                ) : (
+                  <pre className="terminal-plain">{snapshot.plain || '（暂无输出）'}</pre>
+                )}
+                {showCursor ? (
+                  <span
+                    className={`terminal-cursor ${termFocused ? 'is-focused' : ''}`}
+                    style={{
+                      left: `${cursorLeft}px`,
+                      top: `${cursorTop}px`,
+                      width: `${metrics.w}px`,
+                      height: `${metrics.h}px`,
+                    }}
+                    aria-hidden="true"
+                  />
+                ) : null}
+              </div>
+            </div>
           </div>
+        </>
+      ) : listLoaded && entries.length === 0 ? (
+        <div className="terminal-empty">
+          <div className="terminal-empty-title">当前会话还没有终端</div>
+          <div className="terminal-empty-sub">
+            AI 运行命令时画面会显示在这里；你也可以随时新建一个辅助终端，在当前项目目录里直接敲命令，再一键发给 AI。
+          </div>
+          {sessionId ? (
+            <button
+              type="button"
+              className="terminal-empty-btn"
+              onClick={() => void handleNewShell()}
+              disabled={startingShell}
+            >
+              <Icon as={Plus} size={ICON_XS} />
+              <span>{startingShell ? '启动中…' : '新建辅助终端'}</span>
+            </button>
+          ) : null}
+          {inputErr ? <div className="terminal-input-err">{inputErr}</div> : null}
         </div>
+      ) : (
+        <div className="terminal-screen-wrap" aria-busy="true" />
       )}
     </aside>
   )

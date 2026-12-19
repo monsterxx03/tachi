@@ -46,23 +46,27 @@ type TerminalEntry struct {
 // TerminalSnapshot captures both the styled HTML screen for desktop rendering
 // and the clean plain-text screen for AI consumption.
 type TerminalSnapshot struct {
-	Name          string        `json:"name"`
-	Command       string        `json:"command"`
-	Status        ProcessStatus `json:"status"`
-	Running       bool          `json:"running"`
-	Interactive   bool          `json:"interactive"`
-	ExitCode      int           `json:"exitCode"`
-	StartedAt     string        `json:"startedAt"`
-	FinishedAt    string        `json:"finishedAt,omitempty"`
-	Title         string        `json:"title,omitempty"`
-	Cols          uint16        `json:"cols"`
-	Rows          uint16        `json:"rows"`
-	Plain         string        `json:"plain"`
-	HTML          string        `json:"html"`
-	EchoOff       bool          `json:"echoOff,omitempty"`
-	Privacy       bool          `json:"privacy,omitempty"`
-	WaitingInput  bool          `json:"waitingInput,omitempty"`
-	WaitingReason string        `json:"waitingReason,omitempty"`
+	Name           string        `json:"name"`
+	Command        string        `json:"command"`
+	Status         ProcessStatus `json:"status"`
+	Running        bool          `json:"running"`
+	Interactive    bool          `json:"interactive"`
+	ExitCode       int           `json:"exitCode"`
+	StartedAt      string        `json:"startedAt"`
+	FinishedAt     string        `json:"finishedAt,omitempty"`
+	Title          string        `json:"title,omitempty"`
+	Cols           uint16        `json:"cols"`
+	Rows           uint16        `json:"rows"`
+	CursorX        uint16        `json:"cursorX"`
+	CursorY        uint16        `json:"cursorY"`
+	CursorVisible  bool          `json:"cursorVisible"`
+	ScrollbackRows uint32        `json:"scrollbackRows"`
+	Plain          string        `json:"plain"`
+	HTML           string        `json:"html"`
+	EchoOff        bool          `json:"echoOff,omitempty"`
+	Privacy        bool          `json:"privacy,omitempty"`
+	WaitingInput   bool          `json:"waitingInput,omitempty"`
+	WaitingReason  string        `json:"waitingReason,omitempty"`
 }
 
 // EnableTerminal opts this ProcessManager into libghostty-vt backed terminal
@@ -186,12 +190,13 @@ func (pm *ProcessManager) startWithTerminal(ctx context.Context, name, command s
 	}
 
 	sess, err := termvt.Start(context.Background(), termvt.StartOptions{
-		Command: "bash",
-		Args:    []string{"-c", command},
-		Dir:     wdctx.Dir(ctx),
-		Env:     os.Environ(),
-		Cols:    cols,
-		Rows:    rows,
+		Command:      "bash",
+		Args:         []string{"-c", command},
+		Dir:          wdctx.Dir(ctx),
+		Env:          os.Environ(),
+		Cols:         cols,
+		Rows:         rows,
+		DisablePager: true,
 		OnUpdate: func() {
 			pm.scheduleTerminalOutput(name)
 		},
@@ -610,22 +615,26 @@ func terminalSnapshotFromVT(mp *ManagedProcess, raw termvt.Snapshot, status Proc
 		echoOff, waiting, reason = mp.evalInputState(raw.EchoOff, raw.Plain)
 	}
 	snap := &TerminalSnapshot{
-		Name:          mp.Name,
-		Command:       mp.Command,
-		Status:        status,
-		Running:       isRunning,
-		Interactive:   isRunning && mp.termSess != nil,
-		ExitCode:      exitCode,
-		StartedAt:     mp.StartedAt.Format(time.RFC3339),
-		Title:         raw.Title,
-		Cols:          raw.Cols,
-		Rows:          raw.Rows,
-		Plain:         raw.Plain,
-		HTML:          raw.HTML,
-		EchoOff:       echoOff,
-		Privacy:       mp.privacyMode.Load(),
-		WaitingInput:  waiting,
-		WaitingReason: reason,
+		Name:           mp.Name,
+		Command:        mp.Command,
+		Status:         status,
+		Running:        isRunning,
+		Interactive:    isRunning && mp.termSess != nil,
+		ExitCode:       exitCode,
+		StartedAt:      mp.StartedAt.Format(time.RFC3339),
+		Title:          raw.Title,
+		Cols:           raw.Cols,
+		Rows:           raw.Rows,
+		CursorX:        raw.Cursor.X,
+		CursorY:        raw.Cursor.Y,
+		CursorVisible:  isRunning && raw.Cursor.Visible,
+		ScrollbackRows: raw.ScrollbackRows,
+		Plain:          raw.Plain,
+		HTML:           raw.HTML,
+		EchoOff:        echoOff,
+		Privacy:        mp.privacyMode.Load(),
+		WaitingInput:   waiting,
+		WaitingReason:  reason,
 	}
 	if !finishedAt.IsZero() {
 		snap.FinishedAt = finishedAt.Format(time.RFC3339)

@@ -201,7 +201,7 @@ const codeStyles = StyleSheet.create({
   copyText: { fontSize: 11 },
 });
 
-function styleOf(t: ThemeTokens, color: string, inUser?: boolean): MarkdownStyleMap {
+function styleOf(t: ThemeTokens, color: string, inUser?: boolean, wide?: boolean): MarkdownStyleMap {
   const mono = { fontFamily: MONO_FONT };
   const heading = (size: number) => ({
     color: t.title,
@@ -219,7 +219,8 @@ function styleOf(t: ThemeTokens, color: string, inUser?: boolean): MarkdownStyle
       flexWrap: 'wrap',
       flexDirection: 'row',
       alignItems: 'flex-start',
-      width: '100%',
+      width: inUser && !wide ? undefined : '100%',
+      flexShrink: 1,
     },
     heading1: heading(19),
     heading2: heading(17.5),
@@ -242,8 +243,18 @@ function styleOf(t: ThemeTokens, color: string, inUser?: boolean): MarkdownStyle
       paddingVertical: 8,
       marginVertical: 8,
     },
-    bullet_list_icon: { color: t.accent, marginLeft: 8, marginRight: 8 },
-    ordered_list_icon: { color: t.accent, marginLeft: 8, marginRight: 8 },
+    bullet_list_icon: {
+      color: t.accent,
+      marginLeft: inUser ? 2 : 8,
+      marginRight: inUser ? 6 : 8,
+    },
+    bullet_list_content: { flex: 1, minWidth: 0 },
+    ordered_list_icon: {
+      color: t.accent,
+      marginLeft: inUser ? 2 : 8,
+      marginRight: inUser ? 6 : 8,
+    },
+    ordered_list_content: { flex: 1, minWidth: 0 },
     code_inline: {
       color: inUser ? t.userInk : t.codeInk,
       backgroundColor: inUser ? t.washStrong : t.inputBg,
@@ -324,26 +335,34 @@ function cachedRules(t: ThemeTokens): RenderRules {
   return rules;
 }
 
-function cachedStyle(t: ThemeTokens, color: string, inUser: boolean): MarkdownStyleMap {
+function cachedStyle(t: ThemeTokens, color: string, inUser: boolean, wide: boolean): MarkdownStyleMap {
   let byKey = styleCache.get(t);
   if (!byKey) {
     byKey = new Map();
     styleCache.set(t, byKey);
   }
-  const key = `${color}|${inUser ? 1 : 0}`;
+  const key = `${color}|${inUser ? 1 : 0}|${wide ? 1 : 0}`;
   let style = byKey.get(key);
   if (!style) {
-    style = styleOf(t, color, inUser);
+    style = styleOf(t, color, inUser, wide);
     byKey.set(key, style);
   }
   return style;
 }
 
-export const Markdown = memo(function Markdown({ text, ink }: { text: string; ink?: string }) {
+export const Markdown = memo(function Markdown({
+  text,
+  ink,
+  wide = true,
+}: {
+  text: string;
+  ink?: string;
+  wide?: boolean;
+}) {
   const { tokens: t } = useTheme();
   const color = ink ?? t.text;
   const rules = cachedRules(t);
-  const style = cachedStyle(t, color, ink != null);
+  const style = cachedStyle(t, color, ink != null, wide);
 
   return (
     <MarkdownView style={style} rules={rules} textcomponent={SelectableText} mergeStyle>

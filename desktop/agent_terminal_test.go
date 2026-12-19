@@ -9,6 +9,7 @@ import (
 	"github.com/monsterxx03/tachi/agent"
 	"github.com/monsterxx03/tachi/agent/tools"
 	"github.com/monsterxx03/tachi/config"
+	"github.com/monsterxx03/tachi/session"
 	"github.com/stretchr/testify/require"
 )
 
@@ -114,4 +115,70 @@ func TestTerminalBindings_WriteInputAndPrivacy(t *testing.T) {
 		snap := svc.GetTerminalSnapshot("s1", "prompt")
 		return snap != nil && !snap.Running && strings.Contains(snap.Plain, "GOT:yes")
 	}, 5*time.Second, 25*time.Millisecond)
+}
+
+func TestTerminalBindings_UserShellLifecycleAndIsolation(t *testing.T) {
+	d, store := cronTestApp(t)
+	t.Cleanup(d.closeAllUserTerminals)
+
+	workDir := t.TempDir()
+	addSession(t, store, &session.Session{ID: "s-shell", Title: "shell session", WorkingDir: workDir})
+
+	svc := &AgentService{desk: d}
+
+	// Works even before the session's agent is lazily created.
+	started := svc.StartSessionShell("s-shell")
+	require.Empty(t, started.Error)
+	require.Equal(t, "shell-1", started.Name)
+
+	// User shells must NEVER pollute AI background task lists.
+	require.Empty(t, svc.ListBackgroundTasks("s-shell"))
+
+	entries := svc.ListSessionTerminals("s-shell")
+	require.Len(t, entries, 1)
+	require.Equal(t, termKindShell, entries[0].Kind)
+	require.True(t, entries[0].Running)
+	require.Equal(t, workDir, entries[0].Dir)
+
+	require.Equal(t, "ok", svc.WriteSessionTerminal("s-shell", "shell-1", "pwd; echo SHELL_OK\r"))
+	require.Eventually(t, func() bool {
+		snap := svc.GetTerminalSnapshot("s-shell", "shell-1")
+		return snap != nil && strings.Contains(snap.Plain, "SHELL_OK") && strings.Contains(snap.Plain, workDir)
+	}, 5*time.Second, 30*time.Millisecond)
+
+	// An idle interactive shell (zsh/bash line editor) must NOT trigger EchoOff.
+	liveSnap := svc.GetTerminalSnapshot("s-shell", "shell-1")
+	require.NotNil(t, liveSnap)
+	require.False(t, liveSnap.EchoOff, "interactive shell prompt must not falsely trigger password echo-off")
+
+	// Opening a second shell appends it on the right (chronological tab order).
+	started2 := svc.StartSessionShell("s-shell")
+	require.Empty(t, started2.Error)
+	require.Equal(t, "shell-2", started2.Name)
+	entries2 := svc.ListSessionTerminals("s-shell")
+	require.Len(t, entries2, 2)
+	require.Equal(t, "shell-1", entries2[0].Name)
+	require.Equal(t, "shell-2", entries2[1].Name)
+
+	// Exiting a shell (e.g. Ctrl+D / exit) automatically closes its tab.
+	require.Equal(t, "ok", svc.WriteSessionTerminal("s-shell", "shell-2", "exit\r"))
+	require.Eventually(t, func() bool {
+		list := svc.ListSessionTerminals("s-shell")
+		return len(list) == 1 && list[0].Name == "shell-1"
+	}, 5*time.Second, 30*time.Millisecond)
+	require.Nil(t, svc.GetTerminalSnapshot("s-shell", "shell-2"))
+
+	// Closing a still-running auxiliary shell stops and removes it in one step.
+	require.Equal(t, "ok", svc.DismissSessionTerminal("s-shell", "shell-1"))
+	require.Empty(t, svc.ListSessionTerminals("s-shell"))
+	require.Nil(t, svc.GetTerminalSnapshot("s-shell", "shell-1"))
+}
+
+func TestSetInputMethod_Safe(t *testing.T) {
+	// Nil desktopApp and inactive test process must be clean no-ops.
+	(&AgentService{}).SetInputMethod("en")
+	svc := &AgentService{desk: newDesktopApp()}
+	for _, mode := range []string{"en", "zh", "", "invalid"} {
+		svc.SetInputMethod(mode)
+	}
 }

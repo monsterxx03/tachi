@@ -81,6 +81,9 @@
   // 拒绝 ≠ 中止：回合必须继续跑完，模型给出回复。bash 那张卡在这里是 errCancelled。
   const reply = await smoke.waitText('.msg-assistant', '那用现有工具继续', 30000)
   smoke.check('拒绝后回合继续跑完了（不是 errCancelled）', !!reply, smoke.text('.chat-content').slice(-80))
+  const head1 = smoke.q('.process-head')
+  if (head1) smoke.click(head1)
+  if (!(await smoke.waitFor(() => smoke.qa('.tool-status').length > 0, '展开后第一轮工具卡出现'))) return smoke.finish()
   const status = smoke.qa('.tool-status')
   smoke.check('这次搜索是失败状态（工具没跑）',
     status.length > 0 && status.every((s) => s.className.indexOf('err') >= 0),
@@ -95,6 +98,9 @@
   smoke.check('第二次搜索没有被卡住（会话级的拒绝生效，没有再问）', !!reply2, smoke.text('.chat-content').slice(-80))
   smoke.check('全程只出现过一张确认卡', smoke.qa('.perm-form').length === 0, smoke.qa('.perm-form').length + ' 张卡还在')
   // 第二次调用的工具结果同样是失败：它必须已经在本会话里被记下了。
+  const heads = smoke.qa('.process-head')
+  if (heads.length >= 2) smoke.click(heads[heads.length - 1])
+  if (!(await smoke.waitFor(() => smoke.qa('.tool-status').length >= 2, '展开后第二轮工具卡出现'))) return smoke.finish()
   const status2 = smoke.qa('.tool-status')
   smoke.check('第二次调用也是失败状态（被拒，而不是执行了）',
     status2.length >= 2 && status2.every((s) => s.className.indexOf('err') >= 0),

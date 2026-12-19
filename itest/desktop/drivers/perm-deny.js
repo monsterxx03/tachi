@@ -19,6 +19,9 @@
 
   const reply = await smoke.waitText('.msg-assistant', '我不执行了', 30000)
   smoke.check('拒绝后回合继续，模型给出了回复', !!reply, smoke.text('.chat-content').slice(-80))
+  const head = smoke.q('.process-head')
+  if (head) smoke.click(head)
+  if (!(await smoke.waitFor(() => smoke.qa('.tool-status').length > 0, '展开后工具卡出现'))) return smoke.finish()
   const status = smoke.qa('.tool-status')
   smoke.check('工具卡是失败状态（命令没跑）', status.length > 0 && status.every((s) => s.className.indexOf('err') >= 0),
     status.map((s) => s.className).join(','))

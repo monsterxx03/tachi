@@ -2102,6 +2102,9 @@ export function Composer({ api, running, cronRunning, onStop, onPageTurn, status
               aria-multiline="true"
               aria-label="发送消息给 Tachi"
               style={inputStyle}
+              onFocus={() => {
+                void AgentService.SetInputMethod('zh').catch(() => {})
+              }}
               onInput={() => {
                 if (composingRef.current) return
                 syncFromEditor()

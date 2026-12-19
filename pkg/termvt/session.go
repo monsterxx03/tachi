@@ -27,26 +27,28 @@ const (
 
 // StartOptions configures a live PTY-backed terminal session.
 type StartOptions struct {
-	Command  string
-	Args     []string
-	Dir      string
-	Env      []string
-	Cols     uint16
-	Rows     uint16
-	OnUpdate func()
+	Command      string
+	Args         []string
+	Dir          string
+	Env          []string
+	Cols         uint16
+	Rows         uint16
+	DisablePager bool
+	OnUpdate     func()
 }
 
 // Snapshot captures both the clean AI view and styled UI view of a terminal.
 type Snapshot struct {
-	Plain    string      `json:"plain"`
-	HTML     string      `json:"html"`
-	Cursor   CursorState `json:"cursor"`
-	Title    string      `json:"title,omitempty"`
-	Cols     uint16      `json:"cols"`
-	Rows     uint16      `json:"rows"`
-	EchoOff  bool        `json:"echoOff"`
-	Running  bool        `json:"running"`
-	ExitCode int         `json:"exitCode"`
+	Plain          string      `json:"plain"`
+	HTML           string      `json:"html"`
+	Cursor         CursorState `json:"cursor"`
+	ScrollbackRows uint32      `json:"scrollbackRows"`
+	Title          string      `json:"title,omitempty"`
+	Cols           uint16      `json:"cols"`
+	Rows           uint16      `json:"rows"`
+	EchoOff        bool        `json:"echoOff"`
+	Running        bool        `json:"running"`
+	ExitCode       int         `json:"exitCode"`
 }
 
 // Session owns a running command attached to a PTY and a libghostty-vt Screen.
@@ -89,7 +91,7 @@ func Start(ctx context.Context, opts StartOptions) (*Session, error) {
 
 	cmd := exec.CommandContext(ctx, opts.Command, opts.Args...)
 	cmd.Dir = opts.Dir
-	cmd.Env = ensureTermEnv(opts.Env)
+	cmd.Env = ensureTermEnv(opts.Env, opts.DisablePager)
 
 	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: rows, Cols: cols})
 	if err != nil {
@@ -113,18 +115,52 @@ func Start(ctx context.Context, opts StartOptions) (*Session, error) {
 	return s, nil
 }
 
-func ensureTermEnv(env []string) []string {
+var noPagerEnvVars = [][2]string{
+	{"PAGER", "cat"},
+	{"GIT_PAGER", "cat"},
+	{"MANPAGER", "cat"},
+	{"SYSTEMD_PAGER", "cat"},
+	{"GH_PAGER", "cat"},
+	{"GLAB_PAGER", "cat"},
+	{"AWS_PAGER", ""},
+	{"BAT_PAGER", ""},
+	{"PSQL_PAGER", "cat"},
+	{"DELTA_PAGER", "cat"},
+	{"LESS", "-FRX"},
+}
+
+func isNoPagerKey(kv string) bool {
+	eq := strings.IndexByte(kv, '=')
+	if eq <= 0 {
+		return false
+	}
+	key := kv[:eq]
+	for _, pair := range noPagerEnvVars {
+		if key == pair[0] {
+			return true
+		}
+	}
+	return false
+}
+
+func ensureTermEnv(env []string, disablePager bool) []string {
 	base := env
 	if len(base) == 0 {
 		base = os.Environ()
 	}
-	out := make([]string, 0, len(base)+3)
+	extraCap := 3
+	if disablePager {
+		extraCap += len(noPagerEnvVars)
+	}
+	out := make([]string, 0, len(base)+extraCap)
 	hasColorTerm := false
 	hasCLIColor := false
 	for _, kv := range base {
 		switch {
 		case strings.HasPrefix(kv, "TERM="):
 			// Always replace inherited TERM (GUI apps often inherit empty or "dumb").
+			continue
+		case disablePager && isNoPagerKey(kv):
 			continue
 		case strings.HasPrefix(kv, "COLORTERM="):
 			hasColorTerm = true
@@ -139,6 +175,11 @@ func ensureTermEnv(env []string) []string {
 	}
 	if !hasCLIColor {
 		out = append(out, "CLICOLOR=1")
+	}
+	if disablePager {
+		for _, pair := range noPagerEnvVars {
+			out = append(out, pair[0]+"="+pair[1])
+		}
 	}
 	return out
 }
@@ -277,21 +318,26 @@ func (s *Session) Snapshot() (Snapshot, error) {
 	if err != nil {
 		return Snapshot{}, err
 	}
+	scrollback, err := s.screen.ScrollbackRows()
+	if err != nil {
+		return Snapshot{}, err
+	}
 	title, err := s.screen.Title()
 	if err != nil {
 		return Snapshot{}, err
 	}
 	cols, rows := s.screen.Size()
 	return Snapshot{
-		Plain:    plain,
-		HTML:     html,
-		Cursor:   cursor,
-		Title:    title,
-		Cols:     cols,
-		Rows:     rows,
-		EchoOff:  s.IsEchoOff(),
-		Running:  s.running.Load(),
-		ExitCode: int(s.exitCode.Load()),
+		Plain:          plain,
+		HTML:           html,
+		Cursor:         cursor,
+		ScrollbackRows: scrollback,
+		Title:          title,
+		Cols:           cols,
+		Rows:           rows,
+		EchoOff:        s.IsEchoOff(),
+		Running:        s.running.Load(),
+		ExitCode:       int(s.exitCode.Load()),
 	}, nil
 }
 

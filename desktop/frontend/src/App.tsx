@@ -1214,6 +1214,7 @@ function App() {
   const [terminalWidth, setTerminalWidth] = useState(TERMINAL_PANEL_DEFAULT_WIDTH)
   const [selectedTerminal, setSelectedTerminal] = useState('')
   const [waitingTerminal, setWaitingTerminal] = useState<{ name: string; reason: string } | null>(null)
+  const [hasLiveTerminal, setHasLiveTerminal] = useState(false)
   // What the backend reports about the session's side-channel runs: `live` while one is
   // running, `result` once it ended (see agentEvents.ts). The panel needs the first, the
   // conversation's one-line anchor the second.
@@ -2184,9 +2185,12 @@ function App() {
     }
   }, [])
 
+  const autoOpenedWaitRef = useRef('')
   const loadTerminalWaiting = useCallback(async (sid: string) => {
     if (!sid) {
       setWaitingTerminal(null)
+      setHasLiveTerminal(false)
+      autoOpenedWaitRef.current = ''
       return
     }
     try {
@@ -2194,14 +2198,26 @@ function App() {
       if (bgTasksSessionRef.current !== sid) return
       const hit = list.find((t) => t.running && t.waitingInput)
       setWaitingTerminal(hit ? { name: hit.name, reason: hit.waitingReason || '等待输入' } : null)
+      setHasLiveTerminal(list.some((t) => t.running))
+      if (hit) {
+        const waitKey = `${sid}\0${hit.name}`
+        if (autoOpenedWaitRef.current !== waitKey) {
+          autoOpenedWaitRef.current = waitKey
+          setTerminalVisible(true, hit.name)
+        }
+      } else {
+        autoOpenedWaitRef.current = ''
+      }
     } catch {
       /* ignore transient read errors */
     }
-  }, [])
+  }, [setTerminalVisible])
 
   useEffect(() => {
     setBgTasks([])
     setWaitingTerminal(null)
+    setHasLiveTerminal(false)
+    autoOpenedWaitRef.current = ''
     setTasksNotice('')
     setStoppingTasks({})
     setStoppingAllTasks(false)
@@ -3006,7 +3022,7 @@ function App() {
       // ⌘J toggles the right-side terminal panel (live background command output).
       else if (e.key.toLowerCase() === 'j' && !e.shiftKey) {
         e.preventDefault()
-        setTerminalVisible(!terminalOpen)
+        setTerminalVisible(!terminalOpen, !terminalOpen && waitingTerminal ? waitingTerminal.name : undefined)
       }
       // All palettes are the same box in the same place, so opening one closes the others —
       // and each is a toggle, so its own key closes it again.
@@ -3067,7 +3083,7 @@ function App() {
   }, [newChat, newChatLikeCurrent, askDeleteCurrent, jumpToAttention, shortcutsOpen, confirmDel, menu, rewindMenu, rewindCard, reminderModal, chain, openChain, currentId, allSessions,
     projectMenu, projectForm, confirmDelProject, editingProject, paletteOpen, sessionPaletteOpen, filePaletteOpen, modelPalette, view,
     // ⌘E and ⌘J carry their right-column states (both are toggles), so both halves are dependencies.
-    fileTreeOpen, setFileTreeVisible, terminalOpen, setTerminalVisible,
+    fileTreeOpen, setFileTreeVisible, terminalOpen, setTerminalVisible, waitingTerminal,
     // Listed because it is captured by value: availability arrives once, after mount, and a closure
     // from the first render would hold `false` forever (⌘⇧M would be a dead key). `composer` itself
     // is deliberately absent — every method this handler calls is a stable useCallback.
@@ -3919,9 +3935,11 @@ function App() {
               it is what the reader calls this conversation, and with the sidebar folded there was
               otherwise nothing on screen saying which one was open. */}
           <header className="titlebar drag-region">
-            <button className={`sidebar-toggle no-drag ${sidebarCollapsed ? 'is-collapsed' : ''}`} onClick={() => setSidebarCollapsed((v) => !v)} title={`${sidebarCollapsed ? '展开会话侧栏' : '收起会话侧栏'}（${MOD_KEY}B）`}>
-              <Icon as={PanelLeft} size={ICON_MD} />
-            </button>
+            {sidebarCollapsed ? null : (
+              <button className="sidebar-toggle no-drag" onClick={() => setSidebarCollapsed(true)} title={`收起会话侧栏（${MOD_KEY}B）`}>
+                <Icon as={PanelLeft} size={ICON_MD} />
+              </button>
+            )}
             <div className="titlebar-title" title={sessionTitle || undefined}>{sessionTitle}</div>
             <div className="titlebar-right no-drag">
               <AttentionPill
@@ -3955,7 +3973,7 @@ function App() {
                 title={fileTreeOpen ? '收起文件树' : `展开文件树（${MOD_KEY}E）`}>
                 <Icon as={FileText} size={ICON_MD} />
               </button>
-              <button className={`sidebar-toggle terminal-toggle no-drag ${terminalOpen ? '' : 'is-collapsed'} ${waitingTerminal ? 'is-waiting' : bgTasks.some((t) => t.kind === 'process') ? 'has-live' : ''}`}
+              <button className={`sidebar-toggle terminal-toggle no-drag ${terminalOpen ? '' : 'is-collapsed'} ${waitingTerminal ? 'is-waiting' : (hasLiveTerminal || bgTasks.some((t) => t.kind === 'process')) ? 'has-live' : ''}`}
                 onClick={() => setTerminalVisible(!terminalOpen, !terminalOpen && waitingTerminal ? waitingTerminal.name : undefined)}
                 title={waitingTerminal
                   ? `终端等待输入：${waitingTerminal.name}（${waitingTerminal.reason} · ${MOD_KEY}J）`
@@ -4311,9 +4329,15 @@ function App() {
             onResizeCommit={commitTerminalWidth}
             onStopProcess={async (name) => {
               if (!currentId) return
-              await AgentService.StopBackgroundTask(currentId, 'process', name)
+              await AgentService.StopSessionTerminal(currentId, name)
               await loadBgTasks(currentId)
+              await loadTerminalWaiting(currentId)
             }}
+            onQuoteToComposer={!managedSession ? (source, text) => {
+              composer.insertQuote(source, text)
+              composer.focusInput()
+              flashAction('已放入输入框')
+            } : undefined}
             onClose={() => setTerminalVisible(false)}
           />
         ) : null}
@@ -4640,6 +4664,8 @@ function App() {
               <div className="shortcut-row"><kbd>{MOD_KEY} B</kbd><span>折叠 / 展开侧栏</span></div>
               <div className="shortcut-row"><kbd>{MOD_KEY} E</kbd><span>文件树（右侧的工作区目录；点一个文件就在会话这一列打开它）</span></div>
               <div className="shortcut-row"><kbd>{MOD_KEY} J</kbd><span>终端面板（右侧的后台命令实时画面）</span></div>
+              <div className="shortcut-row"><kbd>{IS_MAC ? `${MOD_KEY} T` : `${MOD_KEY} ⇧ T`}</kbd><span>在当前会话新建辅助终端标签（终端面板打开时生效）</span></div>
+              <div className="shortcut-row"><kbd>{MOD_KEY} ⇧ [ / ]</kbd><span>切换上一个 / 下一个终端标签（焦点在终端内时也支持 {MOD_KEY} ⇧ ← / → 与 {MOD_KEY} 1~9）</span></div>
               <div className="shortcut-row"><kbd>{MOD_KEY} ?</kbd><span>显示本快捷键列表</span></div>
               <div className="shortcut-section">旁路面板 / diff / 文件预览</div>
               <div className="shortcut-row"><kbd>{MOD_KEY} F</kbd><span>在本页查找（Enter / Shift+Enter 上下，Esc 关闭）</span></div>

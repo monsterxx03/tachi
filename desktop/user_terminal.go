@@ -1,0 +1,379 @@
+package main
+
+// User-opened auxiliary shells (Phase 3): interactive shells launched directly
+// by the user in a session's working directory from the right-side terminal
+// panel. Kept separate from agent ProcessManager so user shells never pollute
+// AI background-task lists, never trigger idle wakes, and never emit
+// manual-stop notices to the model.
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/monsterxx03/tachi/pkg/termvt"
+)
+
+const (
+	termKindTask  = "task"
+	termKindShell = "shell"
+
+	userTermCoalesce = 16 * time.Millisecond
+)
+
+type userTerminal struct {
+	name      string
+	sessionID string
+	dir       string
+	command   string
+	startedAt time.Time
+	sess      *termvt.Session
+
+	running atomic.Bool
+	privacy atomic.Bool
+
+	mu        sync.Mutex
+	finalSnap *TerminalSnapshotVO
+}
+
+type userTerminalStore struct {
+	mu     sync.Mutex
+	bySess map[string][]*userTerminal
+	seq    map[string]int
+	timers map[string]*time.Timer
+}
+
+func resolveUserShell() string {
+	if sh := os.Getenv("SHELL"); sh != "" {
+		if st, err := os.Stat(sh); err == nil && !st.IsDir() {
+			return sh
+		}
+	}
+	for _, candidate := range []string{"/bin/zsh", "/bin/bash", "/bin/sh"} {
+		if st, err := os.Stat(candidate); err == nil && !st.IsDir() {
+			return candidate
+		}
+	}
+	return "/bin/sh"
+}
+
+func (d *desktopApp) resolveShellWorkDir(sessionID string) string {
+	if sessionID != "" {
+		if primary, _ := d.sessionRoots(sessionID); primary != "" {
+			if st, err := os.Stat(primary); err == nil && st.IsDir() {
+				return primary
+			}
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return home
+	}
+	return "/"
+}
+
+func (d *desktopApp) scheduleUserTermUpdate(sessionID, name string) {
+	key := sessionID + "\x00" + name
+	d.userTerms.mu.Lock()
+	if d.userTerms.timers == nil {
+		d.userTerms.timers = make(map[string]*time.Timer)
+	}
+	if _, pending := d.userTerms.timers[key]; pending {
+		d.userTerms.mu.Unlock()
+		return
+	}
+	d.userTerms.timers[key] = time.AfterFunc(userTermCoalesce, func() {
+		d.userTerms.mu.Lock()
+		delete(d.userTerms.timers, key)
+		d.userTerms.mu.Unlock()
+		d.emit(terminalUpdatedEvent, map[string]any{
+			"sessionId": sessionID,
+			"name":      name,
+		})
+	})
+	d.userTerms.mu.Unlock()
+}
+
+func (d *desktopApp) emitUserTermUpdateNow(sessionID, name string) {
+	key := sessionID + "\x00" + name
+	d.userTerms.mu.Lock()
+	if t, ok := d.userTerms.timers[key]; ok {
+		t.Stop()
+		delete(d.userTerms.timers, key)
+	}
+	d.userTerms.mu.Unlock()
+	d.emit(terminalUpdatedEvent, map[string]any{
+		"sessionId": sessionID,
+		"name":      name,
+	})
+}
+
+func (d *desktopApp) startUserShell(sessionID string) (string, string) {
+	if !d.terminalCapable() {
+		return "", "无头模式不支持交互终端"
+	}
+	if sessionID == "" {
+		return "", "请先打开一个会话"
+	}
+
+	shell := resolveUserShell()
+	dir := d.resolveShellWorkDir(sessionID)
+
+	d.userTerms.mu.Lock()
+	if d.userTerms.seq == nil {
+		d.userTerms.seq = make(map[string]int)
+	}
+	d.userTerms.seq[sessionID]++
+	name := fmt.Sprintf("shell-%d", d.userTerms.seq[sessionID])
+	d.userTerms.mu.Unlock()
+
+	sess, err := termvt.Start(context.Background(), termvt.StartOptions{
+		Command:      shell,
+		Dir:          dir,
+		Env:          os.Environ(),
+		Cols:         defaultDesktopTermCols,
+		Rows:         defaultDesktopTermRows,
+		DisablePager: true,
+		OnUpdate: func() {
+			d.scheduleUserTermUpdate(sessionID, name)
+		},
+	})
+	if err != nil {
+		return "", fmt.Sprintf("启动终端失败：%v", err)
+	}
+
+	ut := &userTerminal{
+		name:      name,
+		sessionID: sessionID,
+		dir:       dir,
+		command:   filepath.Base(shell),
+		startedAt: time.Now(),
+		sess:      sess,
+	}
+	ut.running.Store(true)
+
+	d.userTerms.mu.Lock()
+	if d.userTerms.bySess == nil {
+		d.userTerms.bySess = make(map[string][]*userTerminal)
+	}
+	d.userTerms.bySess[sessionID] = append(d.userTerms.bySess[sessionID], ut)
+	d.userTerms.mu.Unlock()
+
+	go func() {
+		code, waitErr := sess.Wait()
+		status := "exited"
+		if waitErr != nil && code < 0 {
+			status = "error"
+		}
+		ut.finalize(status, code)
+		_ = sess.Close()
+		d.removeUserShell(sessionID, ut)
+		d.emitUserTermUpdateNow(sessionID, name)
+	}()
+
+	d.emitUserTermUpdateNow(sessionID, name)
+	return name, ""
+}
+
+func (ut *userTerminal) finalize(status string, exitCode int) {
+	ut.mu.Lock()
+	if ut.finalSnap != nil {
+		ut.mu.Unlock()
+		return
+	}
+	ut.running.Store(false)
+	snap := &TerminalSnapshotVO{
+		Name:        ut.name,
+		Kind:        termKindShell,
+		Dir:         ut.dir,
+		Command:     ut.command,
+		Status:      status,
+		Running:     false,
+		Interactive: false,
+		ExitCode:    exitCode,
+		StartedAt:   ut.startedAt.Format(time.RFC3339),
+		FinishedAt:  time.Now().Format(time.RFC3339),
+		Privacy:     ut.privacy.Load(),
+	}
+	if raw, err := ut.sess.Snapshot(); err == nil {
+		snap.Title = raw.Title
+		snap.Cols = int(raw.Cols)
+		snap.Rows = int(raw.Rows)
+		snap.Plain = raw.Plain
+		snap.HTML = raw.HTML
+	}
+	ut.finalSnap = snap
+	ut.mu.Unlock()
+}
+
+func (ut *userTerminal) snapshot() *TerminalSnapshotVO {
+	ut.mu.Lock()
+	if ut.finalSnap != nil {
+		copied := *ut.finalSnap
+		ut.mu.Unlock()
+		return &copied
+	}
+	ut.mu.Unlock()
+
+	raw, err := ut.sess.Snapshot()
+	if err != nil {
+		return nil
+	}
+	isRunning := ut.running.Load() && raw.Running
+	return &TerminalSnapshotVO{
+		Name:           ut.name,
+		Kind:           termKindShell,
+		Dir:            ut.dir,
+		Command:        ut.command,
+		Status:         "running",
+		Running:        isRunning,
+		Interactive:    isRunning,
+		ExitCode:       raw.ExitCode,
+		StartedAt:      ut.startedAt.Format(time.RFC3339),
+		Title:          raw.Title,
+		Cols:           int(raw.Cols),
+		Rows:           int(raw.Rows),
+		CursorX:        int(raw.Cursor.X),
+		CursorY:        int(raw.Cursor.Y),
+		CursorVisible:  isRunning && raw.Cursor.Visible,
+		ScrollbackRows: int(raw.ScrollbackRows),
+		Plain:          raw.Plain,
+		HTML:           raw.HTML,
+		EchoOff:        isRunning && raw.EchoOff,
+		Privacy:        ut.privacy.Load(),
+	}
+}
+
+func (ut *userTerminal) entry() TerminalEntryVO {
+	ut.mu.Lock()
+	if ut.finalSnap != nil {
+		s := ut.finalSnap
+		ut.mu.Unlock()
+		return TerminalEntryVO{
+			Name:       s.Name,
+			Kind:       termKindShell,
+			Dir:        s.Dir,
+			Command:    s.Command,
+			Status:     s.Status,
+			Running:    false,
+			ExitCode:   s.ExitCode,
+			StartedAt:  s.StartedAt,
+			FinishedAt: s.FinishedAt,
+			Title:      s.Title,
+			Privacy:    s.Privacy,
+		}
+	}
+	ut.mu.Unlock()
+
+	isRunning := ut.running.Load()
+	return TerminalEntryVO{
+		Name:        ut.name,
+		Kind:        termKindShell,
+		Dir:         ut.dir,
+		Command:     ut.command,
+		Status:      "running",
+		Running:     isRunning,
+		Interactive: isRunning,
+		StartedAt:   ut.startedAt.Format(time.RFC3339),
+		EchoOff:     isRunning && ut.sess.IsEchoOff(),
+		Privacy:     ut.privacy.Load(),
+	}
+}
+
+func (d *desktopApp) findUserShell(sessionID, name string) *userTerminal {
+	d.userTerms.mu.Lock()
+	defer d.userTerms.mu.Unlock()
+	for _, ut := range d.userTerms.bySess[sessionID] {
+		if ut.name == name {
+			return ut
+		}
+	}
+	return nil
+}
+
+func (d *desktopApp) removeUserShell(sessionID string, target *userTerminal) {
+	d.userTerms.mu.Lock()
+	list := d.userTerms.bySess[sessionID]
+	for i, ut := range list {
+		if ut == target {
+			d.userTerms.bySess[sessionID] = append(list[:i], list[i+1:]...)
+			break
+		}
+	}
+	d.userTerms.mu.Unlock()
+}
+
+func (d *desktopApp) listUserShells(sessionID string) []TerminalEntryVO {
+	d.userTerms.mu.Lock()
+	list := append([]*userTerminal(nil), d.userTerms.bySess[sessionID]...)
+	d.userTerms.mu.Unlock()
+
+	// Chronological order (oldest → newest) so newly opened shells appear at the rightmost tab.
+	out := make([]TerminalEntryVO, 0, len(list))
+	for _, ut := range list {
+		out = append(out, ut.entry())
+	}
+	return out
+}
+
+func (d *desktopApp) stopUserShell(sessionID, name string) (string, bool) {
+	ut := d.findUserShell(sessionID, name)
+	if ut == nil {
+		return "", false
+	}
+	ut.finalize("killed", -1)
+	_ = ut.sess.Close()
+	d.removeUserShell(sessionID, ut)
+	d.emitUserTermUpdateNow(sessionID, name)
+	return "已停止 " + name, true
+}
+
+func (d *desktopApp) dismissUserShell(sessionID, name string) (bool, bool) {
+	d.userTerms.mu.Lock()
+	list := d.userTerms.bySess[sessionID]
+	idx := -1
+	for i, ut := range list {
+		if ut.name == name {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		d.userTerms.mu.Unlock()
+		return false, false
+	}
+	ut := list[idx]
+	d.userTerms.bySess[sessionID] = append(list[:idx], list[idx+1:]...)
+	d.userTerms.mu.Unlock()
+
+	if ut.running.Load() {
+		ut.finalize("killed", -1)
+		_ = ut.sess.Close()
+	}
+	d.emitUserTermUpdateNow(sessionID, name)
+	return true, true
+}
+
+// closeAllUserTerminals cleanly shuts down every auxiliary shell started across
+// all sessions when the desktop app exits.
+func (d *desktopApp) closeAllUserTerminals() {
+	d.userTerms.mu.Lock()
+	var all []*userTerminal
+	for _, list := range d.userTerms.bySess {
+		all = append(all, list...)
+	}
+	d.userTerms.bySess = nil
+	for _, t := range d.userTerms.timers {
+		t.Stop()
+	}
+	d.userTerms.timers = nil
+	d.userTerms.mu.Unlock()
+
+	for _, ut := range all {
+		ut.finalize("killed", -1)
+		_ = ut.sess.Close()
+	}
+}

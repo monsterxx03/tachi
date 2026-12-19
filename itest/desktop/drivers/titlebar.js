@@ -104,10 +104,13 @@
 
   const barPadFolded = pad('.titlebar', 'Left')
   const wantFoldPad = Math.max(barPadExpanded, foldPad - railW)
-  const firstCtrl = box('.titlebar .sidebar-toggle')
+  smoke.check('折叠后标题栏不再重复显示侧栏折叠按钮（只保留窄入口栏上的展开按钮）',
+    !smoke.q('.titlebar > .sidebar-toggle'),
+    smoke.q('.titlebar > .sidebar-toggle') ? '标题栏里仍有 .sidebar-toggle' : '已隐藏')
+  const firstCtrl = box('.titlebar-title')
   smoke.check('折叠后工具栏只补入口栏没盖住的那段灯位（--titlebar-fold-pad − --sidebar-rail-w，下限是工具栏自己的内边距）',
     Math.abs(barPadFolded - wantFoldPad) <= 0.5 && firstCtrl && firstCtrl.left >= foldPad - 0.5,
-    `padding-left=${barPadFolded}px（该=${wantFoldPad}px）· 第一个控件 left=${firstCtrl ? firstCtrl.left.toFixed(1) : '?'}（--titlebar-fold-pad=${foldPad}px · --sidebar-rail-w=${railW}px）`)
+    `padding-left=${barPadFolded}px（该=${wantFoldPad}px）· 标题 left=${firstCtrl ? firstCtrl.left.toFixed(1) : '?'}（--titlebar-fold-pad=${foldPad}px · --sidebar-rail-w=${railW}px）`)
 
   // 入口栏上的搜索按钮要真的打开会话搜索浮层，而不是只有图标 —— 它和展开侧栏后的那个按钮是
   // 同一个 handler（openSessionPalette）。按一下关闭，免得把后面的步骤挡在浮层底下。

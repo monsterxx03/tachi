@@ -54,3 +54,18 @@ export function splitMarkdownBlocks(text: string): { stable: string[]; tail: str
   const tail = buf.join('\n');
   return { stable: blocks, tail };
 }
+
+/**
+ * 判断文本是否包含块级 Markdown（列表 / 代码块 / 引用 / 表格 / 标题 / 分隔线）。
+ *
+ * 在 React Native (Yoga) 里，靠右自适应宽度的用户气泡（`alignSelf: 'flex-end'` + `maxWidth`）
+ * 遇到内部含 `flex: 1`（如列表项正文、表格列）或横向滚动的代码块时，会先把气泡压窄到
+ * 首行普通段落的宽度，再把列表内容挤成竖条并溢出底边。含块级 Markdown 时直接给气泡
+ * 固定最大宽（`width: '82%'`），让 Yoga 像助手消息一样按确定宽度正确换行与算高。
+ */
+const BLOCK_MD_RE =
+  /^\s*(?:[-*+]\s+|\d+[.)]\s+|(?:`{3,}|~{3,})|>|#{1,6}\s+|(?:[-*_]\s*){3,}$|\|?[\s:-]+\|[\s|:-]*$)|^(?: {4}|\t)\S/m;
+
+export function hasBlockMarkdown(text: string): boolean {
+  return BLOCK_MD_RE.test(text);
+}

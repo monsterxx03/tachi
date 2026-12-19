@@ -33,10 +33,11 @@ const (
 	formatterOptTrim   uint32 = 3
 
 	// GhosttyTerminalData values (include/ghostty/vt/terminal.h).
-	terminalDataCursorX       uint32 = 3
-	terminalDataCursorY       uint32 = 4
-	terminalDataCursorVisible uint32 = 7
-	terminalDataTitle         uint32 = 12
+	terminalDataCursorX        uint32 = 3
+	terminalDataCursorY        uint32 = 4
+	terminalDataCursorVisible  uint32 = 7
+	terminalDataTitle          uint32 = 12
+	terminalDataScrollbackRows uint32 = 15
 
 	// wasm32 pointer / size_t width in bytes.
 	wasmPtrSize uint32 = 4
@@ -446,6 +447,17 @@ func (s *Screen) Cursor() (CursorState, error) {
 	return CursorState{X: x, Y: y, Visible: vis}, nil
 }
 
+// ScrollbackRows returns the number of lines currently above the active viewport
+// (0 on alternate screens or before scrollback begins).
+func (s *Screen) ScrollbackRows() (uint32, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return 0, ErrClosed
+	}
+	return s.getUint32(context.Background(), terminalDataScrollbackRows)
+}
+
 // Title returns the terminal title set via OSC 0/2, or empty string if unset.
 func (s *Screen) Title() (string, error) {
 	s.mu.Lock()
@@ -538,6 +550,28 @@ func (s *Screen) getUint16(ctx context.Context, key uint32) (uint16, error) {
 	v, ok := s.mod.Memory().ReadUint16Le(addr)
 	if !ok {
 		return 0, errors.New("termvt: read uint16 failed")
+	}
+	return v, nil
+}
+
+func (s *Screen) getUint32(ctx context.Context, key uint32) (uint32, error) {
+	const size = 4
+	addr, err := s.wasmAlloc(ctx, size)
+	if err != nil {
+		return 0, err
+	}
+	defer s.wasmFree(ctx, addr, size)
+
+	res, err := s.fnTermGet.Call(ctx, uint64(s.term), uint64(key), uint64(addr))
+	if err != nil {
+		return 0, fmt.Errorf("termvt: terminal_get(%d): %w", key, err)
+	}
+	if err := checkResult("ghostty_terminal_get", res[0]); err != nil {
+		return 0, err
+	}
+	v, ok := s.mod.Memory().ReadUint32Le(addr)
+	if !ok {
+		return 0, errors.New("termvt: read uint32 failed")
 	}
 	return v, nil
 }

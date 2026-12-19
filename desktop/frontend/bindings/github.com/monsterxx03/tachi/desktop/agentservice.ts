@@ -606,8 +606,8 @@ export function ListRemoteHosts(): $CancellablePromise<$models.RemoteHostVO[] | 
 }
 
 /**
- * ListSessionTerminals returns running terminals first, then recently finished
- * terminal snapshots of session id. Never returns nil.
+ * ListSessionTerminals returns running terminals first (AI commands and user
+ * auxiliary shells), then recently finished snapshots of session id. Never returns nil.
  */
 export function ListSessionTerminals(id: string): $CancellablePromise<$models.TerminalEntryVO[] | null> {
     return $Call.ByID(573009137, id);
@@ -1334,6 +1334,15 @@ export function SetFileTreeWidth(px: number): $CancellablePromise<void> {
 }
 
 /**
+ * SetInputMethod switches the OS keyboard input source ("en" for English/ASCII,
+ * "zh" for Chinese) when the desktop window is active. No-op in headless mode
+ * or on platforms without native IME switching.
+ */
+export function SetInputMethod(mode: string): $CancellablePromise<void> {
+    return $Call.ByID(4076902105, mode);
+}
+
+/**
  * SetMCPProfile switches the active MCP profile at runtime (reverts on restart).
  * It uses the current session's agent (whose manager is the shared one) and
  * reconciles the connected servers via SwitchMCPProfile.
@@ -1521,6 +1530,14 @@ export function SettingsRemovalWarning(elementPath: string): $CancellablePromise
 }
 
 /**
+ * StartSessionShell opens a new interactive auxiliary shell in session id's
+ * working directory.
+ */
+export function StartSessionShell(id: string): $CancellablePromise<$models.StartShellResultVO> {
+    return $Call.ByID(4114617310, id);
+}
+
+/**
  * Steer answers the agent's steer_check for a session: it delivers the text
  * the frontend queued while the turn was running so the agent loop can inject
  * it at the current steer point (after the just-finished tool calls, before
@@ -1587,6 +1604,14 @@ export function StopAndSend(sessionID: string, text: string, display: string): $
  */
 export function StopBackgroundTask(id: string, kind: string, name: string): $CancellablePromise<string> {
     return $Call.ByID(1265452085, id, kind, name);
+}
+
+/**
+ * StopSessionTerminal stops a running auxiliary shell or AI background task.
+ * Stopping a user shell never emits a manual-stop reminder to the AI.
+ */
+export function StopSessionTerminal(id: string, name: string): $CancellablePromise<string> {
+    return $Call.ByID(2298401448, id, name);
 }
 
 /**

@@ -78,22 +78,26 @@ func (f *fgTerminal) snapshot() *TerminalSnapshot {
 		echoOff, waiting, reason = f.evalInputState(raw.EchoOff, raw.Plain)
 	}
 	return &TerminalSnapshot{
-		Name:          f.name,
-		Command:       f.command,
-		Status:        ProcessRunning,
-		Running:       raw.Running,
-		Interactive:   raw.Running,
-		ExitCode:      raw.ExitCode,
-		StartedAt:     f.startedAt.Format(time.RFC3339),
-		Title:         raw.Title,
-		Cols:          raw.Cols,
-		Rows:          raw.Rows,
-		Plain:         raw.Plain,
-		HTML:          raw.HTML,
-		EchoOff:       echoOff,
-		Privacy:       f.privacy.Load(),
-		WaitingInput:  waiting,
-		WaitingReason: reason,
+		Name:           f.name,
+		Command:        f.command,
+		Status:         ProcessRunning,
+		Running:        raw.Running,
+		Interactive:    raw.Running,
+		ExitCode:       raw.ExitCode,
+		StartedAt:      f.startedAt.Format(time.RFC3339),
+		Title:          raw.Title,
+		Cols:           raw.Cols,
+		Rows:           raw.Rows,
+		CursorX:        raw.Cursor.X,
+		CursorY:        raw.Cursor.Y,
+		CursorVisible:  raw.Running && raw.Cursor.Visible,
+		ScrollbackRows: raw.ScrollbackRows,
+		Plain:          raw.Plain,
+		HTML:           raw.HTML,
+		EchoOff:        echoOff,
+		Privacy:        f.privacy.Load(),
+		WaitingInput:   waiting,
+		WaitingReason:  reason,
 	}
 }
 
@@ -140,12 +144,13 @@ func (t *BashTool) executeForegroundTerminal(ctx context.Context, a *bashArgs, w
 	readyCh := make(chan struct{})
 
 	sess, err := termvt.Start(context.Background(), termvt.StartOptions{
-		Command: "bash",
-		Args:    []string{"-c", a.Command},
-		Dir:     wdctx.Dir(ctx),
-		Env:     os.Environ(),
-		Cols:    cols,
-		Rows:    rows,
+		Command:      "bash",
+		Args:         []string{"-c", a.Command},
+		Dir:          wdctx.Dir(ctx),
+		Env:          os.Environ(),
+		Cols:         cols,
+		Rows:         rows,
+		DisablePager: true,
 		OnUpdate: func() {
 			<-readyCh
 			if fg == nil {

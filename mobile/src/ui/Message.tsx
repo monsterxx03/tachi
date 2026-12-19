@@ -19,6 +19,7 @@ import { MONO_FONT } from '../theme/tokens';
 import { hapticLight, hapticMedium, hapticSelect } from './haptics';
 import { formatMessageTime } from './time';
 import { Markdown } from './Markdown';
+import { hasBlockMarkdown } from './markdownSplit';
 import { stripReminders } from './reminder';
 
 /**
@@ -501,11 +502,19 @@ export const MessageView = memo(function MessageView({
   if (ask?.kind === 'question')
     return <QuestionCard questions={ask.questions} onAnswer={onAnswer} onDecline={onDecline} />;
 
-  if (msg.role === 'user')
+  if (msg.role === 'user') {
+    const userText = stripReminders(msg.displayContent ?? msg.content);
+    const wide = hasBlockMarkdown(userText);
     return (
       // 桌面 `.msg-user .msg-content`：一层平的暖色 + 深墨 + 一条很淡的边，没有渐变也没有尾巴。
-      <View style={[styles.userBubble, { backgroundColor: t.userBg, borderColor: t.border }]}>
-        <Markdown text={stripReminders(msg.displayContent ?? msg.content)} ink={t.userInk} />
+      <View
+        style={[
+          styles.userBubble,
+          wide && styles.userBubbleWide,
+          { backgroundColor: t.userBg, borderColor: t.border },
+        ]}
+      >
+        <Markdown text={userText} ink={t.userInk} wide={wide} />
         {msg.timestamp ? (
           <Text style={[styles.msgTime, { color: t.userInkDim, textAlign: 'right' }]}>
             {formatMessageTime(msg.timestamp)}
@@ -513,6 +522,7 @@ export const MessageView = memo(function MessageView({
         ) : null}
       </View>
     );
+  }
 
   if (msg.role === 'assistant') {
     return (
@@ -573,6 +583,9 @@ const styles = StyleSheet.create({
     paddingVertical: 9,
     marginTop: 8,
     marginBottom: 10,
+  },
+  userBubbleWide: {
+    width: '82%',
   },
   think: { borderLeftWidth: 2, paddingLeft: 10, marginVertical: 6, opacity: 0.9 },
   thinkHead: { flexDirection: 'row', alignItems: 'center', gap: 5 },

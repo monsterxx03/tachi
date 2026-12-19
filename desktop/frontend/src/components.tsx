@@ -540,8 +540,8 @@ function RollingLine({ text, className }: { text: string; className?: string }) 
 // ran.
 //
 // It renders ONLY the row; the timeline belongs to the caller, which owns the open state
-// (per turn, presentational) and the part renderer. Failure is not hidden: the count turns
-// the row red, and the failed cards themselves stay outside the fold (see turnView).
+// (per turn, presentational) and the part renderer. Failures are summarized on the row
+// count and shown inside the expanded timeline (see turnView).
 function ElapsedClock({ ts, running }: { ts?: string; running: boolean }) {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {

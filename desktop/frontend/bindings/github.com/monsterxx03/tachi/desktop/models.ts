@@ -2340,10 +2340,20 @@ export interface SettingsSchemaVO {
 }
 
 /**
+ * StartShellResultVO is returned by StartSessionShell.
+ */
+export interface StartShellResultVO {
+    "name"?: string;
+    "error"?: string;
+}
+
+/**
  * TerminalEntryVO is one selectable terminal in a session's terminal panel.
  */
 export interface TerminalEntryVO {
     "name": string;
+    "kind": string;
+    "dir"?: string;
     "command": string;
     "status": string;
     "running": boolean;
@@ -2364,6 +2374,8 @@ export interface TerminalEntryVO {
  */
 export interface TerminalSnapshotVO {
     "name": string;
+    "kind": string;
+    "dir"?: string;
     "command": string;
     "status": string;
     "running": boolean;
@@ -2374,6 +2386,10 @@ export interface TerminalSnapshotVO {
     "title"?: string;
     "cols": number;
     "rows": number;
+    "cursorX": number;
+    "cursorY": number;
+    "cursorVisible": boolean;
+    "scrollbackRows": number;
     "plain": string;
     "html": string;
     "echoOff"?: boolean;

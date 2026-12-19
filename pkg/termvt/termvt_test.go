@@ -143,6 +143,58 @@ func TestSession_PasswordEchoOffDetection(t *testing.T) {
 	require.NotContains(t, snap.Plain, "topsecret")
 }
 
+func TestSession_RawModeDoesNotTriggerPasswordEchoOff(t *testing.T) {
+	// Interactive shells (zsh/bash) and TUIs (vim/htop) disable both ICANON and
+	// ECHO while managing their own line editing. They must NOT trigger EchoOff.
+	sess, err := Start(context.Background(), StartOptions{
+		Command: "/bin/sh",
+		Args:    []string{"-c", `stty -icanon -echo; printf 'RAW_READY\n'; sleep 30`},
+		Cols:    80,
+		Rows:    24,
+	})
+	require.NoError(t, err)
+	defer sess.Close()
+
+	require.Eventually(t, func() bool {
+		snap, serr := sess.Snapshot()
+		return serr == nil && strings.Contains(snap.Plain, "RAW_READY")
+	}, 5*time.Second, 25*time.Millisecond)
+
+	snap, err := sess.Snapshot()
+	require.NoError(t, err)
+	require.False(t, snap.EchoOff, "raw/cbreak mode (-icanon -echo) must not be misclassified as a password prompt")
+}
+
+func TestScreen_ScrollbackRowsTracksViewportOffset(t *testing.T) {
+	sc, err := NewScreen(40, 6)
+	require.NoError(t, err)
+	defer sc.Close()
+
+	_, err = sc.Write([]byte("line1\r\nline2"))
+	require.NoError(t, err)
+	sb, err := sc.ScrollbackRows()
+	require.NoError(t, err)
+	require.Equal(t, uint32(0), sb)
+
+	// Push 5 lines into scrollback, then clear active viewport.
+	_, err = sc.Write([]byte("\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8\r\n9\r\n10\r\n11\x1b[2J\x1b[H$ "))
+	require.NoError(t, err)
+	sb, err = sc.ScrollbackRows()
+	require.NoError(t, err)
+	require.Equal(t, uint32(5), sb)
+	cur, err := sc.Cursor()
+	require.NoError(t, err)
+	require.Equal(t, uint16(2), cur.X)
+	require.Equal(t, uint16(0), cur.Y)
+
+	// Alt screen has zero scrollback.
+	_, err = sc.Write([]byte("\x1b[?1049h\x1b[3;5Hhi"))
+	require.NoError(t, err)
+	sb, err = sc.ScrollbackRows()
+	require.NoError(t, err)
+	require.Equal(t, uint32(0), sb)
+}
+
 func TestSession_ColorEnvOverridesDumbTerm(t *testing.T) {
 	sess, err := Start(context.Background(), StartOptions{
 		Command: "/bin/sh",
@@ -161,6 +213,27 @@ func TestSession_ColorEnvOverridesDumbTerm(t *testing.T) {
 	snap, err := sess.Snapshot()
 	require.NoError(t, err)
 	require.Equal(t, "TERM=xterm-256color COLORTERM=truecolor CLICOLOR=1", strings.TrimSpace(snap.Plain))
+}
+
+func TestSession_DisablePagerOverridesInheritedPagers(t *testing.T) {
+	sess, err := Start(context.Background(), StartOptions{
+		Command:      "/bin/sh",
+		Args:         []string{"-c", `printf 'PAGER=%s GIT_PAGER=%s MANPAGER=%s AWS_PAGER=<%s>\n' "$PAGER" "$GIT_PAGER" "$MANPAGER" "$AWS_PAGER"`},
+		Env:          []string{"PATH=/usr/bin:/bin", "PAGER=less", "GIT_PAGER=delta", "MANPAGER=less", "AWS_PAGER=less"},
+		Cols:         120,
+		Rows:         24,
+		DisablePager: true,
+	})
+	require.NoError(t, err)
+	defer sess.Close()
+
+	code, err := sess.Wait()
+	require.NoError(t, err)
+	require.Equal(t, 0, code)
+
+	snap, err := sess.Snapshot()
+	require.NoError(t, err)
+	require.Equal(t, "PAGER=cat GIT_PAGER=cat MANPAGER=cat AWS_PAGER=<>", strings.TrimSpace(snap.Plain))
 }
 
 func TestSession_CloseStopsRunningProcess(t *testing.T) {

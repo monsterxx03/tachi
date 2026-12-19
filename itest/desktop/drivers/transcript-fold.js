@@ -1,8 +1,8 @@
-// transcript-fold — 一轮的过程被折成一行；失败不藏；点开才铺开完整时序。
+// transcript-fold — 一轮的过程（含失败步骤）默认折成一行，过程条报出失败数；点开才铺开完整时序。
 //
 // 这一轮有两步（一条成功命令 + 一次读不到文件的失败调用）和一段收尾结论，**每轮还各带一段正文**。
-// 折叠态应当只看到：**失败那张卡**（失败永不折叠）+ 收尾结论；点开后完整时序（含那段中间正文）
-// 都在。过程条的文案由 parts 推导，所以这里顺带钉住"2 步 + ⚠ 1 步失败 + 含 1 段过程说明"。
+// 折叠态应当只看到过程条（报出"2 步 + ⚠ 1 步失败 + 含 2 段过程说明"）+ 收尾结论，不外显任何工具卡；
+// 点开后完整时序（成功步、失败步与中间正文）都在，且失败卡明确标出失败与报错原因。
 //
 // 中间那段正文是这条 driver 的另一半，也是被问过的问题："失败了，失败卡外露，可上一轮的正文
 // 也被折进这轮的时间线了 —— 是不是折叠出了问题？" 答案：不是。折叠规则只有一条 —— 该轮**最后
@@ -54,11 +54,9 @@
   smoke.check('结论正文恒显（未展开也在）',
     smoke.text('.msg-assistant').indexOf('两步都处理完了。') >= 0, smoke.text('.msg-assistant').slice(-60))
 
-  // 折叠态：只有失败那张卡在屏幕上，成功那步收起。
+  // 折叠态：成功和失败的步骤都收进过程条，不外显。
   const folded = smoke.qa('.tool-status')
-  smoke.check('折叠态只留失败那张卡', folded.length === 1, folded.length + ' 张')
-  smoke.check('留下的那张是失败卡', folded.length === 1 && folded[0].className.indexOf('err') >= 0,
-    folded.map((s) => s.className).join(','))
+  smoke.check('折叠态不外显工具卡（失败步也折进过程条）', folded.length === 0, folded.length + ' 张')
 
   // 中间那段正文（失败自己那一轮的输出）在折叠态下不可见——这是规则，不是丢内容；展开后必须回来。
   smoke.check('折叠态下中间正文不可见（规则本身，与失败无关）', midFolded('.msg-assistant'),
@@ -72,7 +70,9 @@
   const open = smoke.q('.process-head')
   smoke.check('展开后提示变成收起', open.textContent.indexOf('收起') >= 0, open.textContent.trim())
   smoke.check('展开态两张卡（成功 + 失败）',
-    smoke.qa('.tool-status').length === 2 && smoke.qa('.tool-status.ok').length === 1,
+    smoke.qa('.tool-status').length === 2 &&
+      smoke.qa('.tool-status.ok').length === 1 &&
+      smoke.qa('.tool-status.err').length === 1,
     smoke.qa('.tool-status').map((s) => s.className).join(','))
 
   // 失败卡的参数默认折起：错误是这张卡被打开的原因，先给读者一句话，而不是先把上一次调用的

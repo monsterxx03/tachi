@@ -154,6 +154,10 @@ type desktopApp struct {
 	storeMu sync.Mutex
 	store   *session.FileStore
 
+	// userTerms tracks user-opened auxiliary shells (desktop/user_terminal.go),
+	// kept separate from agent ProcessManager so they never pollute AI task lists.
+	userTerms userTerminalStore
+
 	// delegator is this machine's sending side (peers + the delegated-task records), kept in
 	// step with the peers config leaf. Guarded by delegatorMu, NOT by mu, for the same reason
 	// cfgMu and storeMu are: a turn reads it as it starts, and it must never wait behind the
