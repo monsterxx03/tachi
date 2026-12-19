@@ -1,10 +1,11 @@
 import { Feather } from '@expo/vector-icons';
 import { useEffect, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 import { recentRequests, type ReqRecord } from '../api/client';
 import { hostOf } from '../api/label';
 import { type Device, deviceKey } from '../api/storage';
+import type { TailnetApi } from '../state/tailnet';
 import { useTheme } from '../theme/ThemeContext';
 import { MONO_FONT, type ThemeMode } from '../theme/tokens';
 import { machineColor } from './machineColor';
@@ -32,6 +33,7 @@ export function Devices({
   onAddDevice,
   onOpen,
   onBack,
+  tailnet,
 }: {
   devices: Device[];
   /** 这一轮读到没有（键是 deviceKey） */
@@ -41,9 +43,13 @@ export function Devices({
   onAddDevice: () => void;
   onOpen: (index: number) => void;
   onBack: () => void;
+  tailnet: TailnetApi;
 }) {
   const { tokens: t, isDark, mode, setMode } = useTheme();
   const back = useEdgeBack(onBack);
+  const [keyDraft, setKeyDraft] = useState('');
+  const [hostDraft, setHostDraft] = useState('');
+  const [keyErr, setKeyErr] = useState<string | null>(null);
   // 诊断：最近几次请求的去向与结果。只在数据真的变化时才更新 state，避免停在这一页每秒空转重渲染。
   const [reqs, setReqs] = useState<ReqRecord[]>(() => recentRequests());
   useEffect(() => {
@@ -87,7 +93,7 @@ export function Devices({
         </Pressable>
       </View>
 
-      <ScrollView contentContainerStyle={styles.body}>
+      <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
         <View style={[styles.card, { borderColor: t.border, backgroundColor: t.panel }]}>
           {devices.length === 0 ? (
             <Text style={{ color: t.faint, fontSize: 12.5, paddingVertical: 14 }}>还没配对过电脑</Text>
@@ -167,6 +173,111 @@ export function Devices({
           </View>
         </View>
 
+        <Text style={[styles.section, { color: t.faint }]}>手机自己的 tailnet</Text>
+        <View style={[styles.card, { borderColor: t.border, backgroundColor: t.panel }]}>
+          {tailnet.view.phase === 'unavailable' ? (
+            <Text style={{ color: t.faint, fontSize: 12.5, lineHeight: 18, paddingVertical: 12 }}>
+              这个版本没有内嵌 tailnet（网页预览，或者需要重新编译一次原生包）。
+            </Text>
+          ) : tailnet.view.phase === 'running' ? (
+            <View style={{ paddingVertical: 12 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+                <View style={[styles.dot, { backgroundColor: t.green }]} />
+                <Text style={{ color: t.text, fontSize: 13.5, flex: 1 }} numberOfLines={1}>
+                  Tailnet 已连接 · {tailnet.view.hostname || 'tachi-phone'}
+                </Text>
+              </View>
+              {tailnet.view.addresses.map((a) => (
+                <Text
+                  key={a}
+                  style={{ color: t.dim, fontSize: 11.5, fontFamily: MONO_FONT, marginTop: 6 }}
+                  selectable
+                >
+                  {a}
+                </Text>
+              ))}
+              <Text style={{ color: t.faint, fontSize: 11.5, lineHeight: 17, marginTop: 8 }}>
+                只有 Tachi 自己发往 tailnet 地址的请求会走这条路，不占系统 VPN，别的 App 不受影响。
+              </Text>
+              <Pressable
+                onPress={() => void tailnet.stop()}
+                style={({ pressed }) => [
+                  styles.tailnetBtn,
+                  { borderColor: t.borderStrong, backgroundColor: pressed ? t.wash : 'transparent', marginTop: 10, alignSelf: 'flex-start' },
+                ]}
+              >
+                <Text style={{ color: t.dim, fontSize: 12.5 }}>断开</Text>
+              </Pressable>
+            </View>
+          ) : (
+            <View style={{ paddingVertical: 12 }}>
+              <Text style={{ color: t.faint, fontSize: 11.5, lineHeight: 17 }}>
+                在 App 里跑一个轻量的 tailnet 节点，人在外面也能直接连家里和公司的电脑。
+                第一次要粘一个 Tailscale 授权 key，身份会留在手机上，以后打开 App 自动重连。
+              </Text>
+              <TextInput
+                value={keyDraft}
+                onChangeText={(v) => {
+                  setKeyDraft(v);
+                  setKeyErr(null);
+                }}
+                placeholder={tailnet.view.hasKey ? '授权 key 已保存（留空沿用）' : '粘贴授权 key（tskey-auth-…）'}
+                placeholderTextColor={t.faint}
+                autoCapitalize="none"
+                autoCorrect={false}
+                secureTextEntry
+                editable={tailnet.view.phase !== 'starting'}
+                style={[styles.tailnetInput, { color: t.text, backgroundColor: t.inputBg, borderColor: t.border }]}
+              />
+              <TextInput
+                value={hostDraft}
+                onChangeText={setHostDraft}
+                placeholder={tailnet.view.savedHostname || '这台手机在 tailnet 里的名字（默认 tachi-phone）'}
+                placeholderTextColor={t.faint}
+                autoCapitalize="none"
+                autoCorrect={false}
+                editable={tailnet.view.phase !== 'starting'}
+                style={[styles.tailnetInput, { color: t.text, backgroundColor: t.inputBg, borderColor: t.border }]}
+              />
+              {/* 上次/这次失败的原因：界面这里只放能看懂的那句 */}
+              {keyErr || tailnet.view.error ? (
+                <Text style={{ color: t.red, fontSize: 11.5, lineHeight: 17, marginTop: 8 }}>
+                  {keyErr || tailnet.view.error}
+                </Text>
+              ) : null}
+              <Pressable
+                onPress={() => {
+                  if (!keyDraft.trim() && !tailnet.view.hasKey) {
+                    setKeyErr('先粘一个授权 key');
+                    return;
+                  }
+                  hapticSelect();
+                  void tailnet.start(keyDraft, hostDraft || tailnet.view.savedHostname || '');
+                  setKeyDraft('');
+                }}
+                disabled={tailnet.view.phase === 'starting'}
+                style={({ pressed }) => [
+                  styles.tailnetBtn,
+                  {
+                    borderColor: t.accentLine,
+                    backgroundColor: tailnet.view.phase === 'starting' ? t.accentSoft : pressed ? t.accentHover : t.accentStrong,
+                    marginTop: 10,
+                    alignSelf: 'flex-start',
+                  },
+                ]}
+              >
+                <Text style={{ color: tailnet.view.phase === 'starting' ? t.accent2 : t.onAccent, fontSize: 12.5 }}>
+                  {tailnet.view.phase === 'starting'
+                    ? '正在连接…'
+                    : tailnet.view.phase === 'error'
+                      ? '再试一次'
+                      : '开启'}
+                </Text>
+              </Pressable>
+            </View>
+          )}
+        </View>
+
         {reqs.length > 0 ? (
           <View style={{ marginTop: 14, gap: 2, paddingHorizontal: 4 }}>
             <Text style={{ color: t.faint, fontSize: 10.5 }}>最近的请求</Text>
@@ -225,4 +336,20 @@ const styles = StyleSheet.create({
   section: { fontSize: 11.5, fontWeight: '600', paddingHorizontal: 6, paddingTop: 18, paddingBottom: 8, letterSpacing: 0.4 },
   seg: { flexDirection: 'row', gap: 7, flexWrap: 'wrap' },
   segItem: { height: 30, borderWidth: 1, borderRadius: 15, paddingHorizontal: 12, alignItems: 'center', justifyContent: 'center' },
+  tailnetInput: {
+    height: 36,
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    fontSize: 12.5,
+    marginTop: 10,
+  },
+  tailnetBtn: {
+    height: 32,
+    borderWidth: 1,
+    borderRadius: 16,
+    paddingHorizontal: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
 });

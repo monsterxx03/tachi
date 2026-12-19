@@ -722,6 +722,7 @@ function Shell() {
               onAddDevice={() => setAddingDevice(true)}
               onOpen={(i) => setDeviceDetail(i)}
               onBack={() => setShowSettings(false)}
+              tailnet={m.tailnet}
             />
           )
         ) : wide ? (

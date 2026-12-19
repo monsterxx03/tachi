@@ -1,0 +1,8 @@
+{
+  "name": "tachi-tailnet",
+  "version": "0.1.0",
+  "description": "Embedded tailnet node for the Tachi mobile app (Go tsnet behind a loopback gateway)",
+  "main": "index.ts",
+  "private": true,
+  "license": "UNLICENSED"
+}

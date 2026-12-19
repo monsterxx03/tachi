@@ -140,6 +140,8 @@ adb reverse tcp:8081 tcp:8081 && npx expo start   # Metro；dev 包要靠它加�
 - **写界面要用 `react-native-safe-area-context` 的 `SafeAreaView`**，RN 自带的那个已弃用（运行时会弹警告条）。
 - **mermaid 随包发**（`assets/mermaid.min.txt`，5 MB 全量构建）。它停在 `assets/` 而不是模块里：`metro.config.js` 把 `txt` 加进 `assetExts`，否则 Metro 会把它当 JS 模块去执行。运行时用 `expo-asset` + `expo-file-system` 读成字符串注进 WebView——这样第一次画图也不依赖网络。
 - **点图放大那一份是整屏 Modal，而且必须让出安全区**（`Mermaid.tsx` 的 `insets`）：Modal 从 y=0 开始，刘海机和状态栏会把图头吃掉一块，关闭键也会压到状态栏上。竖直方向上「居中」只在**图比屏幕短**时成立——页面里画完量出 svg 高度，`padding-top = max(16, (innerHeight - h) / 2)`；比屏幕长时停在 16，因为靠居中排的话上半截会跑到滚不到的地方（负方向没有滚动）。别改成纯 CSS 的 `align-items: center`。
+- **内嵌 tailnet（手机自己跑节点，不占系统 VPN）**：`mobile/tailnetgo` 用和桌面同一份 `tsnet`，经 `mobile/modules/tachi-tailnet`（Expo 本地模块，在 `modules/` 下自动被 autolinking 发现）编进 App；`modules/tachi-tailnet/scripts/build-native.sh` 用 gomobile 产出原生库，产物不入库（见模块 `.gitignore`）。**安卓不能直接依赖 gomobile 的 `.aar`**（AGP 的 `bundleDebugAar` 会以 `hasLocalAarDeps` 拒绝），脚本把 AAR 拆成 `android/libs/tailnetgo.jar` 与 `android/src/main/jniLibs/arm64-v8a/libgojni.so`；iOS 是 `ios/Tailnetgo.xcframework`（podspec 里 `vendored_frameworks`）。加了原生模块后旧的 `ios/` 要重新 `pod install`（或 prebuild），旧的安卓包要重编才带上它。节点起来后在 127.0.0.1 开一个小网关（随机路径令牌，`gateway.go`），**只有发往 tailnet 地址（`100.64.0.0/10`、`fd7a:115c:a1e0::/48`、`*.ts.net`）的 `http://` 和 `ws://` 请求**会被 `src/api/tailnet.ts` 的 `mapTailnetUrl` 改写成走网关（`client.ts` / `ws.ts` / 上传与文件 URL 全部先过 `routeUrl`）；局域网、回环、公网和 `https://`/`wss://` 一律原样（网关不做 TLS）。地址簿与配对存的仍是裸地址，网关只在 JS 内存里。
+- **tailnet 卡片在「电脑」那一页最下面**（`Devices.tsx`）：授权 key 与设备名存 `tachi.tailnet`（SecureStore），开关开着时 App 启动会自动起节点（身份留在应用私有目录，key 留空也能连）；不支持的平台（web / 没有这个原生模块的旧包）显示一句解释。**节点起来之后必须重新比地址**（`state/tailnet.ts` 的 `onUp` → `state/mobile.ts` 的 `healAfterTailnetUp`）：100.x 的那些候选在节点起来前连不上，不重比的话界面会停在「连不上」；同时 `forceReconnect` 一下 socket，别等它自己十秒后重试。
 
 ## iOS（真机自己装，不分发）
 
@@ -191,7 +193,7 @@ xcrun devicectl device process launch --device <devicectl-id> dev.tachi.mobile
 **三个只在真机上才会撞的坑：**
 
 1. **本地网络权限**。第一次连局域网就弹（往往早于配对 —— 连 Metro 的 8081 也算）。点了「不允许」之后连接会被**静默**拦掉，和「电脑没开机」一模一样，很容易误判成服务端坏了。改回来在 设置 → 隐私与安全性 → 本地网络。`messageOfError` 在 iOS 上把那句话多带一条「或没给本地网络权限」，就是这个原因。
-2. **没有 `adb reverse`**。模拟器那一整套在真机上不存在：配对地址必须是**电脑的局域网地址**，或者手机也加入同一个 tailnet 后用那个 100.x —— 桌面配对卡片列出的候选就是这些，扫码会把它们全部带过去；手机和电脑同一个 Wi-Fi，访客网络 / AP 隔离会直接断掉。
+2. **没有 `adb reverse`**。模拟器那一整套在真机上不存在：配对地址必须是**电脑的局域网地址**，或者电脑在 tailnet 里的 100.x（手机自己在 App 里开的 tailnet 节点也能走这条路，见上文「内嵌 tailnet」）—— 桌面配对卡片列出的候选就是这些，扫码会把它们全部带过去；手机和电脑同一个 Wi-Fi，访客网络 / AP 隔离会直接断掉。
 3. **Metro 可达性**。调试包从电脑的 8081 拉 JS：macOS 防火墙要允许 node 接受入站连接，点错了就是白屏（不是崩溃）。
 
 **一条更快的路：Expo Go。** 现在用的原生模块 Expo Go 都内置，`npx expo start` 扫码即可先看界面；代价是它用不了我们自己的 Info.plist（本地网络与明文由 Expo Go 自己决定），所以它验不了配对那条路。
@@ -266,6 +268,7 @@ xcrun devicectl device process launch --device <devicectl-id> dev.tachi.mobile
 | 手机端界面 | **web 目标**：`pnpm run web`，浏览器里自己点、截图、看 console 与网络 | 全自动（agent 用浏览器工具） |
 | 模拟器上的真界面 | `adb exec-out screencap -p > x.png` 看一眼；改代码后 Metro 会热重载，不用重装 | 全自动 |
 | 触摸交互、扫码、手感、锁屏重连 | Maestro 驱动点击（`~/.local/maestro/bin/maestro`，装在仓库外） | 半自动 |
+| 内嵌 tailnet | 原生库与 JS 映射只验到 `go test ./mobile/tailnetgo/...`、`tsc`、`jest` 和两端编译；真连一次 tailnet 电脑需要真机 + 一个 Tailscale 授权 key，在「电脑」页最下面的卡片里粘进去看地址与连接 | 人 |
 | 真机验收 | 只能人看 | 人 |
 
 - **模拟器上的 App 认的是一个固定地址，不是「谁的 Metro 刚刚起来」**：debug 包从 `debug_http_host` 拉 JS，出厂值是 `10.0.2.2:8081`，而一台机器上通常只有一个 Metro——**它服务的是它被启动的那个目录**。所以在 worktree 里改界面时，模拟器看到的仍是主工作树的旧 JS：能打字、有反应、只是没有你的改动，没有任何报错。要看自己的改动：在 worktree 里 `npx expo start --port 8082`（**别关用户那份**），摇一摇 → Change Bundle Location 填 `10.0.2.2:8082`，验完改回 `10.0.2.2:8081` 并关掉自己那个。`mobile/e2e/run.sh` 同样只验证「当前连着的那个 Metro」，不是「这个分支的代码」。

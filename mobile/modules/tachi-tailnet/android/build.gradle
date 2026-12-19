@@ -1,0 +1,21 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'dev.tachi.tailnet'
+version = '0.1.0'
+
+android {
+  namespace "dev.tachi.tailnet"
+  defaultConfig {
+    versionCode 1
+    versionName "0.1.0"
+  }
+}
+
+// The Go library is split into classes.jar and jniLibs by scripts/build-native.sh;
+// a module cannot depend on a local .aar directly (bundleDebugAar rejects it).
+dependencies {
+  implementation files('libs/tailnetgo.jar')
+}

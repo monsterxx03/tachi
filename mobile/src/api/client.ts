@@ -1,6 +1,7 @@
 import { File, UploadTask, UploadType } from 'expo-file-system';
 import { Platform } from 'react-native';
 import type { PickedFile } from './pick';
+import { routeUrl } from './tailnet';
 import type {
   AttachmentRef,
   AwakeState,
@@ -100,7 +101,7 @@ async function req<T>(
   init?.signal?.addEventListener('abort', forwardAbort);
   let res: Response;
   try {
-    res = await fetch(`${conn.baseUrl}${path}`, {
+    res = await fetch(routeUrl(`${conn.baseUrl}${path}`), {
       ...init,
       signal: ctrl.signal,
       headers: {
@@ -161,7 +162,7 @@ async function uploadNative(
   f: PickedFile,
 ): Promise<{ file: UploadedFile }> {
   const started = Date.now();
-  const task = new UploadTask(new File(f.uri), `${c.baseUrl}${path}`, {
+  const task = new UploadTask(new File(f.uri), routeUrl(`${c.baseUrl}${path}`), {
     uploadType: UploadType.MULTIPART,
     fieldName: 'file',
     mimeType: f.mimeType || 'application/octet-stream',
@@ -215,7 +216,7 @@ async function upload(c: Pairing, id: string, f: PickedFile): Promise<{ file: Up
   const timer = setTimeout(() => ctrl.abort(), UPLOAD_TIMEOUT_MS);
   let res: Response;
   try {
-    res = await fetch(`${c.baseUrl}${path}`, {
+    res = await fetch(routeUrl(`${c.baseUrl}${path}`), {
       method: 'POST',
       body: form,
       signal: ctrl.signal,
@@ -289,7 +290,7 @@ export function uploadCapMb(): number {
 
 /** 配对页用它验证地址与令牌；这个端点不要令牌。signal 由并发探测用来放弃输掉的那几条。 */
 export async function ping(baseUrl: string, signal?: AbortSignal): Promise<PingResult> {
-  const res = await fetch(`${baseUrl.replace(/\/+$/, '')}/v1/ping`, { signal });
+  const res = await fetch(routeUrl(`${baseUrl.replace(/\/+$/, '')}/v1/ping`), { signal });
   if (!res.ok) throw new ApiError(res.status, `http_${res.status}`);
   const out = (await res.json()) as PingResult;
   if (typeof out.maxUploadMb === 'number' && out.maxUploadMb > 0) lastMaxUploadMb = out.maxUploadMb;
@@ -488,13 +489,13 @@ export const api = {
    * headers 也能带上（RN 支持），文本就正常 fetch。
    */
   file: (c: Pairing, sessionId: string, a: AttachmentRef) => ({
-    url: `${c.baseUrl}/v1/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(a.id)}`,
+    url: routeUrl(`${c.baseUrl}/v1/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(a.id)}`),
     headers: { Authorization: `Bearer ${c.token}` },
   }),
 
   /** 受限文件预览（会话工作区 / 会话目录 / 对话中以 file:// 引用过的文件） */
   previewFile: (c: Pairing, sessionId: string, path: string) => ({
-    url: `${c.baseUrl}/v1/sessions/${encodeURIComponent(sessionId)}/preview?path=${encodeURIComponent(path)}`,
+    url: routeUrl(`${c.baseUrl}/v1/sessions/${encodeURIComponent(sessionId)}/preview?path=${encodeURIComponent(path)}`),
     headers: { Authorization: `Bearer ${c.token}` },
   }),
 };

@@ -21,6 +21,7 @@ import { commandTitle, FALLBACK_MOBILE_COMMANDS, skipsLocalEcho } from '../ui/sl
 import { displayOf } from './attach';
 import { applyEvent, emptyChat, messageOfError, type ChatState } from './chat';
 import { buildOverview, waitingCount, type OverviewRow } from './overview';
+import { useTailnet, type TailnetApi } from './tailnet';
 
 /**
  * 掉线触发的「重新比地址」节流。一次掉线会连着重试好几次（1s/2s/4s…），而一次探测最长要
@@ -220,6 +221,8 @@ export interface MobileApi {
   loadAwake: (deviceIndex?: number) => Promise<void>;
   /** 改某一台的开关 / 时长。成功返回 null，失败返回那句原因（此时会顺手重读一次真实状态）。 */
   setAwake: (deviceIndex: number, on: boolean, durationMin?: number) => Promise<string | null>;
+  /** 手机内嵌的 tailnet 节点：状态与开关（「电脑」那一页最下面那张卡片） */
+  tailnet: TailnetApi;
 }
 
 export function useMobile(): MobileApi {
@@ -506,6 +509,17 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
     },
     [heal, rotate],
   );
+
+  // 内嵌 tailnet 节点起来之后：地址表里那些 100.x 的候选现在才连得上，重新比一遍地址；
+  // 正在断着的 socket 也立刻重连一次（它自己下一次重试可能要等十秒）。
+  const healAfterTailnetUp = useCallback(() => {
+    const cur = devicesRef.current[activeDeviceRef.current];
+    if (cur) void heal(cur);
+    void refreshAll();
+    socketRef.current?.forceReconnect();
+  }, [heal, refreshAll]);
+
+  const tailnet = useTailnet(healAfterTailnetUp);
 
   // 启动时读一次「记住的电脑」：列表 + 当前那一台；同时把上次看到的会话列表画出来
   useEffect(() => {
@@ -1716,6 +1730,7 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
     awakeOf,
     loadAwake,
     setAwake,
+    tailnet,
   };
 }
 

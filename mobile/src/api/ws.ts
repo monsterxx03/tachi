@@ -1,4 +1,5 @@
 import type { Pairing } from './client';
+import { routeUrl } from './tailnet';
 import type { ServerEvent } from './types';
 
 export type WsStatus = 'connecting' | 'open' | 'closed';
@@ -53,7 +54,8 @@ export class MobileSocket {
 
   private url(): string {
     const base = this.conn.baseUrl.replace(/^http/, 'ws').replace(/\/+$/, '');
-    return `${base}/v1/ws?token=${encodeURIComponent(this.conn.token)}`;
+    const http = routeUrl(`${base}/v1/ws?token=${encodeURIComponent(this.conn.token)}`);
+    return http.replace(/^http/, 'ws');
   }
 
   /** 把连接挂上（配对之后就该挂着：列表页也要显示连接状态，也收得到广播） */

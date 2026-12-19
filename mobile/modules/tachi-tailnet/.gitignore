@@ -1,0 +1,4 @@
+# Built by scripts/build-native.sh (gomobile bind); not checked in.
+android/libs/*.jar
+android/src/main/jniLibs/
+ios/Tailnetgo.xcframework/

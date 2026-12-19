@@ -19,6 +19,14 @@ const LEGACY_KEY = 'tachi.pairing';
 const THEME_KEY = 'tachi.theme';
 /** 终端字号偏好 */
 const TERM_FONT_KEY = 'tachi.termFont';
+/** 内嵌 tailnet：开关、授权 key（凭据，和配对令牌一样进钥匙串）、设备名 */
+const TAILNET_KEY = 'tachi.tailnet';
+
+export interface TailnetPrefs {
+  enabled: boolean;
+  authKey: string;
+  hostname: string;
+}
 
 export interface Device extends Pairing {
   /** 给人看的名字：配对时取那台机器自报的名字，之后可以在设置页改（只存在这台手机上） */
@@ -100,6 +108,29 @@ export async function saveThemeMode(mode: 'system' | 'light' | 'dark'): Promise<
     await writeRaw(THEME_KEY, mode);
   } catch {
     // 忽略存储异常
+  }
+}
+
+export async function loadTailnetPrefs(): Promise<TailnetPrefs | null> {
+  const raw = await readRaw(TAILNET_KEY);
+  if (!raw) return null;
+  try {
+    const p = JSON.parse(raw) as Partial<TailnetPrefs>;
+    return {
+      enabled: !!p.enabled,
+      authKey: typeof p.authKey === 'string' ? p.authKey : '',
+      hostname: typeof p.hostname === 'string' ? p.hostname : '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function saveTailnetPrefs(p: TailnetPrefs): Promise<void> {
+  try {
+    await writeRaw(TAILNET_KEY, JSON.stringify(p));
+  } catch {
+    // 写不进去只是下次要重新填 key，不影响已经连上的节点
   }
 }
 
