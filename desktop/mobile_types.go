@@ -180,8 +180,14 @@ const (
 	mobileEvBtw = "btw"
 	// mobileEvOneOff reports a side-channel one-off run's lifecycle (today /commit) so the
 	// phone can display its final outcome without rendering the desktop's side panel.
-	mobileEvOneOff       = "oneoff"
-	mobileEvState        = "state"
+	mobileEvOneOff = "oneoff"
+	// mobileEvTerminalUpdated tells subscribed phones that a live terminal updated,
+	// started waiting for input, or exited. Phones re-read list/snapshot on demand.
+	mobileEvTerminalUpdated = "terminal_updated"
+	// mobileEvPlanUpdated carries an external ACP plan update (update_steps / session plan
+	// notification) as SavePlan JSON args, mirroring desktop's agent:plan event.
+	mobileEvPlanUpdated = "plan_updated"
+	mobileEvState           = "state"
 	mobileEvTps          = "tps"
 	mobileEvUsage        = "usage"
 	mobileEvCost         = "cost"
@@ -216,10 +222,11 @@ const (
 	mobileAskKindQuestion   = "question"
 )
 
-// 手机 → 服务端：订阅一个会话，以及心跳。
+// 手机 → 服务端：订阅一个会话、心跳、以及低延迟终端按键输入。
 const (
-	mobileCmdOpen = "open"
-	mobileCmdPing = "ping"
+	mobileCmdOpen      = "open"
+	mobileCmdPing      = "ping"
+	mobileCmdTermInput = "term_input"
 )
 
 // mobileToolResultLimit bounds a forwarded tool result. A ReadFile can carry tens of KB and the

@@ -23,7 +23,7 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
-import type { AttachmentRef, PendingMessage, SessionSummary } from './src/api/types';
+import type { AttachmentRef, PendingMessage, SessionSummary, TerminalEntry } from './src/api/types';
 import { api, type Pairing as PairingInfo } from './src/api/client';
 import { deviceKey, type Device } from './src/api/storage';
 import type { ChatState, MobileApi } from './src/state/mobile';
@@ -32,9 +32,12 @@ import type { OverviewRow } from './src/state/overview';
 import { ThemeProvider, useTheme } from './src/theme/ThemeContext';
 import { Chat } from './src/ui/Chat';
 import { FileViewer } from './src/ui/FileViewer';
+import { FileLinkProvider } from './src/ui/Markdown';
 import { Pairing } from './src/ui/Pairing';
+import { planFromVO, type PlanData } from './src/ui/plan';
 import { SessionInfo } from './src/ui/SessionInfo';
 import { SessionList } from './src/ui/SessionList';
+import { TerminalView } from './src/ui/TerminalView';
 import { NewSession } from './src/ui/NewSession';
 import { Devices } from './src/ui/Devices';
 import { machineColor } from './src/ui/machineColor';
@@ -83,6 +86,7 @@ interface ChatPaneProps {
   loadPanels: MobileApi['loadPanels'];
   loadCommands: MobileApi['loadCommands'];
   dismissNotice: MobileApi['dismissNotice'];
+  sendTerminalInput: MobileApi['sendTerminalInput'];
   cronAction: MobileApi['cronAction'];
   decide: MobileApi['decide'];
   answer: MobileApi['answer'];
@@ -104,8 +108,14 @@ interface ChatPaneProps {
   renameSession: MobileApi['renameSession'];
   showInfo: boolean;
   setShowInfo: (v: boolean) => void;
+  showTerminal: boolean;
+  terminalTarget: string;
+  onOpenTerminal: (name?: string) => void;
+  onCloseTerminal: () => void;
   openFile: AttachmentRef | null;
   setOpenFile: (f: AttachmentRef | null) => void;
+  previewPath: string | null;
+  setPreviewPath: (p: string | null) => void;
   onToggleList?: () => void;
 }
 
@@ -125,6 +135,7 @@ const ChatPane = memo(function ChatPane({
   loadPanels,
   loadCommands,
   dismissNotice,
+  sendTerminalInput,
   cronAction,
   decide,
   answer,
@@ -146,14 +157,111 @@ const ChatPane = memo(function ChatPane({
   renameSession,
   showInfo,
   setShowInfo,
+  showTerminal,
+  terminalTarget,
+  onOpenTerminal,
+  onCloseTerminal,
   openFile,
   setOpenFile,
+  previewPath,
+  setPreviewPath,
   onToggleList,
 }: ChatPaneProps) {
   const { tokens: t, isDark } = useTheme();
   const inChat = Boolean(openId && chat.snapshot);
+  const [terminalEntries, setTerminalEntries] = useState<TerminalEntry[]>([]);
+  const [terminalsLoaded, setTerminalsLoaded] = useState(false);
+  const [terminalBadge, setTerminalBadge] = useState<{ hasLive: boolean; waitingName?: string; waitingReason?: string }>({ hasLive: false });
+  const [fallbackPlan, setFallbackPlan] = useState<PlanData | null>(null);
+  const [draftInsert, setDraftInsert] = useState<{ seq: number; text: string } | null>(null);
+  const draftSeqRef = useRef(0);
+  const termListSeqRef = useRef(0);
+  const planSeqRef = useRef(0);
+  const inChatRef = useRef(inChat);
+  inChatRef.current = inChat;
+  const autoOpenedWaitRef = useRef('');
+  const showTerminalRef = useRef(showTerminal);
+  showTerminalRef.current = showTerminal;
+  const overlayOpenRef = useRef(false);
+  overlayOpenRef.current = Boolean(openFile || previewPath || showInfo);
   const attachmentsRef = useRef(chat.snapshot?.attachments);
   attachmentsRef.current = chat.snapshot?.attachments;
+
+  const refreshTerminals = useCallback(async (): Promise<TerminalEntry[]> => {
+    if (!pairing || !openId) {
+      setTerminalEntries([]);
+      setTerminalsLoaded(false);
+      setTerminalBadge({ hasLive: false });
+      return [];
+    }
+    const seq = ++termListSeqRef.current;
+    try {
+      const { terminals } = await api.terminals(pairing, openId);
+      if (termListSeqRef.current !== seq) return [];
+      const list = terminals ?? [];
+      setTerminalEntries(list);
+      setTerminalsLoaded(true);
+      const hit = list.find((item) => item.running && item.waitingInput);
+      setTerminalBadge({
+        hasLive: list.some((item) => item.running),
+        waitingName: hit?.name,
+        waitingReason: hit?.waitingReason,
+      });
+      if (hit) {
+        const waitKey = `${openId}\0${hit.name}`;
+        if (inChatRef.current && !overlayOpenRef.current && autoOpenedWaitRef.current !== waitKey) {
+          autoOpenedWaitRef.current = waitKey;
+          if (!showTerminalRef.current) onOpenTerminal(hit.name);
+        }
+      } else {
+        autoOpenedWaitRef.current = '';
+      }
+      return list;
+    } catch {
+      if (termListSeqRef.current === seq) {
+        setTerminalsLoaded(true);
+      }
+      return [];
+    }
+  }, [pairing, openId, onOpenTerminal]);
+
+  useEffect(() => {
+    if (!pairing || !openId) {
+      planSeqRef.current += 1;
+      setFallbackPlan(null);
+      return;
+    }
+    const seq = ++planSeqRef.current;
+    api.plan(pairing, openId)
+      .then(({ plan }) => {
+        if (planSeqRef.current === seq) setFallbackPlan(planFromVO(plan));
+      })
+      .catch(() => {
+        if (planSeqRef.current === seq) setFallbackPlan(null);
+      });
+  }, [pairing, openId, chat.snapshot?.session.running]);
+
+  useEffect(() => {
+    if (!pairing || !openId) {
+      termListSeqRef.current += 1;
+      autoOpenedWaitRef.current = '';
+      setTerminalEntries([]);
+      setTerminalsLoaded(false);
+      setTerminalBadge({ hasLive: false });
+      return;
+    }
+    void refreshTerminals();
+  }, [pairing, openId, inChat, chat.terminalVersion, refreshTerminals]);
+
+  const onQuoteFromTerminal = useCallback(
+    (text: string) => {
+      draftSeqRef.current += 1;
+      setDraftInsert({ seq: draftSeqRef.current, text });
+      onCloseTerminal();
+    },
+    [onCloseTerminal],
+  );
+  const onDraftInserted = useCallback(() => setDraftInsert(null), []);
 
   const loadAgents = useCallback(async () => {
     const { panels } = await loadPanels();
@@ -180,6 +288,8 @@ const ChatPane = memo(function ChatPane({
   const onStop = useCallback(() => void stop(), [stop]);
   const onLoadOlder = useCallback(() => void loadOlder(), [loadOlder]);
   const onCloseFile = useCallback(() => setOpenFile(null), [setOpenFile]);
+  const onClosePreview = useCallback(() => setPreviewPath(null), [setPreviewPath]);
+  const onOpenPreviewPath = useCallback((p: string) => setPreviewPath(p), [setPreviewPath]);
   const onCloseInfo = useCallback(() => setShowInfo(false), [setShowInfo]);
   const onPickModel = useCallback((name: string) => void setProvider(name), [setProvider]);
   const onToggleSkip = useCallback((skip: boolean) => void setSkipApproval(skip), [setSkipApproval]);
@@ -190,6 +300,27 @@ const ChatPane = memo(function ChatPane({
 
   if (openFile && pairing && openId)
     return <FileViewer pairing={pairing} sessionId={openId} file={openFile} onClose={onCloseFile} />;
+
+  if (previewPath && pairing && openId) {
+    const baseName = previewPath.split('/').pop() || previewPath;
+    const lower = baseName.toLowerCase();
+    const mimeType =
+      lower.endsWith('.png') ? 'image/png'
+      : lower.endsWith('.jpg') || lower.endsWith('.jpeg') ? 'image/jpeg'
+      : lower.endsWith('.webp') ? 'image/webp'
+      : lower.endsWith('.gif') ? 'image/gif'
+      : lower.endsWith('.md') || lower.endsWith('.markdown') ? 'text/markdown'
+      : 'text/plain';
+    return (
+      <FileViewer
+        pairing={pairing}
+        sessionId={openId}
+        file={{ id: previewPath, name: baseName, mimeType, size: 0, downloadable: true }}
+        sourceOverride={api.previewFile(pairing, openId, previewPath)}
+        onClose={onClosePreview}
+      />
+    );
+  }
 
   if (showInfo && inChat && chat.snapshot)
     return (
@@ -209,45 +340,88 @@ const ChatPane = memo(function ChatPane({
 
   if (inChat && chat.snapshot)
     return (
-      <Chat
-        sessions={sessions}
-        machine={devices[activeDevice]?.label}
-        machineColor={
-          devices[activeDevice]
-            ? machineColor(deviceKey(devices[activeDevice]), isDark)
-            : undefined
-        }
-        loadAgents={loadAgents}
-        loadCommands={loadCommands}
-        providers={providers}
-        onPickModel={onPickModel}
-        snapshot={chat.snapshot}
-        live={chat.live}
-        btw={chat.btw}
-        notices={chat.notices}
-        onDismissNotice={dismissNotice}
-        fileSource={fileSource}
-        onBack={close}
-        onToggleList={onToggleList}
-        onDecide={onDecide}
-        onAnswer={onAnswer}
-        onDecline={onDecline}
-        onOpenInfo={onOpenInfo}
-        onOpenModels={onOpenInfo}
-        onOpenFile={onOpenFile}
-        onSend={send}
-        onUpload={uploadFile}
-        onStop={onStop}
-        pending={pending}
-        onQueue={queueMessage}
-        onDropPending={dropPending}
-        onSendPending={sendPending}
-        onClearPending={clearPending}
-        onSendPendingNow={sendPendingNow}
-        onLoadOlder={onLoadOlder}
-        olderLoading={olderLoading}
-        onRename={renameSession}
-        onEdgeBack={onToggleList ?? close}
+      <View style={styles.root}>
+        <View style={StyleSheet.absoluteFill} pointerEvents={showTerminal ? 'none' : 'auto'}>
+          <FileLinkProvider onOpenPath={onOpenPreviewPath}>
+            <Chat
+              sessions={sessions}
+              machine={devices[activeDevice]?.label}
+              machineColor={
+                devices[activeDevice]
+                  ? machineColor(deviceKey(devices[activeDevice]), isDark)
+                  : undefined
+              }
+              loadAgents={loadAgents}
+              loadCommands={loadCommands}
+              onOpenTerminal={onOpenTerminal}
+              terminalBadge={terminalBadge}
+              fallbackPlan={fallbackPlan}
+              draftInsert={draftInsert}
+              onDraftInserted={onDraftInserted}
+              providers={providers}
+              onPickModel={onPickModel}
+              snapshot={chat.snapshot}
+              live={chat.live}
+              btw={chat.btw}
+              notices={chat.notices}
+              onDismissNotice={dismissNotice}
+              fileSource={fileSource}
+              onBack={close}
+              onToggleList={onToggleList}
+              onDecide={onDecide}
+              onAnswer={onAnswer}
+              onDecline={onDecline}
+              onOpenInfo={onOpenInfo}
+              onOpenModels={onOpenInfo}
+              onOpenFile={onOpenFile}
+              onSend={send}
+              onUpload={uploadFile}
+              onStop={onStop}
+              pending={pending}
+              onQueue={queueMessage}
+              onDropPending={dropPending}
+              onSendPending={sendPending}
+              onClearPending={clearPending}
+              onSendPendingNow={sendPendingNow}
+              onLoadOlder={onLoadOlder}
+              olderLoading={olderLoading}
+              onRename={renameSession}
+              onEdgeBack={onToggleList ?? close}
+            />
+          </FileLinkProvider>
+        </View>
+        {showTerminal && pairing && openId ? (
+          <View style={StyleSheet.absoluteFill}>
+            <TerminalView
+              pairing={pairing}
+              sessionId={openId}
+              entries={terminalEntries}
+              loaded={terminalsLoaded}
+              terminalVersion={chat.terminalVersion}
+              initialName={terminalTarget}
+              onRefreshList={refreshTerminals}
+              onSendInput={sendTerminalInput}
+              onQuoteToChat={onQuoteFromTerminal}
+              onClose={onCloseTerminal}
+            />
+          </View>
+        ) : null}
+      </View>
+    );
+
+  if (showTerminal && pairing && openId)
+    return (
+      <TerminalView
+        pairing={pairing}
+        sessionId={openId}
+        entries={terminalEntries}
+        loaded={terminalsLoaded}
+        terminalVersion={chat.terminalVersion}
+        initialName={terminalTarget}
+        onRefreshList={refreshTerminals}
+        onSendInput={sendTerminalInput}
+        onQuoteToChat={onQuoteFromTerminal}
+        onClose={onCloseTerminal}
       />
     );
 
@@ -284,8 +458,21 @@ function Shell() {
   const [addingDevice, setAddingDevice] = useState(false);
   const [creating, setCreating] = useState(false);
   const [showInfo, setShowInfo] = useState(false);
+  const [showTerminal, setShowTerminal] = useState(false);
+  const [terminalTarget, setTerminalTarget] = useState('');
   const [openFile, setOpenFile] = useState<AttachmentRef | null>(null);
+  const [previewPath, setPreviewPath] = useState<string | null>(null);
   const [sideCollapsed, setSideCollapsed] = useState(false);
+  const onOpenTerminal = useCallback((name?: string) => {
+    setTerminalTarget(name || '');
+    setShowTerminal(true);
+  }, []);
+  const onCloseTerminal = useCallback(() => setShowTerminal(false), []);
+  useEffect(() => {
+    setShowTerminal(false);
+    setTerminalTarget('');
+    setPreviewPath(null);
+  }, [m.openId]);
 
   // 键盘高度在 UI 线程动画：iOS 跟随 keyboardWillShow 同步升降，无延迟跳变，
   // 且弹出/收起键盘不触发整棵 React 树重渲染。
@@ -312,9 +499,13 @@ function Shell() {
     };
   }, [kbHeight]);
 
-  const kbStyle = useAnimatedStyle(() => ({
-    paddingBottom: kbHeight.value > insetBottom.value ? kbHeight.value : insetBottom.value,
-  }));
+  const kbStyle = useAnimatedStyle(() => {
+    if (kbHeight.value <= 0) return { paddingBottom: insetBottom.value };
+    // Android 15+ edge-to-edge 下 keyboardDidShow 的 height 可能不含手势导航栏高度，
+    // 补上底部安全区避免输入框被键盘上沿遮掉半截。
+    const pad = Platform.OS === 'android' ? kbHeight.value + insetBottom.value : kbHeight.value;
+    return { paddingBottom: Math.max(pad, insetBottom.value) };
+  });
 
   const openIdRef = m.openId;
   const closeChat = m.close;
@@ -325,6 +516,14 @@ function Shell() {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
       if (openFile) {
         setOpenFile(null);
+        return true;
+      }
+      if (previewPath) {
+        setPreviewPath(null);
+        return true;
+      }
+      if (showTerminal) {
+        setShowTerminal(false);
         return true;
       }
       if (showInfo) {
@@ -355,7 +554,7 @@ function Shell() {
       return false;
     });
     return () => sub.remove();
-  }, [openFile, showInfo, showNew, showSettings, deviceDetail, addingDevice, openIdRef, closeChat, wide, sideCollapsed]);
+  }, [openFile, previewPath, showTerminal, showInfo, showNew, showSettings, deviceDetail, addingDevice, openIdRef, closeChat, wide, sideCollapsed]);
 
   useEffect(() => {
     const sub = AppState.addEventListener('change', (state) => {
@@ -422,6 +621,7 @@ function Shell() {
     loadPanels: m.loadPanels,
     loadCommands: m.loadCommands,
     dismissNotice: m.dismissNotice,
+    sendTerminalInput: m.sendTerminalInput,
     cronAction: m.cronAction,
     decide: m.decide,
     answer: m.answer,
@@ -443,8 +643,14 @@ function Shell() {
     renameSession: m.renameSession,
     showInfo,
     setShowInfo,
+    showTerminal,
+    terminalTarget,
+    onOpenTerminal,
+    onCloseTerminal,
     openFile,
     setOpenFile,
+    previewPath,
+    setPreviewPath,
   };
 
   const create = async (deviceIndex: number, opts: { projectId?: string; workingDir?: string }) => {
@@ -531,10 +737,17 @@ function Shell() {
               <ChatPane {...chatPaneProps} onToggleList={toggleSide} />
             </View>
           </View>
-        ) : m.openId ? (
-          <ChatPane {...chatPaneProps} />
         ) : (
-          list(openSettings)
+          <View style={styles.phoneStack}>
+            <View style={StyleSheet.absoluteFill} pointerEvents={m.openId ? 'none' : 'auto'}>
+              {list(openSettings)}
+            </View>
+            {m.openId ? (
+              <View style={StyleSheet.absoluteFill}>
+                <ChatPane {...chatPaneProps} />
+              </View>
+            ) : null}
+          </View>
         )}
       </Animated.View>
     </SafeAreaView>
@@ -555,6 +768,7 @@ export default function App() {
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
+  phoneStack: { flex: 1, overflow: 'hidden' },
   wide: { flex: 1, flexDirection: 'row' },
   wideSide: { width: 320 },
   wideMain: {

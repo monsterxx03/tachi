@@ -1,0 +1,945 @@
+import { Feather } from '@expo/vector-icons';
+import * as Clipboard from 'expo-clipboard';
+import { memo, useCallback, useEffect, useRef, useState, type ComponentRef, type ComponentType, type Ref } from 'react';
+import {
+  ActivityIndicator,
+  Keyboard,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import Animated from 'react-native-reanimated';
+import { WebView, type WebViewProps } from 'react-native-webview';
+import { api, type Pairing } from '../api/client';
+import { loadTerminalFontSize, saveTerminalFontSize } from '../api/storage';
+import type { TerminalEntry, TerminalSnapshot } from '../api/types';
+import { useTheme } from '../theme/ThemeContext';
+import type { ThemeTokens } from '../theme/tokens';
+import { EdgeBackZone, useEdgeBack } from './edgeBack';
+import { hapticLight, hapticMedium, hapticSelect } from './haptics';
+import {
+  DEFAULT_TERM_FONT_SIZE,
+  INPUT_SENTINEL,
+  MAX_TERM_FONT_SIZE,
+  MIN_TERM_FONT_SIZE,
+  QUICK_KEYS,
+  clampTerminalFontSize,
+  diffTerminalInput,
+  terminalTabLabel,
+  trimTerminalQuote,
+} from './terminal';
+import { TERMINAL_WEB_SOURCE } from './terminalHtml';
+
+type WebViewHandle = { injectJavaScript: (script: string) => void };
+const WebViewWithRef = WebView as unknown as ComponentType<WebViewProps & { ref?: Ref<WebViewHandle> }>;
+
+function dotColorFor(entry: TerminalEntry, t: ThemeTokens): string {
+  if (entry.running && entry.waitingInput) return t.amber;
+  if (entry.running) return t.green;
+  return entry.exitCode === 0 ? t.faint : t.red;
+}
+
+function allowLocalShellRequest(url: string): boolean {
+  return !url || url === 'about:blank' || url.startsWith('data:');
+}
+
+export const TerminalView = memo(function TerminalView({
+  pairing,
+  sessionId,
+  entries,
+  loaded,
+  terminalVersion,
+  initialName,
+  onRefreshList,
+  onSendInput,
+  onQuoteToChat,
+  onClose,
+}: {
+  pairing: Pairing;
+  sessionId: string;
+  entries: TerminalEntry[];
+  loaded: boolean;
+  terminalVersion: number;
+  initialName?: string;
+  onRefreshList: () => Promise<TerminalEntry[]>;
+  onSendInput: (name: string, data: string) => Promise<boolean>;
+  onQuoteToChat: (text: string) => void;
+  onClose: () => void;
+}) {
+  const { tokens: t } = useTheme();
+  const handleClose = useCallback(() => {
+    Keyboard.dismiss();
+    onClose();
+  }, [onClose]);
+  const back = useEdgeBack(handleClose);
+
+  const [selected, setSelected] = useState(initialName || '');
+  const [snapshot, setSnapshot] = useState<TerminalSnapshot | null>(null);
+  const [termFocused, setTermFocused] = useState(false);
+  const [ctrlArmed, setCtrlArmed] = useState(false);
+  const [fontSize, setFontSize] = useState(DEFAULT_TERM_FONT_SIZE);
+  const [scrolledUp, setScrolledUp] = useState(false);
+  const [startingShell, setStartingShell] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [errMsg, setErrMsg] = useState('');
+  const [webLoaded, setWebLoaded] = useState(false);
+
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
+  const entriesRef = useRef(entries);
+  const prevEntriesRef = useRef<TerminalEntry[]>(entries);
+  entriesRef.current = entries;
+  const ctrlArmedRef = useRef(ctrlArmed);
+  ctrlArmedRef.current = ctrlArmed;
+  const fontSizeRef = useRef(fontSize);
+  fontSizeRef.current = fontSize;
+  const termFocusedRef = useRef(termFocused);
+  termFocusedRef.current = termFocused;
+
+  const inputRef = useRef<ComponentRef<typeof TextInput>>(null);
+  const prevCaptureRef = useRef(INPUT_SENTINEL);
+  const ignoreEmptyUntilRef = useRef(0);
+  const lastFocusedNameRef = useRef('');
+  const webRef = useRef<WebViewHandle>(null);
+  const lastRenderedNameRef = useRef('');
+  const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const reqSeqRef = useRef(0);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const tabScrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
+  const tabLayoutsRef = useRef<Record<string, { x: number; width: number }>>({});
+
+  // 读取上次保存的字号偏好
+  useEffect(() => {
+    let cancelled = false;
+    void loadTerminalFontSize().then((saved) => {
+      if (!cancelled && saved != null) setFontSize(saved);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // 卸载时清理复制反馈定时器
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  const focusTerminal = useCallback(() => {
+    inputRef.current?.focus();
+  }, []);
+
+  const setCtrl = useCallback((next: boolean) => {
+    ctrlArmedRef.current = next;
+    setCtrlArmed(next);
+  }, []);
+
+  const adjustFontSize = useCallback((delta: number) => {
+    hapticSelect();
+    setFontSize((prev) => {
+      const next = clampTerminalFontSize(prev + delta);
+      if (next !== prev) void saveTerminalFontSize(next);
+      return next;
+    });
+  }, []);
+
+  // 列表更新时保证 selected 始终指向存在的标签；若当前标签关闭则切到等待中或邻近标签。
+  useEffect(() => {
+    const prevList = prevEntriesRef.current;
+    prevEntriesRef.current = entries;
+    const cur = selectedRef.current;
+    if (entries.length === 0) {
+      if (cur) setSelected('');
+      setSnapshot(null);
+      return;
+    }
+    if (!cur || !entries.some((e) => e.name === cur)) {
+      const oldIdx = cur ? prevList.findIndex((e) => e.name === cur) : -1;
+      const waiting = entries.find((e) => e.running && e.waitingInput);
+      const pick = waiting ? waiting.name : entries[oldIdx >= 0 ? Math.min(oldIdx, entries.length - 1) : 0].name;
+      setSelected(pick);
+    }
+  }, [entries]);
+
+  // 选中标签变化时自动把该标签滚动到可见范围。
+  useEffect(() => {
+    if (!selected) return;
+    const layout = tabLayoutsRef.current[selected];
+    if (layout && tabScrollRef.current) {
+      tabScrollRef.current.scrollTo({ x: Math.max(0, layout.x - 24), animated: true });
+    }
+  }, [selected, entries.length]);
+
+  const loadSnapshot = useCallback(
+    async (name: string) => {
+      const seq = ++reqSeqRef.current;
+      if (!name) {
+        setSnapshot(null);
+        return;
+      }
+      try {
+        const { terminal } = await api.terminalSnapshot(pairing, sessionId, name);
+        if (reqSeqRef.current !== seq) return;
+        setSnapshot(terminal ?? null);
+      } catch {
+        if (reqSeqRef.current !== seq) return;
+        /* 终端可能刚结束或关闭，等列表刷新决定切去哪一个 */
+      }
+    },
+    [pairing, sessionId],
+  );
+
+  useEffect(() => {
+    if (!selected) {
+      setSnapshot(null);
+      return;
+    }
+    void loadSnapshot(selected);
+  }, [selected, terminalVersion, loadSnapshot]);
+
+  // 增量推送终端内容与光标状态到已加载的 WebView，避免整页刷新闪烁或丢失焦点。
+  const pushRender = useCallback((snap: TerminalSnapshot, size: number, focused: boolean) => {
+    if (!webRef.current) return;
+    const snapBottom = lastRenderedNameRef.current !== snap.name;
+    lastRenderedNameRef.current = snap.name;
+    const payload = {
+      html: snap.html || '',
+      // 有 HTML 画面时不再重复序列化纯文本，减少跨桥传输体积。
+      plain: snap.html ? '' : snap.plain || '',
+      showCursor: Boolean(snap.running && snap.interactive && snap.cursorVisible),
+      cursorX: Math.max(0, snap.cursorX || 0),
+      cursorY: Math.max(0, (snap.scrollbackRows || 0) + (snap.cursorY || 0)),
+      focused,
+      fontSize: size,
+      snapBottom,
+    };
+    webRef.current.injectJavaScript(`window.__tachiRender && window.__tachiRender(${JSON.stringify(payload)});true;`);
+  }, []);
+
+  useEffect(() => {
+    if (!webLoaded || !snapshot) return;
+    pushRender(snapshot, fontSizeRef.current, termFocusedRef.current);
+  }, [webLoaded, snapshot, pushRender]);
+
+  useEffect(() => {
+    if (!webLoaded || !webRef.current) return;
+    webRef.current.injectJavaScript(`window.__tachiFont && window.__tachiFont(${fontSize});true;`);
+  }, [webLoaded, fontSize]);
+
+  useEffect(() => {
+    if (!webLoaded || !webRef.current) return;
+    webRef.current.injectJavaScript(`window.__tachiFocus && window.__tachiFocus(${termFocused ? 'true' : 'false'});true;`);
+  }, [webLoaded, termFocused]);
+
+  const hasSnapshot = Boolean(snapshot);
+  useEffect(() => {
+    if (!hasSnapshot) {
+      setWebLoaded(false);
+      setScrolledUp(false);
+      lastRenderedNameRef.current = '';
+    }
+  }, [hasSnapshot]);
+
+  // 只有当前快照与选中标签一致且可交互运行中时才允许发送，避免切标签瞬间误打到旧终端。
+  const isSnapshotCurrent = Boolean(snapshot && snapshot.name === selected);
+  const canType = Boolean(isSnapshotCurrent && snapshot?.interactive && snapshot?.running);
+  const canTypeRef = useRef(canType);
+  canTypeRef.current = canType;
+  const activeTermName = canType && snapshot ? snapshot.name : '';
+  const activeTermNameRef = useRef(activeTermName);
+  activeTermNameRef.current = activeTermName;
+
+  const sendRaw = useCallback(
+    (data: string) => {
+      const termName = activeTermNameRef.current;
+      if (!termName || !data) return;
+      setErrMsg('');
+      const next = writeQueueRef.current.then(async () => {
+        try {
+          const usedWs = await onSendInput(termName, data);
+          // 只有退回 HTTP 通道（实时推送可能不可用）时才主动补拉一次，避免 WS 正常时重复请求。
+          if (!usedWs) {
+            void loadSnapshot(termName);
+            void onRefreshList();
+          }
+        } catch {
+          setErrMsg('发送失败，检查网络后再试');
+        }
+      });
+      writeQueueRef.current = next.catch(() => {});
+    },
+    [onSendInput, loadSnapshot, onRefreshList],
+  );
+
+  const clearCapture = useCallback(() => {
+    ignoreEmptyUntilRef.current = Date.now() + 80;
+    prevCaptureRef.current = '';
+    inputRef.current?.clear();
+  }, []);
+
+  const restoreSentinel = useCallback(() => {
+    prevCaptureRef.current = INPUT_SENTINEL;
+    inputRef.current?.setNativeProps({
+      text: INPUT_SENTINEL,
+      selection: { start: INPUT_SENTINEL.length, end: INPUT_SENTINEL.length },
+    });
+  }, []);
+
+  // 直接打字：用非受控 TextInput + 前后差值实时送进终端，避免快打时异步重置导致重复字符，
+  // 且普通回车不清空输入框缓冲，避免 RN Fabric 下清空失败造成上一条命令拼到下一条前面。
+  const handleDirectChange = useCallback(
+    (next: string) => {
+      if (next.length === 0 && Date.now() < ignoreEmptyUntilRef.current) {
+        ignoreEmptyUntilRef.current = 0;
+        prevCaptureRef.current = '';
+        return;
+      }
+      const prev = prevCaptureRef.current;
+      const { backspaces, inserted, needsReset } = diffTerminalInput(prev, next);
+      if (needsReset) {
+        restoreSentinel();
+      } else {
+        prevCaptureRef.current = next;
+      }
+      if (!canTypeRef.current) return;
+      if (backspaces === 0 && !inserted) return;
+
+      let seq = backspaces > 0 ? '\x7f'.repeat(backspaces) : '';
+      if (inserted) {
+        if (ctrlArmedRef.current && backspaces === 0 && inserted.length === 1) {
+          const ch = inserted.toLowerCase();
+          setCtrl(false);
+          if (ch >= 'a' && ch <= 'z') {
+            hapticSelect();
+            sendRaw(String.fromCharCode(ch.charCodeAt(0) - 96));
+            return;
+          }
+        }
+        seq += inserted.replace(/\r\n|\n/g, '\r');
+      }
+      setCtrl(false);
+      sendRaw(seq);
+    },
+    [sendRaw, restoreSentinel, setCtrl],
+  );
+
+  const handleDirectSubmit = useCallback(() => {
+    if (!canTypeRef.current) return;
+    setCtrl(false);
+    sendRaw('\r');
+    if (snapshot?.echoOff) {
+      clearCapture();
+    }
+  }, [snapshot?.echoOff, sendRaw, clearCapture, setCtrl]);
+
+  const handleQuickKey = useCallback(
+    (item: (typeof QUICK_KEYS)[number]) => {
+      hapticSelect();
+      if (item.ctrlToggle) {
+        setCtrl(!ctrlArmedRef.current);
+        focusTerminal();
+        return;
+      }
+      setCtrl(false);
+      if (item.seq) sendRaw(item.seq);
+    },
+    [sendRaw, focusTerminal, setCtrl],
+  );
+
+  // 每当隐形输入框挂载/重挂或切换交互终端时重置前值，避免切去只读标签再切回时误发退格键。
+  useEffect(() => {
+    if (!canType || !snapshot?.name) {
+      lastFocusedNameRef.current = '';
+      prevCaptureRef.current = INPUT_SENTINEL;
+      setCtrl(false);
+      return;
+    }
+    if (lastFocusedNameRef.current && lastFocusedNameRef.current !== snapshot.name) {
+      clearCapture();
+    } else if (!lastFocusedNameRef.current) {
+      prevCaptureRef.current = INPUT_SENTINEL;
+    }
+    lastFocusedNameRef.current = snapshot.name;
+    const timer = setTimeout(() => focusTerminal(), 120);
+    return () => clearTimeout(timer);
+  }, [canType, snapshot?.name, focusTerminal, clearCapture, setCtrl]);
+
+  const handleNewShell = useCallback(async () => {
+    if (startingShell) return;
+    hapticLight();
+    setStartingShell(true);
+    setErrMsg('');
+    try {
+      const { name } = await api.startTerminalShell(pairing, sessionId);
+      if (name) {
+        setSelected(name);
+        await onRefreshList();
+        await loadSnapshot(name);
+      }
+    } catch {
+      setErrMsg('新建命令行失败');
+    } finally {
+      setStartingShell(false);
+    }
+  }, [startingShell, pairing, sessionId, onRefreshList, loadSnapshot]);
+
+  const handleStop = useCallback(async () => {
+    if (!snapshot?.name || !snapshot.running || stopping) return;
+    hapticMedium();
+    setStopping(true);
+    setErrMsg('');
+    try {
+      await api.stopTerminal(pairing, sessionId, snapshot.name);
+      await onRefreshList();
+      await loadSnapshot(snapshot.name);
+    } catch {
+      setErrMsg('停止失败');
+    } finally {
+      setStopping(false);
+    }
+  }, [snapshot, stopping, pairing, sessionId, onRefreshList, loadSnapshot]);
+
+  const handleDismiss = useCallback(
+    async (name: string) => {
+      hapticLight();
+      setErrMsg('');
+      try {
+        await api.dismissTerminal(pairing, sessionId, name);
+        await onRefreshList();
+      } catch {
+        setErrMsg('关闭标签失败');
+      }
+    },
+    [pairing, sessionId, onRefreshList],
+  );
+
+  const handleTogglePrivacy = useCallback(async () => {
+    if (!snapshot?.name || !snapshot.running) return;
+    hapticSelect();
+    setErrMsg('');
+    try {
+      await api.setTerminalPrivacy(pairing, sessionId, snapshot.name, !snapshot.privacy);
+      await loadSnapshot(snapshot.name);
+      await onRefreshList();
+    } catch {
+      setErrMsg('切换隐私保护失败');
+    }
+  }, [snapshot, pairing, sessionId, loadSnapshot, onRefreshList]);
+
+  const handleCopy = useCallback(async () => {
+    if (!snapshot?.plain) return;
+    hapticLight();
+    await Clipboard.setStringAsync(snapshot.plain);
+    setCopied(true);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => {
+      copyTimerRef.current = null;
+      setCopied(false);
+    }, 1400);
+  }, [snapshot?.plain]);
+
+  const handleQuote = useCallback(() => {
+    if (!snapshot || snapshot.privacy || snapshot.echoOff) return;
+    const text = trimTerminalQuote(snapshot.plain || '');
+    if (!text) return;
+    hapticLight();
+    const label = snapshot.kind === 'shell' ? `辅助终端 ${snapshot.name}` : `终端 ${snapshot.name}`;
+    onQuoteToChat(`引用自${label}：\n\`\`\`\n${text}\n\`\`\`\n`);
+  }, [snapshot, onQuoteToChat]);
+
+  const handleScrollBottom = useCallback(() => {
+    hapticLight();
+    webRef.current?.injectJavaScript('window.__tachiScrollBottom && window.__tachiScrollBottom();true;');
+  }, []);
+
+  const sendBlockedByPrivacy = Boolean(snapshot?.privacy || snapshot?.echoOff);
+  const canQuote = Boolean(snapshot && trimTerminalQuote(snapshot.plain || '') && !sendBlockedByPrivacy);
+
+  return (
+    <Animated.View style={[styles.root, { backgroundColor: t.bg }, back.style]}>
+      <View style={[styles.header, { borderBottomColor: t.border, backgroundColor: t.bgTop }]}>
+        <Pressable
+          onPress={handleClose}
+          accessibilityRole="button"
+          accessibilityLabel="返回对话"
+          style={({ pressed }) => [styles.iconBtn, pressed && { backgroundColor: t.wash }]}
+        >
+          <Feather name="chevron-left" size={22} color={t.dim} />
+        </Pressable>
+        <Text style={[styles.title, { color: t.title }]} numberOfLines={1}>
+          终端
+        </Text>
+        <View style={styles.headerActions}>
+          {snapshot && snapshot.plain ? (
+            <Pressable
+              onPress={() => void handleCopy()}
+              accessibilityLabel="复制终端内容"
+              style={({ pressed }) => [styles.iconBtn, pressed && { backgroundColor: t.wash }]}
+            >
+              <Feather name={copied ? 'check' : 'copy'} size={16} color={copied ? t.green : t.dim} />
+            </Pressable>
+          ) : null}
+          {canQuote ? (
+            <Pressable
+              onPress={handleQuote}
+              accessibilityLabel="发给 AI"
+              style={({ pressed }) => [styles.iconBtn, pressed && { backgroundColor: t.accentSoft }]}
+            >
+              <Feather name="message-square" size={16} color={t.accent2} />
+            </Pressable>
+          ) : null}
+          {snapshot?.running && snapshot.interactive ? (
+            <Pressable
+              onPress={() => void handleTogglePrivacy()}
+              accessibilityLabel={snapshot.privacy ? '关闭隐私保护' : '开启隐私保护'}
+              style={({ pressed }) => [
+                styles.iconBtn,
+                snapshot.privacy && { backgroundColor: t.amberWash },
+                pressed && { opacity: 0.7 },
+              ]}
+            >
+              <Feather name="shield" size={16} color={snapshot.privacy ? t.amber : t.dim} />
+            </Pressable>
+          ) : null}
+          {snapshot?.running && snapshot.kind !== 'shell' ? (
+            <Pressable
+              onPress={() => void handleStop()}
+              disabled={stopping}
+              accessibilityLabel={`停止 ${snapshot.name}`}
+              style={({ pressed }) => [styles.iconBtn, pressed && { backgroundColor: t.redWash }]}
+            >
+              <Feather name="square" size={14} color={t.red} />
+            </Pressable>
+          ) : null}
+          <Pressable
+            onPress={() => void handleNewShell()}
+            disabled={startingShell}
+            accessibilityLabel="新建命令行"
+            style={({ pressed }) => [styles.iconBtn, pressed && { backgroundColor: t.wash }]}
+          >
+            {startingShell ? (
+              <ActivityIndicator size="small" color={t.dim} />
+            ) : (
+              <Feather name="plus" size={18} color={t.dim} />
+            )}
+          </Pressable>
+        </View>
+      </View>
+
+      {entries.length > 0 ? (
+        <View style={[styles.tabBar, { borderBottomColor: t.border, backgroundColor: t.sid }]}>
+          <ScrollView
+            ref={tabScrollRef}
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.tabContent}
+            keyboardShouldPersistTaps="handled"
+          >
+            {entries.map((e) => {
+              const active = e.name === selected;
+              const closable = !e.running || e.kind === 'shell';
+              return (
+                <View
+                  key={e.name}
+                  onLayout={(ev) => {
+                    tabLayoutsRef.current[e.name] = {
+                      x: ev.nativeEvent.layout.x,
+                      width: ev.nativeEvent.layout.width,
+                    };
+                    if (e.name === selected && tabScrollRef.current) {
+                      tabScrollRef.current.scrollTo({
+                        x: Math.max(0, ev.nativeEvent.layout.x - 24),
+                        animated: false,
+                      });
+                    }
+                  }}
+                  style={[
+                    styles.tabWrap,
+                    {
+                      borderColor: active ? t.borderStrong : 'transparent',
+                      backgroundColor: active ? t.activeRow : 'transparent',
+                    },
+                  ]}
+                >
+                  <Pressable
+                    onPress={() => {
+                      hapticSelect();
+                      setSelected(e.name);
+                      setErrMsg('');
+                    }}
+                    style={styles.tab}
+                  >
+                    <View style={[styles.dot, { backgroundColor: dotColorFor(e, t) }]} />
+                    <Text
+                      style={[
+                        styles.tabText,
+                        { color: active ? t.text : t.dim, fontWeight: active ? '600' : '400' },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {terminalTabLabel(e)}
+                    </Text>
+                  </Pressable>
+                  {closable ? (
+                    <Pressable
+                      onPress={() => void handleDismiss(e.name)}
+                      hitSlop={6}
+                      accessibilityLabel={`关闭 ${e.name}`}
+                      style={styles.tabClose}
+                    >
+                      <Feather name="x" size={12} color={t.faint} />
+                    </Pressable>
+                  ) : null}
+                </View>
+              );
+            })}
+          </ScrollView>
+          <View style={styles.fontControls}>
+            <Pressable
+              onPress={() => adjustFontSize(-1)}
+              disabled={fontSize <= MIN_TERM_FONT_SIZE}
+              hitSlop={6}
+              style={styles.fontBtn}
+              accessibilityLabel="缩小字号"
+            >
+              <Text style={[styles.fontBtnText, { color: t.faint, opacity: fontSize <= MIN_TERM_FONT_SIZE ? 0.4 : 1 }]}>
+                A-
+              </Text>
+            </Pressable>
+            <Pressable
+              onPress={() => adjustFontSize(1)}
+              disabled={fontSize >= MAX_TERM_FONT_SIZE}
+              hitSlop={6}
+              style={styles.fontBtn}
+              accessibilityLabel="放大字号"
+            >
+              <Text style={[styles.fontBtnText, { color: t.faint, opacity: fontSize >= MAX_TERM_FONT_SIZE ? 0.4 : 1 }]}>
+                A+
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+      ) : null}
+
+      {snapshot?.running && (snapshot.echoOff || snapshot.privacy) ? (
+        <View style={[styles.banner, { backgroundColor: t.amberWash, borderBottomColor: t.amberLine }]}>
+          <Feather name="lock" size={13} color={t.amber} />
+          <Text style={[styles.bannerText, { color: t.amber }]}>
+            {snapshot.echoOff
+              ? '检测到密码输入：输入已自动隐藏，不会进入 AI 上下文'
+              : '隐私保护已开启：AI 暂时看不到此终端内容'}
+          </Text>
+          {snapshot.privacy ? (
+            <Pressable onPress={() => void handleTogglePrivacy()} style={styles.bannerBtn}>
+              <Text style={{ color: t.amber, fontSize: 11.5, fontWeight: '600' }}>恢复</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : snapshot?.running && snapshot.waitingInput ? (
+        <View style={[styles.banner, { backgroundColor: t.amberWash, borderBottomColor: t.amberLine }]}>
+          <Feather name="alert-circle" size={13} color={t.amber} />
+          <Text style={[styles.bannerText, { color: t.amber }]}>
+            等待操作：{snapshot.waitingReason || '等待输入'}
+          </Text>
+        </View>
+      ) : null}
+
+      {errMsg ? (
+        <View style={[styles.banner, { backgroundColor: t.redWash, borderBottomColor: t.redLine }]}>
+          <Text style={[styles.bannerText, { color: t.red }]}>{errMsg}</Text>
+        </View>
+      ) : null}
+
+      {snapshot ? (
+        <View style={styles.screenWrap}>
+          {canType ? (
+            <TextInput
+              ref={inputRef}
+              defaultValue={INPUT_SENTINEL}
+              onChangeText={handleDirectChange}
+              onSubmitEditing={handleDirectSubmit}
+              onFocus={() => setTermFocused(true)}
+              onBlur={() => setTermFocused(false)}
+              secureTextEntry={Boolean(snapshot.echoOff && !ctrlArmed)}
+              autoCapitalize="none"
+              autoCorrect={false}
+              spellCheck={false}
+              autoComplete="off"
+              textContentType="none"
+              importantForAutofill="no"
+              caretHidden
+              submitBehavior="submit"
+              style={styles.hiddenCapture}
+              accessibilityLabel={`终端 ${snapshot.name} 直接键盘输入`}
+            />
+          ) : null}
+          <WebViewWithRef
+            ref={webRef}
+            source={TERMINAL_WEB_SOURCE}
+            style={styles.webview}
+            originWhitelist={['about:blank', 'data:*']}
+            onShouldStartLoadWithRequest={(req) => allowLocalShellRequest(req.url)}
+            javaScriptEnabled
+            scrollEnabled
+            showsVerticalScrollIndicator
+            showsHorizontalScrollIndicator
+            onLoadEnd={() => {
+              setWebLoaded(true);
+            }}
+            onMessage={(e) => {
+              const msg = e.nativeEvent.data;
+              if (msg === 'focus' && canTypeRef.current) {
+                focusTerminal();
+              } else if (msg === 'scroll:up') {
+                setScrolledUp(true);
+              } else if (msg === 'scroll:bottom') {
+                setScrolledUp(false);
+              }
+            }}
+          />
+          {scrolledUp ? (
+            <Pressable
+              onPress={handleScrollBottom}
+              accessibilityLabel="回到底部"
+              style={({ pressed }) => [styles.scrollBottomBtn, { opacity: pressed ? 0.75 : 0.92 }]}
+            >
+              <Feather name="arrow-down" size={14} color="#e5e7eb" />
+              <Text style={styles.scrollBottomText}>回到底部</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : loaded && entries.length === 0 ? (
+        <View style={styles.empty}>
+          <Feather name="terminal" size={28} color={t.faint} />
+          <Text style={[styles.emptyTitle, { color: t.text }]}>当前会话还没有终端</Text>
+          <Text style={[styles.emptySub, { color: t.faint }]}>
+            电脑那边的命令需要输入密码或查看实时输出时会出现在这里；你也可以新建一个命令行直接在手机上操作。
+          </Text>
+          <Pressable
+            onPress={() => void handleNewShell()}
+            disabled={startingShell}
+            style={({ pressed }) => [
+              styles.emptyBtn,
+              { backgroundColor: pressed ? t.accentHover : t.accentStrong },
+            ]}
+          >
+            <Feather name="plus" size={14} color={t.onAccent} />
+            <Text style={{ color: t.onAccent, fontSize: 13.5, fontWeight: '600' }}>
+              {startingShell ? '启动中…' : '新建命令行'}
+            </Text>
+          </Pressable>
+        </View>
+      ) : (
+        <View style={styles.empty}>
+          <ActivityIndicator size="small" color={t.faint} />
+        </View>
+      )}
+
+      {canType ? (
+        <View style={[styles.dock, { borderTopColor: t.border, backgroundColor: t.panel }]}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={styles.quickScroll}
+            contentContainerStyle={styles.quickRow}
+            keyboardShouldPersistTaps="always"
+          >
+            {QUICK_KEYS.map((item) => {
+              const armed = Boolean(item.ctrlToggle && ctrlArmed);
+              return (
+                <Pressable
+                  key={item.label}
+                  onPress={() => handleQuickKey(item)}
+                  style={({ pressed }) => [
+                    styles.keyBtn,
+                    {
+                      borderColor: armed ? t.accentLine : t.borderStrong,
+                      backgroundColor: armed ? t.accentSoft : pressed ? t.washStrong : t.inputBg,
+                    },
+                  ]}
+                >
+                  <Text style={[styles.keyText, { color: armed ? t.accent2 : t.text }]}>
+                    {item.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+          <View style={[styles.pinnedKeys, { borderLeftColor: t.border }]}>
+            <Pressable
+              onPress={() => {
+                hapticSelect();
+                setCtrl(false);
+                sendRaw('\r');
+              }}
+              accessibilityLabel="回车"
+              style={({ pressed }) => [
+                styles.keyBtn,
+                {
+                  borderColor: t.borderStrong,
+                  backgroundColor: pressed ? t.washStrong : t.inputBg,
+                },
+              ]}
+            >
+              <Text style={[styles.keyText, { color: t.text }]}>↵</Text>
+            </Pressable>
+            <Pressable
+              onPress={() => {
+                hapticSelect();
+                if (termFocused) Keyboard.dismiss();
+                else focusTerminal();
+              }}
+              accessibilityLabel={termFocused ? '收起键盘' : '唤起键盘'}
+              style={({ pressed }) => [
+                styles.keyBtn,
+                {
+                  borderColor: termFocused ? t.accentLine : t.borderStrong,
+                  backgroundColor: termFocused ? t.accentSoft : pressed ? t.washStrong : t.inputBg,
+                },
+              ]}
+            >
+              <Feather name="type" size={13} color={termFocused ? t.accent2 : t.text} />
+            </Pressable>
+          </View>
+        </View>
+      ) : null}
+      <EdgeBackZone gesture={back.gesture} />
+    </Animated.View>
+  );
+});
+
+const styles = StyleSheet.create({
+  root: { flex: 1 },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    height: 52,
+    paddingHorizontal: 8,
+    gap: 6,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  title: { fontSize: 15.5, fontWeight: '600', flex: 1 },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 2 },
+  iconBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  tabBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    paddingLeft: 10,
+    paddingRight: 6,
+    height: 40,
+  },
+  tabContent: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingRight: 8 },
+  tabWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+    maxWidth: 170,
+  },
+  tab: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  dot: { width: 6, height: 6, borderRadius: 3 },
+  tabText: { fontSize: 12, flexShrink: 1 },
+  tabClose: { paddingRight: 7, paddingLeft: 1, paddingVertical: 5 },
+  fontControls: { flexDirection: 'row', alignItems: 'center', gap: 2 },
+  fontBtn: { paddingHorizontal: 5, paddingVertical: 4 },
+  fontBtnText: { fontSize: 11, fontWeight: '600' },
+  banner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  bannerText: { fontSize: 12, flex: 1, lineHeight: 16 },
+  bannerBtn: { paddingHorizontal: 8, paddingVertical: 3 },
+  screenWrap: { flex: 1, backgroundColor: '#282c34', position: 'relative' },
+  hiddenCapture: {
+    position: 'absolute',
+    width: 1,
+    height: 1,
+    opacity: 0,
+    left: 0,
+    top: 0,
+  },
+  webview: { flex: 1, backgroundColor: '#282c34' },
+  scrollBottomBtn: {
+    position: 'absolute',
+    right: 12,
+    bottom: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    backgroundColor: 'rgba(30, 34, 42, 0.9)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255, 255, 255, 0.2)',
+  },
+  scrollBottomText: { color: '#e5e7eb', fontSize: 11.5, fontWeight: '600' },
+  empty: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 32,
+    gap: 10,
+  },
+  emptyTitle: { fontSize: 15, fontWeight: '600', marginTop: 4 },
+  emptySub: { fontSize: 12.5, textAlign: 'center', lineHeight: 19 },
+  emptyBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 16,
+    paddingVertical: 9,
+    borderRadius: 999,
+    marginTop: 6,
+  },
+  dock: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingLeft: 10,
+    paddingRight: 8,
+    paddingVertical: 7,
+    gap: 6,
+  },
+  quickScroll: { flex: 1 },
+  quickRow: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingRight: 4 },
+  pinnedKeys: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingLeft: 6,
+    borderLeftWidth: StyleSheet.hairlineWidth,
+  },
+  keyBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 7,
+    borderRadius: 7,
+    borderWidth: StyleSheet.hairlineWidth,
+    minWidth: 32,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  keyText: { fontSize: 11.5, fontWeight: '600' },
+});

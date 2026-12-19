@@ -17,6 +17,8 @@ const KEY = 'tachi.devices';
 const LEGACY_KEY = 'tachi.pairing';
 /** 外观偏好（system / light / dark） */
 const THEME_KEY = 'tachi.theme';
+/** 终端字号偏好 */
+const TERM_FONT_KEY = 'tachi.termFont';
 
 export interface Device extends Pairing {
   /** 给人看的名字：配对时取那台机器自报的名字，之后可以在设置页改（只存在这台手机上） */
@@ -96,6 +98,21 @@ export async function loadThemeMode(): Promise<'system' | 'light' | 'dark'> {
 export async function saveThemeMode(mode: 'system' | 'light' | 'dark'): Promise<void> {
   try {
     await writeRaw(THEME_KEY, mode);
+  } catch {
+    // 忽略存储异常
+  }
+}
+
+export async function loadTerminalFontSize(): Promise<number | null> {
+  const raw = await readRaw(TERM_FONT_KEY);
+  if (!raw) return null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 9 && n <= 18 ? Math.round(n) : null;
+}
+
+export async function saveTerminalFontSize(size: number): Promise<void> {
+  try {
+    await writeRaw(TERM_FONT_KEY, String(Math.round(size)));
   } catch {
     // 忽略存储异常
   }

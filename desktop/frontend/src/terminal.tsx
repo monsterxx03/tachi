@@ -36,6 +36,31 @@ const TERMINAL_PANEL_MAX_WIDTH = 1000
 const TERMINAL_PANEL_KEY_STEP = 24
 const MAX_AI_QUOTE_LINES = 120
 const MAX_AI_QUOTE_CHARS = 8000
+
+// Cache the last viewed entries/snapshot per session so closing and reopening
+// the panel with Cmd+J paints the previous tabs and screen immediately instead
+// of flashing through an empty/loading state while RPCs resolve.
+const sessionPanelCache = new Map<string, { entries: TerminalEntryVO[]; snapshots: Map<string, TerminalSnapshotVO> }>()
+
+function getCachedSession(sid: string) {
+  if (!sid) return undefined
+  return sessionPanelCache.get(sid)
+}
+
+function setCachedEntries(sid: string, entries: TerminalEntryVO[]) {
+  if (!sid) return
+  const cur = sessionPanelCache.get(sid) ?? { entries: [], snapshots: new Map() }
+  cur.entries = entries
+  sessionPanelCache.set(sid, cur)
+}
+
+function setCachedSnapshot(sid: string, name: string, snap: TerminalSnapshotVO | null) {
+  if (!sid || !name) return
+  const cur = sessionPanelCache.get(sid) ?? { entries: [], snapshots: new Map() }
+  if (snap) cur.snapshots.set(name, snap)
+  else cur.snapshots.delete(name)
+  sessionPanelCache.set(sid, cur)
+}
 const MIN_TERM_COLS = 20
 const MAX_TERM_COLS = 400
 const MIN_TERM_ROWS = 5
@@ -116,9 +141,14 @@ export const TerminalPanel = memo(function TerminalPanel({
   onOpenFile?: (file: OpenFile) => void
   onClose: () => void
 }) {
-  const [entries, setEntries] = useState<TerminalEntryVO[]>([])
-  const [listLoaded, setListLoaded] = useState(false)
-  const [snapshot, setSnapshot] = useState<TerminalSnapshotVO | null>(null)
+  const [entries, setEntries] = useState<TerminalEntryVO[]>(() => getCachedSession(sessionId)?.entries ?? [])
+  const [listLoaded, setListLoaded] = useState(() => Boolean(getCachedSession(sessionId)))
+  const [snapshot, setSnapshot] = useState<TerminalSnapshotVO | null>(() => {
+    const cached = getCachedSession(sessionId)
+    if (!cached) return null
+    if (selectedName && cached.snapshots.has(selectedName)) return cached.snapshots.get(selectedName) ?? null
+    return null
+  })
   const [startingShell, setStartingShell] = useState(false)
   const [stopping, setStopping] = useState(false)
   const [copied, setCopied] = useState(false)
@@ -282,6 +312,7 @@ export const TerminalPanel = memo(function TerminalPanel({
     try {
       const list = (await AgentService.ListSessionTerminals(sid)) || []
       const prevEntries = entriesRef.current
+      setCachedEntries(sid, list)
       setEntries(list)
       setListLoaded(true)
       const curSelected = selectedNameRef.current
@@ -311,6 +342,7 @@ export const TerminalPanel = memo(function TerminalPanel({
     try {
       const snap = await AgentService.GetTerminalSnapshot(sid, name)
       if (snapReqRef.current !== reqId) return
+      setCachedSnapshot(sid, name, snap ?? null)
       setSnapshot(snap ?? null)
     } catch {
       switchingTabRef.current = false
@@ -323,8 +355,10 @@ export const TerminalPanel = memo(function TerminalPanel({
     stickBottomRef.current = true
     switchingTabRef.current = true
     lastResizedRef.current = null
-    setListLoaded(false)
-    setSnapshot(null)
+    const cached = getCachedSession(sessionId)
+    setEntries(cached?.entries ?? [])
+    setListLoaded(Boolean(cached))
+    setSnapshot(selectedNameRef.current ? cached?.snapshots.get(selectedNameRef.current) ?? null : null)
     setInputErr('')
     void loadList(sessionId)
   }, [sessionId, loadList])
@@ -341,6 +375,8 @@ export const TerminalPanel = memo(function TerminalPanel({
       setSnapshot(null)
       return
     }
+    const cachedSnap = getCachedSession(sessionId)?.snapshots.get(selectedName)
+    if (cachedSnap) setSnapshot(cachedSnap)
     void loadSnapshot(sessionId, selectedName)
   }, [sessionId, selectedName, loadSnapshot])
 
@@ -727,6 +763,8 @@ export const TerminalPanel = memo(function TerminalPanel({
     if (res !== 'ok') return
     const oldIdx = entries.findIndex((e) => e.name === name)
     const nextList = entries.filter((e) => e.name !== name)
+    setCachedEntries(sessionId, nextList)
+    setCachedSnapshot(sessionId, name, null)
     setEntries(nextList)
     if (selectedName === name) {
       if (nextList.length > 0) {
@@ -1050,7 +1088,7 @@ export const TerminalPanel = memo(function TerminalPanel({
           {inputErr ? <div className="terminal-input-err">{inputErr}</div> : null}
         </div>
       ) : (
-        <div className="terminal-screen-wrap" aria-busy="true" />
+        <div className="terminal-loading" aria-busy="true" />
       )}
     </aside>
   )

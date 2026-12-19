@@ -5,11 +5,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
+	"github.com/monsterxx03/tachi/config"
 	"github.com/monsterxx03/tachi/pkg/strutil"
+	"github.com/monsterxx03/tachi/session"
 )
 
 // HTTP 端点：命令走这里（能独立重试、能用 curl 调），过程走 WebSocket。
@@ -497,4 +504,290 @@ func (m *mobileServer) handleSetAwake(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mobileWriteJSON(w, map[string]any{"awake": st})
+}
+
+// ── 终端 ─────────────────────────────────────────────────────────────────────
+//
+// 手机端远程查看、接管、新建、停止和关闭会话终端，全部直接复用 AgentService 的实现，
+// 所以电脑和手机看到的是同一批终端、同一套权限和隐私语义。
+
+func (m *mobileServer) requireMobileSession(w http.ResponseWriter, r *http.Request) (string, bool) {
+	id := r.PathValue("id")
+	if _, status, code := m.desk.mobileSessionByID(id); code != "" {
+		mobileFail(w, status, code)
+		return "", false
+	}
+	return id, true
+}
+
+func (m *mobileServer) handlePlan(w http.ResponseWriter, r *http.Request) {
+	id, ok := m.requireMobileSession(w, r)
+	if !ok {
+		return
+	}
+	svc := &AgentService{desk: m.desk}
+	mobileWriteJSON(w, map[string]any{"plan": svc.GetPlan(id, "")})
+}
+
+func (m *mobileServer) handleTerminals(w http.ResponseWriter, r *http.Request) {
+	id, ok := m.requireMobileSession(w, r)
+	if !ok {
+		return
+	}
+	svc := &AgentService{desk: m.desk}
+	mobileWriteJSON(w, map[string]any{"terminals": svc.ListSessionTerminals(id)})
+}
+
+func (m *mobileServer) handleTerminalSnapshot(w http.ResponseWriter, r *http.Request) {
+	id, ok := m.requireMobileSession(w, r)
+	if !ok {
+		return
+	}
+	svc := &AgentService{desk: m.desk}
+	snap := svc.GetTerminalSnapshot(id, r.PathValue("name"))
+	if snap == nil {
+		mobileFail(w, http.StatusNotFound, "no_terminal")
+		return
+	}
+	mobileWriteJSON(w, map[string]any{"terminal": snap})
+}
+
+func (m *mobileServer) handleStartShell(w http.ResponseWriter, r *http.Request) {
+	id, ok := m.requireMobileSession(w, r)
+	if !ok {
+		return
+	}
+	svc := &AgentService{desk: m.desk}
+	res := svc.StartSessionShell(id)
+	if res.Error != "" {
+		mobileFail(w, http.StatusConflict, "terminal_failed")
+		return
+	}
+	mobileWriteJSON(w, map[string]any{"name": res.Name})
+}
+
+type mobileTermInputReq struct {
+	Data string `json:"data"`
+}
+
+func (m *mobileServer) handleTerminalInput(w http.ResponseWriter, r *http.Request) {
+	id, ok := m.requireMobileSession(w, r)
+	if !ok {
+		return
+	}
+	var req mobileTermInputReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Data) > 64*1024 {
+		mobileFail(w, http.StatusBadRequest, "bad_request")
+		return
+	}
+	svc := &AgentService{desk: m.desk}
+	if res := svc.WriteSessionTerminal(id, r.PathValue("name"), req.Data); res != "ok" {
+		mobileFail(w, http.StatusConflict, "terminal_failed")
+		return
+	}
+	mobileWriteJSON(w, map[string]any{"ok": true})
+}
+
+type mobileTermResizeReq struct {
+	Cols int `json:"cols"`
+	Rows int `json:"rows"`
+}
+
+func (m *mobileServer) handleTerminalResize(w http.ResponseWriter, r *http.Request) {
+	id, ok := m.requireMobileSession(w, r)
+	if !ok {
+		return
+	}
+	var req mobileTermResizeReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		mobileFail(w, http.StatusBadRequest, "bad_request")
+		return
+	}
+	svc := &AgentService{desk: m.desk}
+	if res := svc.ResizeSessionTerminal(id, r.PathValue("name"), req.Cols, req.Rows); res != "ok" {
+		mobileFail(w, http.StatusConflict, "terminal_failed")
+		return
+	}
+	mobileWriteJSON(w, map[string]any{"ok": true})
+}
+
+func (m *mobileServer) handleTerminalStop(w http.ResponseWriter, r *http.Request) {
+	id, ok := m.requireMobileSession(w, r)
+	if !ok {
+		return
+	}
+	svc := &AgentService{desk: m.desk}
+	msg := svc.StopSessionTerminal(id, r.PathValue("name"))
+	mobileWriteJSON(w, map[string]any{"message": msg})
+}
+
+func (m *mobileServer) handleTerminalDismiss(w http.ResponseWriter, r *http.Request) {
+	id, ok := m.requireMobileSession(w, r)
+	if !ok {
+		return
+	}
+	svc := &AgentService{desk: m.desk}
+	if res := svc.DismissSessionTerminal(id, r.PathValue("name")); res != "ok" {
+		mobileFail(w, http.StatusConflict, "terminal_failed")
+		return
+	}
+	mobileWriteJSON(w, map[string]any{"ok": true})
+}
+
+type mobileTermPrivacyReq struct {
+	Enabled bool `json:"enabled"`
+}
+
+func (m *mobileServer) handleTerminalPrivacy(w http.ResponseWriter, r *http.Request) {
+	id, ok := m.requireMobileSession(w, r)
+	if !ok {
+		return
+	}
+	var req mobileTermPrivacyReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		mobileFail(w, http.StatusBadRequest, "bad_request")
+		return
+	}
+	svc := &AgentService{desk: m.desk}
+	if res := svc.SetSessionTerminalPrivacy(id, r.PathValue("name"), req.Enabled); res != "ok" {
+		mobileFail(w, http.StatusConflict, "terminal_failed")
+		return
+	}
+	mobileWriteJSON(w, map[string]any{"ok": true})
+}
+
+// ── 受限文件预览 ─────────────────────────────────────────────────────────────
+//
+// 仅放行三种来源：会话工作区根目录内、本会话自己的目录内、或本会话历史助手消息里
+// 显式以 file:// 链接提到过的精确文件。拒绝任意路径遍历和越界符号链接。
+
+var mobileFileLinkRe = regexp.MustCompile(`file://[^\s)\]"'` + "`" + `<>]+`)
+
+func canonicalFilePath(raw string) (string, bool) {
+	cleaned := strings.TrimSpace(raw)
+	if cleaned == "" || !filepath.IsAbs(cleaned) {
+		return "", false
+	}
+	abs, err := filepath.Abs(cleaned)
+	if err != nil {
+		return "", false
+	}
+	resolved, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", false
+	}
+	return resolved, true
+}
+
+func isWithinDir(target, dir string) bool {
+	if dir == "" {
+		return false
+	}
+	cleanDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		cleanDir = filepath.Clean(dir)
+	}
+	if cleanDir == string(os.PathSeparator) {
+		return false
+	}
+	return target == cleanDir || strings.HasPrefix(target, cleanDir+string(os.PathSeparator))
+}
+
+func (d *desktopApp) isMobilePreviewAllowed(sessionID, resolved string) bool {
+	primary, additional := d.sessionRoots(sessionID)
+	for _, root := range append([]string{primary}, additional...) {
+		if isWithinDir(resolved, root) {
+			return true
+		}
+	}
+	if sessDir, err := config.SessionDir(); err == nil && sessDir != "" {
+		if isWithinDir(resolved, filepath.Join(sessDir, sessionID)) {
+			return true
+		}
+	}
+	if d.sm != nil {
+		if raw, err := d.sm.LoadSessionMessages(sessionID); err == nil {
+			for _, msg := range raw {
+				if msg.Type != session.MessageTypeAssistant || !strings.Contains(msg.Content, "file://") {
+					continue
+				}
+				for _, match := range mobileFileLinkRe.FindAllString(msg.Content, -1) {
+					withoutScheme := strings.TrimPrefix(match, "file://")
+					if i := strings.IndexAny(withoutScheme, "?#"); i >= 0 {
+						withoutScheme = withoutScheme[:i]
+					}
+					decoded, err := url.PathUnescape(withoutScheme)
+					if err != nil {
+						decoded = withoutScheme
+					}
+					if cand, ok := canonicalFilePath(decoded); ok && cand == resolved {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+func previewMimeType(path string) string {
+	ext := strings.ToLower(filepath.Ext(path))
+	if mt := mime.TypeByExtension(ext); mt != "" {
+		return mt
+	}
+	switch ext {
+	case ".md", ".markdown", ".txt", ".log", ".go", ".ts", ".tsx", ".js", ".jsx", ".json", ".yaml", ".yml", ".toml", ".sh", ".css", ".html", ".xml", ".sql":
+		return "text/plain; charset=utf-8"
+	default:
+		return "application/octet-stream"
+	}
+}
+
+func (m *mobileServer) handlePreviewFile(w http.ResponseWriter, r *http.Request) {
+	id, ok := m.requireMobileSession(w, r)
+	if !ok {
+		return
+	}
+	rawPath := strings.TrimSpace(r.URL.Query().Get("path"))
+	if rawPath == "" {
+		mobileFail(w, http.StatusBadRequest, "bad_request")
+		return
+	}
+	if !filepath.IsAbs(rawPath) {
+		primary, _ := m.desk.sessionRoots(id)
+		if primary == "" {
+			mobileFail(w, http.StatusBadRequest, "bad_request")
+			return
+		}
+		rawPath = filepath.Join(primary, rawPath)
+	}
+	resolved, ok := canonicalFilePath(rawPath)
+	if !ok {
+		mobileFail(w, http.StatusNotFound, "no_such_file")
+		return
+	}
+	if !m.desk.isMobilePreviewAllowed(id, resolved) {
+		mobileFail(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	info, err := os.Stat(resolved)
+	if err != nil || !info.Mode().IsRegular() {
+		mobileFail(w, http.StatusNotFound, "no_such_file")
+		return
+	}
+	if info.Size() > m.desk.mobileAttachmentLimit() {
+		mobileFail(w, http.StatusRequestEntityTooLarge, "file_too_large")
+		return
+	}
+	f, err := os.Open(resolved)
+	if err != nil {
+		mobileFail(w, http.StatusNotFound, "no_such_file")
+		return
+	}
+	defer f.Close()
+	w.Header().Set("Content-Type", previewMimeType(resolved))
+	w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+	w.Header().Set("Content-Disposition", "inline; filename="+filepath.Base(resolved))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_, _ = io.Copy(w, f)
 }

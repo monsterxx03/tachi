@@ -95,6 +95,10 @@ func (d *desktopApp) scheduleUserTermUpdate(sessionID, name string) {
 			"sessionId": sessionID,
 			"name":      name,
 		})
+		d.mobileNotify(sessionID, map[string]any{
+			"type": mobileEvTerminalUpdated,
+			"name": name,
+		})
 	})
 	d.userTerms.mu.Unlock()
 }

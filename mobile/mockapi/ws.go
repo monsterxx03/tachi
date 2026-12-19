@@ -54,6 +54,8 @@ type Event struct {
 	Question string `json:"question,omitempty"`
 	Line     string `json:"line,omitempty"`
 	Error    string `json:"error,omitempty"`
+	// Name 是 terminal_updated 变更的终端名。
+	Name string `json:"name,omitempty"`
 }
 
 // 协议里的不变量：每条连接 256 条事件的缓冲，满了发 lagged 并断开
@@ -188,6 +190,8 @@ func (c *client) readLoop() {
 		var msg struct {
 			Type      string `json:"type"`
 			SessionID string `json:"sessionId"`
+			Name      string `json:"name"`
+			Data      string `json:"data"`
 		}
 		if err := json.Unmarshal(data, &msg); err != nil {
 			continue
@@ -201,6 +205,10 @@ func (c *client) readLoop() {
 			}
 		case "ping":
 			c.enqueueEvent(map[string]string{"type": "pong"})
+		case "term_input":
+			if msg.SessionID != "" && msg.Name != "" && msg.Data != "" {
+				c.srv.writeMockTerminalInput(msg.SessionID, msg.Name, msg.Data)
+			}
 		}
 	}
 }

@@ -35,6 +35,8 @@ export interface Live {
   tps?: number;
   /** 工具边界 / 轮次结束后冻结下来的上一次速度 —— 停下来时显示它 */
   lastTps?: number;
+  /** 外部 ACP 代理通过 plan_updated 推过来的最新计划参数（不混入工具时间线） */
+  acpPlanArgs?: string;
 }
 
 export const emptyLive: Live = { active: false, parts: [] };
@@ -62,9 +64,11 @@ export interface ChatState {
   btw: BtwNote[];
   /** 即时斜杠命令的回显便签（不写入历史记录，同会话重读快照时保留） */
   notices: CommandNotice[];
+  /** 每次收到 terminal_updated 时递增，驱动终端图标和画面按需刷新 */
+  terminalVersion: number;
 }
 
-export const emptyChat: ChatState = { snapshot: null, live: emptyLive, btw: [], notices: [] };
+export const emptyChat: ChatState = { snapshot: null, live: emptyLive, btw: [], notices: [], terminalVersion: 0 };
 
 /** 判断上一轮实时流出的纯文本是否未落盘（典型如 /skill list、/trim、/stopall 的输出） */
 function ephemeralLiveText(st: ChatState, nextSnap: Snapshot): string {
@@ -141,8 +145,16 @@ export function applyEvent(
         live: { ...emptyLive, lastTps: st.live.lastTps },
         btw: sameSession ? st.btw : [],
         notices: nextNotices,
+        terminalVersion: sameSession ? st.terminalVersion : 0,
       });
     }
+
+    case 'terminal_updated':
+      return same({ ...st, terminalVersion: (st.terminalVersion ?? 0) + 1 });
+
+    case 'plan_updated':
+      if (!ev.args) return same(st);
+      return same({ ...st, live: { ...st.live, acpPlanArgs: ev.args } });
 
     // /btw 旁注：一条自己的流，不进快照、不进 live。一个 btwId 串起一次旁注。
     case 'btw': {

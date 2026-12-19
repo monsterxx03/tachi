@@ -207,6 +207,8 @@ export interface MobileApi {
   loadCommands: () => Promise<{ commands: CommandDef[]; skills: CommandDef[] }>;
   /** 收起一条即时命令结果便签 */
   dismissNotice: (id: string) => void;
+  /** 发送终端按键（优先走 WebSocket，未就绪时自动回退 HTTP） */
+  sendTerminalInput: (name: string, data: string) => Promise<boolean>;
   /**
    * **当前这一台**的「保持唤醒」开关。null = 还没读到（没配对、那台电脑是旧版本，或者还没请求）。
    * 它是一台机器的值，和「打开着哪段对话」无关。
@@ -1616,6 +1618,17 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
     }));
   }, []);
 
+  /** 返回 true 表示走实时 WS 通道，false 表示已退回 HTTP 兜底。 */
+  const sendTerminalInput = useCallback(
+    async (name: string, data: string): Promise<boolean> => {
+      if (!pairing || !openId || !name || !data) return false;
+      if (socketRef.current?.sendTerminalInput(openId, name, data)) return true;
+      await api.writeTerminalInput(pairing, openId, name, data);
+      return false;
+    },
+    [pairing, openId],
+  );
+
   /** 当前这一台的开关（其余代码用；详情页用 awakeOf 按 key 取） */
   const awake = useMemo(() => {
     const d = devices[activeDevice];
@@ -1698,6 +1711,7 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
     loadPanels,
     loadCommands,
     dismissNotice,
+    sendTerminalInput,
     awake,
     awakeOf,
     loadAwake,

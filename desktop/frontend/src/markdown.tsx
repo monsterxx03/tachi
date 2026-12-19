@@ -76,13 +76,18 @@ export function MdLink({ href, children, title, workDir }: ComponentPropsWithout
     // the right place for those; only "there is nothing at this path" goes to the browser.
     AgentService.PreviewFile(local, false)
       .then((vo) => {
-        if (vo.kind === 'missing') { asBrowser(); return }
+        if (vo.kind === 'missing') {
+          if (!/^file:\/\//i.test(url)) asBrowser()
+          return
+        }
         setPreview(local)
         // …and if the reader has the file tree open, show them where this file lives (filereveal.ts).
         // It is the same sentence as the "open in the tree" gesture, asked from the other side.
         revealFileInTree(local)
       })
-      .catch(asBrowser)
+      .catch(() => {
+        if (!/^file:\/\//i.test(url)) asBrowser()
+      })
   }
   return (
     <>
@@ -118,7 +123,7 @@ export const MarkdownBlock = memo(function MarkdownBlock({ text, workDir }: { te
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         rehypePlugins={[rehypeHighlight]}
-        urlTransform={keepInlineImage}
+        urlTransform={keepSafeUrl}
         components={{ img: MdImg, table: TableScroller, pre: PreBlock, a: MdLinkHere }}>
         {text}
       </ReactMarkdown>
@@ -126,16 +131,13 @@ export const MarkdownBlock = memo(function MarkdownBlock({ text, workDir }: { te
   )
 })
 
-// keepInlineImage is react-markdown's own URL policy plus ONE exception: `data:image/…`.
-//
-// The library strips every URL whose protocol is outside its allowlist (http/https/mailto/irc/xmpp),
-// and `data:` is on that list — so an answer that embeds a picture inline (a small icon, a generated
-// diagram) arrived as a BROKEN image, with nothing wrong with the source. The exception is narrow on
-// purpose: only for an <img>, and only `data:image/`. A data URL fetches nothing over the network,
-// and inside an `<img>` it cannot execute anything either — an SVG's scripts do not run in an image
-// context — which is what makes this safe where a `data:` LINK would not be.
-function keepInlineImage(url: string, _key: string, node: { tagName?: string } | undefined): string {
+// keepSafeUrl is react-markdown's own URL policy plus two narrow exceptions:
+// - `data:image/…` on <img> (inline diagrams/icons, safe in image context).
+// - `file://…` on <a> (local file links intercepted by MdLink to open Tachi's
+//   in-app preview overlay; WebKit never navigates to them directly).
+function keepSafeUrl(url: string, _key: string, node: { tagName?: string } | undefined): string {
   if (node && node.tagName === 'img' && /^data:image\//i.test(url)) return url
+  if (node && node.tagName === 'a' && /^file:\/\//i.test(url)) return url
   return defaultUrlTransform(url)
 }
 

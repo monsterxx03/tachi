@@ -108,11 +108,13 @@ export function FileViewer({
   pairing,
   sessionId,
   file,
+  sourceOverride,
   onClose,
 }: {
   pairing: Pairing;
   sessionId: string;
   file: AttachmentRef;
+  sourceOverride?: { url: string; headers: Record<string, string> };
   onClose: () => void;
 }) {
   const { tokens: t } = useTheme();
@@ -128,12 +130,21 @@ export function FileViewer({
   const [loading, setLoading] = useState(isText);
 
   const sizeText =
-    file.size > 1024 * 1024 ? `${(file.size / 1048576).toFixed(1)} MB` : `${Math.round(file.size / 1024)} KB`;
+    file.size <= 0
+      ? ''
+      : file.size > 1024 * 1024
+        ? `${(file.size / 1048576).toFixed(1)} MB`
+        : `${Math.round(file.size / 1024)} KB`;
+
+  const remote = useMemo(
+    () => sourceOverride ?? api.file(pairing, sessionId, file),
+    [sourceOverride, pairing, sessionId, file],
+  );
 
   useEffect(() => {
     if (!isText) return;
     let alive = true;
-    const { url, headers } = api.file(pairing, sessionId, file);
+    const { url, headers } = remote;
     fetch(url, { headers })
       .then((r) => {
         if (!r.ok) throw new Error(String(r.status));
@@ -151,9 +162,7 @@ export function FileViewer({
     return () => {
       alive = false;
     };
-  }, [pairing, sessionId, file, isText]);
-
-  const remote = api.file(pairing, sessionId, file);
+  }, [remote, isText]);
 
   return (
     <Animated.View style={[styles.root, { backgroundColor: t.bg }, back.style]}>
@@ -166,7 +175,8 @@ export function FileViewer({
             {file.name}
           </Text>
           <Text style={{ color: t.faint, fontSize: 11.5, marginTop: 2 }}>
-            {isImage ? '图片' : isMarkdown ? 'Markdown' : isText ? '文本' : '其他'} · {sizeText}
+            {isImage ? '图片' : isMarkdown ? 'Markdown' : isText ? '文本' : '其他'}
+            {sizeText ? ` · ${sizeText}` : ''}
           </Text>
         </View>
       </View>

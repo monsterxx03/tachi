@@ -357,6 +357,11 @@ body.is-resizing-y .jump-latest {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.terminal-loading {
+  flex: 1;
+  min-height: 0;
+  background: var(--app-bg);
+}
 .terminal-screen-wrap {
   position: relative;
   flex: 1;

@@ -774,6 +774,14 @@ export function toLocalAsset(src: string | undefined, workDir: string): string {
 export function linkTargetPath(href: string, workDir: string): string | null {
   const url = href.trim()
   if (!url || url.startsWith('#')) return null
+  // A file:// link names a local path on disk; decode it and drop any #line / ?query suffix
+  // so clicking [file.png](file:///abs/path/file.png) opens the in-app preview instead of
+  // being stripped as an unknown scheme.
+  if (/^file:\/\//i.test(url)) {
+    const rest = url.replace(/^file:\/\//i, '').replace(/[?#].*$/, '')
+    if (!rest.startsWith('/')) return null
+    try { return decodeURIComponent(rest) } catch { return rest }
+  }
   // A scheme (`http:`, `mailto:`, `data:` …) means it is not a path. A bare
   // relative path has none, and neither does an absolute one.
   if (/^[a-z][a-z0-9+.-]*:/i.test(url)) return null

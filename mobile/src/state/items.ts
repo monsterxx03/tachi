@@ -14,7 +14,7 @@ import type { Live, ToolRun } from './chat';
  *
  * **只有这一轮最后写的那段话留在外面**（桌面的 conclusion）：它就是「这一轮的答案」。留着
  * 每一段正文的话，一个跑了二十步的回合会在过程行下面堆出十几段话 —— 那些是过程，不是答案。
- * 失败的那一步也留在外面 —— 出错要看得见。
+ * 失败的步骤也收进过程折叠里，不再单独铺在答案下面；点开过程行依然能看到红色报错详情。
  */
 export type ToolPair = { key: string; msg: SessionMessage; result?: SessionMessage };
 
@@ -220,7 +220,7 @@ export function buildItems(snapshot: Snapshot): Item[] {
       files.push({ kind: 'msg', key, msg: m, result });
       return;
     }
-    if (m.role === 'tool_call' && !result?.isError) {
+    if (m.role === 'tool_call') {
       steps.push({ kind: 'tool', key, pair: { key, msg: m, result } });
       return;
     }

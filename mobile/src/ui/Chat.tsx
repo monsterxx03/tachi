@@ -53,6 +53,8 @@ import { hapticLight, hapticMedium, hapticSelect } from './haptics';
 import { MessageView, Thinking, ToolCard } from './Message';
 import { Markdown, StreamingMarkdown } from './Markdown';
 import { ModelPicker } from './ModelPicker';
+import { resolveActivePlans, type PlanData } from './plan';
+import { PlanDock } from './PlanCard';
 import { RenameDialog } from './RenameDialog';
 import {
   FALLBACK_MOBILE_COMMANDS,
@@ -316,6 +318,8 @@ const Composer = memo(function Composer({
   providers,
   onPickModel,
   onOpenModelPicker,
+  draftInsert,
+  onDraftInserted,
 }: {
   running: boolean;
   waiting: string;
@@ -340,6 +344,9 @@ const Composer = memo(function Composer({
   providers: string[];
   onPickModel: (name: string) => void;
   onOpenModelPicker: (initialQuery: string) => void;
+  /** 从终端「发给 AI」带回来的引用文本 */
+  draftInsert?: { seq: number; text: string } | null;
+  onDraftInserted?: () => void;
 }) {
   const { tokens: t } = useTheme();
   const insets = useSafeAreaInsets();
@@ -384,6 +391,23 @@ const Composer = memo(function Composer({
     setCmdDismissed(null);
     refreshCommands();
   }, [currentId, refreshCommands]);
+
+  // 从终端「发给 AI」跳回时，把内容放进输入框并聚焦，用户可以直接补充问题再发送。
+  const lastDraftSeqRef = useRef(0);
+  useEffect(() => {
+    if (!draftInsert || draftInsert.seq === lastDraftSeqRef.current) return;
+    lastDraftSeqRef.current = draftInsert.seq;
+    const prev = textRef.current;
+    const next = prev ? `${prev.replace(/\s*$/, '\n')}${draftInsert.text}` : draftInsert.text;
+    textRef.current = next;
+    caretRef.current = next.length;
+    setText(next);
+    onDraftInserted?.();
+    requestAnimationFrame(() => {
+      inputRef.current?.focus();
+      inputRef.current?.setNativeProps({ selection: { start: next.length, end: next.length } });
+    });
+  }, [draftInsert, onDraftInserted]);
 
   const slash = useMemo(
     () => slashPickerState(text, cmdList, skillCmdList),
@@ -1114,6 +1138,11 @@ export const Chat = memo(function Chat({
   btw,
   notices,
   onDismissNotice,
+  onOpenTerminal,
+  terminalBadge,
+  fallbackPlan,
+  draftInsert,
+  onDraftInserted,
   providers,
   onPickModel,
   loadCommands,
@@ -1151,6 +1180,15 @@ export const Chat = memo(function Chat({
   loadAgents: () => Promise<AgentPanelRow[]>;
   /** `/` 斜杠命令候选（内置 + 会话技能） */
   loadCommands: () => Promise<{ commands: CommandDef[]; skills: CommandDef[] }>;
+  /** 打开终端视图（可选指定默认选中的终端标签） */
+  onOpenTerminal?: (name?: string) => void;
+  /** 终端按钮状态：有任务在跑 / 有命令等待输入 */
+  terminalBadge?: { hasLive: boolean; waitingName?: string; waitingReason?: string };
+  /** 从磁盘读取的最新计划（长对话翻页或重连后兜底展示） */
+  fallbackPlan?: PlanData | null;
+  /** 从终端「发给 AI」带回来的引用文本 */
+  draftInsert?: { seq: number; text: string } | null;
+  onDraftInserted?: () => void;
   /** 可切换的模型列表（`/model` 弹窗用） */
   providers: string[];
   onPickModel: (name: string) => void;
@@ -1284,6 +1322,10 @@ export const Chat = memo(function Chat({
     [olderLoading, snapshot.hasMore, wantOlder, t.faint],
   );
   const showWaiting = s.running && !s.waiting && asks.length === 0 && liveTail.every((it) => it.kind !== 'live' || !it.text);
+  const activePlans = useMemo(
+    () => resolveActivePlans(snapshot, live, fallbackPlan),
+    [snapshot, live, fallbackPlan],
+  );
   const listHeader = useMemo(
     () =>
       liveTail.length || asks.length || btw.length || notices.length || showWaiting ? (
@@ -1309,7 +1351,7 @@ export const Chat = memo(function Chat({
     [notices, onDismissNotice, btw, liveTail, asks, showWaiting, renderBody, t],
   );
 
-  const back = useEdgeBack(onEdgeBack);
+  const back = useEdgeBack(onEdgeBack, { resetOnBack: onEdgeBack !== onBack });
   // inverted 列表：offset 0 就是**最新那条**，越往上翻越大。所以「回到底部」= 滚到 0。
   const listRef = useRef<FlatList<Item>>(null);
   // 滚离底部时浮出那个胶囊。只有跨过阈值的那一帧过 JS —— 滚动事件一秒几十条，
@@ -1401,10 +1443,49 @@ export const Chat = memo(function Chat({
             {s.readOnly ? '来自别的任务' : s.running ? '正在跑' : '空闲'}
           </Text>
         </Pressable>
+        {onOpenTerminal ? (
+          <Pressable
+            onPress={() => onOpenTerminal(terminalBadge?.waitingName)}
+            accessibilityRole="button"
+            accessibilityLabel={terminalBadge?.waitingName ? `终端等待输入：${terminalBadge.waitingName}` : '打开终端'}
+            style={({ pressed }) => [
+              styles.termBtn,
+              terminalBadge?.waitingName && { backgroundColor: t.amberWash },
+              pressed && { backgroundColor: t.wash },
+            ]}
+          >
+            <Feather
+              name="terminal"
+              size={16}
+              color={terminalBadge?.waitingName ? t.amber : terminalBadge?.hasLive ? t.accent2 : t.dim}
+            />
+            {terminalBadge?.waitingName || terminalBadge?.hasLive ? (
+              <View
+                style={[
+                  styles.termDot,
+                  { backgroundColor: terminalBadge.waitingName ? t.amber : t.green },
+                ]}
+              />
+            ) : null}
+          </Pressable>
+        ) : null}
         <StatePill session={s} t={t} />
       </View>
 
       <MetaStrip snapshot={snapshot} live={live} onOpenInfo={onOpenInfo} onOpenModels={openModelsBar} />
+
+      {onOpenTerminal && terminalBadge?.waitingName ? (
+        <Pressable
+          onPress={() => onOpenTerminal(terminalBadge.waitingName)}
+          style={[styles.termWaitBar, { backgroundColor: t.amberWash, borderBottomColor: t.amberLine }]}
+        >
+          <Feather name="lock" size={12.5} color={t.amber} />
+          <Text style={[styles.termWaitText, { color: t.amber }]} numberOfLines={1}>
+            终端等待输入：{terminalBadge.waitingName}（{terminalBadge.waitingReason || '等待输入'}）
+          </Text>
+          <Text style={[styles.termWaitAct, { color: t.amber }]}>去处理</Text>
+        </Pressable>
+      ) : null}
 
       <View style={styles.listWrap}>
       <FlatList
@@ -1422,7 +1503,7 @@ export const Chat = memo(function Chat({
         maxToRenderPerBatch={8}
         windowSize={9}
         updateCellsBatchingPeriod={30}
-        removeClippedSubviews={Platform.OS === 'android'}
+        removeClippedSubviews={false}
         // 手指在消息上往上滑就收键盘（iOS 跟手收，Android 滑一下就收）。少了这一条，
         // 键盘会一直占着下半屏，只能点别处或按返回 —— 而读历史正是要滑的。
         keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
@@ -1468,6 +1549,8 @@ export const Chat = memo(function Chat({
       ) : null}
       </View>
 
+      <PlanDock plans={activePlans} />
+
       {s.readOnly ? (
         <View style={[styles.readOnlyNote, { borderTopColor: t.border }]}>
           <Text style={{ color: t.faint, fontSize: 12.5 }}>这段对话由别的任务占用，只能查看</Text>
@@ -1492,6 +1575,8 @@ export const Chat = memo(function Chat({
           providers={providers}
           onPickModel={onPickModel}
           onOpenModelPicker={openModelPicker}
+          draftInsert={draftInsert}
+          onDraftInserted={onDraftInserted}
         />
       )}
 
@@ -1577,6 +1662,32 @@ const styles = StyleSheet.create({
     paddingVertical: 3,
     marginRight: 4,
   },
+  termBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  termDot: {
+    position: 'absolute',
+    top: 5,
+    right: 5,
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  termWaitBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  termWaitText: { flex: 1, fontSize: 12 },
+  termWaitAct: { fontSize: 12, fontWeight: '600' },
 
   strip: {
     flexDirection: 'row',

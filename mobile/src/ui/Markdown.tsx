@@ -1,10 +1,11 @@
 import { Feather } from '@expo/vector-icons';
 import MarkdownView, {
+  createMarkdownIt,
   type MarkdownStyleMap,
   type RenderRules,
 } from '@ronradtke/react-native-markdown-display';
 import { Highlight, type PrismTheme } from 'prism-react-renderer';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text as RNText, View, type TextProps, type TextStyle } from 'react-native';
 import { useTheme } from '../theme/ThemeContext';
 import { MONO_FONT, type ThemeTokens } from '../theme/tokens';
@@ -350,6 +351,32 @@ function cachedStyle(t: ThemeTokens, color: string, inUser: boolean, wide: boole
   return style;
 }
 
+// Allow file:// links to parse as normal clickable links instead of rendering raw markdown syntax.
+const markdownIt = createMarkdownIt();
+const defaultValidateLink = markdownIt.validateLink.bind(markdownIt);
+markdownIt.validateLink = (url: string) => /^file:\/\//i.test(url) || defaultValidateLink(url);
+
+const FileLinkContext = createContext<((path: string) => void) | null>(null);
+
+export function FileLinkProvider({
+  onOpenPath,
+  children,
+}: {
+  onOpenPath: (path: string) => void;
+  children: React.ReactNode;
+}) {
+  return <FileLinkContext.Provider value={onOpenPath}>{children}</FileLinkContext.Provider>;
+}
+
+function decodeFileLinkPath(url: string): string {
+  const rawPath = url.replace(/^file:\/\//i, '').replace(/[?#].*$/, '');
+  try {
+    return decodeURIComponent(rawPath);
+  } catch {
+    return rawPath;
+  }
+}
+
 export const Markdown = memo(function Markdown({
   text,
   ink,
@@ -360,12 +387,40 @@ export const Markdown = memo(function Markdown({
   wide?: boolean;
 }) {
   const { tokens: t } = useTheme();
+  const onOpenFilePath = useContext(FileLinkContext);
   const color = ink ?? t.text;
   const rules = cachedRules(t);
   const style = cachedStyle(t, color, ink != null, wide);
 
+  const onLinkPress = useCallback(
+    (url: string): boolean => {
+      if (/^file:\/\//i.test(url)) {
+        const decoded = decodeFileLinkPath(url);
+        if (decoded) {
+          if (onOpenFilePath) {
+            onOpenFilePath(decoded);
+          } else {
+            void copyText(decoded).then((ok) => {
+              if (ok) hapticSuccess();
+            });
+          }
+        }
+        return false;
+      }
+      return true;
+    },
+    [onOpenFilePath],
+  );
+
   return (
-    <MarkdownView style={style} rules={rules} textcomponent={SelectableText} mergeStyle>
+    <MarkdownView
+      markdownit={markdownIt}
+      onLinkPress={onLinkPress}
+      style={style}
+      rules={rules}
+      textcomponent={SelectableText}
+      mergeStyle
+    >
       {text}
     </MarkdownView>
   );

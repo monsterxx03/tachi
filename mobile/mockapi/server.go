@@ -29,6 +29,9 @@ type Server struct {
 	// awake 是这台「电脑」的保持唤醒开关。它不属于任何会话，所以和 cron 一样是一份独立状态，
 	// 由 POST /v1/awake 改、由 awake_changed 广播 —— 手机端的卡片在两个假服务端之间也能被验证。
 	awake AwakeState
+	// terms 是按会话存的模拟终端表，给模拟器端到端验证查看、密码接管、新建 shell 和快捷按键栏。
+	terms map[string][]*mockTerminal
+	termSeq map[string]int
 }
 
 // AwakeState 与 docs/agents/mobile-protocol.md 的线上类型一字不差。
@@ -60,7 +63,7 @@ func New(token string) *Server {
 // 单实例验不出来（两台同一身份会被当成同一台）。
 func NewNamed(token, hostname, deviceID string) *Server {
 	order, byID := seed()
-	return &Server{
+	s := &Server{
 		token:    token,
 		hostname: hostname,
 		deviceID: deviceID,
@@ -69,6 +72,8 @@ func NewNamed(token, hostname, deviceID string) *Server {
 		clients:  map[*client]struct{}{},
 		log:      logger.New("mockapi"),
 		awake:    AwakeState{DurationMin: mockAwakeDefaultMinutes},
+		terms:    seedMockTerminals(),
+		termSeq:  map[string]int{},
 		cron: []map[string]any{
 			{"id": "c1", "name": "每日收盘估值", "scheduleText": "每个工作日 15:30", "type": "recurring", "status": "active",
 				"targetKind": "session", "targetTitle": "索引估值提醒", "nextRun": "2026-10-20T15:30:00+08:00",
@@ -88,6 +93,7 @@ func NewNamed(token, hostname, deviceID string) *Server {
 				"lastRunStatus": "", "lastRunError": "", "running": false},
 		},
 	}
+	return s
 }
 
 // ---- 小工具 ----------------------------------------------------------------
@@ -125,6 +131,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/sessions/{id}/files/{attachmentId}", s.guard(s.handleFile))
 	mux.HandleFunc("POST /v1/sessions/{id}/files", s.guard(s.handleUpload))
 	mux.HandleFunc("GET /v1/sessions/{id}/panels", s.guard(s.handlePanels))
+	mux.HandleFunc("GET /v1/sessions/{id}/terminals", s.guard(s.handleTerminals))
+	mux.HandleFunc("POST /v1/sessions/{id}/terminals/shell", s.guard(s.handleStartShell))
+	mux.HandleFunc("GET /v1/sessions/{id}/terminals/{name}", s.guard(s.handleTerminalSnapshot))
+	mux.HandleFunc("POST /v1/sessions/{id}/terminals/{name}/input", s.guard(s.handleTerminalInput))
+	mux.HandleFunc("POST /v1/sessions/{id}/terminals/{name}/resize", s.guard(s.handleTerminalResize))
+	mux.HandleFunc("POST /v1/sessions/{id}/terminals/{name}/stop", s.guard(s.handleTerminalStop))
+	mux.HandleFunc("DELETE /v1/sessions/{id}/terminals/{name}", s.guard(s.handleTerminalDismiss))
+	mux.HandleFunc("POST /v1/sessions/{id}/terminals/{name}/privacy", s.guard(s.handleTerminalPrivacy))
 	mux.HandleFunc("POST /v1/sessions/{id}/messages", s.guard(s.handleMessage))
 	mux.HandleFunc("POST /v1/sessions/{id}/stop", s.guard(s.handleStop))
 	mux.HandleFunc("DELETE /v1/sessions/{id}", s.guard(s.handleDeleteSession))

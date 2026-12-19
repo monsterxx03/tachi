@@ -175,6 +175,13 @@ export class MobileSocket {
     }
   }
 
+  /** 低延迟发送终端按键；连接未就绪时返回 false，由上层退回 HTTP。 */
+  sendTerminalInput(sessionId: string, name: string, data: string): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    this.ws.send(JSON.stringify({ type: 'term_input', sessionId, name, data }));
+    return true;
+  }
+
   /**
    * 心跳：每 20 秒发一个 ping，并且要求 10 秒内有 pong。没有回音就自己把这条判死 ——
    * 那个「既不报错也不关闭」的半开状态，只能靠回音发现（`readyState` 一直报 OPEN）。

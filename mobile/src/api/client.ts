@@ -7,11 +7,14 @@ import type {
   CommandDef,
   Panels,
   PermissionDecision,
+  PlanVO,
   ProjectRef,
   SendMode,
   SessionMessage,
   SessionSummary,
   Snapshot,
+  TerminalEntry,
+  TerminalSnapshot,
   UploadedFile,
 } from './types';
 
@@ -373,6 +376,51 @@ export const api = {
   commands: (c: Pairing, id: string) =>
     req<{ commands: CommandDef[]; skills: CommandDef[] }>(c, `/v1/sessions/${encodeURIComponent(id)}/commands`),
 
+  /** 这段对话磁盘上最新的计划（长对话翻页或重连后兜底展示） */
+  plan: (c: Pairing, id: string) =>
+    req<{ plan: PlanVO }>(c, `/v1/sessions/${encodeURIComponent(id)}/plan`),
+
+  /** 终端列表、画面与操作（复用电脑端同一批虚拟终端） */
+  terminals: (c: Pairing, id: string) =>
+    req<{ terminals: TerminalEntry[] }>(c, `/v1/sessions/${encodeURIComponent(id)}/terminals`),
+
+  terminalSnapshot: (c: Pairing, id: string, name: string) =>
+    req<{ terminal: TerminalSnapshot }>(
+      c,
+      `/v1/sessions/${encodeURIComponent(id)}/terminals/${encodeURIComponent(name)}`,
+    ),
+
+  startTerminalShell: (c: Pairing, id: string) =>
+    req<{ name: string }>(c, `/v1/sessions/${encodeURIComponent(id)}/terminals/shell`, { method: 'POST' }),
+
+  writeTerminalInput: (c: Pairing, id: string, name: string, data: string) =>
+    req<{ ok: boolean }>(
+      c,
+      `/v1/sessions/${encodeURIComponent(id)}/terminals/${encodeURIComponent(name)}/input`,
+      { method: 'POST', body: JSON.stringify({ data }) },
+    ),
+
+  stopTerminal: (c: Pairing, id: string, name: string) =>
+    req<{ message: string }>(
+      c,
+      `/v1/sessions/${encodeURIComponent(id)}/terminals/${encodeURIComponent(name)}/stop`,
+      { method: 'POST' },
+    ),
+
+  dismissTerminal: (c: Pairing, id: string, name: string) =>
+    req<{ ok: boolean }>(
+      c,
+      `/v1/sessions/${encodeURIComponent(id)}/terminals/${encodeURIComponent(name)}`,
+      { method: 'DELETE' },
+    ),
+
+  setTerminalPrivacy: (c: Pairing, id: string, name: string, enabled: boolean) =>
+    req<{ ok: boolean }>(
+      c,
+      `/v1/sessions/${encodeURIComponent(id)}/terminals/${encodeURIComponent(name)}/privacy`,
+      { method: 'POST', body: JSON.stringify({ enabled }) },
+    ),
+
   /** 定时任务：立刻跑一次 / 暂停或恢复 / 删除。三条都走桌面同一条写入路径。 */
   cronRun: (c: Pairing, id: string) =>
     req<{ accepted: boolean }>(c, `/v1/cron/${encodeURIComponent(id)}/run`, { method: 'POST' }),
@@ -441,6 +489,12 @@ export const api = {
    */
   file: (c: Pairing, sessionId: string, a: AttachmentRef) => ({
     url: `${c.baseUrl}/v1/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(a.id)}`,
+    headers: { Authorization: `Bearer ${c.token}` },
+  }),
+
+  /** 受限文件预览（会话工作区 / 会话目录 / 对话中以 file:// 引用过的文件） */
+  previewFile: (c: Pairing, sessionId: string, path: string) => ({
+    url: `${c.baseUrl}/v1/sessions/${encodeURIComponent(sessionId)}/preview?path=${encodeURIComponent(path)}`,
     headers: { Authorization: `Bearer ${c.token}` },
   }),
 };

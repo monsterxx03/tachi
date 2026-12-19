@@ -16,7 +16,8 @@ export const SCREEN = Dimensions.get('window').width;
 /**
  * 从屏幕左缘往右划 = 返回上一屏。手势与动画全在 UI 线程执行。
  */
-export function useEdgeBack(onBack?: () => void) {
+export function useEdgeBack(onBack?: () => void, opts?: { resetOnBack?: boolean }) {
+  const resetOnBack = opts?.resetOnBack ?? false;
   const { width } = useWindowDimensions();
   const screenW = width > 0 ? width : SCREEN;
   const tx = useSharedValue(0);
@@ -49,8 +50,8 @@ export function useEdgeBack(onBack?: () => void) {
             tx.value = withTiming(screenW, { duration: 170, easing: Easing.out(Easing.quad) }, (finished) => {
               if (!finished) return;
               runOnJS(onBack)();
-              // 宽屏切换侧栏等场景组件不会卸载，归位避免页面留在屏外
-              tx.value = 0;
+              // 仅在组件不会卸载（如宽屏切换侧栏）时立刻归位，否则会在卸载前闪回原位造成撕裂
+              if (resetOnBack) tx.value = 0;
             });
             return;
           }
@@ -62,7 +63,7 @@ export function useEdgeBack(onBack?: () => void) {
             tx.value = withTiming(0, { duration: 140, easing: Easing.out(Easing.cubic) });
           }
         }),
-    [onBack, screenW, tx, crossed],
+    [onBack, resetOnBack, screenW, tx, crossed],
   );
 
   const style = useAnimatedStyle(() => ({

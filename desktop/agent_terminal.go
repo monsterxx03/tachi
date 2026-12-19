@@ -432,6 +432,10 @@ func (d *desktopApp) bindTerminalUpdates(a *agent.AIAgent, sm *session.Manager, 
 			"sessionId": sid,
 			"name":      name,
 		})
+		d.mobileNotify(sid, map[string]any{
+			"type": mobileEvTerminalUpdated,
+			"name": name,
+		})
 	})
 }
 

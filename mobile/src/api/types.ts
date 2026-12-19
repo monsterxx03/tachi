@@ -278,8 +278,56 @@ export interface CommitOutcome {
   roots?: RootCommitOutcome[];
 }
 
+export interface PlanStepVO {
+  content: string;
+  status: string;
+}
+
+export interface PlanVO {
+  title: string;
+  content?: string;
+  steps?: PlanStepVO[];
+  path?: string;
+  updatedAt?: string;
+  note?: string;
+}
+
+export interface TerminalEntry {
+  name: string;
+  kind: 'task' | 'shell' | string;
+  dir?: string;
+  command: string;
+  status: string;
+  running: boolean;
+  interactive: boolean;
+  exitCode: number;
+  startedAt: string;
+  finishedAt?: string;
+  title?: string;
+  foreground?: string;
+  echoOff?: boolean;
+  privacy?: boolean;
+  waitingInput?: boolean;
+  waitingReason?: string;
+}
+
+export interface TerminalSnapshot extends TerminalEntry {
+  cols: number;
+  rows: number;
+  cursorX: number;
+  cursorY: number;
+  cursorVisible: boolean;
+  scrollbackRows: number;
+  plain: string;
+  html: string;
+}
+
 export type ServerEvent =
   | { type: 'snapshot'; snapshot: Snapshot }
+  /** 终端画面、等待输入状态或运行状态变了（按需重拉列表/快照） */
+  | { type: 'terminal_updated'; name: string }
+  /** 外部 ACP 代理的计划更新（update_steps / session plan 通知），内容为 SavePlan JSON 参数 */
+  | { type: 'plan_updated'; args?: string }
   /**
    * 旁路一次性命令（目前是 /commit）的生命周期事件。
    */

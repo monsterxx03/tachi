@@ -59,6 +59,11 @@ func (d *desktopApp) mobileProjectEvent(id string, ev agent.AgentEvent, lane run
 			"result":    result,
 			"truncated": truncated,
 		})
+	case agent.AgentEventPlanUpdated:
+		d.mobileNotify(id, map[string]any{
+			"type": mobileEvPlanUpdated,
+			"args": ev.ToolArgs,
+		})
 	case agent.AgentEventTurnComplete:
 		evt := map[string]any{"type": mobileEvTurn, "end": mobileTurnEnd(ev.Result)}
 		if ev.Result != nil {

@@ -239,9 +239,19 @@ func (m *mobileServer) handler() http.Handler {
 	mux.HandleFunc("POST /v1/awake", m.guard(m.handleSetAwake))
 	mux.HandleFunc("GET /v1/sessions/{id}/page", m.guard(m.handlePage))
 	mux.HandleFunc("GET /v1/sessions/{id}/files/{attachmentId}", m.guard(m.handleFile))
+	mux.HandleFunc("GET /v1/sessions/{id}/preview", m.guard(m.handlePreviewFile))
 	mux.HandleFunc("POST /v1/sessions/{id}/files", m.guard(m.handleUpload))
 	mux.HandleFunc("GET /v1/sessions/{id}/panels", m.guard(m.handlePanels))
 	mux.HandleFunc("GET /v1/sessions/{id}/commands", m.guard(m.handleCommands))
+	mux.HandleFunc("GET /v1/sessions/{id}/plan", m.guard(m.handlePlan))
+	mux.HandleFunc("GET /v1/sessions/{id}/terminals", m.guard(m.handleTerminals))
+	mux.HandleFunc("POST /v1/sessions/{id}/terminals/shell", m.guard(m.handleStartShell))
+	mux.HandleFunc("GET /v1/sessions/{id}/terminals/{name}", m.guard(m.handleTerminalSnapshot))
+	mux.HandleFunc("POST /v1/sessions/{id}/terminals/{name}/input", m.guard(m.handleTerminalInput))
+	mux.HandleFunc("POST /v1/sessions/{id}/terminals/{name}/resize", m.guard(m.handleTerminalResize))
+	mux.HandleFunc("POST /v1/sessions/{id}/terminals/{name}/stop", m.guard(m.handleTerminalStop))
+	mux.HandleFunc("DELETE /v1/sessions/{id}/terminals/{name}", m.guard(m.handleTerminalDismiss))
+	mux.HandleFunc("POST /v1/sessions/{id}/terminals/{name}/privacy", m.guard(m.handleTerminalPrivacy))
 	mux.HandleFunc("POST /v1/sessions/{id}/messages", m.guard(m.handleMessage))
 	mux.HandleFunc("POST /v1/sessions/{id}/stop", m.guard(m.handleStop))
 	mux.HandleFunc("DELETE /v1/sessions/{id}", m.guard(m.handleDeleteSession))
@@ -607,6 +617,8 @@ func (c *mobileConn) readLoop(parent context.Context) {
 		var msg struct {
 			Type      string `json:"type"`
 			SessionID string `json:"sessionId"`
+			Name      string `json:"name"`
+			Data      string `json:"data"`
 		}
 		if err := json.Unmarshal(data, &msg); err != nil {
 			continue // one unparseable frame is not a broken connection
@@ -616,6 +628,11 @@ func (c *mobileConn) readLoop(parent context.Context) {
 			c.send(mobileMarshal(map[string]any{"type": "pong"}))
 		case mobileCmdOpen:
 			c.open(msg.SessionID)
+		case mobileCmdTermInput:
+			if msg.SessionID != "" && msg.Name != "" && msg.Data != "" && len(msg.Data) <= 64*1024 {
+				svc := &AgentService{desk: c.srv.desk}
+				_ = svc.WriteSessionTerminal(msg.SessionID, msg.Name, msg.Data)
+			}
 		}
 	}
 }

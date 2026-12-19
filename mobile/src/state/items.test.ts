@@ -57,7 +57,7 @@ function screen(s: Snapshot, live: Live): Item[] {
 }
 
 describe('buildItems —— 一轮的过程折成一行', () => {
-  it('一轮里成功的工具收成一行，失败的那一步留在原地', () => {
+  it('一轮里的工具（含失败步骤）都收进过程折叠，答案留在外面', () => {
     const items = buildItems(
       snap([
         user('看一下接口'),
@@ -75,8 +75,8 @@ describe('buildItems —— 一轮的过程折成一行', () => {
     );
 
     const kinds = items.map((i) => (i.kind === 'msg' ? i.msg.role : i.kind));
-    // 用户 / 折叠（中间那句「我先扫一遍」也在里面）/ 失败的卡片 / 结尾 —— 不再是一个工具一行
-    expect(kinds).toEqual(['user', 'process', 'tool_call', 'assistant']);
+    // 用户 / 折叠（含中间文字与失败工具，不单独铺在下面）/ 结尾答案
+    expect(kinds).toEqual(['user', 'process', 'assistant']);
 
     const fold = items.find((i) => i.kind === 'process');
     if (fold?.kind !== 'process') throw new Error('没有折叠项');
@@ -84,6 +84,7 @@ describe('buildItems —— 一轮的过程折成一行', () => {
       'note',
       'a',
       'b',
+      'bad',
       'c',
     ]);
     // 露在外面的只有最后那段（这一轮的答案）
