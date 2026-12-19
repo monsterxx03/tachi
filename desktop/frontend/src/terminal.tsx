@@ -9,19 +9,25 @@
 // selection, stop, and dismissing finished tabs.
 
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
-import { Check, Copy, Lock, MessageSquarePlus, Plus, Shield, Square, Terminal, X } from 'lucide-react'
+import { ArrowDown, Check, Copy, Lock, MessageSquarePlus, Plus, Shield, Square, Terminal, X } from 'lucide-react'
 import {
   AgentService,
   type TerminalEntryVO,
   type TerminalSnapshotVO,
 } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import { useTasksChanged, useTerminalUpdated } from './agentEvents'
+import { FindBar, FindButton, useFind } from './find'
 import { Icon, ICON_SM, ICON_XS } from './icons'
 import { clampPanelWidth as clampSharedWidth, copyText, imeActive, panelRoom as panelRoomFor } from './lib'
 import { IS_MAC, isMod, MOD_KEY } from './platform'
 import { SelectionAsk } from './selask'
 import { keyEventToTerminalBytes, normalizeTerminalPaste, shouldLetBrowserHandle } from './termkeys'
+import { extractTerminalLinkAt, terminalTabLabel } from './termlinks'
+import type { OpenFile } from './useFileTree'
 import { CloseButton } from './viewer'
+
+const HL_TERM_LINK = 'tachi-term-link'
+const SCROLL_BOTTOM_THRESHOLD = 48
 
 // Width bounds mirrored by desktop/agent_terminal.go (terminalPanelMinWidth / MaxWidth).
 export const TERMINAL_PANEL_DEFAULT_WIDTH = 440
@@ -69,16 +75,16 @@ function terminalSourceLabel(snap: Pick<TerminalSnapshotVO, 'name' | 'kind' | 'd
 // Wrap each newline-delimited row of libghostty-vt's HTML output in a fixed-height
 // block row so fallback fonts (symbols, CJK, emoji) never alter row heights or
 // cause scrollback lines to peek above the top after Ctrl+L / clear.
-function formatTerminalRowsHTML(html: string): string {
-  if (!html) return ''
+function formatTerminalRowsHTML(html: string): { html: string; rowCount: number } {
+  if (!html) return { html: '', rowCount: 0 }
   const match = html.match(/^([\s\S]*?<\/style><div[^>]*>)([\s\S]*)(<\/div>)$/)
-  if (!match) return html
+  if (!match) return { html, rowCount: 0 }
   const [, prefix, body, suffix] = match
-  const rows = body
-    .split('\n')
+  const parts = body.split('\n')
+  const rows = parts
     .map((row) => `<div class="terminal-row">${row || '<br>'}</div>`)
     .join('')
-  return `${prefix}${rows}${suffix}`
+  return { html: `${prefix}${rows}${suffix}`, rowCount: parts.length }
 }
 
 function statusLabel(entry: Pick<TerminalEntryVO, 'running' | 'waitingInput' | 'waitingReason' | 'status' | 'exitCode'>): string {
@@ -97,6 +103,7 @@ export const TerminalPanel = memo(function TerminalPanel({
   onResizeCommit,
   onStopProcess,
   onQuoteToComposer,
+  onOpenFile,
   onClose,
 }: {
   sessionId: string
@@ -106,6 +113,7 @@ export const TerminalPanel = memo(function TerminalPanel({
   onResizeCommit: (px: number) => void
   onStopProcess: (name: string) => Promise<void>
   onQuoteToComposer?: (source: string, text: string) => void
+  onOpenFile?: (file: OpenFile) => void
   onClose: () => void
 }) {
   const [entries, setEntries] = useState<TerminalEntryVO[]>([])
@@ -117,6 +125,8 @@ export const TerminalPanel = memo(function TerminalPanel({
   const [sentToAI, setSentToAI] = useState(false)
   const [inputErr, setInputErr] = useState('')
   const [termFocused, setTermFocused] = useState(false)
+  const [scrolledUp, setScrolledUp] = useState(false)
+  const [linkHovered, setLinkHovered] = useState(false)
   const [metrics, setMetrics] = useState<CellMetrics>({ w: 0, h: 0, cols: 0, rows: 0, viewH: 0 })
 
   const panelRef = useRef<HTMLElement>(null)
@@ -126,6 +136,7 @@ export const TerminalPanel = memo(function TerminalPanel({
   const termInputRef = useRef<HTMLTextAreaElement>(null)
   const composingRef = useRef(false)
   const stickBottomRef = useRef(true)
+  const switchingTabRef = useRef(false)
   const writeQueueRef = useRef<Promise<void>>(Promise.resolve())
   const lastResizedRef = useRef<{ name: string; cols: number; rows: number } | null>(null)
   const selectedNameRef = useRef(selectedName)
@@ -137,6 +148,52 @@ export const TerminalPanel = memo(function TerminalPanel({
   const snapReqRef = useRef(0)
   const [dragging, setDragging] = useState(false)
   const [room, setRoom] = useState(panelRoom)
+  const find = useFind(screenRef, '.terminal-html, .terminal-plain', !!snapshot)
+  const prevFindOpenRef = useRef(false)
+  const lastLinkPointRef = useRef<{ x: number; y: number } | null>(null)
+
+  const clearLinkHighlight = useCallback(() => {
+    setLinkHovered(false)
+    if (typeof CSS !== 'undefined' && CSS.highlights) {
+      CSS.highlights.delete(HL_TERM_LINK)
+    }
+  }, [])
+
+  // Return focus to direct terminal input when the find bar closes.
+  useEffect(() => {
+    if (prevFindOpenRef.current && !find.open && snapshot?.interactive) {
+      termInputRef.current?.focus({ preventScroll: true })
+    }
+    prevFindOpenRef.current = find.open
+  }, [find.open, snapshot?.interactive])
+
+  // Underline link/path immediately when Cmd/Ctrl is pressed over one, and
+  // clear hover state on release or window blur.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((IS_MAC ? e.key === 'Meta' : e.key === 'Control') && lastLinkPointRef.current) {
+        const { x, y } = lastLinkPointRef.current
+        const match = extractTerminalLinkAt(screenRef.current, x, y)
+        if (match && typeof CSS !== 'undefined' && CSS.highlights) {
+          setLinkHovered(true)
+          CSS.highlights.set(HL_TERM_LINK, new Highlight(match.range))
+        }
+      }
+    }
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Meta' || e.key === 'Control') clearLinkHighlight()
+    }
+    const onBlur = () => clearLinkHighlight()
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('keyup', onKeyUp)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keyup', onKeyUp)
+      window.removeEventListener('blur', onBlur)
+      clearLinkHighlight()
+    }
+  }, [clearLinkHighlight])
 
   useEffect(() => {
     const onWinResize = () => setRoom(panelRoom())
@@ -247,6 +304,7 @@ export const TerminalPanel = memo(function TerminalPanel({
   const loadSnapshot = useCallback(async (sid: string, name: string) => {
     const reqId = ++snapReqRef.current
     if (!sid || !name) {
+      switchingTabRef.current = false
       setSnapshot(null)
       return
     }
@@ -255,6 +313,7 @@ export const TerminalPanel = memo(function TerminalPanel({
       if (snapReqRef.current !== reqId) return
       setSnapshot(snap ?? null)
     } catch {
+      switchingTabRef.current = false
       /* transient error */
     }
   }, [])
@@ -262,6 +321,7 @@ export const TerminalPanel = memo(function TerminalPanel({
   // Initial load and reload on session switch only (never on tab switch).
   useEffect(() => {
     stickBottomRef.current = true
+    switchingTabRef.current = true
     lastResizedRef.current = null
     setListLoaded(false)
     setSnapshot(null)
@@ -273,9 +333,11 @@ export const TerminalPanel = memo(function TerminalPanel({
   // screen visible until the new snapshot arrives to avoid empty-state flashes.
   useEffect(() => {
     stickBottomRef.current = true
+    switchingTabRef.current = true
     lastResizedRef.current = null
     setInputErr('')
     if (!selectedName) {
+      switchingTabRef.current = false
       setSnapshot(null)
       return
     }
@@ -379,23 +441,47 @@ export const TerminalPanel = memo(function TerminalPanel({
   // Auto-scroll to bottom when new output arrives unless the user scrolled up.
   useLayoutEffect(() => {
     const el = screenRef.current
-    if (!el || !stickBottomRef.current) return
-    el.scrollTop = el.scrollHeight
+    if (!el) return
+    if (stickBottomRef.current) {
+      el.scrollTop = el.scrollHeight
+      setScrolledUp(false)
+    } else {
+      const dist = el.scrollHeight - el.scrollTop - el.clientHeight
+      setScrolledUp(dist > SCROLL_BOTTOM_THRESHOLD)
+    }
+    if (switchingTabRef.current) {
+      window.requestAnimationFrame(() => {
+        switchingTabRef.current = false
+      })
+    }
   }, [snapshot?.html, snapshot?.plain, snapshot?.scrollbackRows, metrics.h, metrics.viewH])
 
   // Auto-focus direct terminal input when the panel opens, switches to an
   // interactive terminal, or a terminal starts waiting for user input.
   useEffect(() => {
-    if (!snapshot?.interactive) return
+    if (!snapshot?.interactive || find.open) return
     termInputRef.current?.focus({ preventScroll: true })
-  }, [snapshot?.name, snapshot?.interactive, snapshot?.waitingInput])
+  }, [snapshot?.name, snapshot?.interactive, snapshot?.waitingInput, find.open])
 
   const onScreenScroll = useCallback(() => {
+    if (switchingTabRef.current) return
     const el = screenRef.current
     if (!el) return
     const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
     stickBottomRef.current = distFromBottom <= 24
+    setScrolledUp(distFromBottom > SCROLL_BOTTOM_THRESHOLD)
   }, [])
+
+  const scrollToBottom = useCallback(() => {
+    const el = screenRef.current
+    if (!el) return
+    stickBottomRef.current = true
+    el.scrollTop = el.scrollHeight
+    setScrolledUp(false)
+    if (snapshot?.interactive) {
+      termInputRef.current?.focus({ preventScroll: true })
+    }
+  }, [snapshot?.interactive])
 
   // Pointer drag resize along the left edge (same pattern as OneOffPanel / FileTreePanel).
   const onDragStart = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
@@ -505,8 +591,64 @@ export const TerminalPanel = memo(function TerminalPanel({
     }
   }, [sendRawInput])
 
+  // Cmd/Ctrl+hover underlines URLs and file paths; Cmd/Ctrl+click opens them.
+  const handleScreenMouseMove = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    lastLinkPointRef.current = { x: e.clientX, y: e.clientY }
+    if (!isMod(e)) {
+      if (linkHovered) clearLinkHighlight()
+      return
+    }
+    const match = extractTerminalLinkAt(screenRef.current, e.clientX, e.clientY)
+    if (!match) {
+      clearLinkHighlight()
+      return
+    }
+    setLinkHovered(true)
+    if (typeof CSS !== 'undefined' && CSS.highlights) {
+      CSS.highlights.set(HL_TERM_LINK, new Highlight(match.range))
+    }
+  }, [linkHovered, clearLinkHighlight])
+
+  const handleScreenClick = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    if (!isMod(e)) return
+    const sel = window.getSelection()
+    if (sel && !sel.isCollapsed && sel.toString().length > 0) return
+    const match = extractTerminalLinkAt(screenRef.current, e.clientX, e.clientY)
+    if (!match) return
+    e.preventDefault()
+    e.stopPropagation()
+    clearLinkHighlight()
+    if (match.kind === 'url') {
+      void AgentService.OpenURL(match.target).catch(() => {})
+      return
+    }
+    const termDir = snapshot?.dir || ''
+    void AgentService.ResolveTerminalPath(sessionId, termDir, match.target)
+      .then((res) => {
+        if (!res?.exists || !res.absPath) return
+        if (res.isDir) {
+          void AgentService.OpenPath(res.absPath).catch(() => {})
+          return
+        }
+        if (onOpenFile) {
+          onOpenFile({
+            path: res.absPath,
+            name: res.name || res.absPath.split('/').pop() || res.absPath,
+            root: res.root || '',
+            label: res.label || '',
+            mode: 'preview',
+            line: res.line && res.line > 0 ? res.line : undefined,
+          })
+        } else {
+          void AgentService.OpenPath(res.absPath).catch(() => {})
+        }
+      })
+      .catch(() => {})
+  }, [sessionId, snapshot?.dir, onOpenFile, clearLinkHighlight])
+
   // Click on the screen focuses direct input unless the user dragged a selection.
-  const handleScreenMouseUp = useCallback(() => {
+  const handleScreenMouseUp = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    if (isMod(e)) return
     if (!snapshot?.interactive) return
     const sel = window.getSelection()
     if (sel && !sel.isCollapsed && sel.toString().length > 0) return
@@ -591,10 +733,11 @@ export const TerminalPanel = memo(function TerminalPanel({
     }
   }, [sessionId, entries, selectedName, onSelectName])
 
-  const formattedHtml = useMemo(
-    () => (snapshot?.html ? formatTerminalRowsHTML(snapshot.html) : ''),
+  const formatted = useMemo(
+    () => (snapshot?.html ? formatTerminalRowsHTML(snapshot.html) : { html: '', rowCount: 0 }),
     [snapshot?.html],
   )
+  const formattedHtml = formatted.html
 
   const canSendToAI = !!(onQuoteToComposer && snapshot && trimTerminalQuote(snapshot.plain || ''))
   const sendBlockedByPrivacy = !!(snapshot?.privacy || snapshot?.echoOff)
@@ -606,13 +749,17 @@ export const TerminalPanel = memo(function TerminalPanel({
     metrics.w > 0 &&
     metrics.h > 0
   )
+  // Guard against ghostty-vt scrollbackRows occasionally exceeding rendered row count by 1.
+  const effectiveScrollback = snapshot
+    ? Math.max(0, Math.min(snapshot.scrollbackRows, formatted.rowCount > 0 ? formatted.rowCount - 1 - snapshot.cursorY : snapshot.scrollbackRows))
+    : 0
   const cursorLeft = showCursor ? snapshot.cursorX * metrics.w : 0
-  const cursorTop = showCursor ? (snapshot.scrollbackRows + snapshot.cursorY) * metrics.h : 0
-  // Reserve exact viewport height below scrollback so Ctrl+L / clear pushes
+  const cursorTop = showCursor ? (effectiveScrollback + snapshot.cursorY) * metrics.h : 0
+  // Reserve exact viewport height below scrollback so clear / scroll-to-bottom pushes
   // every prior scrollback line cleanly above the top edge with zero peeking.
   const canvasMinHeight =
     snapshot?.running && metrics.h > 0 && metrics.viewH > 0
-      ? snapshot.scrollbackRows * metrics.h + metrics.viewH
+      ? effectiveScrollback * metrics.h + metrics.viewH
       : undefined
   const canvasStyle: CSSProperties | undefined =
     metrics.h > 0 || canvasMinHeight
@@ -647,9 +794,10 @@ export const TerminalPanel = memo(function TerminalPanel({
               const dotClass = entry.running
                 ? (entry.waitingInput ? 'is-waiting' : 'is-running')
                 : entry.exitCode === 0 ? 'is-ok' : 'is-err'
+              const label = terminalTabLabel(entry)
               const detail = entry.kind === 'shell' && entry.dir
-                ? `辅助终端 · ${entry.command} · ${entry.dir}`
-                : entry.command
+                ? `辅助终端 · ${entry.name}${entry.foreground ? ` · ${entry.foreground}` : ''} · ${entry.dir}`
+                : `${entry.name}${entry.foreground ? ` · ${entry.foreground}` : ''} · ${entry.command}`
               const tabTitle = `${statusLabel(entry)} · ${detail}`
               return (
                 <div
@@ -667,7 +815,7 @@ export const TerminalPanel = memo(function TerminalPanel({
                     title={tabTitle}
                   >
                     <span className={`terminal-tab-dot ${dotClass}`} />
-                    <span className="terminal-tab-name">{entry.name}</span>
+                    <span className="terminal-tab-name">{label}</span>
                   </button>
                   {!entry.running || entry.kind === 'shell' ? (
                     <button
@@ -704,6 +852,7 @@ export const TerminalPanel = memo(function TerminalPanel({
         <div className="terminal-panel-actions">
           {snapshot ? (
             <>
+              <FindButton find={find} />
               {canSendToAI ? (
                 <button
                   className="terminal-icon-btn is-accent"
@@ -797,11 +946,16 @@ export const TerminalPanel = memo(function TerminalPanel({
             </div>
           ) : null}
 
-          <div className={`terminal-screen-wrap ${snapshot.interactive ? 'is-interactive' : ''} ${termFocused ? 'is-focused' : ''}`}>
+          <div className={`terminal-screen-wrap ${snapshot.interactive ? 'is-interactive' : ''} ${termFocused ? 'is-focused' : ''} ${linkHovered ? 'is-link-hover' : ''}`}>
+            {find.open ? <FindBar find={find} className="is-terminal" /> : null}
             <div
               ref={screenRef}
               className="terminal-screen"
+              title={linkHovered ? `点击打开（按住 ${MOD_KEY} 点击链接或文件路径）` : undefined}
               onScroll={onScreenScroll}
+              onMouseMove={handleScreenMouseMove}
+              onMouseLeave={clearLinkHighlight}
+              onClick={handleScreenClick}
               onMouseUp={handleScreenMouseUp}
             >
               <SelectionAsk hostRef={screenRef} source={terminalSourceLabel(snapshot)} />
@@ -809,11 +963,12 @@ export const TerminalPanel = memo(function TerminalPanel({
                 className="terminal-canvas"
                 style={canvasStyle}
               >
-                <span ref={rulerRef} className="terminal-ruler" aria-hidden="true">0000000000</span>
+                <span ref={rulerRef} className="terminal-ruler" data-find-skip aria-hidden="true">0000000000</span>
                 {snapshot.interactive ? (
                   <textarea
                     ref={termInputRef}
                     className="terminal-capture"
+                    data-find-skip
                     style={{ left: `${cursorLeft}px`, top: `${cursorTop}px` }}
                     aria-label={`终端 ${snapshot.name} 键盘输入`}
                     autoCapitalize="off"
@@ -855,6 +1010,18 @@ export const TerminalPanel = memo(function TerminalPanel({
                 ) : null}
               </div>
             </div>
+            {scrolledUp ? (
+              <button
+                type="button"
+                className="terminal-jump-bottom"
+                onClick={scrollToBottom}
+                title="回到底部最新输出"
+                aria-label="回到底部"
+              >
+                <Icon as={ArrowDown} size={ICON_XS} />
+                <span>回到底部</span>
+              </button>
+            ) : null}
           </div>
         </>
       ) : listLoaded && entries.length === 0 ? (

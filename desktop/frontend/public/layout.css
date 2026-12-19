@@ -351,7 +351,14 @@ body.is-resizing-y .jump-latest {
 }
 .terminal-banner-action:hover { opacity: 0.8; }
 
+.terminal-tab-name {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .terminal-screen-wrap {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -360,6 +367,33 @@ body.is-resizing-y .jump-latest {
   background: var(--term-bg);
   transition: box-shadow 0.15s;
 }
+.terminal-screen-wrap.is-link-hover,
+.terminal-screen-wrap.is-link-hover .terminal-screen {
+  cursor: pointer;
+}
+.terminal-jump-bottom {
+  position: absolute;
+  right: 14px;
+  bottom: 12px;
+  z-index: var(--z-float);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius-pill);
+  background: var(--surface-glass);
+  backdrop-filter: blur(18px) saturate(180%);
+  -webkit-backdrop-filter: blur(18px) saturate(180%);
+  color: var(--text-dim);
+  font-size: var(--fs-meta);
+  font-weight: 550;
+  cursor: pointer;
+  box-shadow: inset 0 0.5px 0 var(--sheen), var(--shadow-2);
+  transition: color 0.15s var(--ease), border-color 0.15s var(--ease), box-shadow 0.15s var(--ease);
+}
+.terminal-jump-bottom:hover { color: var(--accent-2); border-color: var(--accent-line); }
 .terminal-screen-wrap.is-interactive {
   cursor: text;
 }
@@ -879,6 +913,13 @@ body.is-resizing-y .jump-latest {
    时行号的底会把这一行切成两段。 */
 .cv-line:hover { background-image: linear-gradient(var(--hover), var(--hover)); }
 .cv-line:hover .cv-ln { background-image: linear-gradient(var(--hover), var(--hover)); }
+.cv-line.is-jump-flash {
+  animation: cv-line-flash 1.6s var(--ease) forwards;
+}
+@keyframes cv-line-flash {
+  0% { background-color: var(--accent-soft); }
+  100% { background-color: transparent; }
+}
 /* 折行是读者对这份文件的决定：长行换行显示，行号那一格仍然钉着。折行时纸面回到列宽 ——
    内容已经不再横向溢出，max-content 只会让它比窗口还宽。 */
 .codeview.is-wrapped { width: auto; }

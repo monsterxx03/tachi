@@ -193,6 +193,23 @@ func TestScreen_ScrollbackRowsTracksViewportOffset(t *testing.T) {
 	sb, err = sc.ScrollbackRows()
 	require.NoError(t, err)
 	require.Equal(t, uint32(0), sb)
+	alt, err := sc.IsAltScreen()
+	require.NoError(t, err)
+	require.True(t, alt)
+
+	// Leaving alt screen restores primary scrollback; ClearScrollback drops it cleanly.
+	_, err = sc.Write([]byte("\x1b[?1049l"))
+	require.NoError(t, err)
+	alt, err = sc.IsAltScreen()
+	require.NoError(t, err)
+	require.False(t, alt)
+	sb, err = sc.ScrollbackRows()
+	require.NoError(t, err)
+	require.Equal(t, uint32(5), sb)
+	require.NoError(t, sc.ClearScrollback())
+	sb, err = sc.ScrollbackRows()
+	require.NoError(t, err)
+	require.Equal(t, uint32(0), sb)
 }
 
 func TestSession_ColorEnvOverridesDumbTerm(t *testing.T) {
@@ -249,6 +266,11 @@ func TestSession_CloseStopsRunningProcess(t *testing.T) {
 		snap, serr := sess.Snapshot()
 		return serr == nil && strings.Contains(snap.Plain, "started")
 	}, 5*time.Second, 25*time.Millisecond)
+
+	require.Eventually(t, func() bool {
+		fg := sess.ForegroundProcess()
+		return fg == "sleep" || fg == "sh" || fg == "bash"
+	}, 2*time.Second, 25*time.Millisecond)
 
 	start := time.Now()
 	require.NoError(t, sess.Close())

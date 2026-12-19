@@ -1497,6 +1497,20 @@ export interface RemoteWorkspaceVO {
 }
 
 /**
+ * ResolvedTerminalPathVO describes a terminal file path token resolved against
+ * the terminal's working directory and session workspace roots.
+ */
+export interface ResolvedTerminalPathVO {
+    "exists": boolean;
+    "isDir": boolean;
+    "absPath"?: string;
+    "name"?: string;
+    "root"?: string;
+    "label"?: string;
+    "line"?: number;
+}
+
+/**
  * RewindChainVO is what the rewind-chain surface needs in ONE call: the session's rewind
  * points, and — when the chain as a whole is unusable — why.
  */
@@ -2362,6 +2376,7 @@ export interface TerminalEntryVO {
     "startedAt": string;
     "finishedAt"?: string;
     "title"?: string;
+    "foreground"?: string;
     "echoOff"?: boolean;
     "privacy"?: boolean;
     "waitingInput"?: boolean;
@@ -2384,6 +2399,7 @@ export interface TerminalSnapshotVO {
     "startedAt": string;
     "finishedAt"?: string;
     "title"?: string;
+    "foreground"?: string;
     "cols": number;
     "rows": number;
     "cursorX": number;

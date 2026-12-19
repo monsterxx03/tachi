@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -181,4 +182,36 @@ func TestSetInputMethod_Safe(t *testing.T) {
 	for _, mode := range []string{"en", "zh", "", "invalid"} {
 		svc.SetInputMethod(mode)
 	}
+}
+
+func TestResolveTerminalPath(t *testing.T) {
+	d, store := cronTestApp(t)
+	root := t.TempDir()
+	sub := root + "/pkg"
+	require.NoError(t, os.MkdirAll(sub, 0o755))
+	file := sub + "/main.go"
+	require.NoError(t, os.WriteFile(file, []byte("package pkg\n"), 0o644))
+	addSession(t, store, &session.Session{ID: "s-path", Title: "path test", WorkingDir: root})
+
+	svc := &AgentService{desk: d}
+
+	got := svc.ResolveTerminalPath("s-path", root, "pkg/main.go:42:7")
+	require.True(t, got.Exists)
+	require.False(t, got.IsDir)
+	require.Equal(t, file, got.AbsPath)
+	require.Equal(t, "main.go", got.Name)
+	require.Equal(t, root, got.Root)
+	require.Equal(t, 42, got.Line)
+
+	gotHash := svc.ResolveTerminalPath("s-path", root, "./pkg/main.go#L12")
+	require.True(t, gotHash.Exists)
+	require.Equal(t, 12, gotHash.Line)
+
+	gotDir := svc.ResolveTerminalPath("s-path", root, "pkg")
+	require.True(t, gotDir.Exists)
+	require.True(t, gotDir.IsDir)
+	require.Equal(t, sub, gotDir.AbsPath)
+
+	gotMissing := svc.ResolveTerminalPath("s-path", root, "nope/missing.go:9")
+	require.False(t, gotMissing.Exists)
 }

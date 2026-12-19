@@ -86,6 +86,7 @@ func (f *fgTerminal) snapshot() *TerminalSnapshot {
 		ExitCode:       raw.ExitCode,
 		StartedAt:      f.startedAt.Format(time.RFC3339),
 		Title:          raw.Title,
+		Foreground:     raw.Foreground,
 		Cols:           raw.Cols,
 		Rows:           raw.Rows,
 		CursorX:        raw.Cursor.X,
@@ -103,9 +104,11 @@ func (f *fgTerminal) snapshot() *TerminalSnapshot {
 
 func (f *fgTerminal) entry() TerminalEntry {
 	var echoOff, waiting bool
-	var reason string
+	var reason, title, fg string
 	if raw, err := f.sess.Snapshot(); err == nil && raw.Running {
 		echoOff, waiting, reason = f.evalInputState(raw.EchoOff, raw.Plain)
+		title = raw.Title
+		fg = raw.Foreground
 	}
 	return TerminalEntry{
 		Name:          f.name,
@@ -114,6 +117,8 @@ func (f *fgTerminal) entry() TerminalEntry {
 		Running:       true,
 		Interactive:   true,
 		StartedAt:     f.startedAt.Format(time.RFC3339),
+		Title:         title,
+		Foreground:    fg,
 		EchoOff:       echoOff,
 		Privacy:       f.privacy.Load(),
 		WaitingInput:  waiting,

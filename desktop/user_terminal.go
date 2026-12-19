@@ -22,7 +22,7 @@ const (
 	termKindTask  = "task"
 	termKindShell = "shell"
 
-	userTermCoalesce = 16 * time.Millisecond
+	userTermCoalesce = 32 * time.Millisecond
 )
 
 type userTerminal struct {
@@ -234,6 +234,7 @@ func (ut *userTerminal) snapshot() *TerminalSnapshotVO {
 		ExitCode:       raw.ExitCode,
 		StartedAt:      ut.startedAt.Format(time.RFC3339),
 		Title:          raw.Title,
+		Foreground:     raw.Foreground,
 		Cols:           int(raw.Cols),
 		Rows:           int(raw.Rows),
 		CursorX:        int(raw.Cursor.X),
@@ -269,6 +270,11 @@ func (ut *userTerminal) entry() TerminalEntryVO {
 	ut.mu.Unlock()
 
 	isRunning := ut.running.Load()
+	var title, fg string
+	if isRunning {
+		title = ut.sess.Title()
+		fg = ut.sess.ForegroundProcess()
+	}
 	return TerminalEntryVO{
 		Name:        ut.name,
 		Kind:        termKindShell,
@@ -278,6 +284,8 @@ func (ut *userTerminal) entry() TerminalEntryVO {
 		Running:     isRunning,
 		Interactive: isRunning,
 		StartedAt:   ut.startedAt.Format(time.RFC3339),
+		Title:       title,
+		Foreground:  fg,
 		EchoOff:     isRunning && ut.sess.IsEchoOff(),
 		Privacy:     ut.privacy.Load(),
 	}

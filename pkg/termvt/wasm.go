@@ -35,6 +35,7 @@ const (
 	// GhosttyTerminalData values (include/ghostty/vt/terminal.h).
 	terminalDataCursorX        uint32 = 3
 	terminalDataCursorY        uint32 = 4
+	terminalDataActiveScreen   uint32 = 6
 	terminalDataCursorVisible  uint32 = 7
 	terminalDataTitle          uint32 = 12
 	terminalDataScrollbackRows uint32 = 15
@@ -456,6 +457,28 @@ func (s *Screen) ScrollbackRows() (uint32, error) {
 		return 0, ErrClosed
 	}
 	return s.getUint32(context.Background(), terminalDataScrollbackRows)
+}
+
+// IsAltScreen reports whether the terminal is currently on the alternate screen
+// buffer (e.g. nvim, vim, htop, less, tmux).
+func (s *Screen) IsAltScreen() (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return false, ErrClosed
+	}
+	v, err := s.getUint32(context.Background(), terminalDataActiveScreen)
+	if err != nil {
+		return false, err
+	}
+	return v != 0, nil
+}
+
+// ClearScrollback drops scrollback lines above the active viewport (CSI 3 J)
+// without disturbing the active screen, cursor, or running process.
+func (s *Screen) ClearScrollback() error {
+	_, err := s.Write([]byte("\x1b[3J"))
+	return err
 }
 
 // Title returns the terminal title set via OSC 0/2, or empty string if unset.

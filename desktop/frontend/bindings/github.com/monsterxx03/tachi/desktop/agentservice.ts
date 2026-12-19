@@ -1030,6 +1030,14 @@ export function ResolveDroppedPaths(sessionID: string, paths: string[] | null): 
 }
 
 /**
+ * ResolveTerminalPath resolves a path clicked in the terminal (supporting `~/`,
+ * absolute paths, relative paths, and `:line[:col]` / `#Lline` suffixes).
+ */
+export function ResolveTerminalPath(sessionID: string, termDir: string, rawPath: string): $CancellablePromise<$models.ResolvedTerminalPathVO> {
+    return $Call.ByID(1294946391, sessionID, termDir, rawPath);
+}
+
+/**
  * RevealPath shows the file in the platform's file manager (Finder on macOS, the
  * desktop's own on Linux).
  */

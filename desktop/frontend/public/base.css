@@ -558,6 +558,11 @@ html[data-platform='darwin'] .app {
   background-color: var(--find-hit-current);
   color: var(--find-hit-current-ink);
 }
+::highlight(tachi-term-link) {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  background-color: rgba(125, 165, 255, 0.16);
+}
 /* 选中一段文字「提问」的那几行（src/selask.tsx）。它不能靠浏览器自己的选区：点「提问」之后
    焦点进了输入框，那个选区就没了 —— 而读者问的正是屏幕上这几行，不该在他眼前消失。 */
 ::highlight(tachi-ask) { background-color: var(--accent-tint-a); }
@@ -581,6 +586,7 @@ html[data-platform='darwin'] .app {
    row of the column would push every message down at the moment the reader is reading one. It sits
    above the grid pseudo-element and the scroller (z-index 0 and 1). */
 .find-bar.is-chat { position: absolute; top: 10px; right: 22px; z-index: var(--z-above); }
+.find-bar.is-terminal { position: absolute; top: 8px; right: 12px; z-index: var(--z-above); }
 .find-input {
   width: 168px;
   padding: 3px 7px;

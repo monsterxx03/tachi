@@ -37,6 +37,7 @@ type TerminalEntry struct {
 	StartedAt     string        `json:"startedAt"`
 	FinishedAt    string        `json:"finishedAt,omitempty"`
 	Title         string        `json:"title,omitempty"`
+	Foreground    string        `json:"foreground,omitempty"`
 	EchoOff       bool          `json:"echoOff,omitempty"`
 	Privacy       bool          `json:"privacy,omitempty"`
 	WaitingInput  bool          `json:"waitingInput,omitempty"`
@@ -55,6 +56,7 @@ type TerminalSnapshot struct {
 	StartedAt      string        `json:"startedAt"`
 	FinishedAt     string        `json:"finishedAt,omitempty"`
 	Title          string        `json:"title,omitempty"`
+	Foreground     string        `json:"foreground,omitempty"`
 	Cols           uint16        `json:"cols"`
 	Rows           uint16        `json:"rows"`
 	CursorX        uint16        `json:"cursorX"`
@@ -341,6 +343,8 @@ func (pm *ProcessManager) ListTerminalEntries() []TerminalEntry {
 			entry.EchoOff = echoOff
 			entry.WaitingInput = waiting
 			entry.WaitingReason = reason
+			entry.Title = mp.termSess.Title()
+			entry.Foreground = mp.termSess.ForegroundProcess()
 		}
 		running = append(running, entry)
 		return true
@@ -623,6 +627,7 @@ func terminalSnapshotFromVT(mp *ManagedProcess, raw termvt.Snapshot, status Proc
 		ExitCode:       exitCode,
 		StartedAt:      mp.StartedAt.Format(time.RFC3339),
 		Title:          raw.Title,
+		Foreground:     raw.Foreground,
 		Cols:           raw.Cols,
 		Rows:           raw.Rows,
 		CursorX:        raw.Cursor.X,

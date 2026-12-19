@@ -9,6 +9,12 @@ package main
 // until the session's agent is closed.
 
 import (
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+
 	"github.com/monsterxx03/tachi/agent"
 	"github.com/monsterxx03/tachi/agent/tools"
 	"github.com/monsterxx03/tachi/session"
@@ -42,6 +48,7 @@ type TerminalEntryVO struct {
 	StartedAt     string `json:"startedAt"`
 	FinishedAt    string `json:"finishedAt,omitempty"`
 	Title         string `json:"title,omitempty"`
+	Foreground    string `json:"foreground,omitempty"`
 	EchoOff       bool   `json:"echoOff,omitempty"`
 	Privacy       bool   `json:"privacy,omitempty"`
 	WaitingInput  bool   `json:"waitingInput,omitempty"`
@@ -62,6 +69,7 @@ type TerminalSnapshotVO struct {
 	StartedAt      string `json:"startedAt"`
 	FinishedAt     string `json:"finishedAt,omitempty"`
 	Title          string `json:"title,omitempty"`
+	Foreground     string `json:"foreground,omitempty"`
 	Cols           int    `json:"cols"`
 	Rows           int    `json:"rows"`
 	CursorX        int    `json:"cursorX"`
@@ -109,6 +117,7 @@ func (s *AgentService) ListSessionTerminals(id string) []TerminalEntryVO {
 				StartedAt:     e.StartedAt,
 				FinishedAt:    e.FinishedAt,
 				Title:         e.Title,
+				Foreground:    e.Foreground,
 				EchoOff:       e.EchoOff,
 				Privacy:       e.Privacy,
 				WaitingInput:  e.WaitingInput,
@@ -162,6 +171,7 @@ func (s *AgentService) GetTerminalSnapshot(id, name string) *TerminalSnapshotVO 
 		StartedAt:      snap.StartedAt,
 		FinishedAt:     snap.FinishedAt,
 		Title:          snap.Title,
+		Foreground:     snap.Foreground,
 		Cols:           int(snap.Cols),
 		Rows:           int(snap.Rows),
 		CursorX:        int(snap.CursorX),
@@ -267,6 +277,113 @@ func (s *AgentService) SetSessionTerminalPrivacy(id, name string, enabled bool) 
 		return err.Error()
 	}
 	return "ok"
+}
+
+// ResolvedTerminalPathVO describes a terminal file path token resolved against
+// the terminal's working directory and session workspace roots.
+type ResolvedTerminalPathVO struct {
+	Exists  bool   `json:"exists"`
+	IsDir   bool   `json:"isDir"`
+	AbsPath string `json:"absPath,omitempty"`
+	Name    string `json:"name,omitempty"`
+	Root    string `json:"root,omitempty"`
+	Label   string `json:"label,omitempty"`
+	Line    int    `json:"line,omitempty"`
+}
+
+var (
+	termPathLineColRe = regexp.MustCompile(`^(.*?):(\d+)(?::(\d+))?$`)
+	termPathHashLRe   = regexp.MustCompile(`^(.*?)#L(\d+)(?:C\d+)?$`)
+)
+
+func splitTerminalPathAndLine(raw string) (path string, line int) {
+	s := strings.TrimSpace(raw)
+	if m := termPathLineColRe.FindStringSubmatch(s); m != nil && m[1] != "" {
+		n, _ := strconv.Atoi(m[2])
+		return m[1], n
+	}
+	if m := termPathHashLRe.FindStringSubmatch(s); m != nil && m[1] != "" {
+		n, _ := strconv.Atoi(m[2])
+		return m[1], n
+	}
+	return s, 0
+}
+
+// ResolveTerminalPath resolves a path clicked in the terminal (supporting `~/`,
+// absolute paths, relative paths, and `:line[:col]` / `#Lline` suffixes).
+func (s *AgentService) ResolveTerminalPath(sessionID, termDir, rawPath string) ResolvedTerminalPathVO {
+	path, line := splitTerminalPathAndLine(rawPath)
+	if path == "" {
+		return ResolvedTerminalPathVO{}
+	}
+	if strings.HasPrefix(path, "~/") {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			path = filepath.Join(home, path[2:])
+		}
+	}
+
+	var primary string
+	var additional []string
+	if s.desk != nil && sessionID != "" {
+		primary, additional = s.desk.sessionRoots(sessionID)
+	}
+	labels := rootLabels(primary, additional)
+
+	var candidates []string
+	if filepath.IsAbs(path) {
+		candidates = []string{filepath.Clean(path)}
+	} else {
+		if termDir != "" {
+			candidates = append(candidates, filepath.Join(termDir, path))
+		}
+		if primary != "" && primary != termDir {
+			candidates = append(candidates, filepath.Join(primary, path))
+		}
+		for _, r := range additional {
+			if r != "" && r != termDir && r != primary {
+				candidates = append(candidates, filepath.Join(r, path))
+			}
+		}
+	}
+
+	for _, cand := range candidates {
+		abs, err := filepath.Abs(cand)
+		if err != nil {
+			continue
+		}
+		info, err := os.Stat(abs)
+		if err != nil {
+			continue
+		}
+		root := ""
+		label := ""
+		checkRoots := make([]string, 0, 1+len(additional))
+		if primary != "" {
+			checkRoots = append(checkRoots, primary)
+		}
+		checkRoots = append(checkRoots, additional...)
+		for _, r := range checkRoots {
+			if r == "" {
+				continue
+			}
+			cleanR := filepath.Clean(r)
+			if abs == cleanR || strings.HasPrefix(abs, cleanR+string(os.PathSeparator)) {
+				root = cleanR
+				label = labels[r]
+				break
+			}
+		}
+		return ResolvedTerminalPathVO{
+			Exists:  true,
+			IsDir:   info.IsDir(),
+			AbsPath: abs,
+			Name:    filepath.Base(abs),
+			Root:    root,
+			Label:   label,
+			Line:    line,
+		}
+	}
+	return ResolvedTerminalPathVO{}
 }
 
 // SetInputMethod switches the OS keyboard input source ("en" for English/ASCII,

@@ -49,6 +49,10 @@ export type OpenFile = {
 	// the switch from either side — so it travels with the SELECTION rather than being a second piece
 	// of state the two surfaces could disagree about.
 	mode: FileViewMode
+	// Optional 1-based line number to scroll to when opening from a terminal link (e.g. main.go:42).
+	line?: number
+	// Monotonic counter so re-clicking the exact same file:line still scrolls back to it.
+	lineNonce?: number
 }
 
 export type FileViewMode = 'preview' | 'diff'
@@ -71,7 +75,7 @@ export type FileTreeApi = {
 	// tree owns what is selected, the app owns which column is on screen. The shape is the two fields
 	// a row actually has (a path and a name); the rest of a FileNodeVO belongs to the row, not here.
 	// mode decides whether the column reads the file or its diff; omitted, it reads the file.
-	openFile: (file: { path: string; name: string; mode?: FileViewMode }, root: string, label: string) => void
+	openFile: (file: { path: string; name: string; mode?: FileViewMode; line?: number }, root: string, label: string) => void
 	// cursor is the row the keyboard is on, kept apart from the selection: walking the tree with the
 	// arrow keys must not open a file per keypress.
 	cursor: string | null
@@ -445,8 +449,11 @@ export function useFileTree({ sessionId, roots, open, fileVisible }: {
 		void loadGitStatus()
 	}, [expanded, load, loadGitStatus])
 
-	const openFile = useCallback((file: { path: string; name: string; mode?: FileViewMode }, root: string, label: string) => {
-		setSelected({ path: file.path, name: file.name, root, label, mode: file.mode || 'preview' })
+	const lineNonceRef = useRef(0)
+	const openFile = useCallback((file: { path: string; name: string; mode?: FileViewMode; line?: number }, root: string, label: string) => {
+		const line = file.line && file.line > 0 ? file.line : undefined
+		const lineNonce = line ? ++lineNonceRef.current : undefined
+		setSelected({ path: file.path, name: file.name, root, label, mode: file.mode || 'preview', line, lineNonce })
 		setCursor(file.path)
 	}, [])
 

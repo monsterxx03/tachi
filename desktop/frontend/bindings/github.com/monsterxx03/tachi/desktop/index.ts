@@ -83,6 +83,7 @@ export type {
     RemoteUploadVO,
     RemoteUsageVO,
     RemoteWorkspaceVO,
+    ResolvedTerminalPathVO,
     RewindChainVO,
     RewindPreviewVO,
     RewindRootVO,

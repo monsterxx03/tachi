@@ -44,6 +44,7 @@ type Snapshot struct {
 	Cursor         CursorState `json:"cursor"`
 	ScrollbackRows uint32      `json:"scrollbackRows"`
 	Title          string      `json:"title,omitempty"`
+	Foreground     string      `json:"foreground,omitempty"`
 	Cols           uint16      `json:"cols"`
 	Rows           uint16      `json:"rows"`
 	EchoOff        bool        `json:"echoOff"`
@@ -241,12 +242,20 @@ func (s *Session) waitLoop() {
 }
 
 // WriteInput sends keystrokes or bytes to the running terminal process.
+// When the user presses Ctrl+L on the primary screen (not in nvim/htop/less),
+// scrollback is cleared immediately so clearing is instant and old output
+// never reappears after switching tabs.
 func (s *Session) WriteInput(p []byte) (int, error) {
 	s.mu.Lock()
 	closed := s.closed
 	s.mu.Unlock()
 	if closed {
 		return 0, ErrClosed
+	}
+	if len(p) == 1 && p[0] == 0x0c {
+		if alt, err := s.screen.IsAltScreen(); err == nil && !alt {
+			_ = s.screen.ClearScrollback()
+		}
 	}
 	return s.ptmx.Write(p)
 }
@@ -280,6 +289,32 @@ func (s *Session) IsEchoOff() bool {
 		echoOff = isPTYEchoOff(int(fd))
 	})
 	return echoOff
+}
+
+// ForegroundProcess returns the base name of the process currently owning the
+// PTY foreground process group (e.g. "nvim", "python3", "zsh"), or "".
+func (s *Session) ForegroundProcess() string {
+	if !s.running.Load() {
+		return ""
+	}
+	rawConn, err := s.ptmx.SyscallConn()
+	if err != nil {
+		return ""
+	}
+	var name string
+	_ = rawConn.Control(func(fd uintptr) {
+		name = ptyForegroundProcess(int(fd))
+	})
+	return name
+}
+
+// Title returns the current OSC 0/2 terminal title, or "".
+func (s *Session) Title() string {
+	title, err := s.screen.Title()
+	if err != nil {
+		return ""
+	}
+	return title
 }
 
 // Done is closed once the process has exited and its output has been drained.
@@ -333,6 +368,7 @@ func (s *Session) Snapshot() (Snapshot, error) {
 		Cursor:         cursor,
 		ScrollbackRows: scrollback,
 		Title:          title,
+		Foreground:     s.ForegroundProcess(),
 		Cols:           cols,
 		Rows:           rows,
 		EchoOff:        s.IsEchoOff(),

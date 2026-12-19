@@ -197,6 +197,29 @@ export function FileView({ api, sessionId, onBack, onInsertRef }: {
 
 	useEffect(() => { setShowSource(false) }, [path])
 
+	// Scroll to and briefly highlight a requested line number (e.g. from Cmd+clicking main.go:42 in terminal).
+	useEffect(() => {
+		const line = selected?.line
+		if (!line || !meta || mode !== 'preview') return
+		const body = bodyRef.current
+		if (!body) return
+		let flashTimer = 0
+		const raf = window.requestAnimationFrame(() => {
+			const ln = body.querySelector<HTMLElement>(`.cv-ln[data-ln="${line}"]`)
+			if (!ln) return
+			const row = ln.closest<HTMLElement>('.cv-line') || ln
+			row.scrollIntoView({ block: 'center', inline: 'nearest' })
+			row.classList.remove('is-jump-flash')
+			void row.offsetWidth
+			row.classList.add('is-jump-flash')
+			flashTimer = window.setTimeout(() => row.classList.remove('is-jump-flash'), 1600)
+		})
+		return () => {
+			window.cancelAnimationFrame(raf)
+			window.clearTimeout(flashTimer)
+		}
+	}, [selected?.path, selected?.line, selected?.lineNonce, meta, mode, showSource])
+
 	const current = path ? api.polledState(path) : undefined
 	// Two things the poll can tell a reader who is looking at a file: what they are reading has moved
 	// on, or it is not there any more. Both are OFFERS (the button re-reads; nothing happens on its

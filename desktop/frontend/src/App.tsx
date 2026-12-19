@@ -4338,6 +4338,7 @@ function App() {
               composer.focusInput()
               flashAction('已放入输入框')
             } : undefined}
+            onOpenFile={openTreeFile}
             onClose={() => setTerminalVisible(false)}
           />
         ) : null}
@@ -4666,6 +4667,7 @@ function App() {
               <div className="shortcut-row"><kbd>{MOD_KEY} J</kbd><span>终端面板（右侧的后台命令实时画面）</span></div>
               <div className="shortcut-row"><kbd>{IS_MAC ? `${MOD_KEY} T` : `${MOD_KEY} ⇧ T`}</kbd><span>在当前会话新建辅助终端标签（终端面板打开时生效）</span></div>
               <div className="shortcut-row"><kbd>{MOD_KEY} ⇧ [ / ]</kbd><span>切换上一个 / 下一个终端标签（焦点在终端内时也支持 {MOD_KEY} ⇧ ← / → 与 {MOD_KEY} 1~9）</span></div>
+              <div className="shortcut-row"><kbd>{MOD_KEY} F / 点击</kbd><span>终端内查找；按住 {MOD_KEY} 点击链接打开浏览器，点击文件路径（支持 :行号）直达预览</span></div>
               <div className="shortcut-row"><kbd>{MOD_KEY} ?</kbd><span>显示本快捷键列表</span></div>
               <div className="shortcut-section">旁路面板 / diff / 文件预览</div>
               <div className="shortcut-row"><kbd>{MOD_KEY} F</kbd><span>在本页查找（Enter / Shift+Enter 上下，Esc 关闭）</span></div>
