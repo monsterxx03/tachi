@@ -153,6 +153,11 @@ func isNoPagerKey(kv string) bool {
 	return false
 }
 
+func isUTF8Locale(v string) bool {
+	u := strings.ToUpper(v)
+	return strings.Contains(u, "UTF-8") || strings.Contains(u, "UTF8")
+}
+
 func ensureTermEnv(env []string, disablePager bool) []string {
 	base := env
 	if len(base) == 0 {
@@ -165,6 +170,7 @@ func ensureTermEnv(env []string, disablePager bool) []string {
 	out := make([]string, 0, len(base)+extraCap)
 	hasColorTerm := false
 	hasCLIColor := false
+	var lcAll, lcCtype, lang string
 	for _, kv := range base {
 		switch {
 		case strings.HasPrefix(kv, "TERM="):
@@ -176,8 +182,33 @@ func ensureTermEnv(env []string, disablePager bool) []string {
 			hasColorTerm = true
 		case strings.HasPrefix(kv, "CLICOLOR="):
 			hasCLIColor = true
+		case strings.HasPrefix(kv, "LC_ALL="):
+			lcAll = strings.TrimPrefix(kv, "LC_ALL=")
+		case strings.HasPrefix(kv, "LC_CTYPE="):
+			lcCtype = strings.TrimPrefix(kv, "LC_CTYPE=")
+		case strings.HasPrefix(kv, "LANG="):
+			lang = strings.TrimPrefix(kv, "LANG=")
 		}
 		out = append(out, kv)
+	}
+	// GUI-launched apps inherit no locale (or a C/POSIX one). In that locale zsh
+	// counts non-ASCII prompt glyphs (➜, ✭) by their byte length, so its cursor
+	// lands a few columns left of the real prompt end and typed text overwrites
+	// the prompt. Force a UTF-8 LC_CTYPE (or LC_ALL when that is what is set)
+	// whenever the effective locale would not be UTF-8.
+	effective := lcAll
+	if effective == "" {
+		effective = lcCtype
+	}
+	if effective == "" {
+		effective = lang
+	}
+	if !isUTF8Locale(effective) {
+		if lcAll != "" {
+			out = append(out, "LC_ALL="+defaultUTF8Locale)
+		} else {
+			out = append(out, "LC_CTYPE="+defaultUTF8Locale)
+		}
 	}
 	out = append(out, "TERM="+defaultTermEnv)
 	if !hasColorTerm {

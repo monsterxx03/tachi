@@ -236,6 +236,22 @@ export const TerminalPanel = memo(function TerminalPanel({
     void AgentService.SetInputMethod('en').catch(() => {})
   }, [])
 
+  // Esc closes the panel, mirroring OneOffPanel: it is listened for on the window because the
+  // gesture must work wherever the reader's attention is inside the panel. An Escape somebody
+  // already claimed is not ours (defaultPrevented): a modal surface above it runs in the capture
+  // phase, the find bar claims it first, and — the case that matters here — the terminal's own
+  // capture textarea turns Escape into \x1b and preventDefaults it, so while the terminal has
+  // focus Esc still goes to the process (vim, readline) instead of closing the pane.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || imeActive(e)) return
+      e.preventDefault()
+      onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+
   const handleNewShellRef = useRef<() => Promise<void>>(async () => {})
 
   // Keyboard shortcuts while the terminal panel is open:

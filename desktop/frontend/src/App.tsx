@@ -1212,7 +1212,16 @@ function App() {
   const [fileTreeWidth, setFileTreeWidth] = useState(FILE_TREE_DEFAULT_WIDTH)
   const [terminalOpen, setTerminalOpen] = useState(false)
   const [terminalWidth, setTerminalWidth] = useState(TERMINAL_PANEL_DEFAULT_WIDTH)
-  const [selectedTerminal, setSelectedTerminal] = useState('')
+  // Per-session terminal tab memory: switching to another conversation and back lands on the
+  // tab the reader was on instead of the first one. The selected name is derived from the
+  // current session, so a session switch repaints with its remembered tab in the same render.
+  const [selectedTerminals, setSelectedTerminals] = useState<Record<string, string>>({})
+  const selectedTerminal = currentId ? selectedTerminals[currentId] ?? '' : ''
+  const setSelectedTerminal = useCallback((name: string) => {
+    const sid = currentIdRef.current
+    if (!sid) return
+    setSelectedTerminals((prev) => (prev[sid] === name ? prev : { ...prev, [sid]: name }))
+  }, [])
   const [waitingTerminal, setWaitingTerminal] = useState<{ name: string; reason: string } | null>(null)
   const [hasLiveTerminal, setHasLiveTerminal] = useState(false)
   // What the backend reports about the session's side-channel runs: `live` while one is
@@ -3186,6 +3195,7 @@ function App() {
     // in useTranscript.ts.
     composer.rekeySessions(from, to)
     rekeySession(from, to)
+    setSelectedTerminals((prev) => (prev[from] && !prev[to] ? { ...prev, [to]: prev[from] } : prev))
     setCurrentId(to)
     // The compacted child is a new row in the sidebar (the parent stays as the
     // pre-compaction history, exactly as in the TUI). `active` is frontend state,

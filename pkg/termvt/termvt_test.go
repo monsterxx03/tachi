@@ -240,6 +240,34 @@ func TestSession_ColorEnvOverridesDumbTerm(t *testing.T) {
 	require.Equal(t, "TERM=xterm-256color COLORTERM=truecolor CLICOLOR=1", strings.TrimSpace(snap.Plain))
 }
 
+func TestSession_InjectsUTF8LocaleWhenMissingOrC(t *testing.T) {
+	run := func(env []string) string {
+		t.Helper()
+		sess, err := Start(context.Background(), StartOptions{
+			Command: "/bin/sh",
+			Args:    []string{"-c", `printf 'LC_ALL=%s LC_CTYPE=%s LANG=%s' "$LC_ALL" "$LC_CTYPE" "$LANG"`},
+			Env:     env,
+			Cols:    120,
+			Rows:    24,
+		})
+		require.NoError(t, err)
+		defer sess.Close()
+		code, err := sess.Wait()
+		require.NoError(t, err)
+		require.Equal(t, 0, code)
+		snap, err := sess.Snapshot()
+		require.NoError(t, err)
+		return strings.TrimSpace(snap.Plain)
+	}
+
+	// No locale at all (a GUI-launched app) and an explicit C locale both get a
+	// UTF-8 LC_CTYPE; a real UTF-8 LANG is left alone.
+	base := []string{"PATH=/usr/bin:/bin"}
+	require.Equal(t, "LC_ALL= LC_CTYPE="+defaultUTF8Locale+" LANG=", run(base))
+	require.Equal(t, "LC_ALL= LC_CTYPE="+defaultUTF8Locale+" LANG=C", run([]string{"PATH=/usr/bin:/bin", "LANG=C"}))
+	require.Equal(t, "LC_ALL= LC_CTYPE= LANG=en_US.UTF-8", run([]string{"PATH=/usr/bin:/bin", "LANG=en_US.UTF-8"}))
+}
+
 func TestSession_DisablePagerOverridesInheritedPagers(t *testing.T) {
 	sess, err := Start(context.Background(), StartOptions{
 		Command:      "/bin/sh",
