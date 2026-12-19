@@ -121,6 +121,12 @@ function runeWidth(cp: number): number {
   return isWideRune(cp) ? 2 : 1
 }
 
+function lineDisplayWidth(s: string): number {
+  let w = 0
+  for (const ch of s) w += runeWidth(ch.codePointAt(0)!)
+  return w
+}
+
 function cellSpan(content: string, cp: number): string {
   const w = runeWidth(cp)
   if (w === 0) return content
@@ -887,7 +893,18 @@ export const TerminalPanel = memo(function TerminalPanel({
   const effectiveScrollback = snapshot
     ? Math.max(0, Math.min(snapshot.scrollbackRows, formatted.rowCount > 0 ? formatted.rowCount - 1 - snapshot.cursorY : snapshot.scrollbackRows))
     : 0
-  const cursorLeft = showCursor ? snapshot.cursorX * metrics.w : 0
+  // A program that repaints its line in place (git push progress, curl, ...) writes
+  // its text and then returns the cursor to column 0 with \r, waiting for the next
+  // frame. The terminal cursor really is at column 0 there, but showing the block
+  // there makes it sit at the line start while the progress text is further right.
+  // Keep it at the end of the text it is about to redraw instead.
+  const cursorCol = useMemo(() => {
+    if (!snapshot || snapshot.cursorX !== 0) return snapshot?.cursorX ?? 0
+    const line = snapshot.plain.split('\n')[effectiveScrollback + snapshot.cursorY]
+    if (!line || line.trim() === '') return 0
+    return Math.min(lineDisplayWidth(line), Math.max(0, snapshot.cols - 1))
+  }, [snapshot, effectiveScrollback])
+  const cursorLeft = showCursor ? cursorCol * metrics.w : 0
   const cursorTop = showCursor ? (effectiveScrollback + snapshot.cursorY) * metrics.h : 0
   // Reserve exact viewport height below scrollback so clear / scroll-to-bottom pushes
   // every prior scrollback line cleanly above the top edge with zero peeking.
