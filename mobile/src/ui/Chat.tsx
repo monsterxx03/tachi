@@ -114,32 +114,32 @@ const MetaStrip = memo(function MetaStrip({
 
       {snapshot.skipApproval ? (
         <View style={[styles.skipChip, { borderColor: t.amberLine, backgroundColor: t.amberWash }]}>
-          <Text style={{ color: t.amber, fontSize: 10.5 }}>跳过审批</Text>
+          <Text style={{ color: t.amber, fontSize: 10.5 }} numberOfLines={1}>跳过审批</Text>
         </View>
       ) : null}
 
-      <View style={styles.spacer} />
-
-      {session.readOnly ? (
-        <Text style={[styles.chip, { color: t.faint, borderColor: t.border }]} numberOfLines={1}>
-          {model}
-        </Text>
-      ) : (
-        <Pressable
-          onPress={onOpenModels}
-          style={({ pressed }) => [
-            styles.chipBtn,
-            { borderColor: t.borderStrong, backgroundColor: pressed ? t.wash : 'transparent' },
-          ]}
-        >
-          <Text style={{ color: t.dim, fontSize: 11.5 }} numberOfLines={1}>
+      <View style={styles.stripRight}>
+        {session.readOnly ? (
+          <Text style={[styles.chip, { color: t.faint, borderColor: t.border }]} numberOfLines={1}>
             {model}
           </Text>
+        ) : (
+          <Pressable
+            onPress={onOpenModels}
+            style={({ pressed }) => [
+              styles.chipBtn,
+              { borderColor: t.borderStrong, backgroundColor: pressed ? t.wash : 'transparent' },
+            ]}
+          >
+            <Text style={{ color: t.dim, fontSize: 11.5 }} numberOfLines={1}>
+              {model}
+            </Text>
+          </Pressable>
+        )}
+        <Pressable onPress={onOpenInfo} style={styles.iconBtn}>
+          <Feather name="more-horizontal" size={16} color={t.faint} />
         </Pressable>
-      )}
-      <Pressable onPress={onOpenInfo} style={styles.iconBtn}>
-        <Feather name="more-horizontal" size={16} color={t.faint} />
-      </Pressable>
+      </View>
     </View>
   );
 });
@@ -1581,34 +1581,36 @@ const styles = StyleSheet.create({
   strip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 7,
-    paddingHorizontal: 14,
+    gap: 6,
+    paddingHorizontal: 12,
     paddingVertical: 6,
     minHeight: 34,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   // 指标药丸（桌面 `.titlebar-metrics`：wash 底、pill 圆角）
+  // 禁止被右侧挤扁溢出到「跳过审批」上；空间紧张时由右侧模型名截断让位。
   metrics: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 7,
-    paddingHorizontal: 9,
+    gap: 5,
+    paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: 999,
-    flexShrink: 1,
+    flexShrink: 0,
+    overflow: 'hidden',
   },
   money: { fontSize: 11.5, fontWeight: '600' },
   sep: { fontSize: 11.5, opacity: 0.45 },
   tps: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   tpsDot: { width: 5, height: 5, borderRadius: 2.5 },
-  ctx: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-  ctxBar: { width: 26, height: 4, borderRadius: 2, overflow: 'hidden' },
+  ctx: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  ctxBar: { width: 20, height: 4, borderRadius: 2, overflow: 'hidden' },
   ctxFill: { height: 4, borderRadius: 2 },
-  skipChip: { borderWidth: 1, borderRadius: 20, paddingHorizontal: 7, paddingVertical: 2 },
-  spacer: { flex: 1 },
-  chip: { fontSize: 11.5, borderWidth: 1, borderRadius: 20, paddingHorizontal: 9, paddingVertical: 3, maxWidth: 132, flexShrink: 1 },
-  chipBtn: { borderWidth: 1, borderRadius: 20, paddingHorizontal: 9, paddingVertical: 3, maxWidth: 132, flexShrink: 1 },
-  iconBtn: { width: 26, height: 26, borderRadius: 7, alignItems: 'center', justifyContent: 'center' },
+  skipChip: { borderWidth: 1, borderRadius: 20, paddingHorizontal: 6, paddingVertical: 2, flexShrink: 0 },
+  stripRight: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 6, minWidth: 0 },
+  chip: { fontSize: 11.5, borderWidth: 1, borderRadius: 20, paddingHorizontal: 9, paddingVertical: 3, maxWidth: 132, minWidth: 0, flexShrink: 1 },
+  chipBtn: { borderWidth: 1, borderRadius: 20, paddingHorizontal: 9, paddingVertical: 3, maxWidth: 132, minWidth: 0, flexShrink: 1 },
+  iconBtn: { width: 26, height: 26, borderRadius: 7, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
 
   messages: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 20 },
   // 列表与那个浮出的胶囊共用一块：胶囊绝对定位在它的底部（= 输入框上方）
