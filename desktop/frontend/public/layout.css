@@ -502,6 +502,18 @@ body.is-resizing-y .jump-latest {
   line-height: var(--term-line-h, 1.5em);
   vertical-align: top;
 }
+/* A non-ASCII rune pinned to its grid column (width set inline to 1ch/2ch). A
+   fallback glyph wider than one cell overflows into the next cell instead of
+   pushing the rest of the row right, so the row stays on the grid and the cursor
+   overlay lines up with the text. */
+.terminal-cell {
+  display: inline-block;
+  height: var(--term-line-h, 1.5em);
+  line-height: var(--term-line-h, 1.5em);
+  vertical-align: top;
+  text-align: left;
+  white-space: pre;
+}
 .terminal-input-err {
   font-size: var(--fs-meta);
   color: var(--red);

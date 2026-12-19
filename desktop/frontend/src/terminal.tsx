@@ -97,6 +97,65 @@ function terminalSourceLabel(snap: Pick<TerminalSnapshotVO, 'name' | 'kind' | 'd
   return `终端 ${snap.name}`
 }
 
+// Width of a non-ASCII code point in terminal cells (wcwidth's wide table, plus
+// the zero-width marks a cell never occupies). Ghostty's grid already counts them
+// this way; the browser needs the same answer to pin each rune to its column.
+function isWideRune(cp: number): boolean {
+  return (
+    (cp >= 0x1100 && cp <= 0x115f) || cp === 0x2329 || cp === 0x232a ||
+    (cp >= 0x2e80 && cp <= 0x303e) || (cp >= 0x3041 && cp <= 0x33ff) ||
+    (cp >= 0x3400 && cp <= 0x4dbf) || (cp >= 0x4e00 && cp <= 0xa4cf) ||
+    (cp >= 0xa960 && cp <= 0xa97f) || (cp >= 0xac00 && cp <= 0xd7a3) ||
+    (cp >= 0xf900 && cp <= 0xfaff) || (cp >= 0xfe10 && cp <= 0xfe19) ||
+    (cp >= 0xfe30 && cp <= 0xfe6f) || (cp >= 0xff00 && cp <= 0xff60) ||
+    (cp >= 0xffe0 && cp <= 0xffe6) || (cp >= 0x1f300 && cp <= 0x1f64f) ||
+    (cp >= 0x1f680 && cp <= 0x1f6ff) || (cp >= 0x1f900 && cp <= 0x1f9ff) ||
+    (cp >= 0x1fa70 && cp <= 0x1faff) || (cp >= 0x20000 && cp <= 0x3fffd)
+  )
+}
+
+function runeWidth(cp: number): number {
+  if (cp < 0x20 || (cp >= 0x7f && cp < 0xa0) || cp === 0x200b || cp === 0x200c || cp === 0x200d || cp === 0xfeff) return 0
+  if ((cp >= 0x300 && cp <= 0x36f) || (cp >= 0xfe00 && cp <= 0xfe0f) || (cp >= 0xe0100 && cp <= 0xe01ef)) return 0
+  if (cp >= 0x1f3fb && cp <= 0x1f3ff) return 0
+  return isWideRune(cp) ? 2 : 1
+}
+
+function cellSpan(content: string, cp: number): string {
+  const w = runeWidth(cp)
+  if (w === 0) return content
+  return `<span class="terminal-cell" style="width:${w}ch">${content}</span>`
+}
+
+const ROW_TOKEN_RE = /<[^>]*>|&#x[0-9a-fA-F]+;|&#\d+;|[^<&]+|&/g
+
+// Pin every non-ASCII rune of a row to its grid column. Ghostty's HTML formatter
+// emits styled runs as raw text and escapes non-ASCII runes as numeric entities;
+// in the monospace stack those runes are usually drawn by a fallback font whose
+// advance is not one cell (➜ is ~1.7 cells wide, ✭ ~2.7), so the rest of the row
+// drifts right while the cursor overlay stays on exact grid columns. An
+// inline-block of exactly w·ch puts every following character back on its column
+// (a wider glyph simply overflows into its neighbour, the way a terminal does).
+// Pure-ASCII runs are left alone, so the common case costs no extra elements.
+function wrapRowCells(row: string): string {
+  return row.replace(ROW_TOKEN_RE, (tok) => {
+    if (tok[0] === '<') return tok
+    if (tok[0] === '&') {
+      const m = /^&#(?:x([0-9a-fA-F]+)|(\d+));$/.exec(tok)
+      if (!m) return tok
+      const cp = m[1] ? parseInt(m[1], 16) : parseInt(m[2], 10)
+      if (cp < 0x80) return tok
+      return cellSpan(tok, cp)
+    }
+    let out = ''
+    for (const ch of tok) {
+      const cp = ch.codePointAt(0)!
+      out += cp < 0x80 ? ch : cellSpan(ch, cp)
+    }
+    return out
+  })
+}
+
 // Wrap each newline-delimited row of libghostty-vt's HTML output in a fixed-height
 // block row so fallback fonts (symbols, CJK, emoji) never alter row heights or
 // cause scrollback lines to peek above the top after Ctrl+L / clear.
@@ -107,7 +166,7 @@ function formatTerminalRowsHTML(html: string): { html: string; rowCount: number 
   const [, prefix, body, suffix] = match
   const parts = body.split('\n')
   const rows = parts
-    .map((row) => `<div class="terminal-row">${row || '<br>'}</div>`)
+    .map((row) => `<div class="terminal-row">${row ? wrapRowCells(row) : '<br>'}</div>`)
     .join('')
   return { html: `${prefix}${rows}${suffix}`, rowCount: parts.length }
 }

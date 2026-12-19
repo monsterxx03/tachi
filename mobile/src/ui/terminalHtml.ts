@@ -35,6 +35,18 @@ export const TERMINAL_SHELL_HTML = `<!DOCTYPE html>
     line-height: var(--row-h, 1.45em);
     white-space: pre;
   }
+  /* A non-ASCII rune pinned to its grid column (width set inline to 1ch/2ch).
+     A fallback glyph wider than one cell overflows into the next cell instead of
+     pushing the rest of the row right, so rows stay on the grid and the cursor
+     overlay lines up with the text. */
+  .cell {
+    display: inline-block;
+    height: var(--row-h, 1.45em);
+    line-height: var(--row-h, 1.45em);
+    vertical-align: top;
+    text-align: left;
+    white-space: pre;
+  }
   .mock-vt { white-space: pre; }
   #ruler {
     position: absolute;
@@ -91,13 +103,65 @@ export const TERMINAL_SHELL_HTML = `<!DOCTYPE html>
         .replace(/"/g, '&quot;');
     }
 
+    function isWideRune(cp) {
+      return (
+        (cp >= 0x1100 && cp <= 0x115f) || cp === 0x2329 || cp === 0x232a ||
+        (cp >= 0x2e80 && cp <= 0x303e) || (cp >= 0x3041 && cp <= 0x33ff) ||
+        (cp >= 0x3400 && cp <= 0x4dbf) || (cp >= 0x4e00 && cp <= 0xa4cf) ||
+        (cp >= 0xa960 && cp <= 0xa97f) || (cp >= 0xac00 && cp <= 0xd7a3) ||
+        (cp >= 0xf900 && cp <= 0xfaff) || (cp >= 0xfe10 && cp <= 0xfe19) ||
+        (cp >= 0xfe30 && cp <= 0xfe6f) || (cp >= 0xff00 && cp <= 0xff60) ||
+        (cp >= 0xffe0 && cp <= 0xffe6) || (cp >= 0x1f300 && cp <= 0x1f64f) ||
+        (cp >= 0x1f680 && cp <= 0x1f6ff) || (cp >= 0x1f900 && cp <= 0x1f9ff) ||
+        (cp >= 0x1fa70 && cp <= 0x1faff) || (cp >= 0x20000 && cp <= 0x3fffd)
+      );
+    }
+
+    function runeWidth(cp) {
+      if (cp < 0x20 || (cp >= 0x7f && cp < 0xa0) || cp === 0x200b || cp === 0x200c || cp === 0x200d || cp === 0xfeff) return 0;
+      if ((cp >= 0x300 && cp <= 0x36f) || (cp >= 0xfe00 && cp <= 0xfe0f) || (cp >= 0xe0100 && cp <= 0xe01ef)) return 0;
+      if (cp >= 0x1f3fb && cp <= 0x1f3ff) return 0;
+      return isWideRune(cp) ? 2 : 1;
+    }
+
+    // Pin every non-ASCII rune of a row to its grid column; see desktop
+    // terminal.tsx's wrapRowCells for why (fallback glyphs are wider than a cell).
+    function cellSpan(content, cp) {
+      var w = runeWidth(cp);
+      if (w === 0) return content;
+      return '<span class="cell" style="width:' + w + 'ch">' + content + '</span>';
+    }
+
+    var ROW_TOKEN_RE = /<[^>]*>|&#x[0-9a-fA-F]+;|&#\\d+;|[^<&]+|&/g;
+
+    function wrapRowCells(row) {
+      return row.replace(ROW_TOKEN_RE, function (tok) {
+        if (tok.charAt(0) === '<') return tok;
+        if (tok.charAt(0) === '&') {
+          var m = /^&#(?:x([0-9a-fA-F]+)|(\\d+));$/.exec(tok);
+          if (!m) return tok;
+          var cp = m[1] ? parseInt(m[1], 16) : parseInt(m[2], 10);
+          if (cp < 0x80) return tok;
+          return cellSpan(tok, cp);
+        }
+        var out = '';
+        for (var i = 0; i < tok.length; ) {
+          var cp2 = tok.codePointAt(i);
+          var ch = String.fromCodePoint(cp2);
+          i += ch.length;
+          out += cp2 < 0x80 ? ch : cellSpan(ch, cp2);
+        }
+        return out;
+      });
+    }
+
     function formatTerminalRowsHTML(html) {
       if (!html) return '';
       var m = html.match(/^([\\s\\S]*?<\\/style><div[^>]*>)([\\s\\S]*)(<\\/div>)$/);
       if (!m) return html;
       var parts = m[2].split('\\n');
       var rows = parts.map(function (row) {
-        return '<div class="terminal-row">' + (row || '<br>') + '</div>';
+        return '<div class="terminal-row">' + (row ? wrapRowCells(row) : '<br>') + '</div>';
       }).join('');
       return m[1] + rows + m[3];
     }

@@ -15,9 +15,7 @@ const (
 
 // termOutputMsg notifies the TUI Update loop that a live terminal updated or
 // finished, so it can show, refresh, or dismiss the interactive takeover card.
-type termOutputMsg struct {
-	name string
-}
+type termOutputMsg struct{}
 
 // termTakeoverState holds the bottom interactive card shown when a running
 // command (foreground or background) pauses waiting for human input (e.g. a
@@ -44,11 +42,35 @@ func (m *Model) bindTUITerminalWatcher(p *tea.Program) func() {
 		return func() {}
 	}
 	pm := m.agent.Config.ProcessManager
-	pm.BindTerminalOutput(func(name string) {
-		p.Send(termOutputMsg{name: name})
+	// Never call p.Send from the terminal callback itself. The callback can fire
+	// synchronously inside Update: submitting the takeover card (Enter) writes to
+	// the PTY, and writeInputToSession emits the update before it returns. And
+	// Program.Send blocks until the event loop reads the message — the very
+	// goroutine that is still inside Update — which deadlocks the whole UI, spinner
+	// included. So the callback only pokes a one-slot channel and a goroutine of
+	// ours forwards the wake-up; bursts coalesce because the handler re-reads the
+	// live terminal state anyway.
+	wake := make(chan struct{}, 1)
+	done := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-done:
+				return
+			case <-wake:
+				p.Send(termOutputMsg{})
+			}
+		}
+	}()
+	pm.BindTerminalOutput(func(_ string) {
+		select {
+		case wake <- struct{}{}:
+		default:
+		}
 	})
 	return func() {
 		pm.BindTerminalOutput(nil)
+		close(done)
 	}
 }
 
