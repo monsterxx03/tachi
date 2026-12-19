@@ -88,13 +88,7 @@ func host(ctx context.Context, o Options, lock *flock.Lock) (*Handle, error) {
 	// publish while the lock is held.
 	_ = os.Remove(filepath.Join(o.DataDir, localFileName))
 
-	hostname := o.Hostname
-	if hostname == "" {
-		osName, _ := os.Hostname()
-		hostname = "tachi-" + sanitizeHostname(osName, "node")
-	} else {
-		hostname = sanitizeHostname(hostname, "tachi")
-	}
+	hostname := defaultHostname(o.Hostname)
 
 	s := &tsnet.Server{
 		Dir:        stateDir,
@@ -115,7 +109,7 @@ func host(ctx context.Context, o Options, lock *flock.Lock) (*Handle, error) {
 	// The loopback proxy is created by Loopback and served immediately (it does not
 	// need the node to be up yet): attaching processes can dial through it as soon as
 	// the node is running, and a dial before that simply waits for the tailnet.
-	addr, proxyCred, _, err := s.Loopback()
+	addr, proxyCred, localAPICred, err := s.Loopback()
 	if err != nil {
 		_ = s.Close()
 		_ = lock.Release()
@@ -123,14 +117,15 @@ func host(ctx context.Context, o Options, lock *flock.Lock) (*Handle, error) {
 	}
 
 	info := &localInfo{
-		InstanceID: newRandomHex(16),
-		APIVersion: APIVersion,
-		Addr:       addr,
-		ProxyUser:  socksUsername,
-		ProxyCred:  proxyCred,
-		Hostname:   hostname,
-		PID:        os.Getpid(),
-		StartedAt:  time.Now().UTC(),
+		InstanceID:   newRandomHex(16),
+		APIVersion:   APIVersion,
+		Addr:         addr,
+		ProxyUser:    socksUsername,
+		ProxyCred:    proxyCred,
+		LocalAPICred: localAPICred,
+		Hostname:     hostname,
+		PID:          os.Getpid(),
+		StartedAt:    time.Now().UTC(),
 	}
 	if err := publishLocalInfo(o.DataDir, info); err != nil {
 		_ = s.Close()

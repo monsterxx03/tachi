@@ -39,6 +39,13 @@ import (
 )
 
 func main() {
+	// `tachi-headless tailnet [--json]` is a read-only view of the embedded tailnet
+	// node (see tailnet_cli.go). It runs BEFORE the host lock so it works while the
+	// service is up, and it starts nothing.
+	if len(os.Args) > 1 && os.Args[1] == "tailnet" {
+		os.Exit(runTailnetStatusCLI(os.Args[2:]))
+	}
+
 	// One host per base directory — see host_lock.go. Taken before the config is read, so a second
 	// launch leaves no listener, no scheduler and no stray state behind: it says why and exits.
 	hostLock, lockErr := acquireHostLock()

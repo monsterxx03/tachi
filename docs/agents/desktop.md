@@ -552,6 +552,8 @@ go build .                       # 仍然是 GUI
 
 构建标签与 `CGO_ENABLED=0` 只在 `desktop/Makefile` 定义一次；根目标只做转发与搬运。
 
+- **`tachi-headless tailnet [--json]` 是只读状态命令**（`desktop/tailnet_cli.go`，细节见 [node.md](node.md) 的「内嵌的 tailnet」）：`main_headless.go` 在拿 host lock **之前**先认这个子命令，所以服务在跑时也能看——它读 `~/.tachi/tailnet/tailnet.json` 并问宿主的 LocalAPI，跑完就退，不占宿主锁；根 CLI 的同名命令是 `tachi tailnet`。
+
 - **构建标签是窗口框架的开关，不是功能的开关**：碰 wails 或桌面能力的文件带 `!headless` —— `main.go`、`notify.go`、`remote.go`、`demo.go`、`tray*`、`menu*`、`uitheme.go`、`webview_awake*`、`singleinstance*`、`window_frame*`、`badge.go`、`voice.go`、`attach*`。`CGO_ENABLED=0` 下 wails 连编都编不过（它要 cgo 才有的类型），所以一个漏掉的 import 会立刻变成编译错误，而不是运行期惊喜。
 - **运行时文件里不许出现 `d.app` / `d.tray` / `d.window`**：窗口状态住在嵌入的 `windowHost` 里（`ui_state_ui.go` 有字段，`ui_state_headless.go` 是空结构），所以 headless 下写 `d.app` 就是编译失败 —— 这是故意的。要问「有没有人在看」用 `d.hasUI()`；要发事件用 `d.emit(name, data)`。
 - **所有推送走同一个出口**：每个 `d.app.Event.Emit` 都已经改成 `d.emit`，headless 版是空函数。加一条新事件时直接用 `d.emit`，不要碰 `d.app.Event`。

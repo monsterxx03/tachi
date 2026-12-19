@@ -38,6 +38,7 @@
 - **node 这一侧的三个接入点**（`node.Options.Tailnet`，接口只有 `DialContext` 与 `IPs`）：① 是否要加密的判断是 `!loopback || tailnet != nil`——能从 tailnet 到达就不是本地流量；② Agent Card 用 producer 动态渲染（`a2aSurface.cardNow`），内嵌节点起来后自动多出 `https://<tailnet ip>:<port>`，端口是 `node.listen` 的固定端口，端口 0 不发布；tailnet 开着时回环监听不把 `127.0.0.1` 写进 Card（对端会先试自己的 `127.0.0.1`），通配监听没有 `public_url` 也允许启动、只发布 tailnet 地址；③ 发送侧的 `dialContext`：tailnet 地址（100.64/10、`fd7a:115c:a1e0::/48`、`*.ts.net`）先走 tailnet 再走系统网络，其余地址先走系统网络，只有名字解析失败（`*net.DNSError`，即 MagicDNS 短名）才回退 tailnet——不是把所有失败都转过去。
 - **桌面配对多一类候选**（`desktop/mobile_token.go` 的 `mobileCandidates`）：内嵌节点是用户态，地址不会出现在系统网卡上，所以由 `tailnet.Handle.IPs()` 补上，接口名 `tailnet`、种类 `tailscale`，排在局域网候选之后；没有内嵌节点时列表跟原来一样。
 - **设备身份在 `tailnet/tsnet/` 里**：授权 key 只在设备还没有身份时使用；备份或搬走 `~/.tachi/tailnet/` 就是把设备身份一起带走。
+- **状态查看是只读的**（`tailnet/status.go`）：`tachi tailnet [--json]` 与 `tachi-headless tailnet [--json]` 读 `tailnet.json`（先看 pid 还活着，不让死宿主留下的文件冒充在跑），再问宿主的回环 LocalAPI（`/localapi/v0/status`，Basic auth 密码 + `Sec-Tailscale: localapi` 头）拿后端状态与 peer 表（路径按 `CurAddr` → `PeerRelay` → `Relay` 的顺序判断：`direct <addr>` / `peer-relay <addr>` / `derp <region>`——**`Relay`（peer 的归属 DERP）在已知 peer 上永远有值，不能据此说走的是 DERP，必须在 `CurAddr` 和 `PeerRelay` 都空时才算 derp**），并对每个**在线** peer 调一次 LocalAPI `POST /localapi/v0/ping?ip=…&type=disco`（并发、每个 2 秒上限，不回就显示 `-`）得到延迟（`LATENCY` 列 / JSON `latency_ms`）。凭据绝不打印，只说 auth key 配了没有。LocalAPI 密码以 `local_api_cred` 跟 SOCKS 凭据一起放在 0600 的 `tailnet.json` 里；旧宿主没这个字段就只显示基本信息并带一句 note。无头入口在拿 `host.lock` **之前**认 `tailnet` 子命令（所以服务在跑时也能看）、不启任何东西。
 
 ## 收到的一轮请求 —— 顺序就是保证
 

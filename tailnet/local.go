@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -21,15 +22,22 @@ import (
 // it, and the instance id is what tells a reader whether the file still describes the
 // process that is answering.
 type localInfo struct {
-	InstanceID string    `json:"instance_id"`
-	APIVersion int       `json:"api_version"`
-	Addr       string    `json:"addr"`
-	ProxyUser  string    `json:"proxy_user"`
-	ProxyCred  string    `json:"proxy_cred"`
-	Hostname   string    `json:"hostname,omitempty"`
-	IPs        []string  `json:"ips,omitempty"`
-	PID        int       `json:"pid"`
-	StartedAt  time.Time `json:"started_at"`
+	InstanceID string `json:"instance_id"`
+	APIVersion int    `json:"api_version"`
+	Addr       string `json:"addr"`
+	ProxyUser  string `json:"proxy_user"`
+	ProxyCred  string `json:"proxy_cred"`
+	// LocalAPICred is what the host's loopback LocalAPI wants as the Basic-auth
+	// password (with the Sec-Tailscale: localapi header). It sits in the same 0600
+	// file as the proxy credential because both are this machine's own business and
+	// the status command — another Tachi process — has to be able to ask the host
+	// what its tailnet looks like. Optional on read: a file written by a host that
+	// did not publish it simply has no LocalAPI status.
+	LocalAPICred string    `json:"local_api_cred,omitempty"`
+	Hostname     string    `json:"hostname,omitempty"`
+	IPs          []string  `json:"ips,omitempty"`
+	PID          int       `json:"pid"`
+	StartedAt    time.Time `json:"started_at"`
 }
 
 func (info *localInfo) validate() error {
@@ -80,6 +88,16 @@ func newRandomHex(nbytes int) string {
 		panic(fmt.Sprintf("tailnet: random: %v", err))
 	}
 	return hex.EncodeToString(b)
+}
+
+// defaultHostname is the device name a machine takes on the tailnet: the configured
+// one (sanitized to a DNS label), or one derived from the OS hostname.
+func defaultHostname(configured string) string {
+	if s := strings.TrimSpace(configured); s != "" {
+		return sanitizeHostname(s, "tachi")
+	}
+	osName, _ := os.Hostname()
+	return "tachi-" + sanitizeHostname(osName, "node")
 }
 
 // sanitizeHostname turns an OS hostname into a DNS label a tailnet device can take:

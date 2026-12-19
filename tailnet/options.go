@@ -66,8 +66,8 @@ var (
 // takes the list from the shared config, so it does not matter which process owns
 // the local side.
 type Forward struct {
-	Port   int
-	Target string
+	Port   int    `json:"port"`
+	Target string `json:"target"`
 }
 
 // Options is the whole input of StartOrAttach — nothing read from process globals.

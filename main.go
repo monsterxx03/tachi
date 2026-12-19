@@ -147,6 +147,14 @@ func main() {
 				Action: runUsage,
 			},
 			{
+				Name:  "tailnet",
+				Usage: "Show the embedded tailnet node's state (read-only)",
+				Flags: []cli.Flag{
+					&cli.BoolFlag{Name: "json", Usage: "Output JSON"},
+				},
+				Action: runTailnetStatus,
+			},
+			{
 				Name:  "transcript",
 				Usage: "Visualize session transcripts",
 				Commands: []*cli.Command{
