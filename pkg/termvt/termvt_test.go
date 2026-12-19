@@ -1,0 +1,166 @@
+package termvt
+
+import (
+	"context"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestScreen_ProgressBarColorsAndTitle(t *testing.T) {
+	sc, err := NewScreen(80, 24)
+	require.NoError(t, err)
+	defer sc.Close()
+
+	// Feed ANSI colored progress bar that overwrites the same line with \r + ESC[2K,
+	// plus an OSC 2 title update.
+	stream := "\x1b]2;build-check\x07" +
+		"\x1b[33mBuilding 10%\x1b[0m\r\x1b[2K" +
+		"\x1b[33mBuilding 50%\x1b[0m\r\x1b[2K" +
+		"\x1b[1;32mBuild OK 100%\x1b[0m\r\n"
+
+	n, err := sc.Write([]byte(stream))
+	require.NoError(t, err)
+	require.Equal(t, len(stream), n)
+
+	plain, err := sc.PlainText()
+	require.NoError(t, err)
+	require.Equal(t, "Build OK 100%", strings.TrimSpace(plain))
+	require.NotContains(t, plain, "10%")
+	require.NotContains(t, plain, "50%")
+	require.NotContains(t, plain, "\x1b[")
+
+	htmlOut, err := sc.HTML()
+	require.NoError(t, err)
+	require.Contains(t, htmlOut, "Build OK 100%")
+	require.Contains(t, htmlOut, "color: var(--vt-palette-")
+
+	vtOut, err := sc.VT()
+	require.NoError(t, err)
+	require.Contains(t, vtOut, "Build OK 100%")
+
+	title, err := sc.Title()
+	require.NoError(t, err)
+	require.Equal(t, "build-check", title)
+
+	cur, err := sc.Cursor()
+	require.NoError(t, err)
+	require.Equal(t, uint16(0), cur.X)
+	require.Equal(t, uint16(1), cur.Y)
+	require.True(t, cur.Visible)
+
+	require.NoError(t, sc.Resize(100, 30))
+	cols, rows := sc.Size()
+	require.Equal(t, uint16(100), cols)
+	require.Equal(t, uint16(30), rows)
+}
+
+func TestSession_RealCommandAndFinalSnapshot(t *testing.T) {
+	var updates atomic.Int32
+	sess, err := Start(context.Background(), StartOptions{
+		Command: "/bin/sh",
+		Args:    []string{"-c", `printf '\033[33mstep 1\033[0m\r\033[2K\033[32mstep done\033[0m\n'`},
+		Cols:    80,
+		Rows:    24,
+		OnUpdate: func() {
+			updates.Add(1)
+		},
+	})
+	require.NoError(t, err)
+	defer sess.Close()
+
+	code, err := sess.Wait()
+	require.NoError(t, err)
+	require.Equal(t, 0, code)
+	require.Greater(t, updates.Load(), int32(0))
+
+	// Snapshot stays readable after process exits.
+	snap, err := sess.Snapshot()
+	require.NoError(t, err)
+	require.False(t, snap.Running)
+	require.Equal(t, 0, snap.ExitCode)
+	require.Equal(t, "step done", strings.TrimSpace(snap.Plain))
+	require.NotContains(t, snap.Plain, "step 1")
+	require.Contains(t, snap.HTML, "step done")
+	require.Contains(t, snap.HTML, "color: var(--vt-palette-")
+}
+
+func TestSession_InteractiveTakeover(t *testing.T) {
+	sess, err := Start(context.Background(), StartOptions{
+		Command: "/bin/sh",
+		Args:    []string{"-c", `printf 'Continue (yes/no)? '; read ans; printf 'RESULT:%s\n' "$ans"`},
+		Cols:    80,
+		Rows:    24,
+	})
+	require.NoError(t, err)
+	defer sess.Close()
+
+	require.Eventually(t, func() bool {
+		snap, serr := sess.Snapshot()
+		return serr == nil && strings.Contains(snap.Plain, "Continue (yes/no)?")
+	}, 5*time.Second, 25*time.Millisecond)
+
+	_, err = sess.WriteInput([]byte("yes\n"))
+	require.NoError(t, err)
+
+	code, err := sess.Wait()
+	require.NoError(t, err)
+	require.Equal(t, 0, code)
+
+	snap, err := sess.Snapshot()
+	require.NoError(t, err)
+	require.Contains(t, snap.Plain, "RESULT:yes")
+}
+
+func TestSession_PasswordEchoOffDetection(t *testing.T) {
+	sess, err := Start(context.Background(), StartOptions{
+		Command: "/bin/sh",
+		Args:    []string{"-c", `stty -echo; printf 'Password: '; read secret; stty echo; printf '\nOK len=%d\n' "${#secret}"`},
+		Cols:    80,
+		Rows:    24,
+	})
+	require.NoError(t, err)
+	defer sess.Close()
+
+	require.Eventually(t, func() bool {
+		snap, serr := sess.Snapshot()
+		return serr == nil && strings.Contains(snap.Plain, "Password:") && snap.EchoOff
+	}, 5*time.Second, 25*time.Millisecond)
+
+	_, err = sess.WriteInput([]byte("topsecret\n"))
+	require.NoError(t, err)
+
+	code, err := sess.Wait()
+	require.NoError(t, err)
+	require.Equal(t, 0, code)
+
+	snap, err := sess.Snapshot()
+	require.NoError(t, err)
+	require.Contains(t, snap.Plain, "OK len=9")
+	require.NotContains(t, snap.Plain, "topsecret")
+}
+
+func TestSession_CloseStopsRunningProcess(t *testing.T) {
+	sess, err := Start(context.Background(), StartOptions{
+		Command: "/bin/sh",
+		Args:    []string{"-c", "echo started; sleep 30"},
+		Cols:    80,
+		Rows:    24,
+	})
+	require.NoError(t, err)
+
+	require.Eventually(t, func() bool {
+		snap, serr := sess.Snapshot()
+		return serr == nil && strings.Contains(snap.Plain, "started")
+	}, 5*time.Second, 25*time.Millisecond)
+
+	start := time.Now()
+	require.NoError(t, sess.Close())
+	require.Less(t, time.Since(start), 3*time.Second)
+
+	_, err = sess.Snapshot()
+	require.ErrorIs(t, err, ErrClosed)
+}
