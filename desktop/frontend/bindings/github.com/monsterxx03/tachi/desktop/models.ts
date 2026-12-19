@@ -2347,11 +2347,15 @@ export interface TerminalEntryVO {
     "command": string;
     "status": string;
     "running": boolean;
+    "interactive": boolean;
     "exitCode": number;
     "startedAt": string;
     "finishedAt"?: string;
     "title"?: string;
     "echoOff"?: boolean;
+    "privacy"?: boolean;
+    "waitingInput"?: boolean;
+    "waitingReason"?: string;
 }
 
 /**
@@ -2363,6 +2367,7 @@ export interface TerminalSnapshotVO {
     "command": string;
     "status": string;
     "running": boolean;
+    "interactive": boolean;
     "exitCode": number;
     "startedAt": string;
     "finishedAt"?: string;
@@ -2372,6 +2377,9 @@ export interface TerminalSnapshotVO {
     "plain": string;
     "html": string;
     "echoOff"?: boolean;
+    "privacy"?: boolean;
+    "waitingInput"?: boolean;
+    "waitingReason"?: string;
 }
 
 /**

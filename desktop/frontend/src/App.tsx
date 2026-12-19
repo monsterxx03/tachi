@@ -51,7 +51,7 @@ import type { PlanVO, SessionRootsVO } from '../bindings/github.com/monsterxx03/
 import { pushPart, finishNotice, setPartDiffs, togglePartDiff, turnDiffStat } from './transcript'
 import { useSessionTranscript } from './useTranscript'
 
-import { useAgentStatus, useSessionUsage, useAgentStream, useOneOffStream, useWorkspaceChanged, useMCPAuth, useMCPReady, usePeersChanged, useTasksChanged, useUnseenSessions, useCronRunningSessions } from './agentEvents'
+import { useAgentStatus, useSessionUsage, useAgentStream, useOneOffStream, useWorkspaceChanged, useMCPAuth, useMCPReady, usePeersChanged, useTasksChanged, useTerminalUpdated, useUnseenSessions, useCronRunningSessions } from './agentEvents'
 import { useComposer, Composer, ComposerStatus } from './composer'
 // CHAT_FIND_SCOPE is what ⌘F may find in the CONVERSATION: the reader's own words and the model's
 // prose, and nothing else. Most of a session's text is tool arguments and tool output — a search over
@@ -1213,6 +1213,7 @@ function App() {
   const [terminalOpen, setTerminalOpen] = useState(false)
   const [terminalWidth, setTerminalWidth] = useState(TERMINAL_PANEL_DEFAULT_WIDTH)
   const [selectedTerminal, setSelectedTerminal] = useState('')
+  const [waitingTerminal, setWaitingTerminal] = useState<{ name: string; reason: string } | null>(null)
   // What the backend reports about the session's side-channel runs: `live` while one is
   // running, `result` once it ended (see agentEvents.ts). The panel needs the first, the
   // conversation's one-line anchor the second.
@@ -2183,13 +2184,32 @@ function App() {
     }
   }, [])
 
+  const loadTerminalWaiting = useCallback(async (sid: string) => {
+    if (!sid) {
+      setWaitingTerminal(null)
+      return
+    }
+    try {
+      const list = (await AgentService.ListSessionTerminals(sid)) || []
+      if (bgTasksSessionRef.current !== sid) return
+      const hit = list.find((t) => t.running && t.waitingInput)
+      setWaitingTerminal(hit ? { name: hit.name, reason: hit.waitingReason || '等待输入' } : null)
+    } catch {
+      /* ignore transient read errors */
+    }
+  }, [])
+
   useEffect(() => {
     setBgTasks([])
+    setWaitingTerminal(null)
     setTasksNotice('')
     setStoppingTasks({})
     setStoppingAllTasks(false)
-    if (currentId) void loadBgTasks(currentId)
-  }, [currentId, loadBgTasks])
+    if (currentId) {
+      void loadBgTasks(currentId)
+      void loadTerminalWaiting(currentId)
+    }
+  }, [currentId, loadBgTasks, loadTerminalWaiting])
 
   useEffect(() => {
     if (tasksOpen && currentId) void loadBgTasks(currentId)
@@ -2198,6 +2218,13 @@ function App() {
   useTasksChanged((sid) => {
     if (!sid || sid === bgTasksSessionRef.current) {
       void loadBgTasks(bgTasksSessionRef.current)
+      void loadTerminalWaiting(bgTasksSessionRef.current)
+    }
+  })
+
+  useTerminalUpdated((sid) => {
+    if (!sid || sid === bgTasksSessionRef.current) {
+      void loadTerminalWaiting(bgTasksSessionRef.current)
     }
   })
 
@@ -3928,9 +3955,11 @@ function App() {
                 title={fileTreeOpen ? '收起文件树' : `展开文件树（${MOD_KEY}E）`}>
                 <Icon as={FileText} size={ICON_MD} />
               </button>
-              <button className={`sidebar-toggle terminal-toggle no-drag ${terminalOpen ? '' : 'is-collapsed'} ${bgTasks.some((t) => t.kind === 'process') ? 'has-live' : ''}`}
-                onClick={() => setTerminalVisible(!terminalOpen)}
-                title={terminalOpen ? '收起终端面板' : `展开终端面板（${MOD_KEY}J）`}>
+              <button className={`sidebar-toggle terminal-toggle no-drag ${terminalOpen ? '' : 'is-collapsed'} ${waitingTerminal ? 'is-waiting' : bgTasks.some((t) => t.kind === 'process') ? 'has-live' : ''}`}
+                onClick={() => setTerminalVisible(!terminalOpen, !terminalOpen && waitingTerminal ? waitingTerminal.name : undefined)}
+                title={waitingTerminal
+                  ? `终端等待输入：${waitingTerminal.name}（${waitingTerminal.reason} · ${MOD_KEY}J）`
+                  : terminalOpen ? '收起终端面板' : `展开终端面板（${MOD_KEY}J）`}>
                 <Icon as={Terminal} size={ICON_MD} />
               </button>
               <button className={`sidebar-toggle oneoff-toggle no-drag ${oneoffOpen ? '' : 'is-collapsed'}`}

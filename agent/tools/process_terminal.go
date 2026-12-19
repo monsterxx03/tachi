@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -18,38 +19,50 @@ const (
 	maxTerminalArchive            = 20
 	terminalOutputCoalesce        = 80 * time.Millisecond
 	adoptedPollInterval           = 250 * time.Millisecond
+	postSubmitGrace               = 1500 * time.Millisecond
+	postSubmitRecheckDelay        = 300 * time.Millisecond
+
+	privacyRedactedNotice = "[terminal output hidden by user privacy mode]"
 )
 
 // TerminalEntry is a lightweight summary of one running or recently finished
 // terminal managed by a conversation's ProcessManager.
 type TerminalEntry struct {
-	Name       string        `json:"name"`
-	Command    string        `json:"command"`
-	Status     ProcessStatus `json:"status"`
-	Running    bool          `json:"running"`
-	ExitCode   int           `json:"exitCode"`
-	StartedAt  string        `json:"startedAt"`
-	FinishedAt string        `json:"finishedAt,omitempty"`
-	Title      string        `json:"title,omitempty"`
-	EchoOff    bool          `json:"echoOff,omitempty"`
+	Name          string        `json:"name"`
+	Command       string        `json:"command"`
+	Status        ProcessStatus `json:"status"`
+	Running       bool          `json:"running"`
+	Interactive   bool          `json:"interactive"`
+	ExitCode      int           `json:"exitCode"`
+	StartedAt     string        `json:"startedAt"`
+	FinishedAt    string        `json:"finishedAt,omitempty"`
+	Title         string        `json:"title,omitempty"`
+	EchoOff       bool          `json:"echoOff,omitempty"`
+	Privacy       bool          `json:"privacy,omitempty"`
+	WaitingInput  bool          `json:"waitingInput,omitempty"`
+	WaitingReason string        `json:"waitingReason,omitempty"`
 }
 
 // TerminalSnapshot captures both the styled HTML screen for desktop rendering
 // and the clean plain-text screen for AI consumption.
 type TerminalSnapshot struct {
-	Name       string        `json:"name"`
-	Command    string        `json:"command"`
-	Status     ProcessStatus `json:"status"`
-	Running    bool          `json:"running"`
-	ExitCode   int           `json:"exitCode"`
-	StartedAt  string        `json:"startedAt"`
-	FinishedAt string        `json:"finishedAt,omitempty"`
-	Title      string        `json:"title,omitempty"`
-	Cols       uint16        `json:"cols"`
-	Rows       uint16        `json:"rows"`
-	Plain      string        `json:"plain"`
-	HTML       string        `json:"html"`
-	EchoOff    bool          `json:"echoOff,omitempty"`
+	Name          string        `json:"name"`
+	Command       string        `json:"command"`
+	Status        ProcessStatus `json:"status"`
+	Running       bool          `json:"running"`
+	Interactive   bool          `json:"interactive"`
+	ExitCode      int           `json:"exitCode"`
+	StartedAt     string        `json:"startedAt"`
+	FinishedAt    string        `json:"finishedAt,omitempty"`
+	Title         string        `json:"title,omitempty"`
+	Cols          uint16        `json:"cols"`
+	Rows          uint16        `json:"rows"`
+	Plain         string        `json:"plain"`
+	HTML          string        `json:"html"`
+	EchoOff       bool          `json:"echoOff,omitempty"`
+	Privacy       bool          `json:"privacy,omitempty"`
+	WaitingInput  bool          `json:"waitingInput,omitempty"`
+	WaitingReason string        `json:"waitingReason,omitempty"`
 }
 
 // EnableTerminal opts this ProcessManager into libghostty-vt backed terminal
@@ -176,7 +189,7 @@ func (pm *ProcessManager) startWithTerminal(ctx context.Context, name, command s
 		Command: "bash",
 		Args:    []string{"-c", command},
 		Dir:     wdctx.Dir(ctx),
-		Env:     bashEnv(),
+		Env:     os.Environ(),
 		Cols:    cols,
 		Rows:    rows,
 		OnUpdate: func() {
@@ -215,6 +228,47 @@ func (pm *ProcessManager) startWithTerminal(ctx context.Context, name, command s
 
 	pm.emitTerminalOutputNow(name)
 	return mp.toInfo(), nil
+}
+
+// adoptLiveTerminal promotes an in-flight foreground PTY terminal into a
+// managed background process without interrupting the running process or its
+// screen state.
+func (pm *ProcessManager) adoptLiveTerminal(fg *fgTerminal, conversation string) error {
+	mp := &ManagedProcess{
+		Name:         fg.name,
+		Command:      fg.command,
+		PID:          fg.sess.PID(),
+		StartedAt:    fg.startedAt,
+		termSess:     fg.sess,
+		pm:           pm,
+		conversation: conversation,
+		done:         make(chan struct{}),
+	}
+	mp.privacyMode.Store(fg.privacy.Load())
+	fg.answerMu.Lock()
+	mp.answerPlain = fg.answerPlain
+	mp.answerAt = fg.answerAt
+	fg.answerMu.Unlock()
+	if !pm.register(mp, false) {
+		return fmt.Errorf("background process '%s' already exists", fg.name)
+	}
+	// Delete from fgTerms AFTER registering in pm.processes so TerminalSnapshot
+	// never observes a gap across the handoff.
+	pm.fgTerms.Delete(fg.name)
+
+	go func() {
+		code, waitErr := fg.sess.Wait()
+		status := ProcessExited
+		if waitErr != nil && code < 0 {
+			status = ProcessError
+		}
+		mp.finalizeTerminal(status, code)
+		mp.recordExit(waitErr)
+		_ = fg.sess.Close()
+	}()
+
+	pm.emitTerminalOutputNow(fg.name)
+	return nil
 }
 
 // watchAdoptedOutput emits coalesced terminal update notifications while an
@@ -265,18 +319,37 @@ func (pm *ProcessManager) ListTerminalEntries() []TerminalEntry {
 	pm.processes.Range(func(_, value any) bool {
 		mp := value.(*ManagedProcess)
 		runningNames[mp.Name] = struct{}{}
+		isRunning := mp.status.Load() == _psRunning
 		entry := TerminalEntry{
-			Name:      mp.Name,
-			Command:   mp.Command,
-			Status:    psString(mp.status.Load()),
-			Running:   mp.status.Load() == _psRunning,
-			ExitCode:  int(mp.exitCode.Load()),
-			StartedAt: mp.StartedAt.Format(time.RFC3339),
+			Name:        mp.Name,
+			Command:     mp.Command,
+			Status:      psString(mp.status.Load()),
+			Running:     isRunning,
+			Interactive: isRunning && mp.termSess != nil,
+			ExitCode:    int(mp.exitCode.Load()),
+			StartedAt:   mp.StartedAt.Format(time.RFC3339),
+			Privacy:     mp.privacyMode.Load(),
 		}
-		if mp.termSess != nil {
-			entry.EchoOff = mp.termSess.IsEchoOff()
+		if mp.termSess != nil && isRunning {
+			plain := mp.livePlainOutput()
+			echoOff, waiting, reason := mp.evalInputState(mp.termSess.IsEchoOff(), plain)
+			entry.EchoOff = echoOff
+			entry.WaitingInput = waiting
+			entry.WaitingReason = reason
 		}
 		running = append(running, entry)
+		return true
+	})
+	pm.fgTerms.Range(func(_, value any) bool {
+		fg := value.(*fgTerminal)
+		if !fg.exposed.Load() {
+			return true
+		}
+		if _, alreadyBg := runningNames[fg.name]; alreadyBg {
+			return true
+		}
+		runningNames[fg.name] = struct{}{}
+		running = append(running, fg.entry())
 		return true
 	})
 	sort.Slice(running, func(i, j int) bool {
@@ -314,6 +387,12 @@ func (pm *ProcessManager) TerminalSnapshot(name string) (*TerminalSnapshot, bool
 	if pm == nil || name == "" {
 		return nil, false
 	}
+	if v, ok := pm.fgTerms.Load(name); ok {
+		fg := v.(*fgTerminal)
+		if snap := fg.snapshot(); snap != nil {
+			return snap, true
+		}
+	}
 	if v, ok := pm.processes.Load(name); ok {
 		mp := v.(*ManagedProcess)
 		if snap := mp.currentTerminalSnapshot(); snap != nil {
@@ -336,6 +415,9 @@ func (pm *ProcessManager) ResizeTerminal(name string, cols, rows uint16) error {
 	if pm == nil {
 		return fmt.Errorf("process manager unavailable")
 	}
+	if v, ok := pm.fgTerms.Load(name); ok {
+		return v.(*fgTerminal).sess.Resize(cols, rows)
+	}
 	v, ok := pm.processes.Load(name)
 	if !ok {
 		return fmt.Errorf("terminal '%s' is not running", name)
@@ -345,6 +427,75 @@ func (pm *ProcessManager) ResizeTerminal(name string, cols, rows uint16) error {
 		return nil
 	}
 	return mp.termSess.Resize(cols, rows)
+}
+
+// WriteTerminalInput sends user keystrokes directly to a live PTY-backed terminal.
+func (pm *ProcessManager) WriteTerminalInput(name string, data []byte) error {
+	if pm == nil {
+		return fmt.Errorf("process manager unavailable")
+	}
+	if v, ok := pm.fgTerms.Load(name); ok {
+		fg := v.(*fgTerminal)
+		if bytesContainSubmit(data) {
+			fg.markAnswered()
+		}
+		if _, err := fg.sess.WriteInput(data); err != nil {
+			return fmt.Errorf("写入终端失败：%w", err)
+		}
+		if bytesContainSubmit(data) {
+			pm.emitTerminalOutputNow(name)
+			pm.schedulePostSubmitRecheck(name)
+		} else {
+			pm.scheduleTerminalOutput(name)
+		}
+		return nil
+	}
+	v, ok := pm.processes.Load(name)
+	if !ok {
+		return fmt.Errorf("终端 %q 未在运行", name)
+	}
+	mp := v.(*ManagedProcess)
+	if mp.status.Load() != _psRunning {
+		return fmt.Errorf("终端 %q 已结束", name)
+	}
+	if mp.termSess == nil {
+		return fmt.Errorf("终端 %q 不支持键盘输入", name)
+	}
+	if bytesContainSubmit(data) {
+		mp.markAnswered()
+	}
+	if _, err := mp.termSess.WriteInput(data); err != nil {
+		return fmt.Errorf("写入终端失败：%w", err)
+	}
+	if bytesContainSubmit(data) {
+		pm.emitTerminalOutputNow(name)
+		pm.schedulePostSubmitRecheck(name)
+	} else {
+		pm.scheduleTerminalOutput(name)
+	}
+	return nil
+}
+
+// SetTerminalPrivacy toggles manual AI-visibility protection on a running terminal.
+// While enabled, AI reads (list_bg, wait_name, exit events) receive a redaction
+// placeholder instead of the screen contents.
+func (pm *ProcessManager) SetTerminalPrivacy(name string, enabled bool) error {
+	if pm == nil {
+		return fmt.Errorf("process manager unavailable")
+	}
+	if v, ok := pm.fgTerms.Load(name); ok {
+		v.(*fgTerminal).privacy.Store(enabled)
+		pm.emitTerminalOutputNow(name)
+		return nil
+	}
+	v, ok := pm.processes.Load(name)
+	if !ok {
+		return fmt.Errorf("终端 %q 未在运行", name)
+	}
+	mp := v.(*ManagedProcess)
+	mp.privacyMode.Store(enabled)
+	pm.emitTerminalOutputNow(name)
+	return nil
 }
 
 // DismissTerminal removes a finished terminal snapshot from the session archive.
@@ -435,6 +586,10 @@ func (mp *ManagedProcess) finalizeTerminal(status ProcessStatus, exitCode int) {
 		}
 	}
 	snap.Running = false
+	snap.Interactive = false
+	snap.EchoOff = false
+	snap.WaitingInput = false
+	snap.WaitingReason = ""
 	snap.Status = status
 	snap.ExitCode = exitCode
 	snap.FinishedAt = finishedAt.Format(time.RFC3339)
@@ -448,24 +603,163 @@ func (mp *ManagedProcess) finalizeTerminal(status ProcessStatus, exitCode int) {
 }
 
 func terminalSnapshotFromVT(mp *ManagedProcess, raw termvt.Snapshot, status ProcessStatus, exitCode int, finishedAt time.Time) *TerminalSnapshot {
+	isRunning := status == ProcessRunning && raw.Running
+	var echoOff, waiting bool
+	var reason string
+	if isRunning {
+		echoOff, waiting, reason = mp.evalInputState(raw.EchoOff, raw.Plain)
+	}
 	snap := &TerminalSnapshot{
-		Name:      mp.Name,
-		Command:   mp.Command,
-		Status:    status,
-		Running:   status == ProcessRunning && raw.Running,
-		ExitCode:  exitCode,
-		StartedAt: mp.StartedAt.Format(time.RFC3339),
-		Title:     raw.Title,
-		Cols:      raw.Cols,
-		Rows:      raw.Rows,
-		Plain:     raw.Plain,
-		HTML:      raw.HTML,
-		EchoOff:   raw.EchoOff,
+		Name:          mp.Name,
+		Command:       mp.Command,
+		Status:        status,
+		Running:       isRunning,
+		Interactive:   isRunning && mp.termSess != nil,
+		ExitCode:      exitCode,
+		StartedAt:     mp.StartedAt.Format(time.RFC3339),
+		Title:         raw.Title,
+		Cols:          raw.Cols,
+		Rows:          raw.Rows,
+		Plain:         raw.Plain,
+		HTML:          raw.HTML,
+		EchoOff:       echoOff,
+		Privacy:       mp.privacyMode.Load(),
+		WaitingInput:  waiting,
+		WaitingReason: reason,
 	}
 	if !finishedAt.IsZero() {
 		snap.FinishedAt = finishedAt.Format(time.RFC3339)
 	}
 	return snap
+}
+
+func (mp *ManagedProcess) detectWaitingInput(plain string) (bool, string) {
+	echoOff := mp.termSess != nil && mp.termSess.IsEchoOff()
+	_, waiting, reason := mp.evalInputState(echoOff, plain)
+	return waiting, reason
+}
+
+func (mp *ManagedProcess) markAnswered() {
+	plain := strings.TrimSpace(mp.livePlainOutput())
+	mp.answerMu.Lock()
+	mp.answerPlain = plain
+	mp.answerAt = time.Now()
+	mp.answerMu.Unlock()
+}
+
+func (mp *ManagedProcess) evalInputState(rawEchoOff bool, plain string) (echoOff, waiting bool, reason string) {
+	mp.answerMu.Lock()
+	ansPlain := mp.answerPlain
+	ansAt := mp.answerAt
+	trimmed := strings.TrimSpace(plain)
+	if ansPlain != "" && trimmed != ansPlain {
+		// New visible output arrived after the user submitted input — clear the
+		// previous-prompt suppression so a retry prompt ("Sorry, try again. Password:")
+		// triggers waiting immediately.
+		mp.answerPlain = ""
+		mp.answerAt = time.Time{}
+		ansPlain = ""
+		ansAt = time.Time{}
+	}
+	mp.answerMu.Unlock()
+
+	return evalAnsweredPrompt(rawEchoOff, trimmed, ansPlain, ansAt)
+}
+
+func evalAnsweredPrompt(rawEchoOff bool, trimmedPlain, ansPlain string, ansAt time.Time) (echoOff, waiting bool, reason string) {
+	if !ansAt.IsZero() && trimmedPlain == ansPlain {
+		// The screen still shows the exact prompt the user just answered.
+		// Suppress stale text-prompt matches indefinitely until new text arrives,
+		// and suppress transient EchoOff during PAM/sudo auth for postSubmitGrace.
+		if !rawEchoOff || time.Since(ansAt) < postSubmitGrace {
+			return false, false, ""
+		}
+	}
+	w, r := detectWaitingInputState(rawEchoOff, trimmedPlain)
+	return rawEchoOff, w, r
+}
+
+func bytesContainSubmit(data []byte) bool {
+	for _, b := range data {
+		if b == '\r' || b == '\n' {
+			return true
+		}
+	}
+	return false
+}
+
+// schedulePostSubmitRecheck nudges the UI briefly after a user hits Enter so
+// termios EchoOff transitions (e.g. sudo PAM finishing without printing text)
+// always reach the frontend promptly.
+func (pm *ProcessManager) schedulePostSubmitRecheck(name string) {
+	if pm == nil {
+		return
+	}
+	time.AfterFunc(postSubmitRecheckDelay, func() {
+		if _, ok := pm.fgTerms.Load(name); ok {
+			pm.emitTerminalOutputNow(name)
+			return
+		}
+		if _, ok := pm.processes.Load(name); ok {
+			pm.emitTerminalOutputNow(name)
+		}
+	})
+}
+
+func detectWaitingInputState(echoOff bool, plain string) (bool, string) {
+	if echoOff {
+		return true, "等待输入密码"
+	}
+	line := lastNonEmptyLine(plain)
+	if line == "" {
+		return false, ""
+	}
+	lower := strings.ToLower(line)
+	for _, kw := range []string{
+		"password:",
+		"passphrase",
+		"enter pin",
+		"verification code",
+		"one-time password",
+		"otp:",
+	} {
+		if strings.Contains(lower, kw) {
+			return true, "等待输入密码或验证码"
+		}
+	}
+	for _, suffix := range []string{
+		"(yes/no)?",
+		"(yes/no/[fingerprint])?",
+		"(y/n)?",
+		"(y/n)",
+		"[y/n]",
+		"[y/n]:",
+		"[y/n]?",
+		"continue?",
+		"proceed?",
+		"confirm?",
+		"press enter to continue",
+		"press any key",
+	} {
+		if strings.HasSuffix(lower, suffix) {
+			return true, "等待确认"
+		}
+	}
+	if strings.HasPrefix(line, "? ") && strings.Contains(line, "?") {
+		return true, "等待交互选择"
+	}
+	return false, ""
+}
+
+func lastNonEmptyLine(s string) string {
+	lines := strings.Split(s, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		trimmed := strings.TrimSpace(lines[i])
+		if trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
 }
 
 func buildAdoptedTerminalSnapshot(mp *ManagedProcess, status ProcessStatus, exitCode int, finishedAt time.Time) *TerminalSnapshot {

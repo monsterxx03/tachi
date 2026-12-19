@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"sync"
 	"sync/atomic"
@@ -54,16 +55,18 @@ const recentOutputCap = 64 * 1024 // 64KB
 
 // ManagedProcessInfo is the JSON-serializable summary returned to the LLM.
 type ManagedProcessInfo struct {
-	Name         string        `json:"name"`
-	PID          int           `json:"pid"`
-	Command      string        `json:"command"`
-	Status       ProcessStatus `json:"status"`
-	ExitCode     int           `json:"exitCode,omitempty"`
-	StartedAt    string        `json:"startedAt"`
-	Uptime       string        `json:"uptime,omitempty"`
-	Error        string        `json:"error,omitempty"`
-	RecentStdout string        `json:"recentStdout,omitempty"`
-	RecentStderr string        `json:"recentStderr,omitempty"`
+	Name          string        `json:"name"`
+	PID           int           `json:"pid"`
+	Command       string        `json:"command"`
+	Status        ProcessStatus `json:"status"`
+	ExitCode      int           `json:"exitCode,omitempty"`
+	StartedAt     string        `json:"startedAt"`
+	Uptime        string        `json:"uptime,omitempty"`
+	Error         string        `json:"error,omitempty"`
+	RecentStdout  string        `json:"recentStdout,omitempty"`
+	RecentStderr  string        `json:"recentStderr,omitempty"`
+	WaitingInput  bool          `json:"waitingInput,omitempty"`
+	WaitingReason string        `json:"waitingReason,omitempty"`
 }
 
 // ManagedProcess represents a single background process tracked by ProcessManager.
@@ -84,9 +87,13 @@ type ManagedProcess struct {
 	// termSess is set when ProcessManager started this process in PTY/VT mode.
 	// finalSnap preserves the clean screen snapshot after exit or stop so the UI
 	// can still show the last screen once WASM resources are released.
-	termSess  *termvt.Session
-	snapMu    sync.Mutex
-	finalSnap *TerminalSnapshot
+	termSess    *termvt.Session
+	privacyMode atomic.Bool
+	answerMu    sync.Mutex
+	answerPlain string
+	answerAt    time.Time
+	snapMu      sync.Mutex
+	finalSnap   *TerminalSnapshot
 
 	// pm is the manager that owns this process. It is what reports a natural exit
 	// to the conversation's task queue, and what forgets the process afterwards.
@@ -125,7 +132,16 @@ func (mp *ManagedProcess) toInfo() *ManagedProcessInfo {
 	}
 
 	if mp.termSess != nil {
-		info.RecentStdout = mp.livePlainOutput()
+		if mp.privacyMode.Load() {
+			info.RecentStdout = privacyRedactedNotice
+		} else {
+			info.RecentStdout = mp.livePlainOutput()
+		}
+		if s == _psRunning {
+			waiting, reason := mp.detectWaitingInput(info.RecentStdout)
+			info.WaitingInput = waiting
+			info.WaitingReason = reason
+		}
 	} else {
 		if mp.stdoutBuf != nil {
 			info.RecentStdout = truncateRecent(mp.stdoutBuf)
@@ -187,7 +203,8 @@ type ProcessManager struct {
 	changeMu sync.Mutex
 	onChange func()
 
-	// Optional libghostty-vt terminal backing (opted in by desktop sessions).
+	// Optional libghostty-vt terminal backing (opted in by interactive UIs: desktop GUI and TUI).
+	fgTerms      sync.Map // map[string]*fgTerminal (in-flight foreground commands)
 	termMu       sync.Mutex
 	termEnabled  bool
 	termCols     uint16
@@ -287,9 +304,7 @@ func (pm *ProcessManager) Start(ctx context.Context, name, command string) (*Man
 	// Use context.Background() so the process survives the tool call's ctx.
 	cmd := exec.CommandContext(context.Background(), "bash", "-c", command)
 	cmd.Dir = wdctx.Dir(ctx)
-	// Same reason as the foreground path: a detached command with no controlling terminal can
-	// only be asked for a password through the askpass helper (askpass.go).
-	cmd.Env = bashEnv()
+	cmd.Env = os.Environ()
 
 	// Process group isolation: kill -pgid terminates the entire tree.
 	// Setsid detaches from the parent's controlling terminal, preventing

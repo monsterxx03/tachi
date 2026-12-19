@@ -82,3 +82,36 @@ func TestTerminalPanelWidthBounds(t *testing.T) {
 	svc.SetTerminalPanelWidth(terminalPanelMaxWidth)
 	require.Equal(t, terminalPanelMaxWidth, svc.GetUIState().TerminalPanelWidth)
 }
+
+func TestTerminalBindings_WriteInputAndPrivacy(t *testing.T) {
+	d := newDesktopApp()
+	svc := &AgentService{desk: d}
+
+	pm := tools.NewProcessManager()
+	t.Cleanup(pm.KillAll)
+
+	a := &agent.AIAgent{Config: agent.AgentConfig{ProcessManager: pm}}
+	d.mu.Lock()
+	r := d.getRun("s1")
+	r.agent = a
+	d.mu.Unlock()
+	d.bindTaskChange(a, nil, "s1")
+
+	_, err := pm.Start(context.Background(), "prompt", `printf 'Continue (yes/no)? '; read ans; printf 'GOT:%s\n' "$ans"`)
+	require.NoError(t, err)
+
+	require.Eventually(t, func() bool {
+		snap := svc.GetTerminalSnapshot("s1", "prompt")
+		return snap != nil && snap.Interactive && snap.WaitingInput
+	}, 5*time.Second, 25*time.Millisecond)
+
+	require.Equal(t, "ok", svc.SetSessionTerminalPrivacy("s1", "prompt", true))
+	require.True(t, svc.GetTerminalSnapshot("s1", "prompt").Privacy)
+
+	require.Equal(t, "ok", svc.WriteSessionTerminal("s1", "prompt", "yes\r"))
+
+	require.Eventually(t, func() bool {
+		snap := svc.GetTerminalSnapshot("s1", "prompt")
+		return snap != nil && !snap.Running && strings.Contains(snap.Plain, "GOT:yes")
+	}, 5*time.Second, 25*time.Millisecond)
+}

@@ -98,6 +98,10 @@ func newNotifierHost() notifierHost { return (*notifier)(nil) }
 // frontend listening?" gate around pushes that only make sense with a webview.
 func (d *desktopApp) hasUI() bool { return d.app != nil }
 
+// terminalCapable reports whether this desktop binary has an interactive UI
+// capable of taking over PTY terminals (true in GUI builds, false in headless).
+func (d *desktopApp) terminalCapable() bool { return true }
+
 // emit pushes one event to the window. It is the ONLY way the runtime talks to a frontend, so the
 // headless build can silence every one of them by redefining this single method.
 //

@@ -8,12 +8,7 @@ import (
 )
 
 // TestMain points the process-global tachi home at a throwaway directory for the whole test
-// binary, and removes it afterwards.
-//
-// It is not housekeeping: the bash tool installs its askpass helper under
-// config.BaseDir()/bin on the first command it runs, so ANY test that executes a command —
-// including the ones that never mention the helper — would otherwise write a file into the
-// real ~/.tachi. Tests write to t.TempDir() only.
+// binary, and removes it afterwards so tests never write into the real ~/.tachi.
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "tachi-tools-test-home-")
 	if err != nil {

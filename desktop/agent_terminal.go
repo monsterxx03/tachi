@@ -31,33 +31,41 @@ const (
 
 // TerminalEntryVO is one selectable terminal in a session's terminal panel.
 type TerminalEntryVO struct {
-	Name       string `json:"name"`
-	Command    string `json:"command"`
-	Status     string `json:"status"`
-	Running    bool   `json:"running"`
-	ExitCode   int    `json:"exitCode"`
-	StartedAt  string `json:"startedAt"`
-	FinishedAt string `json:"finishedAt,omitempty"`
-	Title      string `json:"title,omitempty"`
-	EchoOff    bool   `json:"echoOff,omitempty"`
+	Name          string `json:"name"`
+	Command       string `json:"command"`
+	Status        string `json:"status"`
+	Running       bool   `json:"running"`
+	Interactive   bool   `json:"interactive"`
+	ExitCode      int    `json:"exitCode"`
+	StartedAt     string `json:"startedAt"`
+	FinishedAt    string `json:"finishedAt,omitempty"`
+	Title         string `json:"title,omitempty"`
+	EchoOff       bool   `json:"echoOff,omitempty"`
+	Privacy       bool   `json:"privacy,omitempty"`
+	WaitingInput  bool   `json:"waitingInput,omitempty"`
+	WaitingReason string `json:"waitingReason,omitempty"`
 }
 
 // TerminalSnapshotVO carries both styled HTML (for the desktop right panel)
 // and clean plain text (for copying / asking the AI) of one terminal.
 type TerminalSnapshotVO struct {
-	Name       string `json:"name"`
-	Command    string `json:"command"`
-	Status     string `json:"status"`
-	Running    bool   `json:"running"`
-	ExitCode   int    `json:"exitCode"`
-	StartedAt  string `json:"startedAt"`
-	FinishedAt string `json:"finishedAt,omitempty"`
-	Title      string `json:"title,omitempty"`
-	Cols       int    `json:"cols"`
-	Rows       int    `json:"rows"`
-	Plain      string `json:"plain"`
-	HTML       string `json:"html"`
-	EchoOff    bool   `json:"echoOff,omitempty"`
+	Name          string `json:"name"`
+	Command       string `json:"command"`
+	Status        string `json:"status"`
+	Running       bool   `json:"running"`
+	Interactive   bool   `json:"interactive"`
+	ExitCode      int    `json:"exitCode"`
+	StartedAt     string `json:"startedAt"`
+	FinishedAt    string `json:"finishedAt,omitempty"`
+	Title         string `json:"title,omitempty"`
+	Cols          int    `json:"cols"`
+	Rows          int    `json:"rows"`
+	Plain         string `json:"plain"`
+	HTML          string `json:"html"`
+	EchoOff       bool   `json:"echoOff,omitempty"`
+	Privacy       bool   `json:"privacy,omitempty"`
+	WaitingInput  bool   `json:"waitingInput,omitempty"`
+	WaitingReason string `json:"waitingReason,omitempty"`
 }
 
 // ListSessionTerminals returns running terminals first, then recently finished
@@ -71,15 +79,19 @@ func (s *AgentService) ListSessionTerminals(id string) []TerminalEntryVO {
 	out := make([]TerminalEntryVO, 0, len(entries))
 	for _, e := range entries {
 		out = append(out, TerminalEntryVO{
-			Name:       e.Name,
-			Command:    e.Command,
-			Status:     string(e.Status),
-			Running:    e.Running,
-			ExitCode:   e.ExitCode,
-			StartedAt:  e.StartedAt,
-			FinishedAt: e.FinishedAt,
-			Title:      e.Title,
-			EchoOff:    e.EchoOff,
+			Name:          e.Name,
+			Command:       e.Command,
+			Status:        string(e.Status),
+			Running:       e.Running,
+			Interactive:   e.Interactive,
+			ExitCode:      e.ExitCode,
+			StartedAt:     e.StartedAt,
+			FinishedAt:    e.FinishedAt,
+			Title:         e.Title,
+			EchoOff:       e.EchoOff,
+			Privacy:       e.Privacy,
+			WaitingInput:  e.WaitingInput,
+			WaitingReason: e.WaitingReason,
 		})
 	}
 	return out
@@ -100,19 +112,23 @@ func (s *AgentService) GetTerminalSnapshot(id, name string) *TerminalSnapshotVO 
 		return nil
 	}
 	return &TerminalSnapshotVO{
-		Name:       snap.Name,
-		Command:    snap.Command,
-		Status:     string(snap.Status),
-		Running:    snap.Running,
-		ExitCode:   snap.ExitCode,
-		StartedAt:  snap.StartedAt,
-		FinishedAt: snap.FinishedAt,
-		Title:      snap.Title,
-		Cols:       int(snap.Cols),
-		Rows:       int(snap.Rows),
-		Plain:      snap.Plain,
-		HTML:       snap.HTML,
-		EchoOff:    snap.EchoOff,
+		Name:          snap.Name,
+		Command:       snap.Command,
+		Status:        string(snap.Status),
+		Running:       snap.Running,
+		Interactive:   snap.Interactive,
+		ExitCode:      snap.ExitCode,
+		StartedAt:     snap.StartedAt,
+		FinishedAt:    snap.FinishedAt,
+		Title:         snap.Title,
+		Cols:          int(snap.Cols),
+		Rows:          int(snap.Rows),
+		Plain:         snap.Plain,
+		HTML:          snap.HTML,
+		EchoOff:       snap.EchoOff,
+		Privacy:       snap.Privacy,
+		WaitingInput:  snap.WaitingInput,
+		WaitingReason: snap.WaitingReason,
 	}
 }
 
@@ -143,6 +159,32 @@ func (s *AgentService) DismissSessionTerminal(id, name string) string {
 	return "ok"
 }
 
+// WriteSessionTerminal sends user-typed input or control keys directly to a
+// live terminal in session id without prompting for permission.
+func (s *AgentService) WriteSessionTerminal(id, name, data string) string {
+	a, _ := s.desk.agentOf(id)
+	if a == nil || a.Config.ProcessManager == nil {
+		return "没有在跑的会话"
+	}
+	if err := a.Config.ProcessManager.WriteTerminalInput(name, []byte(data)); err != nil {
+		return err.Error()
+	}
+	return "ok"
+}
+
+// SetSessionTerminalPrivacy turns manual AI-visibility protection on or off
+// for a running terminal in session id.
+func (s *AgentService) SetSessionTerminalPrivacy(id, name string, enabled bool) string {
+	a, _ := s.desk.agentOf(id)
+	if a == nil || a.Config.ProcessManager == nil {
+		return "没有在跑的会话"
+	}
+	if err := a.Config.ProcessManager.SetTerminalPrivacy(name, enabled); err != nil {
+		return err.Error()
+	}
+	return "ok"
+}
+
 func validTerminalPanelWidth(px int) bool {
 	return px >= terminalPanelMinWidth && px <= terminalPanelMaxWidth
 }
@@ -163,7 +205,7 @@ func (s *AgentService) SetTerminalPanelWidth(px int) {
 }
 
 func (d *desktopApp) bindTerminalUpdates(a *agent.AIAgent, sm *session.Manager, fallbackID string) {
-	if a == nil || a.Config.ProcessManager == nil {
+	if !d.terminalCapable() || a == nil || a.Config.ProcessManager == nil {
 		return
 	}
 	pm := a.Config.ProcessManager

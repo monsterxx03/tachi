@@ -1444,6 +1444,14 @@ export function SetSessionSkipDream(id: string, skip: boolean): $CancellableProm
 }
 
 /**
+ * SetSessionTerminalPrivacy turns manual AI-visibility protection on or off
+ * for a running terminal in session id.
+ */
+export function SetSessionTerminalPrivacy(id: string, name: string, enabled: boolean): $CancellablePromise<string> {
+    return $Call.ByID(1800908392, id, name, enabled);
+}
+
+/**
  * SetSessionWorkingDir changes the session's working directory and persists it
  * to session meta. The NEXT turn runs tools under this directory (per-turn
  * wdctx injection, like channel agent_turn.go). Returns "ok" on success.
@@ -1628,4 +1636,12 @@ export function VoiceInputAvailable(): $CancellablePromise<boolean> {
  */
 export function WarmAgents(): $CancellablePromise<void> {
     return $Call.ByID(1270075915);
+}
+
+/**
+ * WriteSessionTerminal sends user-typed input or control keys directly to a
+ * live terminal in session id without prompting for permission.
+ */
+export function WriteSessionTerminal(id: string, name: string, data: string): $CancellablePromise<string> {
+    return $Call.ByID(4086314193, id, name, data);
 }

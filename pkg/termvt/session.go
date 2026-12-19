@@ -230,7 +230,15 @@ func (s *Session) IsEchoOff() bool {
 	if !s.running.Load() {
 		return false
 	}
-	return isPTYEchoOff(int(s.ptmx.Fd()))
+	rawConn, err := s.ptmx.SyscallConn()
+	if err != nil {
+		return false
+	}
+	var echoOff bool
+	_ = rawConn.Control(func(fd uintptr) {
+		echoOff = isPTYEchoOff(int(fd))
+	})
+	return echoOff
 }
 
 // Done is closed once the process has exited and its output has been drained.

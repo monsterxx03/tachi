@@ -153,6 +153,9 @@ func (t *BashTool) Description() string {
 			"A background process that exits on its own is reported to you automatically — continue other work or end your turn instead of polling; use wait_name only when you cannot proceed until it finishes. " +
 			"Use the JSON parameters list_bg, wait_name, and stop_name (not shell commands) to inspect, wait on, or stop background processes. " +
 			"Never wait with shell sleep (it gets backgrounded too)."
+		if t.processManager.terminalEnabled() {
+			desc += " Interactive terminal takeover is enabled in this session: commands that require sudo passwords, confirmations, or interactive prompts will notify the user to enter input directly in the terminal and resume automatically — run them directly instead of asking the user to run them manually."
+		}
 	}
 	return desc
 }
@@ -297,6 +300,8 @@ func (t BashTool) executeLocal(ctx context.Context, a *bashArgs) (string, error)
 		switch {
 		case err != nil: // cancelled mid-wait — report the snapshot, not an error
 			result.Note = fmt.Sprintf("Wait cancelled: %v", err)
+		case stillRunning && info.WaitingInput:
+			result.Note = fmt.Sprintf("Still running and appears to be waiting for interactive user input (%s). Pause and ask the user to interact in the desktop terminal panel.", info.WaitingReason)
 		case stillRunning:
 			result.Note = fmt.Sprintf("Still running after %s — its result will be reported to you automatically when it finishes, so you can do other work instead of waiting. To keep waiting anyway, call wait_name again; list_bg shows its output, stop_name terminates it. If it is meant to keep running (a server), stop waiting for it.", bound)
 		}
@@ -369,14 +374,22 @@ func (t BashTool) executeLocal(ctx context.Context, a *bashArgs) (string, error)
 		}
 	}
 
+	// When ProcessManager has interactive terminal mode enabled (Desktop GUI and
+	// TUI), run foreground commands in a live libghostty-vt PTY so interactive
+	// prompts (sudo passwords, yes/no confirmations, menus) can be taken over by
+	// the user immediately. Unattended modes (channel, headless, -p) keep the
+	// detached Setsid pipe path below so interactive prompts fail fast instead
+	// of hanging forever.
+	if t.processManager != nil && t.processManager.terminalEnabled() {
+		return t.executeForegroundTerminal(ctx, a, window)
+	}
+
 	// Command runs detached from any tool-call deadline: cancellation is
 	// handled via the select below (window / ctx.Done), and an adopted
 	// background process must survive the turn.
 	cmd := exec.Command("bash", "-c", a.Command)
 	cmd.Dir = wdctx.Dir(ctx)
-	// The askpass helper rides along so a command that needs a password can raise a dialog:
-	// with no controlling terminal, SUDO_ASKPASS is the only way sudo can ask (askpass.go).
-	cmd.Env = bashEnv()
+	cmd.Env = os.Environ()
 
 	// Process group isolation: kill -pgid terminates the entire process tree
 	// (bash + all children like python/wget/curl). Without this, killing
@@ -384,14 +397,8 @@ func (t BashTool) executeLocal(ctx context.Context, a *bashArgs) (string, error)
 	//
 	// Setsid creates a new session, detaching from the parent's controlling
 	// terminal (/dev/tty). This prevents interactive commands (sudo, pass,
-	// ssh -t, etc.) from hanging by reading the TUI's terminal directly.
-	// Without Setsid, the child inherits the parent's controlling terminal
-	// even when stdin is /dev/null, causing hangs when programs open /dev/tty.
-	//
-	// sudo is the one of those that still has a way in: with no terminal it asks
-	// through SUDO_ASKPASS, which the env above supplies (askpass.go). pass and
-	// ssh -t have no such helper and simply fail — granting them a TTY instead
-	// would put the hang back.
+	// ssh -t, etc.) from hanging in unattended modes (channel, headless, -p)
+	// where no human is present to answer.
 	//
 	// Setsid alone also makes the child a process group leader (PGID = PID),
 	// so -PID process group kill still works — no separate Setpgid needed.

@@ -151,6 +151,8 @@ type Model struct {
 	sessionCost    float64 // cumulative session cost in CNY (per-call incremental)
 	pendingConfirm *pendingConfirm
 	askUserView    *AskUserView
+	termTakeover   *termTakeoverState
+	dismissedTerm  string
 
 	savedHistory  []llm.Message            // conversation history saved before a one-off run (e.g. /commit)
 	isCompacting  bool                     // true during compact LLM call (distinct from savedHistory)
@@ -319,6 +321,7 @@ func NewModel(cfg ModelConfig) *Model {
 	m.waitForMCP()
 
 	m.refreshSkillCompletions()
+	m.enableTUITerminal()
 
 	return m
 }
@@ -587,6 +590,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case taskWakeMsg:
 		return m, m.tryWake()
+
+	case termOutputMsg:
+		m.syncTermTakeover()
+		return m, nil
 
 	case tea.KeyMsg:
 		// In thinking mode, route scroll keys to the thinking view
@@ -877,6 +884,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.termTakeover != nil && m.canShowTermTakeover() {
+		return m.handleKeyTermTakeover(msg)
+	}
 	if msg.String() == "ctrl+c" {
 		return m.handleCtrlC()
 	}
@@ -1141,11 +1151,15 @@ func (m *Model) layout() {
 			inputHeight = min(m.askUserView.Height(), max(m.height/2, 4))
 		}
 	default:
-		// Dynamically cap textarea height so divider + statusbar stay anchored
-		// at the bottom. Content that doesn't fit scrolls internally inside textarea.
-		maxInputHeight := max(m.height-dividerHeight-statusHeight-minChatHeight, 1)
-		m.input.SetMaxHeight(maxInputHeight)
-		inputHeight = m.input.Height()
+		if m.termTakeover != nil {
+			inputHeight = min(m.termTakeoverHeight(), max(m.height/2, 4))
+		} else {
+			// Dynamically cap textarea height so divider + statusbar stay anchored
+			// at the bottom. Content that doesn't fit scrolls internally inside textarea.
+			maxInputHeight := max(m.height-dividerHeight-statusHeight-minChatHeight, 1)
+			m.input.SetMaxHeight(maxInputHeight)
+			inputHeight = m.input.Height()
+		}
 	}
 
 	avail := m.height - inputHeight - dividerHeight - statusHeight
@@ -1221,6 +1235,10 @@ func (m *Model) View() tea.View {
 		inputSection = m.renderConfirmPrompt()
 	case stateAskUserQuestion:
 		inputSection = m.renderAskUserPrompt()
+	default:
+		if m.termTakeover != nil {
+			inputSection = m.renderTermTakeover()
+		}
 	}
 	inputSection = strings.TrimRight(inputSection, "\n")
 
@@ -1283,7 +1301,9 @@ func Run(cfg ModelConfig) error {
 	// the program exits, so nothing is left sending into a dead program.
 	taskCtx, stopTasks := context.WithCancel(context.Background())
 	go m.watchTaskQueue(taskCtx, p)
+	unbindTerm := m.bindTUITerminalWatcher(p)
 	_, err := p.Run()
+	unbindTerm()
 	stopTasks()
 	// The sending side's discovery browser holds a UDP socket and a goroutine of its own, and both
 	// outlive every sender (node/delegatorcache.go Close): the entry point that built the cache is the
