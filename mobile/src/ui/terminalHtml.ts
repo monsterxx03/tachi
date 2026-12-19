@@ -155,15 +155,25 @@ export const TERMINAL_SHELL_HTML = `<!DOCTYPE html>
       });
     }
 
+    // libghostty-vt's HTML formatter wraps the rows in one or more top-level
+    // divs. A block boundary replaces the newline between rows, so turn it back
+    // into a newline before splitting; a leftover root div would nest as a
+    // block box and push every row below it down a line (cursor drifts).
+    var ROOT_DIV_OPEN = '<div style="font-family: monospace; white-space: pre;">';
+    var ROOT_DIV_BOUNDARY = '</div>' + ROOT_DIV_OPEN;
+
     function formatTerminalRowsHTML(html) {
       if (!html) return '';
-      var m = html.match(/^([\\s\\S]*?<\\/style><div[^>]*>)([\\s\\S]*)(<\\/div>)$/);
+      var m = html.match(/^([\\s\\S]*?<\\/style>)([\\s\\S]*)$/);
       if (!m) return html;
-      var parts = m[2].split('\\n');
+      var wrapped = m[2];
+      if (wrapped.slice(0, ROOT_DIV_OPEN.length) !== ROOT_DIV_OPEN || wrapped.slice(-6) !== '</div>') return html;
+      var body = wrapped.slice(ROOT_DIV_OPEN.length, wrapped.length - 6).split(ROOT_DIV_BOUNDARY).join('\\n');
+      var parts = body.split('\\n');
       var rows = parts.map(function (row) {
         return '<div class="terminal-row">' + (row ? wrapRowCells(row) : '<br>') + '</div>';
       }).join('');
-      return m[1] + rows + m[3];
+      return m[1] + ROOT_DIV_OPEN + rows + '</div>';
     }
 
     function measureCell() {

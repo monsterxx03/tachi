@@ -156,19 +156,32 @@ function wrapRowCells(row: string): string {
   })
 }
 
+// libghostty-vt's HTML formatter wraps the rows in one or more top-level
+// <div style="font-family: monospace; white-space: pre;"> blocks. A block
+// boundary replaces the newline between rows (it is a row boundary, not a
+// visual break), so it must become '\n' before rows are split — otherwise the
+// next block's open tag leaks into a row, nests as an extra block box, and
+// pushes every row below it down by one line height (the cursor overlay is
+// placed by row index, so it drifts above the text).
+const ROOT_DIV_OPEN = '<div style="font-family: monospace; white-space: pre;">'
+const ROOT_DIV_BOUNDARY = `</div>${ROOT_DIV_OPEN}`
+
 // Wrap each newline-delimited row of libghostty-vt's HTML output in a fixed-height
 // block row so fallback fonts (symbols, CJK, emoji) never alter row heights or
 // cause scrollback lines to peek above the top after Ctrl+L / clear.
 function formatTerminalRowsHTML(html: string): { html: string; rowCount: number } {
   if (!html) return { html: '', rowCount: 0 }
-  const match = html.match(/^([\s\S]*?<\/style><div[^>]*>)([\s\S]*)(<\/div>)$/)
+  const match = html.match(/^([\s\S]*?<\/style>)([\s\S]*)$/)
   if (!match) return { html, rowCount: 0 }
-  const [, prefix, body, suffix] = match
+  const [, prefix, wrapped] = match
+  const openTag = wrapped.slice(0, ROOT_DIV_OPEN.length)
+  if (openTag !== ROOT_DIV_OPEN || !wrapped.endsWith('</div>')) return { html, rowCount: 0 }
+  const body = wrapped.slice(ROOT_DIV_OPEN.length, -'</div>'.length).split(ROOT_DIV_BOUNDARY).join('\n')
   const parts = body.split('\n')
   const rows = parts
     .map((row) => `<div class="terminal-row">${row ? wrapRowCells(row) : '<br>'}</div>`)
     .join('')
-  return { html: `${prefix}${rows}${suffix}`, rowCount: parts.length }
+  return { html: `${prefix}${ROOT_DIV_OPEN}${rows}</div>`, rowCount: parts.length }
 }
 
 function statusLabel(entry: Pick<TerminalEntryVO, 'running' | 'waitingInput' | 'waitingReason' | 'status' | 'exitCode'>): string {
@@ -868,7 +881,9 @@ export const TerminalPanel = memo(function TerminalPanel({
     metrics.w > 0 &&
     metrics.h > 0
   )
-  // Guard against ghostty-vt scrollbackRows occasionally exceeding rendered row count by 1.
+  // scrollbackRows is how many lines sit above the visible screen; clamp it to
+  // the rows actually rendered above the cursor so a trimmed HTML can't push the
+  // cursor overlay past the last row.
   const effectiveScrollback = snapshot
     ? Math.max(0, Math.min(snapshot.scrollbackRows, formatted.rowCount > 0 ? formatted.rowCount - 1 - snapshot.cursorY : snapshot.scrollbackRows))
     : 0

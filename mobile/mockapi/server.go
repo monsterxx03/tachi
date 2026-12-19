@@ -30,7 +30,7 @@ type Server struct {
 	// 由 POST /v1/awake 改、由 awake_changed 广播 —— 手机端的卡片在两个假服务端之间也能被验证。
 	awake AwakeState
 	// terms 是按会话存的模拟终端表，给模拟器端到端验证查看、密码接管、新建 shell 和快捷按键栏。
-	terms map[string][]*mockTerminal
+	terms   map[string][]*mockTerminal
 	termSeq map[string]int
 }
 
