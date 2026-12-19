@@ -260,6 +260,9 @@ func FormatSkillList(metas []skill.SkillMeta) string {
 			// Shipped by the operating system for whatever agent runs on it
 			// (agent/skill/omarchy.go).
 			sourceTag = " 🐧"
+		case skill.SourceBuiltin:
+			// Embedded in the Tachi binary (agent/skill/builtin.go).
+			sourceTag = " 📦"
 		}
 		disabledTag := ""
 		if !meta.Enabled {

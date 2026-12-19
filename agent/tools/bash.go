@@ -94,6 +94,10 @@ type BashTool struct {
 	// Exposed as a field for tests.
 	foregroundWindow time.Duration
 
+	// foregroundExposeDelay is how long a foreground command runs before it shows
+	// up in the UI terminal list. 0 = fgExposeDelay. Exposed as a field for tests.
+	foregroundExposeDelay time.Duration
+
 	// waitStep caps one `wait_name` call. 0 = defaultWaitStep. Exposed as a
 	// field for tests — a bounded step must be observable without waiting
 	// the real fifteen seconds.

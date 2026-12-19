@@ -20,7 +20,7 @@ type SkillListEntry struct {
 	Name        string   `json:"name"`
 	Description string   `json:"description"`
 	Tags        []string `json:"tags"`
-	Source      string   `json:"source"` // "project" | "claude" | "cursor" | "global"
+	Source      string   `json:"source"` // "project" | "claude" | "cursor" | "global" | "omarchy" | "builtin"
 }
 
 // SkillLoader loads a skill by name and returns its full content.
@@ -281,7 +281,9 @@ func (t *SkillTool) executeView(name, filePath string) (string, error) {
 	fmt.Fprintf(&output, "Skill: %s\n", result.Name)
 	fmt.Fprintf(&output, "Description: %s\n", result.Description)
 	fmt.Fprintf(&output, "Source: %s\n", result.Source)
-	fmt.Fprintf(&output, "Directory: %s\n", result.Dir)
+	if result.Dir != "" {
+		fmt.Fprintf(&output, "Directory: %s\n", result.Dir)
+	}
 	if len(result.Files) > 0 {
 		output.WriteString("Supporting files:\n")
 		for _, f := range result.Files {

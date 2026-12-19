@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -36,9 +37,10 @@ func enabledOrDefault(e *bool) bool {
 
 // Store manages skill discovery, loading, and caching.
 type Store struct {
-	dirs   []string // search directories, ordered by priority (highest first)
-	source []string // source label for each dir ("project", "claude", "cursor", "global")
-	logger *logger.Logger
+	dirs    []string // search directories, ordered by priority (highest first)
+	source  []string // source label for each dir ("project", "claude", "cursor", "global")
+	builtin fs.FS    // embedded built-in skills, scanned last; nil in stores built for tests
+	logger  *logger.Logger
 }
 
 // NewStore creates a Store scanning project-level and global skill dirs in
@@ -49,6 +51,7 @@ type Store struct {
 //	<project>/.cursor/skills
 //	~/.tachi/skills
 //	$OMARCHY_PATH/default/agents/skills   (only on an omarchy machine; see omarchy.go)
+//	(built-in skills embedded in the binary; see builtin.go)
 //
 // Skills with the same name are shadowed by the first directory that contains
 // them. projectRoot is the workspace root (usually os.Getwd()). If empty, only
@@ -88,10 +91,11 @@ func NewStore(projectRoot string) *Store {
 		addDir(dir, SourceOmarchy)
 	}
 
-	return &Store{dirs: dirs, source: source, logger: nil}
+	return &Store{dirs: dirs, source: source, builtin: builtinSkillsFS(), logger: nil}
 }
 
 // newStore creates a Store with explicitly provided dirs and sources (for testing).
+// It carries no built-in skills — tests that pin that layer attach it themselves.
 func newStore(dirs, source []string) *Store {
 	return &Store{dirs: dirs, source: source, logger: nil}
 }
@@ -134,6 +138,50 @@ func (s *Store) SetLogger(l *logger.Logger) {
 	s.logger = l
 }
 
+// metaFromSkillFile builds the listing entry for one SKILL.md. dirName is the directory the
+// file was found under, used as the name when the frontmatter carries none; dir is the root
+// reported in parse-failure logs. ok is false when the resulting name is not a valid skill name.
+func (s *Store) metaFromSkillFile(dirName, dir, source string, data []byte) (SkillMeta, bool) {
+	fm, _, err := parseFrontmatter(string(data))
+	if err != nil {
+		// YAML parse error — use directory name as fallback
+		s.logger.Error(context.Background(), "skill: List: SKILL.md parse error", err, "dir", dir, "name", dirName)
+		if validateErr := ValidateName(dirName); validateErr != nil {
+			return SkillMeta{}, false
+		}
+		return SkillMeta{
+			Name:        dirName,
+			Description: strutil.TruncatePlain(string(data), MaxDescriptionLen),
+			Source:      source,
+			Enabled:     true,
+		}, true
+	}
+
+	name := fm.Name
+	if name == "" {
+		name = dirName
+	}
+	if validateErr := ValidateName(name); validateErr != nil {
+		s.logger.Info(context.Background(), "skill: List: invalid skill name", "name", name, "dir", dir, "error", validateErr)
+		return SkillMeta{}, false
+	}
+
+	desc := fm.Description
+	if desc == "" {
+		desc = strutil.TruncatePlain(string(data), MaxDescriptionLen)
+	} else if len(desc) > MaxDescriptionLen {
+		desc = strutil.TruncatePlain(desc, MaxDescriptionLen)
+	}
+
+	return SkillMeta{
+		Name:        name,
+		Description: desc,
+		Tags:        fm.Tags,
+		Source:      source,
+		Enabled:     enabledOrDefault(fm.Enabled),
+	}, true
+}
+
 // List returns {name, description, tags, source, enabled} for all discovered
 // skills. Only scans first-level subdirectories containing SKILL.md.
 // Higher-priority directories shadow lower-priority ones for same-named skills.
@@ -165,55 +213,38 @@ func (s *Store) List() []SkillMeta {
 				continue // no SKILL.md in this directory
 			}
 
-			fm, _, err := parseFrontmatter(string(data))
-			if err != nil {
-				// YAML parse error — use directory name as fallback
-				s.logger.Error(context.Background(), "skill: List: SKILL.md parse error", err, "dir", dir, "name", entry.Name())
-				name := entry.Name()
-				if validateErr := ValidateName(name); validateErr != nil {
-					continue
-				}
-				if seen.Has(name) {
-					continue
-				}
-				seen.Add(name)
-				result = append(result, SkillMeta{
-					Name:        name,
-					Description: strutil.TruncatePlain(string(data), MaxDescriptionLen),
-					Source:      source,
-					Enabled:     true,
-				})
+			meta, ok := s.metaFromSkillFile(entry.Name(), dir, source, data)
+			if !ok {
 				continue
 			}
-
-			name := fm.Name
-			if name == "" {
-				name = entry.Name()
-			}
-			if validateErr := ValidateName(name); validateErr != nil {
-				s.logger.Info(context.Background(), "skill: List: invalid skill name", "name", name, "dir", dir, "error", validateErr)
-				continue
-			}
-			if seen.Has(name) {
-				s.logger.Info(context.Background(), "skill: List: skill shadowed by higher-priority source", "skill", name, "dir", dir)
+			if seen.Has(meta.Name) {
+				s.logger.Info(context.Background(), "skill: List: skill shadowed by higher-priority source", "skill", meta.Name, "dir", dir)
 				continue // shadowed by higher-priority skill
 			}
-			seen.Add(name)
+			seen.Add(meta.Name)
+			result = append(result, meta)
+		}
+	}
 
-			desc := fm.Description
-			if desc == "" {
-				desc = strutil.TruncatePlain(string(data), MaxDescriptionLen)
-			} else if len(desc) > MaxDescriptionLen {
-				desc = strutil.TruncatePlain(desc, MaxDescriptionLen)
+	// Lowest: the skills embedded in the binary (builtin.go). They have no disk
+	// directory to walk, so they are scanned straight off the embedded FS.
+	if s.builtin != nil {
+		if entries, err := fs.ReadDir(s.builtin, "."); err == nil {
+			for _, entry := range entries {
+				if !entry.IsDir() {
+					continue
+				}
+				data, err := fs.ReadFile(s.builtin, path.Join(entry.Name(), "SKILL.md"))
+				if err != nil {
+					continue // no SKILL.md in this directory
+				}
+				meta, ok := s.metaFromSkillFile(entry.Name(), SourceBuiltin, SourceBuiltin, data)
+				if !ok || seen.Has(meta.Name) {
+					continue
+				}
+				seen.Add(meta.Name)
+				result = append(result, meta)
 			}
-
-			result = append(result, SkillMeta{
-				Name:        name,
-				Description: desc,
-				Tags:        fm.Tags,
-				Source:      source,
-				Enabled:     enabledOrDefault(fm.Enabled),
-			})
 		}
 	}
 
@@ -263,6 +294,15 @@ func (s *Store) Load(name string) (*Skill, error) {
 		return sk, nil
 	}
 
+	if s.builtin != nil {
+		if sk, err := s.loadFromBuiltin(name); err == nil {
+			if !sk.Meta.Enabled {
+				return nil, fmt.Errorf("skill %q is disabled (enabled: false in its built-in SKILL.md)", name)
+			}
+			return sk, nil
+		}
+	}
+
 	return nil, fmt.Errorf("skill %q not found", name)
 }
 
@@ -277,15 +317,41 @@ func (s *Store) loadFromDir(dir, source, name string) (*Skill, error) {
 		return nil, err
 	}
 
-	rawContent := string(data)
+	// Load supporting files (references/, templates/, scripts/)
+	files, err := loadSupportingFiles(skillDir)
+	if err != nil {
+		// Non-fatal: still return skill without supporting files
+		files = nil
+	}
+
+	return s.skillFromContent(name, skillDir, source, string(data), files), nil
+}
+
+// loadFromBuiltin reads a skill from the embedded tree (builtin.go). It has no on-disk
+// directory, so Dir stays empty and there are no supporting files.
+func (s *Store) loadFromBuiltin(name string) (*Skill, error) {
+	if err := ValidateName(name); err != nil {
+		return nil, err
+	}
+	data, err := fs.ReadFile(s.builtin, path.Join(name, "SKILL.md"))
+	if err != nil {
+		return nil, err
+	}
+	return s.skillFromContent(name, "", SourceBuiltin, string(data), nil), nil
+}
+
+// skillFromContent parses one SKILL.md into a Skill. dirName supplies the name when the
+// frontmatter carries none (Load looks skills up by directory name); skillDir is reported as
+// the skill's directory and is empty for embedded skills.
+func (s *Store) skillFromContent(dirName, skillDir, source, rawContent string, files map[string]string) *Skill {
 	fm, body, err := parseFrontmatter(rawContent)
 	if err != nil {
 		// YAML parse error — still return the skill with directory name
-		s.logger.Error(context.Background(), "skill: Load: SKILL.md parse error", err, "dir", dir, "name", name)
+		s.logger.Error(context.Background(), "skill: Load: SKILL.md parse error", err, "dir", skillDir, "name", dirName)
 		body = rawContent
 	}
 
-	skillName := name
+	skillName := dirName
 	if fm != nil && fm.Name != "" {
 		skillName = fm.Name
 	}
@@ -305,13 +371,6 @@ func (s *Store) loadFromDir(dir, source, name string) (*Skill, error) {
 		desc = strutil.TruncatePlain(desc, MaxDescriptionLen)
 	}
 
-	// Load supporting files (references/, templates/, scripts/)
-	files, err := loadSupportingFiles(skillDir)
-	if err != nil {
-		// Non-fatal: still return skill without supporting files
-		files = nil
-	}
-
 	return &Skill{
 		Meta: SkillMeta{
 			Name:        skillName,
@@ -324,7 +383,7 @@ func (s *Store) loadFromDir(dir, source, name string) (*Skill, error) {
 		RawContent: rawContent,
 		Dir:        skillDir,
 		Files:      files,
-	}, nil
+	}
 }
 
 // ResolveCommand maps a slash-command name (e.g. "/code-review") to the
@@ -552,6 +611,11 @@ func (s *Store) findSkillDir(name, source string) (string, string, error) {
 	}
 	if readOnlyFound != "" {
 		return "", "", fmt.Errorf("skill %q belongs to read-only source %q and cannot be modified", name, readOnlyFound)
+	}
+	if s.builtin != nil {
+		if _, err := fs.Stat(s.builtin, path.Join(name, "SKILL.md")); err == nil {
+			return "", "", fmt.Errorf("skill %q belongs to read-only source %q and cannot be modified", name, SourceBuiltin)
+		}
 	}
 	return "", "", fmt.Errorf("skill %q not found", name)
 }

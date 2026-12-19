@@ -16,7 +16,9 @@ const (
 	// fgExposeDelay is how long a foreground terminal runs quietly before
 	// appearing in the UI's terminal list. Fast commands finish before this
 	// and never clutter the terminal tabs; prompts waiting for input bypass
-	// this delay immediately.
+	// this delay immediately. A slow command that finishes on its own is removed
+	// from the list again — only one the user had to step in for (waiting for
+	// input) keeps its last screen as a tab.
 	fgExposeDelay = 1500 * time.Millisecond
 
 	// fgWaitCheckInterval polls whether a foreground terminal that hit its
@@ -34,6 +36,10 @@ type fgTerminal struct {
 	sess      *termvt.Session
 	state     *termPromptState
 	exposed   atomic.Bool
+	// waitedInput is set once the command stops for human input (password,
+	// confirmation, ...). Such a command keeps its last screen as a tab after
+	// it finishes; one that merely ran past fgExposeDelay does not.
+	waitedInput atomic.Bool
 }
 
 func (f *fgTerminal) isWaitingInput() bool {
@@ -118,6 +124,7 @@ func (t *BashTool) executeForegroundTerminal(ctx context.Context, a *bashArgs, w
 			// Expose immediately as soon as the command waits for user input
 			// (e.g. sudo password, yes/no prompt, interactive selector).
 			if fg.isWaitingInput() {
+				fg.waitedInput.Store(true)
 				if fg.exposed.CompareAndSwap(false, true) {
 					pm.emitTerminalOutputNow(fgName)
 				}
@@ -140,7 +147,11 @@ func (t *BashTool) executeForegroundTerminal(ctx context.Context, a *bashArgs, w
 
 	// Expose slow foreground commands after fgExposeDelay so the user can watch
 	// live progress even before the 15s auto-background threshold.
-	exposeTimer := time.AfterFunc(fgExposeDelay, func() {
+	exposeDelay := t.foregroundExposeDelay
+	if exposeDelay <= 0 {
+		exposeDelay = fgExposeDelay
+	}
+	exposeTimer := time.AfterFunc(exposeDelay, func() {
 		if _, alive := pm.fgTerms.Load(fgName); !alive {
 			return
 		}
@@ -171,7 +182,13 @@ func (t *BashTool) executeForegroundTerminal(ctx context.Context, a *bashArgs, w
 			snap.ExitCode = exitCode
 			snap.Status = status
 			snap.FinishedAt = time.Now().Format(time.RFC3339)
-			pm.archiveTerminal(snap)
+			// Only a command the user had to step in for keeps its last screen as
+			// a tab. One that merely ran past the expose delay disappears when it
+			// finishes — otherwise every slow build or install leaves a dead tab
+			// behind and the strip fills up.
+			if fg.waitedInput.Load() {
+				pm.archiveTerminal(snap)
+			}
 			pm.emitTerminalOutputNow(fgName)
 		}
 		_ = sess.Close()
@@ -227,6 +244,7 @@ func (t *BashTool) executeForegroundTerminal(ctx context.Context, a *bashArgs, w
 			// If the command is actively waiting for human input (password, confirmation),
 			// keep it in the foreground so the user can finish typing without breaking the turn.
 			if fg.isWaitingInput() {
+				fg.waitedInput.Store(true)
 				if fg.exposed.CompareAndSwap(false, true) {
 					pm.emitTerminalOutputNow(fgName)
 				}

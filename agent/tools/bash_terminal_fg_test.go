@@ -73,6 +73,50 @@ func TestBashForegroundTerminal_PasswordTakeoverCompletesInForeground(t *testing
 	require.False(t, res.Backgrounded)
 	require.Contains(t, res.Stdout, "SUDO_OK len=8")
 	require.NotContains(t, res.Stdout, "mysecret")
+
+	// A command the user had to step in for keeps its last screen as a tab.
+	entries := pm.ListTerminalEntries()
+	require.Len(t, entries, 1)
+	require.False(t, entries[0].Running)
+}
+
+func TestBashForegroundTerminal_SlowCommandLeavesNoTabAfterFinishing(t *testing.T) {
+	pm := NewProcessManager()
+	pm.EnableTerminal(80, 24)
+	t.Cleanup(pm.KillAll)
+
+	bt := NewBashTool(BashToolConfig{ProcessManager: pm})
+	bt.foregroundExposeDelay = 100 * time.Millisecond
+	bt.foregroundWindow = 5 * time.Second
+
+	type callResult struct {
+		raw string
+		err error
+	}
+	doneCh := make(chan callResult, 1)
+	go func() {
+		raw, err := bt.ExecuteContext(context.Background(), `{"command":"sleep 0.4"}`)
+		doneCh <- callResult{raw: raw, err: err}
+	}()
+
+	// Past the expose delay the running command is visible so the user can watch progress.
+	require.Eventually(t, func() bool {
+		for _, e := range pm.ListTerminalEntries() {
+			if e.Running {
+				return true
+			}
+		}
+		return false
+	}, 3*time.Second, 20*time.Millisecond)
+
+	got := <-doneCh
+	require.NoError(t, got.err)
+	var res BashResult
+	require.NoError(t, json.Unmarshal([]byte(got.raw), &res))
+	require.Equal(t, 0, res.ExitCode)
+	require.False(t, res.Backgrounded)
+	// Finishing on its own must not leave a dead tab behind.
+	require.Empty(t, pm.ListTerminalEntries(), "a slow foreground command must not leave a tab after finishing")
 }
 
 func TestBashForegroundTerminal_LongCommandPromotesToLiveBackgroundPTY(t *testing.T) {

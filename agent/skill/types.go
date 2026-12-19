@@ -13,7 +13,7 @@ type SkillMeta struct {
 	Name        string   `json:"name"`
 	Description string   `json:"description"`
 	Tags        []string `json:"tags"`
-	Source      string   `json:"source"`  // "project" | "claude" | "cursor" | "global" | "omarchy"
+	Source      string   `json:"source"`  // "project" | "claude" | "cursor" | "global" | "omarchy" | "builtin"
 	Enabled     bool     `json:"enabled"` // false (enabled: false in frontmatter) → not loaded/activatable
 }
 
@@ -22,7 +22,7 @@ type Skill struct {
 	Meta       SkillMeta         `json:"meta"`
 	Body       string            `json:"body"`        // SKILL.md body (minus frontmatter)
 	RawContent string            `json:"raw_content"` // complete SKILL.md text
-	Dir        string            `json:"dir"`         // absolute path to skill directory
+	Dir        string            `json:"dir"`         // absolute path to skill directory; empty for built-in skills
 	Files      map[string]string `json:"files"`       // supporting files, relative path → content
 }
 
@@ -36,12 +36,16 @@ const (
 	// package manager, so a skill created or deleted there would not survive an
 	// update.
 	SourceOmarchy = "omarchy"
+	// SourceBuiltin is the skills embedded in the Tachi binary itself
+	// (see builtin.go). Read-only: there is no directory on this machine.
+	SourceBuiltin = "builtin"
 )
 
 // isWritableSource checks whether a source string is valid for write
 // operations (Create/Update/Delete). Only "project" (.tachi/skills/) and
-// "global" (~/.tachi/skills/) are writable; claude/cursor/omarchy dirs are
-// read-only (imported for compatibility, or owned by something else).
+// "global" (~/.tachi/skills/) are writable; claude/cursor/omarchy/builtin are
+// read-only (imported for compatibility, shipped with the OS, or embedded in
+// the binary).
 func isWritableSource(s string) bool {
 	return s == SourceProject || s == SourceGlobal
 }
