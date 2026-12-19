@@ -8,6 +8,7 @@ import (
 	"iter"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -46,9 +47,17 @@ const (
 // loopback it serves plaintext and identifies nobody — nothing can read the conversation off a
 // machine, and there is no caller to name.
 type a2aSurface struct {
-	ln   net.Listener
-	srv  *http.Server
-	card *a2a.AgentCard
+	ln  net.Listener
+	srv *http.Server
+	// baseCard is the Card without the tailnet interfaces: its local address and
+	// everything that never changes. cardNow builds the answer a caller actually
+	// receives, adding the tailnet address when there is one right now.
+	baseCard a2a.AgentCard
+	// tailnet is the embedded network this node also serves on, nil when off, and
+	// tailnetPort is the port the tailnet forward listens on (0 = not published on the
+	// tailnet: the listener has no fixed port to name).
+	tailnet     Tailnet
+	tailnetPort int
 	// state is the executor's half that lives OUTSIDE a request, when it has one: a question
 	// waiting for an answer outlives the call that published it, and Close is what ends it
 	// (see nodeState).
@@ -68,7 +77,7 @@ func startA2ASurface(o Options, store *taskStore, identity *Identity) (*a2aSurfa
 	// The switch is the ADDRESS, not a config flag: leaving the machine is what makes encryption
 	// and identification necessary, staying on loopback is what makes them pointless. Who may call
 	// is deliberately NOT part of it — see checkRemoteListen.
-	encrypted := !isLoopbackListen(o.RemoteListen)
+	encrypted := !isLoopbackListen(o.RemoteListen) || o.Tailnet != nil
 	if encrypted {
 		cert, err := loadOrCreateCertificate(o.DataDir, identity)
 		if err != nil {
@@ -89,7 +98,15 @@ func startA2ASurface(o Options, store *taskStore, identity *Identity) (*a2aSurfa
 	// say where it is has nothing to announce and nothing to answer with — better to refuse to start
 	// and say how to fix it than to run as a surface nobody can find (design §一.13).
 	advertised := advertisedURL(o.PublicURL, ln.Addr().String(), encrypted)
-	if advertised == "" {
+	// With an embedded tailnet there is one more way in, and it is not derived from this listener:
+	// cardNow adds the tailnet interface(s) once the node is up. So a loopback listener is not
+	// published as the node's address when the tailnet is the road that reaches it — a peer reading
+	// the Card would otherwise try 127.0.0.1 first, on ITSELF — and a wildcard bind without a
+	// public_url may now start, because the tailnet URL is enough.
+	if o.Tailnet != nil && strings.TrimSpace(o.PublicURL) == "" && isLoopbackListen(o.RemoteListen) {
+		advertised = ""
+	}
+	if advertised == "" && o.Tailnet == nil {
 		// The port is named in the fix because it is the one part of the address this process knows
 		// and the operator does not (a listener on port 0 was given one by the kernel).
 		_, port, _ := net.SplitHostPort(ln.Addr().String())
@@ -100,6 +117,25 @@ func startA2ASurface(o Options, store *taskStore, identity *Identity) (*a2aSurfa
 			o.RemoteListen, port)
 	}
 	card := newAgentCard(o.Name, advertised, o.Description, o.Skills, encrypted)
+	if advertised == "" {
+		o.Logger.Info(context.Background(), "node: no local address to publish; this node is reachable on the embedded tailnet once it is up",
+			"listen", o.RemoteListen)
+	}
+	// The tailnet forward shares the port number node.listen names, so a listener on
+	// port 0 (a kernel-chosen port) has no name to publish on the tailnet.
+	tailnetPort := 0
+	if o.Tailnet != nil {
+		if _, p, err := net.SplitHostPort(o.RemoteListen); err == nil {
+			if n, err := strconv.Atoi(p); err == nil && n > 0 {
+				tailnetPort = n
+			}
+		}
+		if tailnetPort == 0 {
+			o.Logger.Warn(context.Background(), "node: tailnet is on but node.listen has no fixed port, so this node is not published on the tailnet",
+				"listen", o.RemoteListen)
+		}
+	}
+	surf := &a2aSurface{ln: ln, baseCard: *card, tailnet: o.Tailnet, tailnetPort: tailnetPort}
 	// The store is opened by the host, which is AFTER the executor is built (the store owns
 	// the startup recovery, so there is exactly one). An executor that keeps state outside a
 	// request — a question waiting for an answer, and its deadline — needs it, and this is the
@@ -158,7 +194,11 @@ func startA2ASurface(o Options, store *taskStore, identity *Identity) (*a2aSurfa
 		protocol = callerIdentityMiddleware(o.Logger, protocol)
 	}
 	mux.Handle("/", protocol)
-	mux.Handle(a2asrv.WellKnownAgentCardPath, a2asrv.NewStaticAgentCardHandler(card))
+	// The Card is served through a producer rather than as a frozen byte slice: the tailnet
+	// address appears only once the embedded node is up, and a Card written once at startup
+	// would never mention it.
+	mux.Handle(a2asrv.WellKnownAgentCardPath, a2asrv.NewAgentCardHandler(
+		a2asrv.AgentCardProducerFn(func(context.Context) (*a2a.AgentCard, error) { return surf.cardNow(), nil })))
 	// The private route for discovery by hearsay, beside the Card rather than behind the A2A handler:
 	// it is not a spec route, so its refusals are this node's own words, and it needs no task store
 	// (node/gossip.go explain what an answer means, which is "one candidate each").
@@ -177,7 +217,9 @@ func startA2ASurface(o Options, store *taskStore, identity *Identity) (*a2aSurfa
 	o.Logger.Info(context.Background(), "node: remote interface listening",
 		"addr", ln.Addr().String(), "card", a2asrv.WellKnownAgentCardPath)
 
-	return &a2aSurface{ln: ln, srv: srv, card: card, state: state}, nil
+	surf.srv = srv
+	surf.state = state
+	return surf, nil
 }
 
 // limitBody caps every request body this listener will read.
@@ -206,12 +248,40 @@ func (s *a2aSurface) Addr() string {
 	return s.ln.Addr().String()
 }
 
-// Card is what this node publishes about itself.
+// Card is what this node publishes about itself, as of this moment (the tailnet
+// address is included only once the embedded node is up).
 func (s *a2aSurface) Card() *a2a.AgentCard {
 	if s == nil {
 		return nil
 	}
-	return s.card
+	return s.cardNow()
+}
+
+// cardNow is the Card served to callers: the base Card plus one https interface per
+// tailnet address this machine currently holds. Rebuilt per request because the
+// tailnet can come up (or lose its addresses) after startup; the list is two entries
+// in the normal case, so the cost is a small allocation on a discovery call.
+func (s *a2aSurface) cardNow() *a2a.AgentCard {
+	out := s.baseCard
+	out.SupportedInterfaces = append([]*a2a.AgentInterface(nil), s.baseCard.SupportedInterfaces...)
+	if s.tailnet == nil || s.tailnetPort <= 0 {
+		return &out
+	}
+	for _, ip := range s.tailnet.IPs() {
+		u := "https://" + net.JoinHostPort(ip, strconv.Itoa(s.tailnetPort))
+		dup := false
+		for _, iface := range out.SupportedInterfaces {
+			if iface != nil && iface.URL == u {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			out.SupportedInterfaces = append(out.SupportedInterfaces,
+				a2a.NewAgentInterface(u, a2a.TransportProtocolHTTPJSON))
+		}
+	}
+	return &out
 }
 
 // close drains the A2A listener, then terminates what is left (see shutdownGraceful: a

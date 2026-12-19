@@ -17,6 +17,7 @@ import (
 
 	"github.com/monsterxx03/tachi/node"
 	"github.com/monsterxx03/tachi/pkg/logger"
+	"github.com/monsterxx03/tachi/tailnet"
 )
 
 // Window background colours, mirroring --bg in base.css (light / dark). They are
@@ -479,6 +480,21 @@ func main() {
 	// (no catch-up — the next launch's first check is the catch-up).
 	desk.startDream(context.Background())
 
+	// The embedded tailnet (tailnet package) is this MACHINE's connection, not the node
+	// service's: it is what makes the phone interface reachable from outside and gives
+	// the node service one more road to its peers. Off unless config says otherwise; a
+	// failure to start is logged and the desktop carries on without it. Started before
+	// the node service so the node can publish its tailnet address in the Card.
+	var tnHandle *tailnet.Handle
+	if cfg := desk.config(); cfg != nil {
+		if h, tnErr := tailnet.StartFromConfig(context.Background(), cfg); tnErr != nil {
+			logger.New("desktop").Error(context.Background(), "tailnet: embedded tailnet unavailable; desktop continues", tnErr)
+		} else if h != nil {
+			tnHandle = h
+			desk.setTailnet(h)
+		}
+	}
+
 	// The node service (multi-node collaboration) is optional and OFF by default,
 	// and a failure to start it must not cost the user their desktop: log and carry
 	// on (design §3.2). It is started here, next to the config it needs, and closed
@@ -486,7 +502,7 @@ func main() {
 	// registration order, so the single-instance lock is released LAST, once nothing
 	// is talking to the node any more.
 	if cfg := desk.config(); cfg != nil && cfg.Node.Enabled {
-		nodeHandle, err := node.StartOrAttachNode(context.Background(), cfg)
+		nodeHandle, err := node.StartOrAttachNode(context.Background(), cfg, desk.tailnetNode())
 		if err != nil {
 			logger.New("desktop").Error(context.Background(), "node: node service unavailable; desktop continues", err)
 		} else if nodeHandle != nil {
@@ -496,6 +512,15 @@ func main() {
 				}
 			})
 		}
+	}
+	// Closed after the node service (hooks run in registration order): the node's
+	// tailnet exposure rides on this connection, so it must outlive the node.
+	if tnHandle != nil {
+		app.OnShutdown(func() {
+			if err := tnHandle.Close(); err != nil {
+				logger.New("desktop").Error(context.Background(), "tailnet: stopping the embedded tailnet failed", err)
+			}
+		})
 	}
 
 	// Ask this machine's nodes who they are, in the background. Nothing waits for the answer — a

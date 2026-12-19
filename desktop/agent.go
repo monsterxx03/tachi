@@ -14,6 +14,7 @@ import (
 	"github.com/monsterxx03/tachi/node"
 	"github.com/monsterxx03/tachi/pkg/fileindex"
 	"github.com/monsterxx03/tachi/session"
+	"github.com/monsterxx03/tachi/tailnet"
 )
 
 // AgentStatus enumerates the runtime states the agent can be in. These are
@@ -164,6 +165,12 @@ type desktopApp struct {
 	// app-wide lock.
 	delegatorMu sync.Mutex
 	delegator   *node.DelegatorCache
+
+	// tailnet is the embedded Tailscale node this process joined (see tailnet.go), nil
+	// when the feature is off. Guarded by tailnetMu, not mu, for the same reason as
+	// delegatorMu.
+	tailnetMu sync.Mutex
+	tailnet   *tailnet.Handle
 
 	// peers is the '#' picker's node list (which nodes this machine may delegate to, and what the
 	// last look found). It is kept across calls because the probe's results and its rate limit live

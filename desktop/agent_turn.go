@@ -1516,7 +1516,8 @@ func (d *desktopApp) delegatorCache(cfg *config.Config) *node.DelegatorCache {
 	}
 	d.delegatorMu.Lock()
 	if d.delegator == nil {
-		d.delegator = node.NewDelegatorCache(cfg.Node.Name, node.DiscoveryOf(cfg), logger.New("desktop"), d.peerDiscovered, d.sessionBaseDir())
+		d.delegator = node.NewDelegatorCache(cfg.Node.Name, node.DiscoveryOf(cfg), logger.New("desktop"), d.peerDiscovered, d.sessionBaseDir(),
+			node.WithCacheTailnet(d.tailnetNode()))
 		// A delegation is a task like any other: when it settles, or parks on a
 		// question, it joins this conversation's queue so an idle turn continues.
 		d.delegator.SetTaskSink(d.postTaskEvent)

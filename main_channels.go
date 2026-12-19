@@ -19,6 +19,7 @@ import (
 	"github.com/monsterxx03/tachi/pkg/logger"
 	"github.com/monsterxx03/tachi/pkg/strutil"
 	"github.com/monsterxx03/tachi/session"
+	"github.com/monsterxx03/tachi/tailnet"
 )
 
 func runChannels(ctx context.Context, cmd *cli.Command) error {
@@ -28,17 +29,30 @@ func runChannels(ctx context.Context, cmd *cli.Command) error {
 	}
 	cfg := boot.Config
 
+	// The embedded tailnet is the machine's connection, independent of the node service.
+	// A failure is logged and the channels start anyway.
+	tnHandle, err := tailnet.StartFromConfig(ctx, cfg)
+	if err != nil {
+		logger.New("channel").Error(ctx, "tailnet: embedded tailnet unavailable; continuing without it", err)
+	} else if tnHandle != nil {
+		defer tnHandle.Close()
+	}
+	var tnNode node.Tailnet
+	if tnHandle != nil {
+		tnNode = tnHandle
+	}
+
 	// The node service is optional and OFF by default; a failure must not cost the
 	// user their channels, so it is logged and the channels start anyway (design
 	// §3.2). The handle keeps the service alive as long as this process runs.
-	nodeHandle, err := node.StartOrAttachNode(ctx, cfg)
+	nodeHandle, err := node.StartOrAttachNode(ctx, cfg, tnNode)
 	if err != nil {
 		logger.New("channel").Error(ctx, "node: node service unavailable; channels continue", err)
 	} else if nodeHandle != nil {
 		defer nodeHandle.Close()
 	}
 
-	mgr, err := channelmgr.New(cfg)
+	mgr, err := channelmgr.NewWith(cfg, channelmgr.Dependencies{Tailnet: tnNode})
 	if err != nil {
 		return fmt.Errorf("channel: %w", err)
 	}

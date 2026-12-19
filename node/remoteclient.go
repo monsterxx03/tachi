@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -66,6 +67,9 @@ type remoteClient struct {
 	// at all, and then a returned file goes to spillDir.
 	sessionsDir string
 	http        *http.Client
+	// tailnet, when non-nil, is the embedded Tailscale network (node/tailnet.go): an
+	// EXTRA road for dialling peers whose address the host network cannot reach.
+	tailnet Tailnet
 
 	// store is the discovery side's ledger, when this process has one: a connection this client
 	// completes SUCCESSFULLY is a contact with that machine, and the store is where "who has this
@@ -102,6 +106,11 @@ const (
 	defaultRequestTimeout = 10 * time.Second
 	defaultWaitBudget     = 30 * time.Second
 	defaultPollInterval   = 300 * time.Millisecond
+
+	// tailnetDialBudget bounds ONE dial attempt over the embedded tailnet, so a node
+	// that has not finished joining cannot turn a peer attempt into a wait for the
+	// whole request budget.
+	tailnetDialBudget = 5 * time.Second
 
 	// cardBodyLimit bounds how much of an Agent Card this client will read. A card is a small
 	// JSON document; anything enormous is a misconfigured or hostile endpoint, and reading it
@@ -1199,7 +1208,51 @@ func (c *remoteClient) clientFor(e peerEntry, addr string) *http.Client {
 	}
 	cl := &http.Client{Transport: &http.Transport{
 		TLSClientConfig: peerTLSConfig(c.ourCert, c.known, e.Name(), pinAddr(e, addr)),
+		DialContext:     c.dialContext,
 	}}
 	c.clients[key] = cl
 	return cl
+}
+
+// dialContext is the transport's dialer, and it makes the embedded tailnet an EXTRA
+// road rather than a replacement:
+//
+//   - an address that IS a tailnet address (100.64/10, Tailscale's IPv6 prefix,
+//     *.ts.net) tries the tailnet first, then the host network (a system Tailscale client
+//     on this machine carries the same range, and may still be the route that works);
+//   - any other address goes over the host network first — LAN and public addresses keep
+//     working exactly as before, with or without a tailnet — and the tailnet is only a
+//     fallback for a NAME the host resolver cannot resolve (a MagicDNS short name looks
+//     like any other hostname).
+func (c *remoteClient) dialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = addr
+	}
+	direct := &net.Dialer{}
+	if c.tailnet != nil && isTailnetHost(host) {
+		if conn, terr := c.dialTailnet(ctx, network, addr); terr == nil {
+			return conn, nil
+		}
+		return direct.DialContext(ctx, network, addr)
+	}
+	conn, derr := direct.DialContext(ctx, network, addr)
+	if derr == nil || c.tailnet == nil {
+		return conn, derr
+	}
+	var dnsErr *net.DNSError
+	if !errors.As(derr, &dnsErr) {
+		return nil, derr
+	}
+	if tconn, terr := c.dialTailnet(ctx, network, addr); terr == nil {
+		return tconn, nil
+	}
+	return nil, derr
+}
+
+// dialTailnet bounds one tailnet dial attempt by tailnetDialBudget.
+func (c *remoteClient) dialTailnet(ctx context.Context, network, addr string) (net.Conn, error) {
+	dctx, cancel := context.WithTimeout(ctx, tailnetDialBudget)
+	defer cancel()
+	return c.tailnet.DialContext(dctx, network, addr)
 }

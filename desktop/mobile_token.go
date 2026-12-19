@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/monsterxx03/tachi/config"
+	"github.com/monsterxx03/tachi/pkg/netutil"
 )
 
 // The mobile token is a CREDENTIAL, not a preference, so it does not live in config.yaml
@@ -207,13 +208,17 @@ const (
 	pairingKindTailscale = "tailscale"
 )
 
-// tailscaleCGNAT is the range Tailscale hands out (100.64.0.0/10). A point-to-point interface
-// carrying an address from it is the tailnet, which a phone on the same tailnet CAN reach — the one
-// exception to "an address on a tunnel is useless to another device".
-var tailscaleCGNAT = &net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}
+// tailnetCandidateInterface is the candidate name for the embedded tailnet node's own
+// address. The node runs in userspace, so its address never appears on an OS network
+// interface — the pairing list has to add it from the tailnet handle instead of reading
+// interfaces. The name is what SetMobilePairingHost stores when the reader picks it.
+const tailnetCandidateInterface = "tailnet"
 
+// isTailscaleAddress reports whether ip is an address from a Tailscale tailnet (the
+// 100.64.0.0/10 range or Tailscale's IPv6 prefix): a phone on the same tailnet CAN
+// reach it — the one exception to "an address on a tunnel is useless to another device".
 func isTailscaleAddress(ip net.IP) bool {
-	return ip != nil && tailscaleCGNAT.Contains(ip)
+	return netutil.IsTailscaleIP(ip)
 }
 
 // lanCandidateKind answers which kind of network an address belongs to. Tailscale is recognised by
@@ -266,7 +271,7 @@ func (s *AgentService) GetMobilePairing() MobilePairingVO {
 			port = defaultMobilePairingPort
 		}
 	}
-	out.Candidates = mobileLANCandidates(port)
+	out.Candidates = d.mobileCandidates(port)
 	want := ""
 	if st, ok, _ := readMobileTokenFile(); ok {
 		want = st.Interface
@@ -316,6 +321,43 @@ func mobilePairingURL(host, port string) string {
 		return ""
 	}
 	return "http://" + net.JoinHostPort(host, port)
+}
+
+// mobileCandidates is every address the card can offer: the machine's own interfaces
+// (LAN, and a system Tailscale client's utun when one is running) PLUS the embedded
+// tailnet node's addresses, which are userspace and therefore appear on no interface.
+//
+// The embedded tailnet is one MORE kind of candidate, never a replacement: with no
+// embedded node configured this is exactly mobileLANCandidates.
+func (d *desktopApp) mobileCandidates(port string) []MobilePairingCandidate {
+	out := mobileLANCandidates(port)
+	if tn := d.tailnetHandle(); tn != nil {
+		for _, ip := range tn.IPs() {
+			parsed := net.ParseIP(ip)
+			if parsed == nil || parsed.To4() == nil {
+				continue
+			}
+			addr := parsed.To4().String()
+			dup := false
+			for _, c := range out {
+				if c.Address == addr {
+					dup = true
+					break
+				}
+			}
+			if dup {
+				continue
+			}
+			out = append(out, MobilePairingCandidate{
+				Interface: tailnetCandidateInterface,
+				Address:   addr,
+				Kind:      pairingKindTailscale,
+				Label:     mobileKindLabel(pairingKindTailscale),
+				URL:       mobilePairingURL(addr, port),
+			})
+		}
+	}
+	return orderMobileCandidates(out)
 }
 
 // mobileLANCandidates lists the addresses the card can offer, in the order a phone should try them:
@@ -410,7 +452,7 @@ func chooseMobileCandidate(cands []MobilePairingCandidate, wantInterface string)
 // of the phone interface, not of the agent's preferences, and the card that shows it is not part
 // of the settings form's save batch.
 func (s *AgentService) SetMobilePairingHost(iface string) string {
-	cands := mobileLANCandidates("1") // the ports do not matter for the check
+	cands := s.desk.mobileCandidates("1") // the ports do not matter for the check
 	if iface != "" {
 		found := false
 		for _, c := range cands {

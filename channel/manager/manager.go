@@ -270,6 +270,10 @@ type Dependencies struct {
 	// passes are serialized per memory root by dream.AcquireLock, so this is about not paying for a
 	// second grouping pass, not about safety.
 	SkipDream bool
+	// Tailnet is the embedded Tailscale network the manager's own sending side may fall back to
+	// when this process has one and built its own delegator (the standalone channel entry). A
+	// borrowed Delegator already carries its owner's tailnet; this is unused on that path.
+	Tailnet node.Tailnet
 }
 
 // New creates a Manager and eagerly resolves the default provider from cfg.
@@ -301,7 +305,8 @@ func NewWith(cfg *config.Config, deps Dependencies) (*Manager, error) {
 		// store a test injects (m.sessionStore) is set AFTER construction — tests never exercise a
 		// returned file, so the process's own session directory is both correct and all there is.
 		sessionsDir, _ := config.SessionDir()
-		delegator = node.NewDelegatorCache(cfg.Node.Name, node.DiscoveryOf(cfg), logger.New("channel"), nil, sessionsDir)
+		delegator = node.NewDelegatorCache(cfg.Node.Name, node.DiscoveryOf(cfg), logger.New("channel"), nil, sessionsDir,
+			node.WithCacheTailnet(deps.Tailnet))
 	}
 	taskCtx, taskCancel := context.WithCancel(context.Background())
 	m := &Manager{

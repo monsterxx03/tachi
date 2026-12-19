@@ -191,6 +191,7 @@ driver 那一半有四个陷阱，每一个都会让一次看起来是绿的运�
 - **一次签名变化会「遗弃」它所替换的那些 TCC 行：先重置，再重新添加——逐个服务、手工来。** TCC 存着它在授权时匹配的那个 requirement（一个 ad-hoc 构建的是 `cdhash H"…"`，这就是 sign-local 存在的原因），所以重新签名会留下一条在面板里仍读作已授权、却让每次请求都失败的条目——`Failed to match existing code requirement for subject <bundle-id>`，在 `log show --last 10m --predicate 'eventMessage CONTAINS "kTCCServiceScreenCapture"'` 里，它同时打印存着的那个 requirement 和应用当前的那个。`tccutil reset <service> <bundle-id>` 之后重新添加那个应用（系统设置 → 隐私与安全性 → 屏幕录制 → `+`，路径用 Finder 的 ⌘⇧G）就是那个修复；屏幕录制**从不弹问**（`does not allow prompting; returning denied`），所以漏掉一次面板拜访看起来就像一个坏掉的构建。授权是按 **responsible** 进程判定的，对 `open bin/tachi-desktop.app`（PPID 1）来说它就是 tachi-desktop.app 自己：agent 靠 shell 出去跑 `screencapture` 拍的一张截图需要**应用**被授权，绝不是启动它的那个终端。
 
 - **这个包所发的 CLI 是根模块的 `tachi`，跟这里其他一切一样按 `GOWORK=off` 构建——而那批本地专用的 channel 插件「不在」这次构建里。** `third_party_channels.go`（gitignore 掉的）经由 `go.work` 解析，而 `GOWORK=off` 把它关掉了：因此根 Makefile 在按 `GOWORK=off` 构建时传 `-tags no_workspace`，那个文件的 `//go:build !no_workspace` 约束就是对着它取键的。workspace 模式下的构建仍能拿到那些插件，所以**加一个插件 import 绝不能要求一条 `go.mod` 条目**——把两次构建分开的是那个 tag，不是一条依赖。
+- **`stt/build_shim.sh` 先让 swiftc 出汇编、再用 clang 汇编，不是让 swiftc 直接出静态库。** Go 1.27 的 cgo 安全检查（`cmd/go/internal/work/security.go`）拒绝任何带 `__LLVM` 段的目标文件，而 `swiftc -emit-library -static` 的 `.o` 里有 `__LLVM,__swift_modhash`（Swift 存模块哈希的段），直接报 `disallowed LTO section`。走 `-emit-assembly` + `clang -c` 产物里没有这个段，符号和自动链接指令（`-lswiftCompatibility56` 等）不变。根模块与 desktop 模块的 `go` 指令因为 `tailscale.com` 升到了 1.27.4，所以这条现在会被撞上。
 
 ## Linux 上的桌面（omarchy）
 
@@ -557,7 +558,7 @@ go build .                       # 仍然是 GUI
 - **桌面能力用空实现顶住调用点**：`refreshTray`（托盘读数）、`notifyLink` / `enqueueAlert` / `startBadge` / `stopBadge` / `applyBadgeLink`（BLE 与提示音）、`OpenPath` / `OpenURL`（系统 launcher）。运行时文件里的调用一行都不用改 —— 加一个新的桌面能力时照这个形状做，不要在每个调用点写 `if`。
 - **通知走接口**（`notifyHost`，`notify_host.go`）：窗口版是 `*notifier`，无头版是 `noNotifier{}`。**调用点一律写 `d.notifyHost()`，不要写 `d.notify.`** —— 字段是接口，一个用字面量构造出来的 `desktopApp`（测试会这么干）拿到的是 nil 接口，直接调用会 panic，而 `notifyHost()` 兜住了这一点。
 - **`alertKind` 有一份本地副本**（`alert_kind.go`）：值是设备链路协议的一部分，必须与 `link.AlertKind*` 一致；分开是因为无头构建不能编译那套 cgo 蓝牙栈。
-- **配对信息在启动时打出来，并且带二维码**（`main_headless.go` 的 `logMobilePairing` + `pairing_qr.go`）：无头进程没有设置页，所以它用**同一个** `GetMobilePairing`（桌面卡片渲染的就是它）打出一张终端二维码、每条可达地址（带「局域网 / Tailscale」这种给人看的标签）和令牌。二维码的内容就是那个 payload —— 和手机扫码解析的是同一个 JSON，所以扫一下等于填了**全部地址**加 43 个字符的令牌；手机连的时候并发试这些地址，谁先应答用谁（见 [mobile.md](mobile.md)）。
+- **配对信息在启动时打出来，并且带二维码**（`main_headless.go` 的 `logMobilePairing` + `pairing_qr.go`）：无头进程没有设置页，所以它用**同一个** `GetMobilePairing`（桌面卡片渲染的就是它）打出一张终端二维码、每条可达地址（带「局域网 / Tailscale」这种给人看的标签）和令牌。二维码的内容就是那个 payload —— 和手机扫码解析的是同一个 JSON，所以扫一下等于填了**全部地址**加 43 个字符的令牌；手机连的时候并发试这些地址，谁先应答用谁（见 [mobile.md](mobile.md)）。内嵌的 tailnet 节点（入口起的那一个，见 [node.md](node.md) 的「内嵌的 tailnet」）也是候选之一：它是用户态、地址不在系统网卡上，所以由 `mobileCandidates` 从 `tailnet.Handle.IPs()` 补上一条接口名为 `tailnet` 的 Tailscale 候选。
   - **二维码只在 stdout 是终端时打印**（`os.ModeCharDevice`）：systemd 的 journal、重定向的日志、itest 的捕获里，那些方块是没人能扫的噪音。那种场景下文字就是全部答案（`journalctl -u tachi | grep -A3 pairing` —— 地址可能有好几条，别只 -A1）。
   - **黑白方向跟着终端背景走**（`COLORFGBG`，判断不出按深色）：方向反了多数手机仍能扫，但一块配对屏不该赌「通常能扫」。
   - **宽度超过 78 列就不打**：折行的二维码看着像能扫，其实扫不出来 —— 宁可只留文字。

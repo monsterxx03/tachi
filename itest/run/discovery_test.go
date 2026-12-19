@@ -79,7 +79,7 @@ var _ = ginkgo.Describe("discovery", func() {
 
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		ginkgo.DeferCleanup(cancel)
-		peer, err := node.StartOrAttachNode(ctx, peerCfg)
+		peer, err := node.StartOrAttachNode(ctx, peerCfg, nil)
 		gomega.Expect(err).NotTo(gomega.HaveOccurred())
 		gomega.Expect(peer.Hosting()).To(gomega.BeTrue())
 		ginkgo.DeferCleanup(func() { _ = peer.Close() })

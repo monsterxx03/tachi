@@ -77,7 +77,7 @@ func nodeHome(t *testing.T) string {
 
 func startRealNode(t *testing.T, cfg *config.Config) *Handle {
 	t.Helper()
-	h, err := StartOrAttachNode(context.Background(), cfg)
+	h, err := StartOrAttachNode(context.Background(), cfg, nil)
 	require.NoError(t, err)
 	require.NotNil(t, h, "an enabled node must produce a handle")
 	t.Cleanup(func() { require.NoError(t, h.Close()) })

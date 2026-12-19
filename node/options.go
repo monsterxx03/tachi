@@ -105,6 +105,14 @@ type Options struct {
 	// Ignored when this process attaches. Empty means DefaultRemoteListen.
 	RemoteListen string
 
+	// Tailnet, when non-nil, is an embedded Tailscale node this process joined (see
+	// tailnet.Handle). It adds one more road to this node: the Card also publishes an
+	// https address on the tailnet (dialled through it by peers whose host network
+	// cannot reach this one), and the surface serves mTLS even when RemoteListen is
+	// loopback, because an address reachable from the tailnet is not local traffic.
+	// Nil leaves every rule below exactly as it was.
+	Tailnet Tailnet
+
 	// Name is what this node calls itself (config: node.name): published in its Agent Card and
 	// sent to a peer with every call, so the peer's records can say who asked. Empty means the
 	// default.

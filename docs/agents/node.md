@@ -7,6 +7,7 @@
 | 章节 | 什么时候读它 |
 | --- | --- |
 | **自己起还是附着，以及那两个监听器** | 你动启动、`node.lock`、`local.json`、握手或监听地址 |
+| **内嵌的 tailnet（`tailnet/`）** | 你动 `tailnet/`、`node.Options.Tailnet`、发送侧的拨号器、`tailnet.*` 配置或桌面配对的候选地址 |
 | **收到的一轮请求 —— 顺序就是保证** | 你动 `runner.go`、`executor.go`、`tasks.go` 或受理层 |
 | **跨两次调用的一轮（停放）** | 你动接收侧的 AskUser、`park.go`、`question_timeout` / `max_parked` 或取消 |
 | **发送侧** | 你动 `remoteclient.go`、`peers.go`、`peerdir.go`、`peerlist.go`、`delegations.go`、`sender.go`、`delegatorcache.go` 或某个委派提醒 |
@@ -28,6 +29,15 @@
 - **身份走一个方向，「标签」走另一个，而记录把两者分开。** `CallInterceptor` 把证书的节点 id 写进 `CallContext.User`——必须是 interceptor 而不是 middleware，因为 REST 传输每个请求都建一个**全新的** `CallContext`（`a2asrv.NewCallContext` 会遮蔽任何之前挂上去的东西），所以在请求处理器外面设的 User 会被丢掉。`callerFrom`——任务记录、去重键、context 归属检查、List 的过滤、Get 的归属规则——是那一个值的下游，且未变。调用方自己的**名字**（`node.name`）以私有头 `X-Tachi-Node-Name` 进来，归档为 `taskRecord.SelfReportedName`：**任何密钥都能声称任何名字**，所以这个字段自己的名字已经说明了它是什么，而真正的身份在它旁边——那是密钥说了算的。一个请求不能给自己的身份命名（其中没有任何东西能到达 `CallerID`），而没有证书的连接会被拒。
 - **本机的 Agent Card 全是自述，而它的各块各有出处。** `node.name` 与 `node.description` 是运维者写的（后者为空则用内置那句"一个跑在它自己机器上的 agent"），`AgentVersion` 来自构建，`skills` **就是本机 agent 的技能列表**（`MachineSkills()`：与本地 agent 同一处读、同一套优先级，去掉 project root——远端任务在 `node.workspace` 里干活，而项目的技能属于开那个项目的人；`enabled: false` 的不发布，卡片不该声称这台机器会拒绝做的事）。**没有任何为协议加的内建条目**：早先版本还发布一条 `Remote task`（占位 executor 下是 `Echo`），已删——卡片里的 skill 是关于「这台机器能做什么」的声明，而一条写死的条目是每个节点都一模一样的、关于**软件**的声明，对「该把活发给哪台机器」这个问题没有信息量；对端据以决定的是这台机器自己的技能和旁边那句描述。身份的对比就在同一张卡上：`node_id` 是密钥推出来的、谁都不能自称，其余全部只是这台机器选择说的话（§4.2）。卡片是**启动时**发布的自述，所以改 description 或加技能要重启节点，和改名字一样。
 - **在 `host()` 里顺序是锁 → 本地监听器 → store → 远端面 → 公布**，而 store 必须先加载完并完成对账，远端面才能接受工作；每个失败路径都释放锁。关机时先把监听器放倒，**再**释放锁，否则一个发现锁空了的调用方会和仍在应答的实例赛跑。
+
+## 内嵌的 tailnet（`tailnet/`）
+
+- **一条额外的路，不是换一条路。** 默认关，关着就是原来的一切；开了以后局域网发现、`peers:`、配对二维码、原有监听地址全部照旧工作。它只加两样：这台机器在 tailnet 上的地址，以及一个能拨到 tailnet 对端的出口。
+- **一台机器一个宿主，由锁选出来。** `tailnet/` 是独立的机器级连接（`<BaseDir>/tailnet/`，`config.TailnetDir()`，跟 `node.enabled` 无关）：`tailnet.lock` 的持有者起 `tsnet.Server`，把它的回环 SOCKS5 代理与凭据写进 `tailnet.json`（0600）；其余进程读它附着，借这个代理拨号（`tailnet.Handle.DialContext`）。宿主拿到锁后先删掉上一次留下的 `tailnet.json`：attach 对 SOCKS 代理没有握手可验，只能靠「等新文件」避免借到一个死掉的代理。四个入口（TUI、桌面、无头、channel）在 `node.StartOrAttachNode` 之前起它；`-p` 不碰。
+- **暴露哪些端口从同一份配置推出来**（`tailnet.ForwardsFromConfig`）：`node.enabled` 时取 `node.listen` 的端口，`mobile.enabled` 时取 `mobile.listen` 的端口，宿主在 tailnet 上监听同号端口并 TCP 转发到配置里的那个本地主机（通配地址取 `127.0.0.1`）。所以不管哪个进程持有 tailnet，服务那个本地端口的进程不用参与；端口 0（内核挑的）不暴露。
+- **node 这一侧的三个接入点**（`node.Options.Tailnet`，接口只有 `DialContext` 与 `IPs`）：① 是否要加密的判断是 `!loopback || tailnet != nil`——能从 tailnet 到达就不是本地流量；② Agent Card 用 producer 动态渲染（`a2aSurface.cardNow`），内嵌节点起来后自动多出 `https://<tailnet ip>:<port>`，端口是 `node.listen` 的固定端口，端口 0 不发布；tailnet 开着时回环监听不把 `127.0.0.1` 写进 Card（对端会先试自己的 `127.0.0.1`），通配监听没有 `public_url` 也允许启动、只发布 tailnet 地址；③ 发送侧的 `dialContext`：tailnet 地址（100.64/10、`fd7a:115c:a1e0::/48`、`*.ts.net`）先走 tailnet 再走系统网络，其余地址先走系统网络，只有名字解析失败（`*net.DNSError`，即 MagicDNS 短名）才回退 tailnet——不是把所有失败都转过去。
+- **桌面配对多一类候选**（`desktop/mobile_token.go` 的 `mobileCandidates`）：内嵌节点是用户态，地址不会出现在系统网卡上，所以由 `tailnet.Handle.IPs()` 补上，接口名 `tailnet`、种类 `tailscale`，排在局域网候选之后；没有内嵌节点时列表跟原来一样。
+- **设备身份在 `tailnet/tsnet/` 里**：授权 key 只在设备还没有身份时使用；备份或搬走 `~/.tachi/tailnet/` 就是把设备身份一起带走。
 
 ## 收到的一轮请求 —— 顺序就是保证
 

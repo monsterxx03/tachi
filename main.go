@@ -13,6 +13,7 @@ import (
 	"github.com/monsterxx03/tachi/node"
 	"github.com/monsterxx03/tachi/pkg/logger"
 	"github.com/monsterxx03/tachi/session"
+	"github.com/monsterxx03/tachi/tailnet"
 	"github.com/monsterxx03/tachi/tui"
 
 	_ "github.com/monsterxx03/tachi/channel/discord"
@@ -214,11 +215,27 @@ func runTUI(ctx context.Context, cmd *cli.Command) error {
 	}
 	cfg := boot.Config
 
+	// The embedded tailnet (tailnet package) is the machine's own connection: off
+	// unless configured, and a failure here must not cost the user their local chat,
+	// so it is logged and the TUI continues without it.
+	tnHandle, err := tailnet.StartFromConfig(ctx, cfg)
+	if err != nil {
+		logger.New("tui").Error(ctx, "tailnet: embedded tailnet unavailable; continuing without it", err)
+	} else if tnHandle != nil {
+		defer tnHandle.Close()
+	}
+	// A nil *Handle must become a true nil interface (node.Tailnet), or the node
+	// would believe a tailnet is on.
+	var tnNode node.Tailnet
+	if tnHandle != nil {
+		tnNode = tnHandle
+	}
+
 	// The node service (multi-node collaboration) is optional and OFF by default.
 	// A failure here must not cost the user their local chat, so it is logged and
 	// the turn continues (design §3.2); the handle keeps the service alive for as
 	// long as this process runs.
-	nodeHandle, err := node.StartOrAttachNode(ctx, cfg)
+	nodeHandle, err := node.StartOrAttachNode(ctx, cfg, tnNode)
 	if err != nil {
 		logger.New("tui").Error(ctx, "node: node service unavailable; local chat continues", err)
 	} else if nodeHandle != nil {
@@ -287,6 +304,7 @@ func runTUI(ctx context.Context, cmd *cli.Command) error {
 		InitialSessionList: initialSessionList,
 		MCPManager:         mcpMgr,
 		MCPServers:         cfg.MCPServers,
+		Tailnet:            tnNode,
 	})
 }
 

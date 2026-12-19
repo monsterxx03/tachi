@@ -92,6 +92,7 @@ const (
 	oneoffDirName             = "oneoff"
 	usageDirName              = "usage"
 	a2aDirName                = "a2a"
+	tailnetDirName            = "tailnet"
 	defaultToolResultMaxChars = 50000
 )
 
@@ -757,6 +758,39 @@ type NodeConfig struct {
 	Discovery DiscoveryConfig `yaml:"discovery"`
 }
 
+// TailnetConfig embeds a Tailscale node inside the Tachi process, so this machine can
+// join a tailnet without the system Tailscale client being installed or running.
+//
+// It is an extra road, never a replacement: leaving it off (the default) changes
+// nothing, and with it on every existing path (LAN discovery, configured peers, the
+// phone's LAN address) keeps working exactly as before. The embedded node adds: a
+// tailnet address this machine can be reached at, and a way to dial tailnet peers
+// when the machine has no other route to them.
+//
+// Two roles, one process per machine: the first entry point to start hosts the
+// embedded node (tailnet lock in config.TailnetDir()), and the other Tachi processes
+// on the same machine borrow its dialer. The node's device state (the key that IS
+// this device's identity) lives beside the lock, so backing up that directory moves
+// the identity with it.
+type TailnetConfig struct {
+	Enabled bool `yaml:"enabled"`
+
+	// AuthKey is the tailnet's enrolment key (an auth key from the Tailscale admin
+	// console, ideally reusable). It is only used while the device has no identity yet
+	// — after the first successful join the identity lives in the state directory and
+	// the key is not needed. It is a credential: anyone holding it can add a device to
+	// the tailnet.
+	AuthKey string `yaml:"auth_key,omitempty"`
+
+	// Hostname is the device name this machine takes on the tailnet. Empty means a
+	// name derived from the OS hostname (sanitized to a DNS label, prefixed tachi-).
+	Hostname string `yaml:"hostname,omitempty"`
+
+	// ControlURL overrides the coordination server (e.g. a self-hosted one). Empty
+	// uses Tailscale's default.
+	ControlURL string `yaml:"control_url,omitempty"`
+}
+
 // WorkspaceDir is where remote tasks work: the configured workspace with "~" expanded to
 // an absolute path. The directory is NOT created here — config answering a question about
 // a path should not have side effects, and the node creates it when it first needs it.
@@ -1412,6 +1446,7 @@ type Config struct {
 	Quick             QuickConfig          `yaml:"quick"`                           // Desktop launcher's quick conversation (where it runs, how long a pause resumes it)
 	Push              PushConfig           `yaml:"push"`                            // Phone push (Bark for iOS, ntfy for Android) when nobody is looking
 	Node              NodeConfig           `yaml:"node"`                            // Node service for multi-node collaboration
+	Tailnet           TailnetConfig        `yaml:"tailnet"`                         // Embedded Tailscale node (no system client needed); off by default
 	Peers             []PeerConfig         `yaml:"peers"`                           // Other Tachi nodes THIS machine may delegate work to
 
 	// USDToCNY is the rate the built-in price table uses for the vendors that
@@ -1954,6 +1989,13 @@ func ResearchDir() string {
 // home moves this path with everything else.
 func A2ADir() string {
 	return filepath.Join(BaseDir(), a2aDirName)
+}
+
+// TailnetDir returns the directory of this machine's embedded Tailscale node: its
+// device state (the key that IS the device's identity) and the lock that picks
+// the one process hosting it.
+func TailnetDir() string {
+	return filepath.Join(BaseDir(), tailnetDirName)
 }
 
 // ToolResultsDir returns the path to the tool results storage directory.

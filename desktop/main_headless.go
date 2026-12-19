@@ -27,6 +27,7 @@ import (
 	"github.com/monsterxx03/tachi/config"
 	"github.com/monsterxx03/tachi/node"
 	"github.com/monsterxx03/tachi/pkg/logger"
+	"github.com/monsterxx03/tachi/tailnet"
 
 	// The IM plugins this host can serve. They are named HERE, in the headless build only, for the
 	// same reason main.go names them for the channel entry: a channel is linked in by importing it,
@@ -72,10 +73,22 @@ func main() {
 	desk.startCron(ctx)
 	desk.startDream(ctx)
 
+	// The embedded tailnet (tailnet package) is this MACHINE's connection, not the node
+	// service's: it makes the phone interface reachable from outside and gives the node
+	// one more road to its peers. Off unless config says otherwise; a failure is logged
+	// and the host carries on without it. Registered before the node's own defer so it
+	// closes LAST (LIFO): the node's tailnet exposure rides on this connection.
+	if h, tnErr := tailnet.StartFromConfig(ctx, cfg); tnErr != nil {
+		logger.New("headless").Error(ctx, "tailnet: embedded tailnet unavailable; continuing", tnErr)
+	} else if h != nil {
+		desk.setTailnet(h)
+		defer h.Close()
+	}
+
 	// The node service (multi-node collaboration) is optional and OFF by default; a failure must
 	// not cost the user their conversations, so it is logged and the rest starts anyway.
 	if cfg.Node.Enabled {
-		nodeHandle, err := node.StartOrAttachNode(ctx, cfg)
+		nodeHandle, err := node.StartOrAttachNode(ctx, cfg, desk.tailnetNode())
 		if err != nil {
 			logger.New("headless").Error(ctx, "node: node service unavailable; continuing", err)
 		} else if nodeHandle != nil {

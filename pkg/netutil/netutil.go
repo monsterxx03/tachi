@@ -13,6 +13,26 @@ import (
 // can stub DNS resolution without touching real networks.
 var LookupIP = net.LookupIP
 
+// tailscaleCGNAT is the IPv4 range Tailscale hands out (RFC 6598, 100.64.0.0/10).
+var tailscaleCGNAT = &net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}
+
+// tailscaleIPv6ULA is Tailscale's IPv6 prefix for tailnet addresses.
+var tailscaleIPv6ULA = &net.IPNet{IP: net.ParseIP("fd7a:115c:a1e0::"), Mask: net.CIDRMask(48, 128)}
+
+// IsTailscaleIP reports whether ip is an address from a Tailscale tailnet — the
+// 100.64.0.0/10 IPv4 range or the fd7a:115c:a1e0::/48 IPv6 prefix. It is what
+// decides that reaching an address means using the embedded tailnet (when one is
+// running) rather than the host network.
+func IsTailscaleIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	if v4 := ip.To4(); v4 != nil {
+		return tailscaleCGNAT.Contains(v4)
+	}
+	return tailscaleIPv6ULA.Contains(ip)
+}
+
 // IsReservedIP reports whether ip is a private, loopback, link-local,
 // multicast, documentation, or otherwise non-publicly-routable address.
 // Such addresses must never be sent to an external service (e.g. a cloud

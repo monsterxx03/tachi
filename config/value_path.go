@@ -188,8 +188,9 @@ func describeLeafRef(leaf leafRef) LeafInfo {
 // a credential that turned into a `string_list` would need the page's masked branch widened, since
 // Secret alone would then reach a control that prints its value line by line.
 var secretLeafNames = map[string]bool{
-	"api_key": true, // ProviderConfig.APIKey, JevConfig.APIKey, WebConfig.APIKey
-	"key":     true, // WebSearchProviderConfig.Key, WebFetchProviderConfig.Key
+	"api_key":  true, // ProviderConfig.APIKey, JevConfig.APIKey, WebConfig.APIKey
+	"key":      true, // WebSearchProviderConfig.Key, WebFetchProviderConfig.Key
+	"auth_key": true, // TailnetConfig.AuthKey
 }
 
 // secretLeafName reports whether a leaf's yaml name is a credential's. An empty name — a path that

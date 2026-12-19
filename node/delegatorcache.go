@@ -69,6 +69,9 @@ type DelegatorCache struct {
 	// storeFile). It travels with the cache because the SENDER is built per entry point, and each
 	// one knows its own store root — a process with no conversations (`-p`) passes "".
 	sessionsDir string
+	// tailnet is the embedded Tailscale network the senders built by this cache may fall back
+	// to (node/tailnet.go). Nil = no tailnet, the behaviour before the feature existed.
+	tailnet Tailnet
 	// taskSink, when set, makes this cache watch its delegated tasks and report the
 	// ones that settle or start waiting (delegationwatch.go). It belongs to the
 	// entry point that can WAKE an idle conversation; a process whose entry cannot
@@ -85,9 +88,9 @@ type DelegatorCache struct {
 }
 
 // openSender is the default openFunc: this cache's own sending side, carrying the session root this
-// entry point works in.
+// entry point works in and the embedded tailnet, when there is one.
 func (c *DelegatorCache) openSender(peers []config.PeerConfig, ownName string, log *logger.Logger, store *sightingsStore) (*Sender, error) {
-	return OpenSender(peers, ownName, log, store, c.sessionsDir)
+	return OpenSender(peers, ownName, log, store, c.sessionsDir, WithSenderTailnet(c.tailnet))
 }
 
 // DiscoveryOf is the discovery settings a config asks for, in the sending side's own terms: the one
@@ -194,8 +197,21 @@ func (d Discovery) any() bool { return d.Enabled || d.Gossip }
 //
 // sessionsDir is where this entry point keeps its conversations — the root a peer's returned files
 // are written under (see the field).
-func NewDelegatorCache(ownName string, d Discovery, log *logger.Logger, onSighting func(), sessionsDir string) *DelegatorCache {
+// CacheOption customizes the cache NewDelegatorCache builds.
+type CacheOption func(*DelegatorCache)
+
+// WithCacheTailnet gives the senders this cache builds an embedded tailnet to fall back to.
+func WithCacheTailnet(t Tailnet) CacheOption {
+	return func(c *DelegatorCache) { c.tailnet = t }
+}
+
+func NewDelegatorCache(ownName string, d Discovery, log *logger.Logger, onSighting func(), sessionsDir string, opts ...CacheOption) *DelegatorCache {
 	c := &DelegatorCache{ownName: strings.TrimSpace(ownName), discovery: d, log: log, onSighting: onSighting, sessionsDir: sessionsDir}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(c)
+		}
+	}
 	// Registered here rather than where discovery starts: the gossip route is answered by the NODE
 	// SERVICE, which is built from config and has no way to reach this object — and an answer from a
 	// process whose sending side has not come up yet is legitimately "I know nobody" rather than an

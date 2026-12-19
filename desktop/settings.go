@@ -673,6 +673,16 @@ var settingsTable = []settingApply{
 	{Key: "node.discovery.contact_ttl", Category: catAdvanced, Mode: applyRestart,
 		Note: "背书与转述的新鲜期（默认 10 分钟）"},
 
+	// tailnet: 内嵌的 tailnet 节点（机器自己的连接，跟 node 服务无关）。
+	{Key: "tailnet.enabled", Category: catAdvanced, Mode: applyRestart,
+		Note: "在进程里内嵌 Tailscale 节点，不装客户端就能进 tailnet；关（默认）就是原来的样子。运行中切换还没做"},
+	{Key: "tailnet.auth_key", Category: catAdvanced, Mode: applyRestart,
+		Note: "首次入网用的授权 key；入网后身份存在本地，就不再需要它"},
+	{Key: "tailnet.hostname", Category: catAdvanced, Mode: applyRestart,
+		Note: "这台机器在 tailnet 里的设备名；留空用 tachi-主机名"},
+	{Key: "tailnet.control_url", Category: catAdvanced, Mode: applyRestart,
+		Note: "自建控制面地址；留空用 Tailscale 官方"},
+
 	// --- another entry mode's keys ---
 	{Key: "tui", Mode: applyUnused, Note: "TUI 专属"},
 	// The one applyUnused row this process PARTLY reads: a channel's `notify` switch decides

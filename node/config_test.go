@@ -19,7 +19,7 @@ func TestStartOrAttachNodeDisabledCreatesNothing(t *testing.T) {
 	config.SetBaseDir(base)
 	t.Cleanup(func() { config.SetBaseDir("") })
 
-	handle, err := StartOrAttachNode(context.Background(), &config.Config{})
+	handle, err := StartOrAttachNode(context.Background(), &config.Config{}, nil)
 	require.NoError(t, err)
 	require.Nil(t, handle)
 
@@ -38,7 +38,7 @@ func TestStartOrAttachNodeEnabledHostsUnderTheConfigDir(t *testing.T) {
 	// do the work: the fail-closed refusal for an empty one is asserted separately.
 	cfg.Node.Workspace = filepath.Join(base, "workspace")
 
-	handle, err := StartOrAttachNode(context.Background(), cfg)
+	handle, err := StartOrAttachNode(context.Background(), cfg, nil)
 	require.NoError(t, err)
 	require.NotNil(t, handle)
 	t.Cleanup(func() { require.NoError(t, handle.Close()) })
@@ -58,7 +58,7 @@ func TestStartOrAttachNodeEnabledHostsUnderTheConfigDir(t *testing.T) {
 }
 
 func TestStartOrAttachNodeWithoutConfigIsDisabled(t *testing.T) {
-	handle, err := StartOrAttachNode(context.Background(), nil)
+	handle, err := StartOrAttachNode(context.Background(), nil, nil)
 	require.NoError(t, err)
 	require.Nil(t, handle)
 }

@@ -13,6 +13,17 @@ import (
 	"github.com/monsterxx03/tachi/pkg/logger"
 )
 
+// SenderOption customizes the sending side OpenSender builds. The one option today is
+// the embedded tailnet (WithSenderTailnet); with no options the sending side behaves
+// exactly as it did before the option existed.
+type SenderOption func(*remoteClient)
+
+// WithSenderTailnet gives the sending side an embedded tailnet to fall back to when the
+// host network has no route to a peer (node/tailnet.go).
+func WithSenderTailnet(t Tailnet) SenderOption {
+	return func(c *remoteClient) { c.tailnet = t }
+}
+
 // Sender is this machine's sending side: the peers it may delegate to, the records of what it
 // delegated, and the client that talks to them.
 //
@@ -39,7 +50,7 @@ type Sender struct {
 // own store root, not a global lookup — because a file a peer sends back is written into the
 // session's own directory (session.SaveReceivedFile). A process with no conversations (`-p`) passes
 // "" and the file goes to spillDir instead.
-func OpenSender(peers []config.PeerConfig, ownName string, log *logger.Logger, store *sightingsStore, sessionsDir string) (*Sender, error) {
+func OpenSender(peers []config.PeerConfig, ownName string, log *logger.Logger, store *sightingsStore, sessionsDir string, opts ...SenderOption) (*Sender, error) {
 	records, err := openDelegationStore(config.DelegationsDir())
 	if err != nil {
 		return nil, err
@@ -78,7 +89,6 @@ func OpenSender(peers []config.PeerConfig, ownName string, log *logger.Logger, s
 		ourName:        strings.TrimSpace(ownName),
 		spillDir:       config.ToolResultsDir(),
 		sessionsDir:    sessionsDir,
-		http:           &http.Client{},
 		requestTimeout: defaultRequestTimeout,
 		waitBudget:     defaultWaitBudget,
 		pollInterval:   defaultPollInterval,
@@ -86,6 +96,12 @@ func OpenSender(peers []config.PeerConfig, ownName string, log *logger.Logger, s
 		// discovery side: what this machine has reached recently is what it may vouch for (node/
 		// sightings.go touch). Assigned below, beside the store the directory reads.
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(client)
+		}
+	}
+	client.http = &http.Client{Transport: &http.Transport{DialContext: client.dialContext}}
 	// The Agent Card is read through the SAME client, and that is not a detail: the certificate a
 	// Tachi node serves is self-signed, so no system verifier accepts it, and on an mTLS surface
 	// the card needs a client certificate as well. The library's default resolver can read

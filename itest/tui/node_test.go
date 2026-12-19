@@ -56,7 +56,7 @@ var _ = ginkgo.Describe("接收侧：远端任务", func() {
 		gomega.Expect(cfg.Node.Workspace).To(gomega.Equal(workspace),
 			"the fixture's workspace has to arrive through the YAML, defaults and all — what a remote turn may DO is code now, not configuration")
 
-		handle, err := node.StartOrAttachNode(ctx, cfg)
+		handle, err := node.StartOrAttachNode(ctx, cfg, nil)
 		gomega.Expect(err).NotTo(gomega.HaveOccurred())
 		gomega.Expect(handle).NotTo(gomega.BeNil())
 		gomega.Expect(handle.Hosting()).To(gomega.BeTrue())
@@ -130,7 +130,7 @@ var _ = ginkgo.Describe("接收侧：远端任务", func() {
 			"a question with no deadline is a caller holding a turn open forever")
 		gomega.Expect(cfg.Node.MaxParked).To(gomega.BeNumerically(">", 0))
 
-		handle, err := node.StartOrAttachNode(ctx, cfg)
+		handle, err := node.StartOrAttachNode(ctx, cfg, nil)
 		gomega.Expect(err).NotTo(gomega.HaveOccurred())
 		ginkgo.DeferCleanup(func() { _ = handle.Close() })
 

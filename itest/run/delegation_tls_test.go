@@ -69,7 +69,7 @@ var _ = ginkgo.Describe("delegation to another machine", func() {
 		peerCfg := harness.Config(ginkgo.GinkgoT(), peerHome)
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		ginkgo.DeferCleanup(cancel)
-		peerHandle, err := node.StartOrAttachNode(ctx, peerCfg)
+		peerHandle, err := node.StartOrAttachNode(ctx, peerCfg, nil)
 		gomega.Expect(err).NotTo(gomega.HaveOccurred())
 		gomega.Expect(peerHandle.Hosting()).To(gomega.BeTrue())
 		ginkgo.DeferCleanup(func() { _ = peerHandle.Close() })

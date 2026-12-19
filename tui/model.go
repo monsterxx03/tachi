@@ -197,6 +197,10 @@ type Model struct {
 	compactForSwitch bool
 
 	cfg *config.Config
+	// tailnet is the embedded Tailscale network, when this process joined one (nil
+	// otherwise); the sending side falls back to it for peers the host network cannot
+	// reach.
+	tailnet node.Tailnet
 	// delegators is this machine's sending side for delegated work (peers + the records of what
 	// was delegated). It is built on the first ask — the '#' picker's wiring at startup and a user
 	// turn are both that ask — and stays nil while this machine has nothing to delegate to (no
@@ -259,6 +263,7 @@ type ModelConfig struct {
 	InitialSessionList []*session.Session // for --resume: show session selection UI on startup
 	MCPManager         *mcp.Manager
 	MCPServers         []config.MCPServerConfig
+	Tailnet            node.Tailnet
 }
 
 func NewModel(cfg ModelConfig) *Model {
@@ -274,6 +279,7 @@ func NewModel(cfg ModelConfig) *Model {
 		cfg:              cfg.Config,
 		mcpManager:       cfg.MCPManager,
 		mcpServers:       cfg.MCPServers,
+		tailnet:          cfg.Tailnet,
 		thinkingView:     NewThinkingView(),
 		notifyOnComplete: cfg.Config.TUI.NotifyEnabled(),
 	}

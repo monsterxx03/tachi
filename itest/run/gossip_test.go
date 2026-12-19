@@ -133,7 +133,7 @@ var _ = ginkgo.Describe("gossip 转述", func() {
 
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		ginkgo.DeferCleanup(cancel)
-		handle, err := node.StartOrAttachNode(ctx, cfg)
+		handle, err := node.StartOrAttachNode(ctx, cfg, nil)
 		gomega.Expect(err).NotTo(gomega.HaveOccurred())
 		gomega.Expect(handle.Hosting()).To(gomega.BeTrue(), "A 是一台承载着的机器，不是只当调用方那种")
 		ginkgo.DeferCleanup(func() { _ = handle.Close() })

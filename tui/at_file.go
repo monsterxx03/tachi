@@ -122,7 +122,8 @@ func (m *Model) sender() *node.Sender {
 		return nil
 	}
 	if m.delegators == nil {
-		m.delegators = node.NewDelegatorCache(m.cfg.Node.Name, node.DiscoveryOf(m.cfg), m.agent.Logger(), nil, m.sessionBaseDir())
+		m.delegators = node.NewDelegatorCache(m.cfg.Node.Name, node.DiscoveryOf(m.cfg), m.agent.Logger(), nil, m.sessionBaseDir(),
+			node.WithCacheTailnet(m.tailnet))
 		// A delegated task can settle while the terminal is idle. The event joins
 		// the same queue local tasks use, tagged with its conversation; the watcher
 		// decides whether THIS session is the one to wake.

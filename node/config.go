@@ -23,7 +23,7 @@ import (
 //
 // A non-nil error means this process has no usable node service right now. It is
 // NOT fatal to local chat: the entry points log it and carry on (design §3.2).
-func StartOrAttachNode(ctx context.Context, cfg *config.Config) (*Handle, error) {
+func StartOrAttachNode(ctx context.Context, cfg *config.Config, tn Tailnet) (*Handle, error) {
 	if cfg == nil || !cfg.Node.Enabled {
 		return nil, nil
 	}
@@ -60,6 +60,10 @@ func StartOrAttachNode(ctx context.Context, cfg *config.Config) (*Handle, error)
 		// (see checkRemoteListen), and every caller is still identified by its certificate.
 		RemoteListen: cfg.Node.Listen,
 		PublicURL:    cfg.Node.PublicURL,
+		// The embedded tailnet node, when this machine joined one (tailnet package). Handed
+		// in rather than started here: the tailnet is the machine's connection, not the node
+		// service's, and it serves the phone interface too.
+		Tailnet: tn,
 		// Discovery is ONE switch, and it covers announcing too: a machine that looks for others on
 		// this network may be looked for on it (config node.discovery.mdns.enabled). This is the
 		// process that decides whether it happens at all, because it is the one hosting the surface
