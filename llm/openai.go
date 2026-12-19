@@ -13,8 +13,21 @@ import (
 	"github.com/sashabaranov/go-openai"
 )
 
+// commandCodeSessionIDHeader is the header Command Code's Provider API reads a
+// conversation's session ID from (one stable value per conversation). Its
+// own name, not x-tachi-session-id: a GOAT/Pro/Max request without it fails
+// with 400 session_id_required.
+const commandCodeSessionIDHeader = "CommandCode-Session-Id"
+
+// isCommandCodeHost reports whether host is a Command Code host, which needs
+// the session ID echoed in the CommandCode-Session-Id header.
+func isCommandCodeHost(host string) bool {
+	return host == "commandcode.ai" || strings.HasSuffix(host, ".commandcode.ai")
+}
+
 // tachiTransport wraps an http.RoundTripper and injects
-// User-Agent and x-tachi-session-id headers on every outgoing request.
+// User-Agent and x-tachi-session-id headers on every outgoing request; Command
+// Code hosts also get CommandCode-Session-Id (same value).
 type tachiTransport struct {
 	base http.RoundTripper
 }
@@ -23,6 +36,9 @@ func (t *tachiTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	req.Header.Set("User-Agent", userAgent())
 	if id, ok := SessionIDFromCtx(req.Context()); ok && id != "" {
 		req.Header.Set("x-tachi-session-id", id)
+		if isCommandCodeHost(req.URL.Hostname()) {
+			req.Header.Set(commandCodeSessionIDHeader, id)
+		}
 	}
 	return t.base.RoundTrip(req)
 }
