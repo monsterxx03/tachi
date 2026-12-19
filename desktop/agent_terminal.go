@@ -16,7 +16,6 @@ import (
 	"strings"
 
 	"github.com/monsterxx03/tachi/agent"
-	"github.com/monsterxx03/tachi/agent/tools"
 	"github.com/monsterxx03/tachi/session"
 )
 
@@ -103,10 +102,12 @@ func (s *AgentService) StartSessionShell(id string) StartShellResultVO {
 // ListSessionTerminals returns running terminals first (AI commands and user
 // auxiliary shells), then recently finished snapshots of session id. Never returns nil.
 func (s *AgentService) ListSessionTerminals(id string) []TerminalEntryVO {
-	out := make([]TerminalEntryVO, 0)
+	// Place running AI tasks first, then finished AI tasks, and append user shells
+	// chronologically on the right so newly opened shells always land at the rightmost tab.
+	var runningTasks, finishedTasks []TerminalEntryVO
 	if a, _ := s.desk.agentOf(id); a != nil && a.Config.ProcessManager != nil {
 		for _, e := range a.Config.ProcessManager.ListTerminalEntries() {
-			out = append(out, TerminalEntryVO{
+			vo := TerminalEntryVO{
 				Name:          e.Name,
 				Kind:          termKindTask,
 				Command:       e.Command,
@@ -122,20 +123,15 @@ func (s *AgentService) ListSessionTerminals(id string) []TerminalEntryVO {
 				Privacy:       e.Privacy,
 				WaitingInput:  e.WaitingInput,
 				WaitingReason: e.WaitingReason,
-			})
+			}
+			if vo.Running {
+				runningTasks = append(runningTasks, vo)
+			} else {
+				finishedTasks = append(finishedTasks, vo)
+			}
 		}
 	}
 	shells := s.desk.listUserShells(id)
-	// Place running AI tasks first, then finished AI tasks, and append user shells
-	// chronologically on the right so newly opened shells always land at the rightmost tab.
-	var runningTasks, finishedTasks []TerminalEntryVO
-	for _, e := range out {
-		if e.Running {
-			runningTasks = append(runningTasks, e)
-		} else {
-			finishedTasks = append(finishedTasks, e)
-		}
-	}
 	merged := make([]TerminalEntryVO, 0, len(runningTasks)+len(finishedTasks)+len(shells))
 	merged = append(merged, runningTasks...)
 	merged = append(merged, finishedTasks...)
@@ -367,7 +363,11 @@ func (s *AgentService) ResolveTerminalPath(sessionID, termDir, rawPath string) R
 				continue
 			}
 			cleanR := filepath.Clean(r)
-			if abs == cleanR || strings.HasPrefix(abs, cleanR+string(os.PathSeparator)) {
+			prefix := cleanR + string(os.PathSeparator)
+			if cleanR == string(os.PathSeparator) {
+				prefix = cleanR
+			}
+			if abs == cleanR || strings.HasPrefix(abs, prefix) {
 				root = cleanR
 				label = labels[r]
 				break
@@ -444,6 +444,3 @@ func clampInt(v, lo, hi int) int {
 	}
 	return v
 }
-
-// Ensure tools import is used cleanly across builds.
-var _ = (*tools.ProcessManager)(nil)

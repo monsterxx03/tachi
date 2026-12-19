@@ -56,6 +56,14 @@ func TestScreen_ProgressBarColorsAndTitle(t *testing.T) {
 	cols, rows := sc.Size()
 	require.Equal(t, uint16(100), cols)
 	require.Equal(t, uint16(30), rows)
+
+	snap, err := sc.Snapshot()
+	require.NoError(t, err)
+	require.Equal(t, uint16(100), snap.Cols)
+	require.Equal(t, uint16(30), snap.Rows)
+	require.Equal(t, "build-check", snap.Title)
+	require.Contains(t, snap.Plain, "Build OK 100%")
+	require.Contains(t, snap.HTML, "Build OK 100%")
 }
 
 func TestSession_RealCommandAndFinalSnapshot(t *testing.T) {

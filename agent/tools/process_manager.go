@@ -9,7 +9,6 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
-	"unicode/utf8"
 
 	"github.com/monsterxx03/tachi/agent/tasks"
 	"github.com/monsterxx03/tachi/agent/wdctx"
@@ -85,15 +84,14 @@ type ManagedProcess struct {
 	stderrBuf *container.RingBuf
 
 	// termSess is set when ProcessManager started this process in PTY/VT mode.
+	// termState holds privacy and prompt-suppression state (shared across
+	// foreground-to-background adoption so toggles are never lost).
 	// finalSnap preserves the clean screen snapshot after exit or stop so the UI
 	// can still show the last screen once WASM resources are released.
-	termSess    *termvt.Session
-	privacyMode atomic.Bool
-	answerMu    sync.Mutex
-	answerPlain string
-	answerAt    time.Time
-	snapMu      sync.Mutex
-	finalSnap   *TerminalSnapshot
+	termSess  *termvt.Session
+	termState *termPromptState
+	snapMu    sync.Mutex
+	finalSnap *TerminalSnapshot
 
 	// pm is the manager that owns this process. It is what reports a natural exit
 	// to the conversation's task queue, and what forgets the process afterwards.
@@ -132,7 +130,7 @@ func (mp *ManagedProcess) toInfo() *ManagedProcessInfo {
 	}
 
 	if mp.termSess != nil {
-		if mp.privacyMode.Load() {
+		if mp.isPrivacyEnabled() {
 			info.RecentStdout = privacyRedactedNotice
 		} else {
 			info.RecentStdout = mp.livePlainOutput()
@@ -160,24 +158,7 @@ func (mp *ManagedProcess) toInfo() *ManagedProcessInfo {
 // are preserved, and flags wrapped/trimmed buffers so readers know earlier
 // bytes were dropped.
 func truncateRecent(buf *container.RingBuf) string {
-	s := buf.String()
-	wrapped := buf.Wrapped()
-	if len(s) <= recentOutputCap && !wrapped {
-		return s
-	}
-	const headDropMarker = "[HEAD DROPPED]\n"
-	if len(s) <= recentOutputCap {
-		return headDropMarker + s
-	}
-	maxBody := recentOutputCap - len(headDropMarker)
-	if maxBody < 0 {
-		maxBody = 0
-	}
-	start := len(s) - maxBody
-	for start < len(s) && !utf8.RuneStart(s[start]) {
-		start++
-	}
-	return headDropMarker + s[start:]
+	return capTailUTF8(buf.String(), buf.Wrapped())
 }
 
 // ProcessManager manages background processes started by the Bash tool.

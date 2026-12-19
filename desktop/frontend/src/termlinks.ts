@@ -213,7 +213,6 @@ export function extractTerminalLinkAt(
   }
 
   // 2. Check candidate file path token around pos.
-  if (pos >= text.length && pos === 0) return null
   const anchor = pos < text.length && !TOKEN_BOUNDARY_RE.test(text[pos]) ? pos : pos - 1
   if (anchor < 0 || TOKEN_BOUNDARY_RE.test(text[anchor])) return null
 

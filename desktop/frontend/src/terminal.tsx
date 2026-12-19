@@ -394,6 +394,7 @@ export const TerminalPanel = memo(function TerminalPanel({
     })
   }, [])
 
+  const hasSnapshot = Boolean(snapshot)
   useEffect(() => {
     const screen = screenRef.current
     if (!screen) return
@@ -408,7 +409,7 @@ export const TerminalPanel = memo(function TerminalPanel({
       ro.disconnect()
       mo.disconnect()
     }
-  }, [measureGrid, snapshot?.name])
+  }, [measureGrid, hasSnapshot])
 
   // Sync live PTY grid size to the measured panel dimensions (debounced).
   useEffect(() => {
@@ -454,7 +455,7 @@ export const TerminalPanel = memo(function TerminalPanel({
         switchingTabRef.current = false
       })
     }
-  }, [snapshot?.html, snapshot?.plain, snapshot?.scrollbackRows, metrics.h, metrics.viewH])
+  }, [snapshot?.name, snapshot?.html, snapshot?.plain, snapshot?.scrollbackRows, metrics.h, metrics.viewH])
 
   // Auto-focus direct terminal input when the panel opens, switches to an
   // interactive terminal, or a terminal starts waiting for user input.
@@ -608,6 +609,11 @@ export const TerminalPanel = memo(function TerminalPanel({
       CSS.highlights.set(HL_TERM_LINK, new Highlight(match.range))
     }
   }, [linkHovered, clearLinkHighlight])
+
+  const handleScreenMouseLeave = useCallback(() => {
+    lastLinkPointRef.current = null
+    clearLinkHighlight()
+  }, [clearLinkHighlight])
 
   const handleScreenClick = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
     if (!isMod(e)) return
@@ -954,7 +960,7 @@ export const TerminalPanel = memo(function TerminalPanel({
               title={linkHovered ? `点击打开（按住 ${MOD_KEY} 点击链接或文件路径）` : undefined}
               onScroll={onScreenScroll}
               onMouseMove={handleScreenMouseMove}
-              onMouseLeave={clearLinkHighlight}
+              onMouseLeave={handleScreenMouseLeave}
               onClick={handleScreenClick}
               onMouseUp={handleScreenMouseUp}
             >

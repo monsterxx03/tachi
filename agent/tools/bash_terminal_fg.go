@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -29,42 +28,21 @@ const (
 // the UI can observe progress (after fgExposeDelay) or take over immediately
 // when the command waits for interactive input (password, confirmation, menu).
 type fgTerminal struct {
-	name        string
-	command     string
-	startedAt   time.Time
-	sess        *termvt.Session
-	exposed     atomic.Bool
-	privacy     atomic.Bool
-	answerMu    sync.Mutex
-	answerPlain string
-	answerAt    time.Time
+	name      string
+	command   string
+	startedAt time.Time
+	sess      *termvt.Session
+	state     *termPromptState
+	exposed   atomic.Bool
 }
 
-func (f *fgTerminal) markAnswered() {
-	plain := ""
-	if raw, err := f.sess.Snapshot(); err == nil {
-		plain = strings.TrimSpace(raw.Plain)
+func (f *fgTerminal) isWaitingInput() bool {
+	st, err := f.sess.LiveState()
+	if err != nil || !st.Running {
+		return false
 	}
-	f.answerMu.Lock()
-	f.answerPlain = plain
-	f.answerAt = time.Now()
-	f.answerMu.Unlock()
-}
-
-func (f *fgTerminal) evalInputState(rawEchoOff bool, plain string) (echoOff, waiting bool, reason string) {
-	f.answerMu.Lock()
-	ansPlain := f.answerPlain
-	ansAt := f.answerAt
-	trimmed := strings.TrimSpace(plain)
-	if ansPlain != "" && trimmed != ansPlain {
-		f.answerPlain = ""
-		f.answerAt = time.Time{}
-		ansPlain = ""
-		ansAt = time.Time{}
-	}
-	f.answerMu.Unlock()
-
-	return evalAnsweredPrompt(rawEchoOff, trimmed, ansPlain, ansAt)
+	_, waiting, _ := f.state.evalInputState(st.EchoOff, st.Plain)
+	return waiting
 }
 
 func (f *fgTerminal) snapshot() *TerminalSnapshot {
@@ -72,43 +50,16 @@ func (f *fgTerminal) snapshot() *TerminalSnapshot {
 	if err != nil {
 		return nil
 	}
-	var echoOff, waiting bool
-	var reason string
-	if raw.Running {
-		echoOff, waiting, reason = f.evalInputState(raw.EchoOff, raw.Plain)
-	}
-	return &TerminalSnapshot{
-		Name:           f.name,
-		Command:        f.command,
-		Status:         ProcessRunning,
-		Running:        raw.Running,
-		Interactive:    raw.Running,
-		ExitCode:       raw.ExitCode,
-		StartedAt:      f.startedAt.Format(time.RFC3339),
-		Title:          raw.Title,
-		Foreground:     raw.Foreground,
-		Cols:           raw.Cols,
-		Rows:           raw.Rows,
-		CursorX:        raw.Cursor.X,
-		CursorY:        raw.Cursor.Y,
-		CursorVisible:  raw.Running && raw.Cursor.Visible,
-		ScrollbackRows: raw.ScrollbackRows,
-		Plain:          raw.Plain,
-		HTML:           raw.HTML,
-		EchoOff:        echoOff,
-		Privacy:        f.privacy.Load(),
-		WaitingInput:   waiting,
-		WaitingReason:  reason,
-	}
+	return buildTerminalSnapshot(f.name, f.command, f.startedAt, raw, ProcessRunning, raw.ExitCode, true, f.state, time.Time{})
 }
 
 func (f *fgTerminal) entry() TerminalEntry {
 	var echoOff, waiting bool
 	var reason, title, fg string
-	if raw, err := f.sess.Snapshot(); err == nil && raw.Running {
-		echoOff, waiting, reason = f.evalInputState(raw.EchoOff, raw.Plain)
-		title = raw.Title
-		fg = raw.Foreground
+	if st, err := f.sess.LiveState(); err == nil && st.Running {
+		echoOff, waiting, reason = f.state.evalInputState(st.EchoOff, st.Plain)
+		title = st.Title
+		fg = st.Foreground
 	}
 	return TerminalEntry{
 		Name:          f.name,
@@ -120,7 +71,7 @@ func (f *fgTerminal) entry() TerminalEntry {
 		Title:         title,
 		Foreground:    fg,
 		EchoOff:       echoOff,
-		Privacy:       f.privacy.Load(),
+		Privacy:       f.state.privacy.Load(),
 		WaitingInput:  waiting,
 		WaitingReason: reason,
 	}
@@ -145,7 +96,6 @@ func (t *BashTool) executeForegroundTerminal(ctx context.Context, a *bashArgs, w
 	startedAt := time.Now()
 
 	var fg *fgTerminal
-	var fgReady sync.Once
 	readyCh := make(chan struct{})
 
 	sess, err := termvt.Start(context.Background(), termvt.StartOptions{
@@ -167,7 +117,7 @@ func (t *BashTool) executeForegroundTerminal(ctx context.Context, a *bashArgs, w
 			}
 			// Expose immediately as soon as the command waits for user input
 			// (e.g. sudo password, yes/no prompt, interactive selector).
-			if snap := fg.snapshot(); snap != nil && snap.WaitingInput {
+			if fg.isWaitingInput() {
 				if fg.exposed.CompareAndSwap(false, true) {
 					pm.emitTerminalOutputNow(fgName)
 				}
@@ -183,9 +133,10 @@ func (t *BashTool) executeForegroundTerminal(ctx context.Context, a *bashArgs, w
 		command:   a.Command,
 		startedAt: startedAt,
 		sess:      sess,
+		state:     &termPromptState{},
 	}
 	pm.fgTerms.Store(fgName, fg)
-	fgReady.Do(func() { close(readyCh) })
+	close(readyCh)
 
 	// Expose slow foreground commands after fgExposeDelay so the user can watch
 	// live progress even before the 15s auto-background threshold.
@@ -199,7 +150,7 @@ func (t *BashTool) executeForegroundTerminal(ctx context.Context, a *bashArgs, w
 	})
 	defer exposeTimer.Stop()
 
-	finishForeground := func(exitCode int, waitErr error) (string, error) {
+	archiveAndClose := func(status ProcessStatus, exitCode int) string {
 		exposeTimer.Stop()
 		snap := fg.snapshot()
 		plain := ""
@@ -207,7 +158,7 @@ func (t *BashTool) executeForegroundTerminal(ctx context.Context, a *bashArgs, w
 			plain = snap.Plain
 		}
 		wasExposed := fg.exposed.Load()
-		privacyOn := fg.privacy.Load()
+		privacyOn := fg.state.privacy.Load()
 
 		pm.fgTerms.Delete(fgName)
 
@@ -218,10 +169,7 @@ func (t *BashTool) executeForegroundTerminal(ctx context.Context, a *bashArgs, w
 			snap.WaitingInput = false
 			snap.WaitingReason = ""
 			snap.ExitCode = exitCode
-			snap.Status = ProcessExited
-			if waitErr != nil && exitCode < 0 {
-				snap.Status = ProcessError
-			}
+			snap.Status = status
 			snap.FinishedAt = time.Now().Format(time.RFC3339)
 			pm.archiveTerminal(snap)
 			pm.emitTerminalOutputNow(fgName)
@@ -229,8 +177,13 @@ func (t *BashTool) executeForegroundTerminal(ctx context.Context, a *bashArgs, w
 		_ = sess.Close()
 
 		if privacyOn {
-			plain = privacyRedactedNotice
+			return privacyRedactedNotice
 		}
+		return plain
+	}
+
+	finishForeground := func(exitCode int, waitErr error) (string, error) {
+		plain := archiveAndClose(exitStatusFromErr(waitErr), exitCode)
 		result := BashResult{
 			Stdout:   strings.TrimRight(plain, "\n"),
 			ExitCode: exitCode,
@@ -252,31 +205,7 @@ func (t *BashTool) executeForegroundTerminal(ctx context.Context, a *bashArgs, w
 			return finishForeground(code, waitErr)
 
 		case <-ctx.Done():
-			exposeTimer.Stop()
-			snap := fg.snapshot()
-			plain := ""
-			if snap != nil {
-				plain = snap.Plain
-			}
-			wasExposed := fg.exposed.Load()
-			privacyOn := fg.privacy.Load()
-			pm.fgTerms.Delete(fgName)
-			if wasExposed && snap != nil {
-				snap.Running = false
-				snap.Interactive = false
-				snap.EchoOff = false
-				snap.WaitingInput = false
-				snap.WaitingReason = ""
-				snap.Status = ProcessKilled
-				snap.ExitCode = -1
-				snap.FinishedAt = time.Now().Format(time.RFC3339)
-				pm.archiveTerminal(snap)
-				pm.emitTerminalOutputNow(fgName)
-			}
-			_ = sess.Close()
-			if privacyOn {
-				plain = privacyRedactedNotice
-			}
+			plain := archiveAndClose(ProcessKilled, -1)
 			result := BashResult{
 				Stdout:      plain,
 				Stderr:      fmt.Sprintf("Command interrupted: %v", ctx.Err()),
@@ -297,7 +226,7 @@ func (t *BashTool) executeForegroundTerminal(ctx context.Context, a *bashArgs, w
 			}
 			// If the command is actively waiting for human input (password, confirmation),
 			// keep it in the foreground so the user can finish typing without breaking the turn.
-			if snap := fg.snapshot(); snap != nil && snap.WaitingInput {
+			if fg.isWaitingInput() {
 				if fg.exposed.CompareAndSwap(false, true) {
 					pm.emitTerminalOutputNow(fgName)
 				}
@@ -307,13 +236,11 @@ func (t *BashTool) executeForegroundTerminal(ctx context.Context, a *bashArgs, w
 
 			// Promote the exact same live PTY session to a managed background process.
 			exposeTimer.Stop()
-			snap := fg.snapshot()
 			stdout := ""
-			if snap != nil {
-				stdout = snap.Plain
-			}
-			if fg.privacy.Load() {
+			if fg.state.privacy.Load() {
 				stdout = privacyRedactedNotice
+			} else if st, err := fg.sess.LiveState(); err == nil {
+				stdout = st.Plain
 			}
 			if err := pm.adoptLiveTerminal(fg, LogicalConversation(ctx)); err != nil {
 				pm.fgTerms.Delete(fgName)

@@ -77,6 +77,17 @@ type CursorState struct {
 	Visible bool   `json:"visible"`
 }
 
+// ScreenSnapshot captures the full screen state of a Screen atomically.
+type ScreenSnapshot struct {
+	Plain          string
+	HTML           string
+	Cursor         CursorState
+	ScrollbackRows uint32
+	Title          string
+	Cols           uint16
+	Rows           uint16
+}
+
 // Screen wraps a single libghostty-vt terminal instance backed by an isolated
 // WebAssembly module instance. All methods are safe for concurrent use.
 type Screen struct {
@@ -216,9 +227,8 @@ func (s *Screen) initHandles(ctx context.Context) error {
 	if s.fmtHTML, err = s.newFormatter(ctx, slot, formatterFormatHTML, false, true); err != nil {
 		return err
 	}
-	if s.fmtVT, err = s.newFormatter(ctx, slot, formatterFormatVT, false, true); err != nil {
-		return err
-	}
+	// fmtVT is initialized lazily on first VT() call since live sessions only
+	// need plain text and HTML.
 	return nil
 }
 
@@ -236,12 +246,15 @@ func (s *Screen) newFormatter(ctx context.Context, slot uint32, format int32, un
 	}
 
 	if err := s.setFormatterInt32(ctx, h, formatterOptEmit, format); err != nil {
+		_, _ = s.fnFmtFree.Call(ctx, uint64(h))
 		return 0, err
 	}
 	if err := s.setFormatterBool(ctx, h, formatterOptUnwrap, unwrap); err != nil {
+		_, _ = s.fnFmtFree.Call(ctx, uint64(h))
 		return 0, err
 	}
 	if err := s.setFormatterBool(ctx, h, formatterOptTrim, trim); err != nil {
+		_, _ = s.fnFmtFree.Call(ctx, uint64(h))
 		return 0, err
 	}
 	return h, nil
@@ -360,28 +373,89 @@ func (s *Screen) Size() (cols, rows uint16) {
 // with escape sequences stripped, wrapped lines unwrapped, and trailing
 // whitespace trimmed — suitable for feeding directly to an AI agent.
 func (s *Screen) PlainText() (string, error) {
-	return s.formatWith(func() uint32 { return s.fmtPlain })
-}
-
-// HTML returns the current terminal screen rendered with inline colors and
-// text styles — suitable for desktop display and history snapshots.
-func (s *Screen) HTML() (string, error) {
-	return s.formatWith(func() uint32 { return s.fmtHTML })
-}
-
-// VT returns VT escape sequences that recreate the current styled screen.
-func (s *Screen) VT() (string, error) {
-	return s.formatWith(func() uint32 { return s.fmtVT })
-}
-
-func (s *Screen) formatWith(pick func() uint32) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return "", ErrClosed
 	}
+	return s.formatWithLocked(context.Background(), s.fmtPlain)
+}
 
+// HTML returns the current terminal screen rendered with inline colors and
+// text styles — suitable for desktop display and history snapshots.
+func (s *Screen) HTML() (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return "", ErrClosed
+	}
+	return s.formatWithLocked(context.Background(), s.fmtHTML)
+}
+
+// VT returns VT escape sequences that recreate the current styled screen.
+func (s *Screen) VT() (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return "", ErrClosed
+	}
 	ctx := context.Background()
+	if s.fmtVT == 0 {
+		slot, err := s.allocOpaque(ctx)
+		if err != nil {
+			return "", err
+		}
+		defer s.freeOpaque(ctx, slot)
+		h, err := s.newFormatter(ctx, slot, formatterFormatVT, false, true)
+		if err != nil {
+			return "", err
+		}
+		s.fmtVT = h
+	}
+	return s.formatWithLocked(ctx, s.fmtVT)
+}
+
+// Snapshot captures plain text, HTML, cursor, scrollback, title, and grid size
+// under a single lock so concurrent writes or resizes cannot produce a torn view.
+func (s *Screen) Snapshot() (ScreenSnapshot, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return ScreenSnapshot{}, ErrClosed
+	}
+	ctx := context.Background()
+	plain, err := s.formatWithLocked(ctx, s.fmtPlain)
+	if err != nil {
+		return ScreenSnapshot{}, err
+	}
+	html, err := s.formatWithLocked(ctx, s.fmtHTML)
+	if err != nil {
+		return ScreenSnapshot{}, err
+	}
+	cursor, err := s.cursorLocked(ctx)
+	if err != nil {
+		return ScreenSnapshot{}, err
+	}
+	scrollback, err := s.getUint32(ctx, terminalDataScrollbackRows)
+	if err != nil {
+		return ScreenSnapshot{}, err
+	}
+	title, err := s.titleLocked(ctx)
+	if err != nil {
+		return ScreenSnapshot{}, err
+	}
+	return ScreenSnapshot{
+		Plain:          plain,
+		HTML:           html,
+		Cursor:         cursor,
+		ScrollbackRows: scrollback,
+		Title:          title,
+		Cols:           s.cols,
+		Rows:           s.rows,
+	}, nil
+}
+
+func (s *Screen) formatWithLocked(ctx context.Context, formatter uint32) (string, error) {
 	outPtrAddr, err := s.wasmAlloc(ctx, wasmPtrSize)
 	if err != nil {
 		return "", err
@@ -394,7 +468,7 @@ func (s *Screen) formatWith(pick func() uint32) (string, error) {
 	}
 	defer s.wasmFree(ctx, outLenAddr, wasmPtrSize)
 
-	res, err := s.fnFmtAlloc.Call(ctx, uint64(pick()), 0, uint64(outPtrAddr), uint64(outLenAddr))
+	res, err := s.fnFmtAlloc.Call(ctx, uint64(formatter), 0, uint64(outPtrAddr), uint64(outLenAddr))
 	if err != nil {
 		return "", fmt.Errorf("termvt: format_alloc call: %w", err)
 	}
@@ -431,8 +505,10 @@ func (s *Screen) Cursor() (CursorState, error) {
 	if s.closed {
 		return CursorState{}, ErrClosed
 	}
+	return s.cursorLocked(context.Background())
+}
 
-	ctx := context.Background()
+func (s *Screen) cursorLocked(ctx context.Context) (CursorState, error) {
 	x, err := s.getUint16(ctx, terminalDataCursorX)
 	if err != nil {
 		return CursorState{}, err
@@ -488,8 +564,10 @@ func (s *Screen) Title() (string, error) {
 	if s.closed {
 		return "", ErrClosed
 	}
+	return s.titleLocked(context.Background())
+}
 
-	ctx := context.Background()
+func (s *Screen) titleLocked(ctx context.Context) (string, error) {
 	// GhosttyString on wasm32: { ptr: uint32, len: uint32 } = 8 bytes.
 	const strStructSize = wasmPtrSize * 2
 	outAddr, err := s.wasmAlloc(ctx, strStructSize)

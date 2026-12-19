@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -35,6 +34,16 @@ type StartOptions struct {
 	Rows         uint16
 	DisablePager bool
 	OnUpdate     func()
+}
+
+// LiveState captures lightweight terminal metadata and plain text without
+// rendering HTML, suitable for frequent list refreshes and prompt detection.
+type LiveState struct {
+	Plain      string
+	Title      string
+	Foreground string
+	EchoOff    bool
+	Running    bool
 }
 
 // Snapshot captures both the clean AI view and styled UI view of a terminal.
@@ -196,13 +205,8 @@ func (s *Session) readLoop() {
 			}
 		}
 		if err != nil {
-			if !errors.Is(err, io.EOF) && !errors.Is(err, os.ErrClosed) {
-				// On Linux, reading from PTY master returns EIO once slave closes.
-				var errno syscall.Errno
-				if !errors.As(err, &errno) || errno != syscall.EIO {
-					_ = err
-				}
-			}
+			// On Linux, reading from PTY master returns EIO once slave closes;
+			// EOF and ErrClosed are also expected on shutdown.
 			return
 		}
 	}
@@ -262,6 +266,9 @@ func (s *Session) WriteInput(p []byte) (int, error) {
 
 // Resize updates both the OS PTY window size and the virtual terminal grid.
 func (s *Session) Resize(cols, rows uint16) error {
+	if cols == 0 || rows == 0 {
+		return errors.New("termvt: resize dimensions must be non-zero")
+	}
 	s.mu.Lock()
 	closed := s.closed
 	s.mu.Unlock()
@@ -274,10 +281,17 @@ func (s *Session) Resize(cols, rows uint16) error {
 	return s.screen.Resize(cols, rows)
 }
 
+func (s *Session) isClosed() bool {
+	s.mu.Lock()
+	closed := s.closed
+	s.mu.Unlock()
+	return closed
+}
+
 // IsEchoOff reports whether the PTY currently has terminal echo disabled
 // (e.g. sudo, ssh, or read -s waiting for a password).
 func (s *Session) IsEchoOff() bool {
-	if !s.running.Load() {
+	if !s.running.Load() || s.isClosed() {
 		return false
 	}
 	rawConn, err := s.ptmx.SyscallConn()
@@ -294,7 +308,7 @@ func (s *Session) IsEchoOff() bool {
 // ForegroundProcess returns the base name of the process currently owning the
 // PTY foreground process group (e.g. "nvim", "python3", "zsh"), or "".
 func (s *Session) ForegroundProcess() string {
-	if !s.running.Load() {
+	if !s.running.Load() || s.isClosed() {
 		return ""
 	}
 	rawConn, err := s.ptmx.SyscallConn()
@@ -339,38 +353,40 @@ func (s *Session) Wait() (int, error) {
 	return int(s.exitCode.Load()), err
 }
 
-// Snapshot returns the current screen state for both AI and desktop UI.
-func (s *Session) Snapshot() (Snapshot, error) {
+// LiveState returns plain text and process metadata without formatting HTML.
+func (s *Session) LiveState() (LiveState, error) {
 	plain, err := s.screen.PlainText()
 	if err != nil {
-		return Snapshot{}, err
-	}
-	html, err := s.screen.HTML()
-	if err != nil {
-		return Snapshot{}, err
-	}
-	cursor, err := s.screen.Cursor()
-	if err != nil {
-		return Snapshot{}, err
-	}
-	scrollback, err := s.screen.ScrollbackRows()
-	if err != nil {
-		return Snapshot{}, err
+		return LiveState{}, err
 	}
 	title, err := s.screen.Title()
 	if err != nil {
+		return LiveState{}, err
+	}
+	return LiveState{
+		Plain:      plain,
+		Title:      title,
+		Foreground: s.ForegroundProcess(),
+		EchoOff:    s.IsEchoOff(),
+		Running:    s.running.Load(),
+	}, nil
+}
+
+// Snapshot returns the current screen state for both AI and desktop UI.
+func (s *Session) Snapshot() (Snapshot, error) {
+	sc, err := s.screen.Snapshot()
+	if err != nil {
 		return Snapshot{}, err
 	}
-	cols, rows := s.screen.Size()
 	return Snapshot{
-		Plain:          plain,
-		HTML:           html,
-		Cursor:         cursor,
-		ScrollbackRows: scrollback,
-		Title:          title,
+		Plain:          sc.Plain,
+		HTML:           sc.HTML,
+		Cursor:         sc.Cursor,
+		ScrollbackRows: sc.ScrollbackRows,
+		Title:          sc.Title,
 		Foreground:     s.ForegroundProcess(),
-		Cols:           cols,
-		Rows:           rows,
+		Cols:           sc.Cols,
+		Rows:           sc.Rows,
 		EchoOff:        s.IsEchoOff(),
 		Running:        s.running.Load(),
 		ExitCode:       int(s.exitCode.Load()),
@@ -378,7 +394,7 @@ func (s *Session) Snapshot() (Snapshot, error) {
 }
 
 // Close terminates the running process group (if still alive), waits for I/O
-// cleanup, and frees the underlying virtual screen.
+// cleanup and exit notification, and frees the underlying virtual screen.
 func (s *Session) Close() error {
 	s.mu.Lock()
 	if s.closed {
@@ -402,5 +418,7 @@ func (s *Session) Close() error {
 
 	_ = s.ptmx.Close()
 	<-s.readDone
+	// Always wait for waitLoop to finish so onUpdate never fires after Close returns.
+	<-s.done
 	return s.screen.Close()
 }

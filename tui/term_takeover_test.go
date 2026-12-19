@@ -85,3 +85,34 @@ func TestTermTakeover_EscDismissesAndCtrlCInterrupts(t *testing.T) {
 		return ok && !snap.Running
 	}, 5*time.Second, 25*time.Millisecond)
 }
+
+func TestTermTakeover_IgnoresSpecialKeysAndForwardsCtrlD(t *testing.T) {
+	pm := tools.NewProcessManager()
+	pm.EnableTerminal(80, 24)
+	t.Cleanup(pm.KillAll)
+
+	m := testModel()
+	m.agent = &agent.AIAgent{Config: agent.AgentConfig{ProcessManager: pm}}
+	m.setState(stateStreaming)
+
+	_, err := pm.Start(context.Background(), "eof-job", `printf 'Continue (yes/no)? '; cat >/dev/null`)
+	require.NoError(t, err)
+
+	require.Eventually(t, func() bool {
+		m.syncTermTakeover()
+		return m.termTakeover != nil && m.termTakeover.name == "eof-job"
+	}, 5*time.Second, 25*time.Millisecond)
+
+	// Non-printable navigation/function keys must not append literal names like "left" or "f1".
+	for _, code := range []rune{tea.KeyLeft, tea.KeyRight, tea.KeyHome, tea.KeyEnd, tea.KeyDelete, tea.KeyF1} {
+		m.Update(tea.KeyPressMsg{Code: code})
+	}
+	require.Empty(t, m.termTakeover.input)
+
+	// Ctrl+D must reach the waiting terminal as EOF instead of scrolling the chatview.
+	m.Update(tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl})
+	require.Eventually(t, func() bool {
+		snap, ok := pm.TerminalSnapshot("eof-job")
+		return ok && !snap.Running
+	}, 5*time.Second, 25*time.Millisecond)
+}

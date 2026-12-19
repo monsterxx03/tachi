@@ -2,16 +2,75 @@ package tools
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
 	"github.com/monsterxx03/tachi/agent/wdctx"
 	"github.com/monsterxx03/tachi/pkg/termvt"
 )
+
+// termPromptState holds manual privacy mode and prompt-answer suppression
+// state for a live PTY terminal. Shared by pointer across foreground-to-
+// background adoption so toggles and pending suppressions are never lost.
+type termPromptState struct {
+	privacy     atomic.Bool
+	mu          sync.Mutex
+	answerPlain string
+	answerAt    time.Time
+}
+
+func (s *termPromptState) markAnswered(plain string) {
+	if s == nil {
+		return
+	}
+	capped := strings.TrimSpace(capRecentString(plain))
+	s.mu.Lock()
+	s.answerPlain = capped
+	s.answerAt = time.Now()
+	s.mu.Unlock()
+}
+
+func (s *termPromptState) evalInputState(rawEchoOff bool, plain string) (echoOff, waiting bool, reason string) {
+	trimmed := strings.TrimSpace(capRecentString(plain))
+	if s == nil {
+		w, r := detectWaitingInputState(rawEchoOff, trimmed)
+		return rawEchoOff, w, r
+	}
+	s.mu.Lock()
+	ansPlain := s.answerPlain
+	ansAt := s.answerAt
+	if ansPlain != "" && trimmed != ansPlain {
+		// New visible output arrived after the user submitted input — clear the
+		// previous-prompt suppression so a retry prompt ("Sorry, try again. Password:")
+		// triggers waiting immediately.
+		s.answerPlain = ""
+		s.answerAt = time.Time{}
+		ansPlain = ""
+		ansAt = time.Time{}
+	}
+	s.mu.Unlock()
+
+	return evalAnsweredPrompt(rawEchoOff, trimmed, ansPlain, ansAt)
+}
+
+func exitStatusFromErr(err error) ProcessStatus {
+	if err == nil {
+		return ProcessExited
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return ProcessExited
+	}
+	return ProcessError
+}
 
 const (
 	defaultTermCols        uint16 = 100
@@ -178,10 +237,21 @@ func (pm *ProcessManager) archiveTerminal(snap *TerminalSnapshot) {
 			filtered = append(filtered, item)
 		}
 	}
+	clear(pm.termArchive[len(filtered):])
 	pm.termArchive = append(filtered, &copied)
 	if len(pm.termArchive) > maxTerminalArchive {
-		pm.termArchive = pm.termArchive[len(pm.termArchive)-maxTerminalArchive:]
+		drop := len(pm.termArchive) - maxTerminalArchive
+		clear(pm.termArchive[:drop])
+		pm.termArchive = pm.termArchive[drop:]
 	}
+}
+
+func watchTerminalExit(mp *ManagedProcess, sess *termvt.Session) {
+	go func() {
+		_, waitErr := sess.Wait()
+		mp.recordExit(waitErr)
+		_ = sess.Close()
+	}()
 }
 
 // startWithTerminal launches a background command inside a real PTY backed by
@@ -213,6 +283,7 @@ func (pm *ProcessManager) startWithTerminal(ctx context.Context, name, command s
 		PID:          sess.PID(),
 		StartedAt:    time.Now(),
 		termSess:     sess,
+		termState:    &termPromptState{},
 		pm:           pm,
 		conversation: LogicalConversation(ctx),
 		done:         make(chan struct{}),
@@ -222,17 +293,7 @@ func (pm *ProcessManager) startWithTerminal(ctx context.Context, name, command s
 		return nil, fmt.Errorf("background process '%s' already exists; stop it first or use a different name", name)
 	}
 
-	go func() {
-		code, waitErr := sess.Wait()
-		status := ProcessExited
-		if waitErr != nil && code < 0 {
-			status = ProcessError
-		}
-		mp.finalizeTerminal(status, code)
-		mp.recordExit(waitErr)
-		_ = sess.Close()
-	}()
-
+	watchTerminalExit(mp, sess)
 	pm.emitTerminalOutputNow(name)
 	return mp.toInfo(), nil
 }
@@ -247,15 +308,11 @@ func (pm *ProcessManager) adoptLiveTerminal(fg *fgTerminal, conversation string)
 		PID:          fg.sess.PID(),
 		StartedAt:    fg.startedAt,
 		termSess:     fg.sess,
+		termState:    fg.state,
 		pm:           pm,
 		conversation: conversation,
 		done:         make(chan struct{}),
 	}
-	mp.privacyMode.Store(fg.privacy.Load())
-	fg.answerMu.Lock()
-	mp.answerPlain = fg.answerPlain
-	mp.answerAt = fg.answerAt
-	fg.answerMu.Unlock()
 	if !pm.register(mp, false) {
 		return fmt.Errorf("background process '%s' already exists", fg.name)
 	}
@@ -263,17 +320,7 @@ func (pm *ProcessManager) adoptLiveTerminal(fg *fgTerminal, conversation string)
 	// never observes a gap across the handoff.
 	pm.fgTerms.Delete(fg.name)
 
-	go func() {
-		code, waitErr := fg.sess.Wait()
-		status := ProcessExited
-		if waitErr != nil && code < 0 {
-			status = ProcessError
-		}
-		mp.finalizeTerminal(status, code)
-		mp.recordExit(waitErr)
-		_ = fg.sess.Close()
-	}()
-
+	watchTerminalExit(mp, fg.sess)
 	pm.emitTerminalOutputNow(fg.name)
 	return nil
 }
@@ -335,16 +382,17 @@ func (pm *ProcessManager) ListTerminalEntries() []TerminalEntry {
 			Interactive: isRunning && mp.termSess != nil,
 			ExitCode:    int(mp.exitCode.Load()),
 			StartedAt:   mp.StartedAt.Format(time.RFC3339),
-			Privacy:     mp.privacyMode.Load(),
+			Privacy:     mp.isPrivacyEnabled(),
 		}
 		if mp.termSess != nil && isRunning {
-			plain := mp.livePlainOutput()
-			echoOff, waiting, reason := mp.evalInputState(mp.termSess.IsEchoOff(), plain)
-			entry.EchoOff = echoOff
-			entry.WaitingInput = waiting
-			entry.WaitingReason = reason
-			entry.Title = mp.termSess.Title()
-			entry.Foreground = mp.termSess.ForegroundProcess()
+			if st, err := mp.termSess.LiveState(); err == nil && st.Running {
+				echoOff, waiting, reason := mp.evalInputState(st.EchoOff, st.Plain)
+				entry.EchoOff = echoOff
+				entry.WaitingInput = waiting
+				entry.WaitingReason = reason
+				entry.Title = st.Title
+				entry.Foreground = st.Foreground
+			}
 		}
 		running = append(running, entry)
 		return true
@@ -438,6 +486,27 @@ func (pm *ProcessManager) ResizeTerminal(name string, cols, rows uint16) error {
 	return mp.termSess.Resize(cols, rows)
 }
 
+func (pm *ProcessManager) writeInputToSession(name string, sess *termvt.Session, state *termPromptState, data []byte) error {
+	submitted := bytesContainSubmit(data)
+	if submitted {
+		plain := ""
+		if st, err := sess.LiveState(); err == nil {
+			plain = st.Plain
+		}
+		state.markAnswered(plain)
+	}
+	if _, err := sess.WriteInput(data); err != nil {
+		return fmt.Errorf("写入终端失败：%w", err)
+	}
+	if submitted {
+		pm.emitTerminalOutputNow(name)
+		pm.schedulePostSubmitRecheck(name)
+	} else {
+		pm.scheduleTerminalOutput(name)
+	}
+	return nil
+}
+
 // WriteTerminalInput sends user keystrokes directly to a live PTY-backed terminal.
 func (pm *ProcessManager) WriteTerminalInput(name string, data []byte) error {
 	if pm == nil {
@@ -445,19 +514,7 @@ func (pm *ProcessManager) WriteTerminalInput(name string, data []byte) error {
 	}
 	if v, ok := pm.fgTerms.Load(name); ok {
 		fg := v.(*fgTerminal)
-		if bytesContainSubmit(data) {
-			fg.markAnswered()
-		}
-		if _, err := fg.sess.WriteInput(data); err != nil {
-			return fmt.Errorf("写入终端失败：%w", err)
-		}
-		if bytesContainSubmit(data) {
-			pm.emitTerminalOutputNow(name)
-			pm.schedulePostSubmitRecheck(name)
-		} else {
-			pm.scheduleTerminalOutput(name)
-		}
-		return nil
+		return pm.writeInputToSession(name, fg.sess, fg.state, data)
 	}
 	v, ok := pm.processes.Load(name)
 	if !ok {
@@ -470,19 +527,7 @@ func (pm *ProcessManager) WriteTerminalInput(name string, data []byte) error {
 	if mp.termSess == nil {
 		return fmt.Errorf("终端 %q 不支持键盘输入", name)
 	}
-	if bytesContainSubmit(data) {
-		mp.markAnswered()
-	}
-	if _, err := mp.termSess.WriteInput(data); err != nil {
-		return fmt.Errorf("写入终端失败：%w", err)
-	}
-	if bytesContainSubmit(data) {
-		pm.emitTerminalOutputNow(name)
-		pm.schedulePostSubmitRecheck(name)
-	} else {
-		pm.scheduleTerminalOutput(name)
-	}
-	return nil
+	return pm.writeInputToSession(name, mp.termSess, mp.termState, data)
 }
 
 // SetTerminalPrivacy toggles manual AI-visibility protection on a running terminal.
@@ -493,7 +538,7 @@ func (pm *ProcessManager) SetTerminalPrivacy(name string, enabled bool) error {
 		return fmt.Errorf("process manager unavailable")
 	}
 	if v, ok := pm.fgTerms.Load(name); ok {
-		v.(*fgTerminal).privacy.Store(enabled)
+		v.(*fgTerminal).state.privacy.Store(enabled)
 		pm.emitTerminalOutputNow(name)
 		return nil
 	}
@@ -502,7 +547,9 @@ func (pm *ProcessManager) SetTerminalPrivacy(name string, enabled bool) error {
 		return fmt.Errorf("终端 %q 未在运行", name)
 	}
 	mp := v.(*ManagedProcess)
-	mp.privacyMode.Store(enabled)
+	if mp.termState != nil {
+		mp.termState.privacy.Store(enabled)
+	}
 	pm.emitTerminalOutputNow(name)
 	return nil
 }
@@ -526,12 +573,17 @@ func (pm *ProcessManager) DismissTerminal(name string) bool {
 		}
 		filtered = append(filtered, item)
 	}
+	clear(pm.termArchive[len(filtered):])
 	pm.termArchive = filtered
 	pm.termMu.Unlock()
 	if removed {
 		pm.emitTerminalOutputNow(name)
 	}
 	return removed
+}
+
+func (mp *ManagedProcess) isPrivacyEnabled() bool {
+	return mp.termState != nil && mp.termState.privacy.Load()
 }
 
 func (mp *ManagedProcess) livePlainOutput() string {
@@ -544,8 +596,8 @@ func (mp *ManagedProcess) livePlainOutput() string {
 	mp.snapMu.Unlock()
 
 	if mp.termSess != nil {
-		if snap, err := mp.termSess.Snapshot(); err == nil {
-			return capRecentString(snap.Plain)
+		if st, err := mp.termSess.LiveState(); err == nil {
+			return capRecentString(st.Plain)
 		}
 	}
 	return ""
@@ -611,21 +663,21 @@ func (mp *ManagedProcess) finalizeTerminal(status ProcessStatus, exitCode int) {
 	}
 }
 
-func terminalSnapshotFromVT(mp *ManagedProcess, raw termvt.Snapshot, status ProcessStatus, exitCode int, finishedAt time.Time) *TerminalSnapshot {
+func buildTerminalSnapshot(name, command string, startedAt time.Time, raw termvt.Snapshot, status ProcessStatus, exitCode int, interactive bool, state *termPromptState, finishedAt time.Time) *TerminalSnapshot {
 	isRunning := status == ProcessRunning && raw.Running
 	var echoOff, waiting bool
 	var reason string
 	if isRunning {
-		echoOff, waiting, reason = mp.evalInputState(raw.EchoOff, raw.Plain)
+		echoOff, waiting, reason = state.evalInputState(raw.EchoOff, raw.Plain)
 	}
 	snap := &TerminalSnapshot{
-		Name:           mp.Name,
-		Command:        mp.Command,
+		Name:           name,
+		Command:        command,
 		Status:         status,
 		Running:        isRunning,
-		Interactive:    isRunning && mp.termSess != nil,
+		Interactive:    isRunning && interactive,
 		ExitCode:       exitCode,
-		StartedAt:      mp.StartedAt.Format(time.RFC3339),
+		StartedAt:      startedAt.Format(time.RFC3339),
 		Title:          raw.Title,
 		Foreground:     raw.Foreground,
 		Cols:           raw.Cols,
@@ -637,7 +689,7 @@ func terminalSnapshotFromVT(mp *ManagedProcess, raw termvt.Snapshot, status Proc
 		Plain:          raw.Plain,
 		HTML:           raw.HTML,
 		EchoOff:        echoOff,
-		Privacy:        mp.privacyMode.Load(),
+		Privacy:        state != nil && state.privacy.Load(),
 		WaitingInput:   waiting,
 		WaitingReason:  reason,
 	}
@@ -647,37 +699,18 @@ func terminalSnapshotFromVT(mp *ManagedProcess, raw termvt.Snapshot, status Proc
 	return snap
 }
 
+func terminalSnapshotFromVT(mp *ManagedProcess, raw termvt.Snapshot, status ProcessStatus, exitCode int, finishedAt time.Time) *TerminalSnapshot {
+	return buildTerminalSnapshot(mp.Name, mp.Command, mp.StartedAt, raw, status, exitCode, mp.termSess != nil, mp.termState, finishedAt)
+}
+
 func (mp *ManagedProcess) detectWaitingInput(plain string) (bool, string) {
 	echoOff := mp.termSess != nil && mp.termSess.IsEchoOff()
 	_, waiting, reason := mp.evalInputState(echoOff, plain)
 	return waiting, reason
 }
 
-func (mp *ManagedProcess) markAnswered() {
-	plain := strings.TrimSpace(mp.livePlainOutput())
-	mp.answerMu.Lock()
-	mp.answerPlain = plain
-	mp.answerAt = time.Now()
-	mp.answerMu.Unlock()
-}
-
 func (mp *ManagedProcess) evalInputState(rawEchoOff bool, plain string) (echoOff, waiting bool, reason string) {
-	mp.answerMu.Lock()
-	ansPlain := mp.answerPlain
-	ansAt := mp.answerAt
-	trimmed := strings.TrimSpace(plain)
-	if ansPlain != "" && trimmed != ansPlain {
-		// New visible output arrived after the user submitted input — clear the
-		// previous-prompt suppression so a retry prompt ("Sorry, try again. Password:")
-		// triggers waiting immediately.
-		mp.answerPlain = ""
-		mp.answerAt = time.Time{}
-		ansPlain = ""
-		ansAt = time.Time{}
-	}
-	mp.answerMu.Unlock()
-
-	return evalAnsweredPrompt(rawEchoOff, trimmed, ansPlain, ansAt)
+	return mp.termState.evalInputState(rawEchoOff, plain)
 }
 
 func evalAnsweredPrompt(rawEchoOff bool, trimmedPlain, ansPlain string, ansAt time.Time) (echoOff, waiting bool, reason string) {
@@ -759,7 +792,7 @@ func detectWaitingInputState(echoOff bool, plain string) (bool, string) {
 			return true, "等待确认"
 		}
 	}
-	if strings.HasPrefix(line, "? ") && strings.Contains(line, "?") {
+	if strings.HasPrefix(line, "? ") {
 		return true, "等待交互选择"
 	}
 	return false, ""
@@ -849,10 +882,17 @@ func normalizeBareLF(s string) string {
 }
 
 func capRecentString(s string) string {
-	if len(s) <= recentOutputCap {
+	return capTailUTF8(s, false)
+}
+
+func capTailUTF8(s string, wrapped bool) string {
+	if len(s) <= recentOutputCap && !wrapped {
 		return s
 	}
 	const headDropMarker = "[HEAD DROPPED]\n"
+	if len(s) <= recentOutputCap {
+		return headDropMarker + s
+	}
 	maxBody := recentOutputCap - len(headDropMarker)
 	if maxBody < 0 {
 		maxBody = 0

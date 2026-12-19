@@ -3,7 +3,6 @@ package tui
 import (
 	"fmt"
 	"strings"
-	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 )
@@ -143,7 +142,8 @@ func (m *Model) handleKeyTermTakeover(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	s := msg.String()
 	// Keep chat scroll keys working while the takeover prompt is open.
-	if s == "pgup" || s == "pgdown" || s == "ctrl+u" || s == "ctrl+d" {
+	// Leave ctrl+d free so EOF can be sent to the waiting terminal below.
+	if s == "pgup" || s == "pgdown" || s == "ctrl+u" {
 		m.chatview, _ = m.chatview.Update(msg)
 		return m, nil
 	}
@@ -200,10 +200,10 @@ func (m *Model) handleKeyTermTakeover(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.termTakeover.input = append(m.termTakeover.input, ' ')
 		return m, nil
 	default:
-		if strings.Contains(s, "+") || utf8.RuneCountInString(s) == 0 {
-			return m, nil
+		key := msg.Key()
+		if key.Text != "" && key.Mod&(tea.ModCtrl|tea.ModAlt) == 0 {
+			m.termTakeover.input = append(m.termTakeover.input, []rune(key.Text)...)
 		}
-		m.termTakeover.input = append(m.termTakeover.input, []rune(s)...)
 		return m, nil
 	}
 }

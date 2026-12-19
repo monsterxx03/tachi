@@ -2,6 +2,8 @@ package tools
 
 import (
 	"context"
+	"errors"
+	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -207,4 +209,10 @@ func TestProcessManager_TerminalPasswordEchoOffWaiting(t *testing.T) {
 	snap, ok := pm.TerminalSnapshot("auth")
 	require.True(t, ok)
 	require.NotContains(t, snap.Plain, "hunter2")
+}
+
+func TestExitStatusFromErr(t *testing.T) {
+	require.Equal(t, ProcessExited, exitStatusFromErr(nil))
+	require.Equal(t, ProcessExited, exitStatusFromErr(&exec.ExitError{}))
+	require.Equal(t, ProcessError, exitStatusFromErr(errors.New("exec failed")))
 }

@@ -8,8 +8,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -165,8 +167,11 @@ func (d *desktopApp) startUserShell(sessionID string) (string, string) {
 	go func() {
 		code, waitErr := sess.Wait()
 		status := "exited"
-		if waitErr != nil && code < 0 {
-			status = "error"
+		if waitErr != nil {
+			var exitErr *exec.ExitError
+			if !errors.As(waitErr, &exitErr) {
+				status = "error"
+			}
 		}
 		ut.finalize(status, code)
 		_ = sess.Close()

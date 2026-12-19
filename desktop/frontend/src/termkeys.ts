@@ -4,8 +4,7 @@
 // CJK input methods and dead-key layouts work natively.
 
 import type { KeyboardEvent } from 'react'
-
-const IS_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent)
+import { IS_MAC } from './platform'
 
 const FUNCTION_KEYS: Record<string, string> = {
   F1: '\x1bOP',
