@@ -128,6 +128,41 @@ export interface WorkspaceInfo {
   additional: string[];
 }
 
+/** 文件树的一行：工作目录里的一项 */
+export interface FileNode {
+  name: string;
+  /** 绝对路径 —— 预览接口直接收这个 */
+  path: string;
+  isDir: boolean;
+  /** 这一项本身是个符号链接 */
+  link?: boolean;
+  size?: number;
+  /** 按扩展名给的提示（图片 / markdown / 文本 …）；不等于「能不能预览」 */
+  kind?: string;
+  /** 被 .gitignore 等藏了起来（灰显用；不隐藏，文件树回答的是「磁盘上有什么」） */
+  ignored?: string;
+  /** 这一行自己的问题（断链、stat 失败） */
+  error?: string;
+}
+
+/** 列一层目录的答复（与桌面文件树同一套逻辑） */
+export interface DirListing {
+  path: string;
+  root: string;
+  label?: string;
+  entries: FileNode[];
+  total: number;
+  truncated?: boolean;
+  /** 整个目录读不了时的一句话；此时 entries 为空 */
+  error?: string;
+}
+
+/** 会话的工作目录（文件树从哪里开始）：主目录在前，附加目录在后 */
+export interface WorkspaceRoots {
+  primary: string;
+  roots: { path: string; label?: string; exists: boolean }[];
+}
+
 export interface UsageInfo {
   cost: number;
   credit?: number;

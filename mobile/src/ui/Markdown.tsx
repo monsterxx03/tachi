@@ -4,12 +4,12 @@ import MarkdownView, {
   type MarkdownStyleMap,
   type RenderRules,
 } from '@ronradtke/react-native-markdown-display';
-import { Highlight, type PrismTheme } from 'prism-react-renderer';
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text as RNText, View, type TextProps, type TextStyle } from 'react-native';
+import { Pressable, StyleSheet, Text as RNText, View, type TextProps } from 'react-native';
 import { useTheme } from '../theme/ThemeContext';
 import { MONO_FONT, type ThemeTokens } from '../theme/tokens';
 import { copyText } from './clipboard';
+import { HighlightedCode } from './CodeHighlight';
 import { hapticSuccess } from './haptics';
 import { splitMarkdownBlocks } from './markdownSplit';
 import { Mermaid } from './Mermaid';
@@ -21,22 +21,6 @@ function SelectableText(props: TextProps) {
   return <RNText selectable {...props} />;
 }
 
-/** 桌面的 `--syn-*` 暖色语法高亮，分类照着 `widgets.css` 的 `.hljs-*` 规则来。 */
-function prismTheme(t: ThemeTokens): PrismTheme {
-  return {
-    plain: { color: t.text, backgroundColor: 'transparent' },
-    styles: [
-      { types: ['comment', 'prolog', 'cdata'], style: { color: t.synComment, fontStyle: 'italic' } },
-      { types: ['doctype', 'punctuation', 'entity', 'operator', 'url'], style: { color: t.text } },
-      { types: ['keyword', 'literal', 'builtin', 'type', 'tag', 'atrule', 'selector'], style: { color: t.synKw } },
-      { types: ['string', 'char', 'attr-value', 'attr-name', 'regex', 'inserted'], style: { color: t.synStr } },
-      { types: ['number', 'boolean', 'constant', 'symbol', 'property', 'variable'], style: { color: t.synNum } },
-      { types: ['function', 'class-name', 'maybe-function', 'method'], style: { color: t.synFn } },
-      { types: ['deleted'], style: { color: t.red } },
-    ],
-  };
-}
-
 /**
  * 围栏代码块：独立 memo 组件，带一键复制按钮与暖色语法高亮。
  * 只在 code / lang / theme 变化时重新高亮。
@@ -45,13 +29,11 @@ const CodeBlock = memo(function CodeBlock({
   code,
   lang,
   t,
-  theme,
   styles,
 }: {
   code: string;
   lang: string;
   t: ThemeTokens;
-  theme: PrismTheme;
   styles: Record<string, any>;
 }) {
   const [copied, setCopied] = useState(false);
@@ -99,70 +81,12 @@ const CodeBlock = memo(function CodeBlock({
           </RNText>
         </Pressable>
       </View>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-        <Highlight theme={theme} code={code} language={lang || 'text'}>
-          {({ tokens, getTokenProps }) => (
-            <View style={styles._VIEW_SAFE_fence_code}>
-              {tokens.map((line, lineIndex) => {
-                const runs: {
-                  text: string;
-                  color?: string;
-                  fontStyle?: TextStyle['fontStyle'];
-                  fontWeight?: TextStyle['fontWeight'];
-                }[] = [];
-                for (const token of line) {
-                  if (token.empty) continue;
-                  const props = getTokenProps({ token });
-                  const s = props.style ?? {};
-                  const color = s.color != null ? String(s.color) : undefined;
-                  const fontStyle = s.fontStyle != null ? (s.fontStyle as TextStyle['fontStyle']) : undefined;
-                  const fontWeight =
-                    s.fontWeight != null ? (String(s.fontWeight) as TextStyle['fontWeight']) : undefined;
-                  const text = typeof props.children === 'string' ? props.children : String(props.children ?? '');
-                  const last = runs[runs.length - 1];
-                  if (last && last.color === color && last.fontStyle === fontStyle && last.fontWeight === fontWeight) {
-                    last.text += text;
-                  } else {
-                    runs.push({ text, color, fontStyle, fontWeight });
-                  }
-                }
-                return (
-                  <View key={lineIndex} style={CODE_LINE}>
-                    {runs.length === 0 ? (
-                      <SelectableText style={styles.fence_token}>{' '}</SelectableText>
-                    ) : (
-                      <SelectableText style={styles.fence_token}>
-                        {runs.map((r, tokenIndex) =>
-                          r.color == null && r.fontStyle == null && r.fontWeight == null ? (
-                            r.text
-                          ) : (
-                            <RNText
-                              key={tokenIndex}
-                              style={[
-                                r.color != null ? { color: r.color } : null,
-                                r.fontStyle != null ? { fontStyle: r.fontStyle } : null,
-                                r.fontWeight != null ? { fontWeight: r.fontWeight } : null,
-                              ]}
-                            >
-                              {r.text}
-                            </RNText>
-                          ),
-                        )}
-                      </SelectableText>
-                    )}
-                  </View>
-                );
-              })}
-            </View>
-          )}
-        </Highlight>
-      </ScrollView>
+      <HighlightedCode code={code} lang={lang} t={t} />
     </View>
   );
 });
 
 function rulesOf(t: ThemeTokens): RenderRules {
-  const theme = prismTheme(t);
   return {
     fence: (node, _children, _parent, styles) => {
       const lang =
@@ -175,15 +99,12 @@ function rulesOf(t: ThemeTokens): RenderRules {
           code={code}
           lang={lang}
           t={t}
-          theme={theme}
           styles={styles}
         />
       );
     },
   };
 }
-
-const CODE_LINE = { flexDirection: 'row' } as const;
 
 const codeStyles = StyleSheet.create({
   headerRow: {
@@ -282,8 +203,6 @@ function styleOf(t: ThemeTokens, color: string, inUser?: boolean, wide?: boolean
     },
     fence_language_label: { color: t.faint, fontSize: 11, ...mono },
     fence_copy_text: { color: t.faint, fontSize: 11 },
-    fence_code: { backgroundColor: 'transparent', padding: 12 },
-    fence_token: { color: t.text, fontSize: 12.5, lineHeight: 19, ...mono },
     code_block: {
       color: t.text,
       backgroundColor: t.codeBg,

@@ -6,6 +6,7 @@ import type {
   AttachmentRef,
   AwakeState,
   CommandDef,
+  DirListing,
   Panels,
   PermissionDecision,
   PlanVO,
@@ -18,6 +19,7 @@ import type {
   TerminalEntry,
   TerminalSnapshot,
   UploadedFile,
+  WorkspaceRoots,
 } from './types';
 
 /** 服务端拒绝的原因按协议原样带出来 —— 手机屏幕小，用户能行动的就是那句话 */
@@ -515,6 +517,14 @@ export const api = {
     url: routeUrl(`${c.baseUrl}/v1/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(a.id)}`),
     headers: { Authorization: `Bearer ${c.token}` },
   }),
+
+  /** 文件树：会话的工作目录（从哪里开始） */
+  workspaceRoots: (c: Pairing, id: string) =>
+    req<WorkspaceRoots>(c, `/v1/sessions/${encodeURIComponent(id)}/roots`),
+
+  /** 文件树：列工作目录里的一层（路径必须是工作目录里的绝对路径） */
+  listDir: (c: Pairing, id: string, path: string) =>
+    req<DirListing>(c, `/v1/sessions/${encodeURIComponent(id)}/tree?path=${encodeURIComponent(path)}`),
 
   /** 受限文件预览（会话工作区 / 会话目录 / 对话中以 file:// 引用过的文件） */
   previewFile: (c: Pairing, sessionId: string, path: string) => ({

@@ -112,3 +112,21 @@ EOF
 else
   echo "ML Kit 的 keep 规则已存在"
 fi
+
+# 5) gomobile 生成的 Java 桥（内嵌 tailnet 用的 dev.tachi.tailnetgo / go.Seq）。
+#
+#    JNI 那边按名字找 Java 方法（go.Seq 的 getRef 等）。R8 把名字改了或删了的话，
+#    进程第一次碰绑定时就会在 go.Seq.<clinit> 里 abort：
+#      Abort message: 'failed to find method Seq.getRef'
+#    debug 包不裁剪所以看不出来，只有 release 一打开就闪退。
+if [[ -f "$proguard" ]] && ! grep -q 'dev.tachi.tailnetgo' "$proguard"; then
+  cat >> "$proguard" <<'EOF'
+
+# gomobile 的 Java 桥靠 JNI 按名字找方法（见 scripts/prepare-android.sh），R8 必须整包保留。
+-keep class go.** { *; }
+-keep class dev.tachi.tailnetgo.** { *; }
+EOF
+  echo "gomobile 的 keep 规则 -> proguard-rules.pro"
+else
+  echo "gomobile 的 keep 规则已存在"
+fi

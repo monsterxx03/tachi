@@ -74,7 +74,7 @@ export const TerminalView = memo(function TerminalView({
     Keyboard.dismiss();
     onClose();
   }, [onClose]);
-  const back = useEdgeBack(handleClose);
+  const back = useEdgeBack(handleClose, { unmounts: true });
 
   const [selected, setSelected] = useState(initialName || '');
   const [snapshot, setSnapshot] = useState<TerminalSnapshot | null>(null);

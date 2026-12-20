@@ -1,5 +1,5 @@
 import { Feather } from '@expo/vector-icons';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -21,8 +21,12 @@ import { api, type Pairing } from '../api/client';
 import type { AttachmentRef } from '../api/types';
 import { useTheme } from '../theme/ThemeContext';
 import { MONO_FONT } from '../theme/tokens';
+import { copyText } from './clipboard';
+import { HighlightedCode, TEXT_HIGHLIGHT_MAX } from './CodeHighlight';
+import { codeLanguage } from './codeLang';
 import { EdgeBackZone, useEdgeBack } from './edgeBack';
 import { fileKind } from './fileKind';
+import { hapticSuccess } from './haptics';
 import { Markdown } from './Markdown';
 import { ZoomableImage } from './Zoomable';
 
@@ -122,12 +126,19 @@ export function FileViewer({
   const isImage = kind === 'image';
   const isMarkdown = kind === 'markdown';
   // 图片横向手势留给缩放平移；文档与文本页支持左缘右滑返回
-  const back = useEdgeBack(isImage ? undefined : onClose);
+  const back = useEdgeBack(isImage ? undefined : onClose, { unmounts: true });
   // markdown 也是取回来的一段文本，只是拿去渲染而不是摊开
   const isText = kind === 'text' || isMarkdown;
   const [text, setText] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const [loading, setLoading] = useState(isText);
+  const [copied, setCopied] = useState(false);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    return () => {
+      if (copyTimer.current) clearTimeout(copyTimer.current);
+    };
+  }, []);
 
   const sizeText =
     file.size <= 0
@@ -164,6 +175,21 @@ export function FileViewer({
     };
   }, [remote, isText]);
 
+  const lang = codeLanguage(file.name);
+  // 认得出语言、且文件不太大才上色；超了按纯文本显示（和桌面 codeview 同一道上限）
+  const coloured = isText && !isMarkdown && lang !== '' && (text?.length ?? 0) <= TEXT_HIGHLIGHT_MAX;
+
+  const onCopy = () => {
+    if (text == null) return;
+    void copyText(text).then((ok) => {
+      if (!ok) return;
+      hapticSuccess();
+      setCopied(true);
+      if (copyTimer.current) clearTimeout(copyTimer.current);
+      copyTimer.current = setTimeout(() => setCopied(false), 1600);
+    });
+  };
+
   return (
     <Animated.View style={[styles.root, { backgroundColor: t.bg }, back.style]}>
       <View style={[styles.header, { borderBottomColor: t.border, backgroundColor: t.bgTop }]}>
@@ -179,6 +205,18 @@ export function FileViewer({
             {sizeText ? ` · ${sizeText}` : ''}
           </Text>
         </View>
+        {isText && text != null ? (
+          <Pressable
+            onPress={onCopy}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel="复制文件内容"
+            style={({ pressed }) => [styles.copyBtn, pressed && { backgroundColor: t.wash }]}
+          >
+            <Feather name={copied ? 'check' : 'copy'} size={13} color={copied ? t.green : t.faint} />
+            <Text style={{ color: copied ? t.green : t.faint, fontSize: 12 }}>{copied ? '已复制' : '复制'}</Text>
+          </Pressable>
+        ) : null}
       </View>
 
       {isImage ? (
@@ -205,6 +243,10 @@ export function FileViewer({
             <ActivityIndicator color={t.faint} style={{ marginTop: 30 }} />
           ) : failed ? (
             <Text style={{ color: t.red, fontSize: 13 }}>取不到这个文件了。</Text>
+          ) : coloured ? (
+            <View style={[styles.codeCard, { backgroundColor: t.panel, borderColor: t.border }]}>
+              <HighlightedCode code={text ?? ''} lang={lang} t={t} />
+            </View>
           ) : (
             <Text style={[styles.doc, { color: t.text, backgroundColor: t.panel, borderColor: t.border }]}>
               {text}
@@ -249,5 +291,15 @@ const styles = StyleSheet.create({
   },
   /** 渲染出来的 markdown：同一张卡片，但里面是正文样式，所以不要 monospace、不要行高。 */
   docCard: { borderWidth: 1, borderRadius: 11, padding: 14, overflow: 'hidden' },
+  /** 带语法高亮的那张卡片：内边距由 HighlightedCode 自己给，这里只画框 */
+  codeCard: { borderWidth: 1, borderRadius: 11, overflow: 'hidden' },
+  copyBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
   notice: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 30 },
 });

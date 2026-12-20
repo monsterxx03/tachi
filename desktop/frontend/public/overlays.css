@@ -219,6 +219,10 @@
 .tasks-btn:focus-visible { background: var(--hover); color: var(--text); opacity: 1; }
 .tasks-btn:active { transform: scale(0.95); }
 .tasks-btn.is-active { color: var(--accent-2); opacity: 1; }
+/* 有后台任务在跑时图标慢慢呼吸（不抢眼，只让余光知道还没完）——和 .process-dot 是同一种「还在跑」语言，
+   但节奏更缓：这个图标是一个常驻入口，不是某条消息上的进度点。 */
+.tasks-btn.is-active .tasks-ico { animation: tasks-pulse 1.8s ease-in-out infinite; }
+@keyframes tasks-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
 .tasks-ico { display: inline-flex; align-items: center; }
 .tasks-btn-count { font-size: var(--fs-micro); font-weight: 600; color: var(--accent-2); }
 

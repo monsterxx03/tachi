@@ -669,6 +669,10 @@ html[data-platform='darwin'] .app {
     animation-duration: 1.2s !important;
     animation-iteration-count: infinite !important;
   }
+  .tasks-btn.is-active .tasks-ico {               /* background tasks still running */
+    animation-duration: 1.8s !important;
+    animation-iteration-count: infinite !important;
+  }
   /* The rolling status line is the one case that is neither: it does not move to say "still
      working", it moves because its CONTENT changed — same row, new text. The displacement goes
      (that is what this setting is for), but a swap that becomes an instant cut is the very thing

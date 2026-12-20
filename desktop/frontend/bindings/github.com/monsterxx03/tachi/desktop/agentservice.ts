@@ -610,8 +610,10 @@ export function ListRemoteHosts(): $CancellablePromise<$models.RemoteHostVO[] | 
 }
 
 /**
- * ListSessionTerminals returns running terminals first (AI commands and user
- * auxiliary shells), then recently finished snapshots of session id. Never returns nil.
+ * ListSessionTerminals returns what the terminal panel shows: running AI commands
+ * (including the ones waiting for the user to type something), then the user's
+ * auxiliary shells. Finished tasks are left out on purpose — an exited command
+ * closes its own tab (see the file comment). Never returns nil.
  */
 export function ListSessionTerminals(id: string): $CancellablePromise<$models.TerminalEntryVO[] | null> {
     return $Call.ByID(573009137, id);

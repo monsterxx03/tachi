@@ -61,6 +61,8 @@
 | POST | `/v1/sessions/{id}/permissions/{toolId}` | `{decision}` | `{accepted: true}` |
 | POST | `/v1/sessions/{id}/questions` | `{answers}` 或 `{decline: true}` | `{accepted: true}` |
 | GET | `/v1/sessions/{id}/files/{attachmentId}` | — | 文件本身 |
+| GET | `/v1/sessions/{id}/roots` | — | `{primary, roots: [{path, label?, exists}]}`，文件树从这些工作目录开始（主目录在前） |
+| GET | `/v1/sessions/{id}/tree?path=<绝对路径>` | — | 一层目录的 `DirListing`（`path/root/label/entries/total/truncated/error`，条目是 `FileNodeVO`） |
 
 **以 `/` 开头的 `text` 是一条命令，不是要说给模型听的话**（桌面 composer 的 `route` 是同一条规则）：
 服务器按命令表分派，`mode` 只能是 `send`（命令没有可插话的回合），带 `attachments` 直接 `bad_request`
@@ -87,6 +89,7 @@
 - **置顶是列表的事实**：`pinned` 写进会话记录，成功即广播 `sessions_changed` —— 两块屏的次序都由重新读列表得出，不各算一份。
 - **`hostname` 是那台机器自己的名字**（`os.Hostname()`，见 `mobile_http.go`），它和 `name` 不是一回事：`name` 是产品名，每台安装都一样。「记住多台电脑」的手机拿它当默认显示名（去掉 macOS 的 `.local`），用户可以在手机上改名 —— **改名只在手机上生效，协议里没有写回它的端点**。
 - **`deviceId` 是那台机器稳定的身份**（`~/.tachi/machine.json`，随机、首次用到时生成）：手机可以记住好几台电脑，而会话 id 只在一台机器上有意义，所以推送的深链（`tachi://session/<id>?device=<deviceId>`）必须说清是哪一台。它和 `hostname` 不通用：名字会改、地址会变，这个值不变。老配对没有它，下次 ping 时手机把它补上。
+- **文件树按需一层一层读，和桌面同一份逻辑**（`desktop/filetree.go` 的 `listWorkspaceDir`）：`tree` 只列一个目录，路径必须落在会话的某个工作目录里 —— 不在里面是 `403 forbidden`（和预览同一种拒绝），相对路径或没带 `path` 是 `400 bad_request`；`.git` 不列，被 `.gitignore` 忽略的照列（带 `ignored` 规则，手机上灰显）。目录读不了（已被删 / 权限）是 `200` + `error` 一句：路径是被允许的，「读不了」和「不许看」不是一回事。点文件预览复用已有的 `GET /v1/sessions/{id}/preview?path=`，所以文件树本身不新增第二种读文件的权限。
 - **附件端点不接受路径**：`attachmentId` 就是那次 `SendFile` 调用的 id，只回记录里反查，查不到就是 404。记录里的 `path` 可能是相对的，按那次调用所属会话的工作目录解析。这样「令牌 = 任意文件读取」这个洞从一开始就不存在。
 - **手机发文件是两步，而且第二步只认名字。** 上传（`POST .../files`）把字节写进**这段会话自己的目录**（`uploads/`，与 `pasted/` 并排：删会话一起删，绝不落进用户的工作区），回的是它存下来的 `name`、大小和 `kind`。发送时 `attachments` 递的就是那个 `name` —— 服务端只在**这段会话的 `uploads/` 里**按名字解析，递一个 `../../x` 或一个不存在的名字都是拒绝（`bad_request` / `no_such_upload`），不是跳过。所以令牌仍然不等于「读那台机器上任意文件」。
 - **文件不经过另一条路进模型**：解析出来的名字变成一句 `@<绝对路径>`，和桌面上拖进来的文件是同一个引用，展开（文本内联 / 图片变多模态 / 其它让 agent 用工具读）走 `atfile.Expand`。附件只是「这句话里带着几个文件」，没有第二种传输。

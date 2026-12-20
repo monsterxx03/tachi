@@ -61,6 +61,9 @@ func TestTerminalBindings_EmptyAndLiveAndArchived(t *testing.T) {
 	require.False(t, archived.Running)
 	require.Equal(t, string(tools.ProcessKilled), archived.Status)
 	require.Contains(t, archived.Plain, "ready :5173")
+	// A finished task closes its own tab: the panel stops listing it the moment it is
+	// no longer running, while the final screen stays in the archive for the AI's reads.
+	require.Empty(t, svc.ListSessionTerminals("s1"))
 
 	// Dismissing clears the finished tab.
 	require.Equal(t, "ok", svc.DismissSessionTerminal("s1", "dev"))

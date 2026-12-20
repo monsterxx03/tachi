@@ -1,4 +1,4 @@
-import { fileKind } from './fileKind';
+import { fileKind, previewMimeType } from './fileKind';
 
 const md = { mimeType: 'text/markdown', name: 'report.md' };
 
@@ -25,5 +25,20 @@ describe('fileKind', () => {
     expect(fileKind({ mimeType: 'text/plain', name: 'log.txt' })).toBe('text');
     expect(fileKind({ mimeType: 'application/json', name: 'data.json' })).toBe('text');
     expect(fileKind({ mimeType: 'application/pdf', name: 'spec.pdf' })).toBe('other');
+  });
+});
+
+describe('previewMimeType', () => {
+  it('guesses the same kinds from a file name alone', () => {
+    expect(previewMimeType('shot.png')).toBe('image/png');
+    expect(previewMimeType('PHOTO.JPEG')).toBe('image/jpeg');
+    expect(previewMimeType('design.md')).toBe('text/markdown');
+    expect(previewMimeType('main.go')).toBe('text/plain');
+  });
+  it('reads names without a suffix as text and unknown binaries as other', () => {
+    expect(previewMimeType('Makefile')).toBe('text/plain');
+    expect(previewMimeType('.env')).toBe('text/plain');
+    expect(previewMimeType('spec.pdf')).toBe('application/octet-stream');
+    expect(previewMimeType('bundle.tar.gz')).toBe('application/octet-stream');
   });
 });

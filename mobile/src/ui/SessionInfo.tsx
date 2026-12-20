@@ -99,7 +99,7 @@ export function SessionInfo({
 }) {
   const { tokens: t } = useTheme();
   // 左缘右划 = 返回对话（和这个页面上那个 chevron 同一个动作）
-  const back = useEdgeBack(onClose);
+  const back = useEdgeBack(onClose, { unmounts: true });
   const s = snapshot.session;
   const ratio = snapshot.context.window > 0 ? snapshot.context.estimate / snapshot.context.window : 0;
   const readOnly = s.readOnly;

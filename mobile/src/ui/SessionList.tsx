@@ -265,8 +265,11 @@ export const SessionList = memo(function SessionList({
   onPin,
   onRename,
   onForward,
+  reconnecting,
 }: {
   rows: OverviewRow[];
+  /** tailnet 节点正在重连（启动 / 重启中）：机器标签上亮一个呼吸点 */
+  reconnecting?: boolean;
   devices: Device[];
   reachable: Record<string, boolean>;
   currentId: string | null;
@@ -422,13 +425,14 @@ export const SessionList = memo(function SessionList({
           row={item.row}
           selected={item.row.session.id === currentId}
           machine={showMachine}
+          reconnecting={!!reconnecting}
           onOpen={onOpen}
           onDeleteRow={confirmDelete}
           onPinRow={togglePin}
           onRename={askRename}
         />
       ),
-    [t.amber, t.faint, activeSwipeKey, currentId, showMachine, onOpen, confirmDelete, togglePin, askRename],
+    [t.amber, t.faint, activeSwipeKey, currentId, showMachine, reconnecting, onOpen, confirmDelete, togglePin, askRename],
   );
 
   const listEmpty = useMemo(
@@ -455,6 +459,7 @@ export const SessionList = memo(function SessionList({
                     reachable[deviceKey(filtered)] === false ? ' · 连不上' : ''
                   }`
                 : `${devices.length} 台电脑 · ${devices.length - offline} 台在线`}
+              {reconnecting ? ' · tailnet 重连中' : ''}
             </Text>
           </View>
           {error ? (
@@ -555,6 +560,7 @@ export const SessionList = memo(function SessionList({
                 ]}
               >
                 {n > 0 ? <View style={[styles.needDot, { backgroundColor: t.amber }]} /> : null}
+                {reconnecting ? <PulseDot color={t.amber} size={5} active /> : null}
                 <Text
                   style={[styles.chipText, { color: machineColor(key, isDark) }]}
                   numberOfLines={1}
@@ -619,6 +625,7 @@ const SessionRow = memo(function SessionRow({
   row,
   selected,
   machine,
+  reconnecting,
   onOpen,
   onDeleteRow,
   onPinRow,
@@ -629,6 +636,7 @@ const SessionRow = memo(function SessionRow({
   row: OverviewRow;
   selected: boolean;
   machine: boolean;
+  reconnecting?: boolean;
   onOpen: (deviceIndex: number, id: string) => void;
   onDeleteRow: (row: OverviewRow) => void;
   onPinRow: (row: OverviewRow) => void;
@@ -714,6 +722,7 @@ const SessionRow = memo(function SessionRow({
           <View style={styles.rowSubRow}>
             {machine ? (
               <>
+                {reconnecting ? <PulseDot color={t.amber} size={5} active /> : null}
                 <Text
                   style={[styles.rowMachine, { color: machineColor(row.key, isDark) }]}
                   numberOfLines={1}

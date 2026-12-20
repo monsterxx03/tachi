@@ -31,7 +31,9 @@ import { useMobile } from './src/state/mobile';
 import type { OverviewRow } from './src/state/overview';
 import { ThemeProvider, useTheme } from './src/theme/ThemeContext';
 import { Chat } from './src/ui/Chat';
+import { FileTree } from './src/ui/FileTree';
 import { FileViewer } from './src/ui/FileViewer';
+import { previewMimeType } from './src/ui/fileKind';
 import { FileLinkProvider } from './src/ui/Markdown';
 import { Pairing } from './src/ui/Pairing';
 import { planFromVO, type PlanData } from './src/ui/plan';
@@ -112,6 +114,10 @@ interface ChatPaneProps {
   terminalTarget: string;
   onOpenTerminal: (name?: string) => void;
   onCloseTerminal: () => void;
+  showFiles: boolean;
+  onOpenFiles: () => void;
+  onCloseFiles: () => void;
+  tailnetReconnecting: boolean;
   openFile: AttachmentRef | null;
   setOpenFile: (f: AttachmentRef | null) => void;
   previewPath: string | null;
@@ -161,6 +167,10 @@ const ChatPane = memo(function ChatPane({
   terminalTarget,
   onOpenTerminal,
   onCloseTerminal,
+  showFiles,
+  onOpenFiles,
+  onCloseFiles,
+  tailnetReconnecting,
   openFile,
   setOpenFile,
   previewPath,
@@ -183,7 +193,7 @@ const ChatPane = memo(function ChatPane({
   const showTerminalRef = useRef(showTerminal);
   showTerminalRef.current = showTerminal;
   const overlayOpenRef = useRef(false);
-  overlayOpenRef.current = Boolean(openFile || previewPath || showInfo);
+  overlayOpenRef.current = Boolean(openFile || previewPath || showInfo || showFiles);
   const attachmentsRef = useRef(chat.snapshot?.attachments);
   attachmentsRef.current = chat.snapshot?.attachments;
 
@@ -303,19 +313,11 @@ const ChatPane = memo(function ChatPane({
 
   if (previewPath && pairing && openId) {
     const baseName = previewPath.split('/').pop() || previewPath;
-    const lower = baseName.toLowerCase();
-    const mimeType =
-      lower.endsWith('.png') ? 'image/png'
-      : lower.endsWith('.jpg') || lower.endsWith('.jpeg') ? 'image/jpeg'
-      : lower.endsWith('.webp') ? 'image/webp'
-      : lower.endsWith('.gif') ? 'image/gif'
-      : lower.endsWith('.md') || lower.endsWith('.markdown') ? 'text/markdown'
-      : 'text/plain';
     return (
       <FileViewer
         pairing={pairing}
         sessionId={openId}
-        file={{ id: previewPath, name: baseName, mimeType, size: 0, downloadable: true }}
+        file={{ id: previewPath, name: baseName, mimeType: previewMimeType(baseName), size: 0, downloadable: true }}
         sourceOverride={api.previewFile(pairing, openId, previewPath)}
         onClose={onClosePreview}
       />
@@ -341,7 +343,7 @@ const ChatPane = memo(function ChatPane({
   if (inChat && chat.snapshot)
     return (
       <View style={styles.root}>
-        <View style={StyleSheet.absoluteFill} pointerEvents={showTerminal ? 'none' : 'auto'}>
+        <View style={StyleSheet.absoluteFill} pointerEvents={showTerminal || showFiles ? 'none' : 'auto'}>
           <FileLinkProvider onOpenPath={onOpenPreviewPath}>
             <Chat
               sessions={sessions}
@@ -354,6 +356,8 @@ const ChatPane = memo(function ChatPane({
               loadAgents={loadAgents}
               loadCommands={loadCommands}
               onOpenTerminal={onOpenTerminal}
+              onOpenFiles={onOpenFiles}
+              reconnecting={tailnetReconnecting}
               terminalBadge={terminalBadge}
               fallbackPlan={fallbackPlan}
               draftInsert={draftInsert}
@@ -390,6 +394,12 @@ const ChatPane = memo(function ChatPane({
             />
           </FileLinkProvider>
         </View>
+        {showFiles && pairing && openId ? (
+          // 文件树盖在聊天页上面（不是替换它）：右滑时底下露出来的是消息页，不是会话列表。
+          <View style={StyleSheet.absoluteFill}>
+            <FileTree pairing={pairing} sessionId={openId} onClose={onCloseFiles} />
+          </View>
+        ) : null}
         {showTerminal && pairing && openId ? (
           <View style={StyleSheet.absoluteFill}>
             <TerminalView
@@ -459,6 +469,7 @@ function Shell() {
   const [creating, setCreating] = useState(false);
   const [showInfo, setShowInfo] = useState(false);
   const [showTerminal, setShowTerminal] = useState(false);
+  const [showFiles, setShowFiles] = useState(false);
   const [terminalTarget, setTerminalTarget] = useState('');
   const [openFile, setOpenFile] = useState<AttachmentRef | null>(null);
   const [previewPath, setPreviewPath] = useState<string | null>(null);
@@ -468,10 +479,13 @@ function Shell() {
     setShowTerminal(true);
   }, []);
   const onCloseTerminal = useCallback(() => setShowTerminal(false), []);
+  const onOpenFiles = useCallback(() => setShowFiles(true), []);
+  const onCloseFiles = useCallback(() => setShowFiles(false), []);
   useEffect(() => {
     setShowTerminal(false);
     setTerminalTarget('');
     setPreviewPath(null);
+    setShowFiles(false);
   }, [m.openId]);
 
   // 键盘高度在 UI 线程动画：iOS 跟随 keyboardWillShow 同步升降，无延迟跳变，
@@ -526,6 +540,10 @@ function Shell() {
         setShowTerminal(false);
         return true;
       }
+      if (showFiles) {
+        setShowFiles(false);
+        return true;
+      }
       if (showInfo) {
         setShowInfo(false);
         return true;
@@ -554,7 +572,7 @@ function Shell() {
       return false;
     });
     return () => sub.remove();
-  }, [openFile, previewPath, showTerminal, showInfo, showNew, showSettings, deviceDetail, addingDevice, openIdRef, closeChat, wide, sideCollapsed]);
+  }, [openFile, previewPath, showTerminal, showFiles, showInfo, showNew, showSettings, deviceDetail, addingDevice, openIdRef, closeChat, wide, sideCollapsed]);
 
   useEffect(() => {
     const sub = AppState.addEventListener('change', (state) => {
@@ -603,6 +621,7 @@ function Shell() {
       onPin={m.setPinnedOn}
       onRename={m.renameSessionOn}
       onForward={onForward}
+      reconnecting={m.tailnet.view.phase === 'starting'}
     />
   );
 
@@ -647,6 +666,10 @@ function Shell() {
     terminalTarget,
     onOpenTerminal,
     onCloseTerminal,
+    showFiles,
+    onOpenFiles,
+    onCloseFiles,
+    tailnetReconnecting: m.tailnet.view.phase === 'starting',
     openFile,
     setOpenFile,
     previewPath,

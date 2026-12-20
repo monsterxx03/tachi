@@ -32,7 +32,7 @@ export function NewSession({
   onCreate: (deviceIndex: number, opts: { projectId?: string; workingDir?: string }) => void;
 }) {
   const { tokens: t, isDark } = useTheme();
-  const back = useEdgeBack(onClose);
+  const back = useEdgeBack(onClose, { unmounts: true });
   // 只有一台电脑时直接默认选中，省去多余一步点击；多台时仍要求手选，避免建错机器
   const [deviceIndex, setDeviceIndex] = useState<number | null>(() => (devices.length === 1 ? 0 : null));
   const [projects, setProjects] = useState<ProjectRef[]>([]);

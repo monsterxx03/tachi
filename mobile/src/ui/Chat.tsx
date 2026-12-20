@@ -1140,6 +1140,7 @@ export const Chat = memo(function Chat({
   notices,
   onDismissNotice,
   onOpenTerminal,
+  onOpenFiles,
   terminalBadge,
   fallbackPlan,
   draftInsert,
@@ -1173,6 +1174,7 @@ export const Chat = memo(function Chat({
   loadAgents,
   machine,
   machineColor,
+  reconnecting,
 }: {
   snapshot: Snapshot;
   /** 全部对话，`#s:` 的候选就来自这里 —— 手机手里本来就有这份列表，不必为补全再问一次服务端。 */
@@ -1183,6 +1185,8 @@ export const Chat = memo(function Chat({
   loadCommands: () => Promise<{ commands: CommandDef[]; skills: CommandDef[] }>;
   /** 打开终端视图（可选指定默认选中的终端标签） */
   onOpenTerminal?: (name?: string) => void;
+  /** 打开文件树（会话工作目录，点文件预览） */
+  onOpenFiles?: () => void;
   /** 终端按钮状态：有任务在跑 / 有命令等待输入 */
   terminalBadge?: { hasLive: boolean; waitingName?: string; waitingReason?: string };
   /** 从磁盘读取的最新计划（长对话翻页或重连后兜底展示） */
@@ -1205,6 +1209,8 @@ export const Chat = memo(function Chat({
   machine?: string;
   /** 那台机器的身份色（`ui/machineColor.ts`）；不给就退回主题的蓝 */
   machineColor?: string;
+  /** tailnet 节点正在重连（启动 / 重启中）：机器标签上亮一个呼吸点 */
+  reconnecting?: boolean;
   live: Live;
   /** /btw 旁注（见 api/types 的 BtwNote）。它不是对话的一部分：桌面不写，重载就没了。 */
   btw: BtwNote[];
@@ -1352,7 +1358,8 @@ export const Chat = memo(function Chat({
     [notices, onDismissNotice, btw, liveTail, asks, showWaiting, renderBody, t],
   );
 
-  const back = useEdgeBack(onEdgeBack, { resetOnBack: onEdgeBack !== onBack });
+  // 窄屏：滑走就离开这段对话（Chat 卸载）；宽屏：只是收起侧栏，页面还挂着，得归位。
+  const back = useEdgeBack(onEdgeBack, { unmounts: onEdgeBack === onBack });
   // inverted 列表：offset 0 就是**最新那条**，越往上翻越大。所以「回到底部」= 滚到 0。
   const listRef = useRef<FlatList<Item>>(null);
   // 滚离底部时浮出那个胶囊。只有跨过阈值的那一帧过 JS —— 滚动事件一秒几十条，
@@ -1441,8 +1448,10 @@ export const Chat = memo(function Chat({
             ) : null}
           </View>
           {/* 副标题只放「只读事实」：在哪台机器上、花了多少、跑多快、上下文占了多少。
-              项目名与「空闲 / 正在跑」不再写在这里 —— 状态由右上角的胶囊说一次就够了。 */}
-          <Text style={[styles.headSub, { color: t.faint }]} numberOfLines={1}>
+              项目名与「空闲 / 正在跑 / 等你回答」不写在这里（顶栏不再挂状态胶囊）。 */}
+          <View style={styles.headSubRow}>
+            {reconnecting ? <PulseDot color={t.amber} size={5} active /> : null}
+            <Text style={[styles.headSub, { color: t.faint }]} numberOfLines={1}>
             {machine ? <Text style={{ color: machineColor ?? t.accent2 }}>{machine}</Text> : null}
             {machine ? ' · ' : ''}
             <Text style={[{ color: t.dim }, TABULAR_NUMS]}>¥{snapshot.usage.cost.toFixed(3)}</Text>
@@ -1453,7 +1462,18 @@ export const Chat = memo(function Chat({
             {' · '}
             <Text style={[{ color: headCtxColor }, TABULAR_NUMS]}>{Math.round(headCtxRatio * 100)}%</Text>
           </Text>
+          </View>
         </Pressable>
+        {onOpenFiles ? (
+          <Pressable
+            onPress={onOpenFiles}
+            accessibilityRole="button"
+            accessibilityLabel="浏览文件"
+            style={({ pressed }) => [styles.termBtn, pressed && { backgroundColor: t.wash }]}
+          >
+            <Feather name="folder" size={20} color={t.dim} />
+          </Pressable>
+        ) : null}
         {onOpenTerminal ? (
           <Pressable
             onPress={() => onOpenTerminal(terminalBadge?.waitingName)}
@@ -1480,7 +1500,6 @@ export const Chat = memo(function Chat({
             ) : null}
           </Pressable>
         ) : null}
-        <StatePill session={s} t={t} />
       </View>
 
       <MetaStrip snapshot={snapshot} onOpenInfo={onOpenInfo} onOpenModels={openModelsBar} />
@@ -1620,31 +1639,6 @@ export const Chat = memo(function Chat({
   );
 });
 
-function StatePill({ session, t }: { session: Snapshot['session']; t: ThemeTokens }) {
-  const label = session.readOnly
-    ? '只读'
-    : session.waiting === '等待你的授权'
-      ? '等你授权'
-      : session.waiting === '等待你的回答'
-        ? '等你回答'
-        : session.running
-          ? '在跑'
-          : '空闲';
-  const tone =
-    session.waiting !== ''
-      ? { color: t.amber, borderColor: t.amberLine, backgroundColor: t.amberWash }
-      : session.running
-        ? { color: t.accent2, borderColor: t.accentLine, backgroundColor: t.accentSoft }
-        : { color: t.faint, borderColor: t.border };
-  const isLive = !session.readOnly && session.waiting === '' && session.running;
-  return (
-    <View style={[styles.statePill, tone]}>
-      {isLive ? <PulseDot color={t.accent} size={5} active /> : null}
-      <Text style={{ color: tone.color, fontSize: 12.5 }}>{label}</Text>
-    </View>
-  );
-}
-
 const styles = StyleSheet.create({
   root: { flex: 1 },
   header: {
@@ -1661,18 +1655,8 @@ const styles = StyleSheet.create({
   headTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   headTag: { borderWidth: 1, borderRadius: 20, paddingHorizontal: 8, paddingVertical: 3 },
   headTagText: { fontSize: 11.5 },
-  headSub: { fontSize: 12.5, marginTop: 2 },
-  statePill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    borderWidth: 1,
-    borderColor: 'transparent',
-    borderRadius: 20,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    marginRight: 4,
-  },
+  headSub: { fontSize: 12.5, marginTop: 2, flexShrink: 1 },
+  headSubRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   termBtn: {
     width: 44,
     height: 44,

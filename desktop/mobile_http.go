@@ -822,3 +822,71 @@ func (m *mobileServer) handlePreviewFile(w http.ResponseWriter, r *http.Request)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	_, _ = io.Copy(w, f)
 }
+
+// mobileRootVO is one workspace root the phone's file tree can start in.
+type mobileRootVO struct {
+	Path string `json:"path"`
+	// Label is how the root is named (a base name, or the full path when two roots share one) —
+	// the same string the desktop tree shows (rootLabels), computed by the same rule.
+	Label  string `json:"label,omitempty"`
+	Exists bool   `json:"exists"`
+}
+
+// mobileRootsVO is where the phone's file browser starts: the session's workspace roots, primary
+// first. A session with one root needs nothing more than that path.
+type mobileRootsVO struct {
+	Primary string         `json:"primary"`
+	Roots   []mobileRootVO `json:"roots"`
+}
+
+// handleRoots answers this session's workspace roots (primary + additional), each with the label
+// and whether it still exists on disk.
+func (m *mobileServer) handleRoots(w http.ResponseWriter, r *http.Request) {
+	id, ok := m.requireMobileSession(w, r)
+	if !ok {
+		return
+	}
+	primary, additional := m.desk.sessionRoots(id)
+	labels := rootLabels(primary, additional)
+	out := mobileRootsVO{Primary: primary, Roots: []mobileRootVO{}}
+	for _, dir := range append([]string{primary}, additional...) {
+		if dir == "" {
+			continue
+		}
+		info, err := os.Stat(dir)
+		out.Roots = append(out.Roots, mobileRootVO{
+			Path:   dir,
+			Label:  labels[dir],
+			Exists: err == nil && info.IsDir(),
+		})
+	}
+	mobileWriteJSON(w, out)
+}
+
+// handleTree lists ONE directory of this session's workspace for the phone's file tree. It is the
+// same one-layer listing the desktop column uses (listWorkspaceDir), so the two cannot disagree
+// about containment, sort order, .git hiding or the ignored marks — and a path outside the
+// session's roots is the same 403 the preview route answers. A directory that cannot be read
+// still answers 200 with Error set (a sentence the phone shows), because the path WAS allowed:
+// "this directory is gone / unreadable" is not the same fact as "you may not look here".
+func (m *mobileServer) handleTree(w http.ResponseWriter, r *http.Request) {
+	id, ok := m.requireMobileSession(w, r)
+	if !ok {
+		return
+	}
+	raw := strings.TrimSpace(r.URL.Query().Get("path"))
+	if raw == "" || !filepath.IsAbs(raw) {
+		mobileFail(w, http.StatusBadRequest, "bad_request")
+		return
+	}
+	primary, additional := m.desk.sessionRoots(id)
+	if primary == "" {
+		mobileWriteJSON(w, m.desk.listWorkspaceDir(id, raw))
+		return
+	}
+	if _, ok := rootContaining(append([]string{primary}, additional...), filepath.Clean(raw)); !ok {
+		mobileFail(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	mobileWriteJSON(w, m.desk.listWorkspaceDir(id, raw))
+}

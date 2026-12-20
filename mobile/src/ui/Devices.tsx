@@ -46,7 +46,7 @@ export function Devices({
   tailnet: TailnetApi;
 }) {
   const { tokens: t, isDark, mode, setMode } = useTheme();
-  const back = useEdgeBack(onBack);
+  const back = useEdgeBack(onBack, { unmounts: true });
   const [keyDraft, setKeyDraft] = useState('');
   const [hostDraft, setHostDraft] = useState('');
   const [keyErr, setKeyErr] = useState<string | null>(null);

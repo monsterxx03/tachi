@@ -130,7 +130,13 @@ type FileTreeMemoVO struct {
 // empty listing, because "nothing here" and "I would not look" are different facts and the reader
 // is the one who has to act on them.
 func (s *AgentService) ListWorkspaceDir(sessionID, path string) DirListingVO {
-	primary, additional := s.desk.sessionRoots(sessionID)
+	return s.desk.listWorkspaceDir(sessionID, path)
+}
+
+// listWorkspaceDir is the same listing without the bound service — the mobile HTTP routes
+// talk to desktopApp, not to AgentService.
+func (d *desktopApp) listWorkspaceDir(sessionID, path string) DirListingVO {
+	primary, additional := d.sessionRoots(sessionID)
 	if primary == "" {
 		return DirListingVO{Path: path, Error: "这个会话还没有工作目录"}
 	}

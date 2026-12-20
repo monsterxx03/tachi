@@ -40,7 +40,7 @@ export function Pairing({
   const [err, setErr] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
   // 从设置页「添加电脑」进来时才有返回；首次配对没有上一屏，手势自然无效
-  const back = useEdgeBack(onClose);
+  const back = useEdgeBack(onClose, { unmounts: true });
 
   async function test(given?: PairingInfo) {
     const target: PairingInfo = given ?? {

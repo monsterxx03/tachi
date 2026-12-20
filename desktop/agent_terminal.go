@@ -5,8 +5,10 @@ package main
 // Each desktop session enables libghostty-vt on its ProcessManager so running
 // background commands and auto-backgrounded long commands render live colored
 // HTML for the right-side terminal panel while giving the AI clean plain text.
-// Finished terminals stay viewable via the bounded archive in ProcessManager
-// until the session's agent is closed.
+// The panel lists only LIVE terminals — running AI tasks (including ones waiting
+// for input) and the user's auxiliary shells. A finished task is not a tab: it
+// drops off the moment it exits. Its final screen still sits in ProcessManager's
+// bounded archive, because the AI's own snapshot reads use that archive.
 
 import (
 	"os"
@@ -99,15 +101,20 @@ func (s *AgentService) StartSessionShell(id string) StartShellResultVO {
 	return StartShellResultVO{Name: name}
 }
 
-// ListSessionTerminals returns running terminals first (AI commands and user
-// auxiliary shells), then recently finished snapshots of session id. Never returns nil.
+// ListSessionTerminals returns what the terminal panel shows: running AI commands
+// (including the ones waiting for the user to type something), then the user's
+// auxiliary shells. Finished tasks are left out on purpose — an exited command
+// closes its own tab (see the file comment). Never returns nil.
 func (s *AgentService) ListSessionTerminals(id string) []TerminalEntryVO {
-	// Place running AI tasks first, then finished AI tasks, and append user shells
-	// chronologically on the right so newly opened shells always land at the rightmost tab.
-	var runningTasks, finishedTasks []TerminalEntryVO
+	// Running AI tasks first, then user shells chronologically on the right so
+	// newly opened shells always land at the rightmost tab.
+	var runningTasks []TerminalEntryVO
 	if a, _ := s.desk.agentOf(id); a != nil && a.Config.ProcessManager != nil {
 		for _, e := range a.Config.ProcessManager.ListTerminalEntries() {
-			vo := TerminalEntryVO{
+			if !e.Running {
+				continue
+			}
+			runningTasks = append(runningTasks, TerminalEntryVO{
 				Name:          e.Name,
 				Kind:          termKindTask,
 				Command:       e.Command,
@@ -123,18 +130,12 @@ func (s *AgentService) ListSessionTerminals(id string) []TerminalEntryVO {
 				Privacy:       e.Privacy,
 				WaitingInput:  e.WaitingInput,
 				WaitingReason: e.WaitingReason,
-			}
-			if vo.Running {
-				runningTasks = append(runningTasks, vo)
-			} else {
-				finishedTasks = append(finishedTasks, vo)
-			}
+			})
 		}
 	}
 	shells := s.desk.listUserShells(id)
-	merged := make([]TerminalEntryVO, 0, len(runningTasks)+len(finishedTasks)+len(shells))
+	merged := make([]TerminalEntryVO, 0, len(runningTasks)+len(shells))
 	merged = append(merged, runningTasks...)
-	merged = append(merged, finishedTasks...)
 	merged = append(merged, shells...)
 	return merged
 }

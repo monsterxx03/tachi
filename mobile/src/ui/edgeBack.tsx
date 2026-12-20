@@ -15,9 +15,16 @@ export const SCREEN = Dimensions.get('window').width;
 
 /**
  * 从屏幕左缘往右划 = 返回上一屏。手势与动画全在 UI 线程执行。
+ *
+ * 动画走完把整页推到屏幕右侧；`onBack` 之后要不要把画面拉回原位，取决于这页还在不在：
+ * - **默认归位**（调用方不声明）——`onBack` 只是换内容（退到上一级、收起侧栏），页面还挂着。
+ *   不归位的话画面停在屏幕外：手机端会话列表垫在聊天页下面，露出来的就是列表，而且盖在上面
+ *   的容器还挡着触摸，表现成「退回列表并卡死」。宁可默认安全。
+ * - `{ unmounts: true }`——`onBack` 会让这一页卸载（关闭浮层 / 离开这一屏）。这时不在卸载前
+ *   归位，否则会闪回原位造成撕裂。
  */
-export function useEdgeBack(onBack?: () => void, opts?: { resetOnBack?: boolean }) {
-  const resetOnBack = opts?.resetOnBack ?? false;
+export function useEdgeBack(onBack?: () => void, opts?: { unmounts?: boolean }) {
+  const resetOnBack = !(opts?.unmounts ?? false);
   const { width } = useWindowDimensions();
   const screenW = width > 0 ? width : SCREEN;
   const tx = useSharedValue(0);

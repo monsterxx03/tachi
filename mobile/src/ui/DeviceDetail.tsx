@@ -101,7 +101,7 @@ export function DeviceDetail({
   onSetAwake: (on: boolean, durationMin?: number) => Promise<string | null>;
 }) {
   const { tokens: t, isDark } = useTheme();
-  const back = useEdgeBack(onBack);
+  const back = useEdgeBack(onBack, { unmounts: true });
   const [editingName, setEditingName] = useState(false);
   const [draft, setDraft] = useState(device.label);
   const [showingQR, setShowingQR] = useState(false);

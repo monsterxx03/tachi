@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -80,6 +81,15 @@ func Start(stateDir, authKey, hostname, controlURL string) (string, error) {
 	}
 	if err := os.MkdirAll(stateDir, stateDirPerm); err != nil {
 		return failLocked(fmt.Errorf("tailnet: create state dir: %w", err))
+	}
+	// logpolicy.LogsDir only falls back to os.UserCacheDir / os.TempDir, neither of
+	// which exists in the gomobile process on Android, and panics without TS_LOGS_DIR.
+	logsDir := filepath.Join(stateDir, "logs")
+	if err := os.MkdirAll(logsDir, stateDirPerm); err != nil {
+		return failLocked(fmt.Errorf("tailnet: create logs dir: %w", err))
+	}
+	if err := os.Setenv("TS_LOGS_DIR", logsDir); err != nil {
+		return failLocked(fmt.Errorf("tailnet: set logs dir: %w", err))
 	}
 	hostname = strings.TrimSpace(hostname)
 	if hostname == "" {
