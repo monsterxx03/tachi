@@ -397,11 +397,11 @@ export const TerminalPanel = memo(function TerminalPanel({
     termInputRef.current?.focus({ preventScroll: true })
   }, [])
 
-  const loadList = useCallback(async (sid: string) => {
+  const loadList = useCallback(async (sid: string): Promise<TerminalEntryVO[] | null> => {
     if (!sid) {
       setEntries([])
       setListLoaded(true)
-      return
+      return []
     }
     try {
       const list = (await AgentService.ListSessionTerminals(sid)) || []
@@ -421,8 +421,10 @@ export const TerminalPanel = memo(function TerminalPanel({
         if (curSelected) onSelectNameRef.current('')
         setSnapshot(null)
       }
+      return list
     } catch {
       /* backend unavailable — keep current list */
+      return null
     }
   }, [])
 
@@ -445,6 +447,10 @@ export const TerminalPanel = memo(function TerminalPanel({
   }, [])
 
   // Initial load and reload on session switch only (never on tab switch).
+  // Opening the terminal panel with no auxiliary terminal yet starts one by itself — the panel is
+  // empty otherwise, and a reader who asked to see the terminal meant to have a prompt. It only
+  // fires on THIS first load: closing the last tab later while the panel stays open must not
+  // immediately spawn another one behind the reader's back.
   useEffect(() => {
     stickBottomRef.current = true
     switchingTabRef.current = true
@@ -454,7 +460,12 @@ export const TerminalPanel = memo(function TerminalPanel({
     setListLoaded(Boolean(cached))
     setSnapshot(selectedNameRef.current ? cached?.snapshots.get(selectedNameRef.current) ?? null : null)
     setInputErr('')
-    void loadList(sessionId)
+    let alive = true
+    void (async () => {
+      const list = await loadList(sessionId)
+      if (alive && list && list.length === 0) void handleNewShellRef.current()
+    })()
+    return () => { alive = false }
   }, [sessionId, loadList])
 
   // Load snapshot whenever the selected terminal changes, keeping the prior

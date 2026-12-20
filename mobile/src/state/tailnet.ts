@@ -39,6 +39,11 @@ export interface TailnetApi {
   start: (authKey: string, hostname: string) => Promise<void>;
   /** 断开：节点关掉，key 和设备名留着，下次点开启不用再粘一遍 */
   stop: () => Promise<void>;
+  /**
+   * 把节点重起一遍（用存着的 key 和名字）。锁屏回来后节点还在跑、却怎么都不通的时候用：
+   * 重启完成后 `onUp` 会再跑一遍，地址重新比、连接重建。
+   */
+  restart: () => Promise<void>;
 }
 
 /**
@@ -58,6 +63,7 @@ export function useTailnet(onUp: () => void): TailnetApi {
 
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
+  const prefsLoadedRef = useRef(false);
 
   // 启动：存过 key 并且上次是开着的 → 直接起节点（身份已经在，不用再填 key）。
   useEffect(() => {
@@ -66,6 +72,7 @@ export function useTailnet(onUp: () => void): TailnetApi {
       if (!tailnetSupported()) return;
       const p = (await loadTailnetPrefs()) ?? NO_PREFS;
       if (cancelled) return;
+      prefsLoadedRef.current = true;
       setPrefs(p);
       const st = await readTailnetStatus();
       if (cancelled) return;
@@ -114,6 +121,36 @@ export function useTailnet(onUp: () => void): TailnetApi {
     await stopTailnet();
     setNative({ running: false });
     setFound([]);
+  }, []);
+
+  const restart = useCallback(async () => {
+    const p = prefsRef.current;
+    if (!p.enabled) return;
+    setStarting(true);
+    const out = await startTailnet(p.authKey, p.hostname || DEFAULT_TAILNET_HOSTNAME);
+    setStarting(false);
+    setNative(out);
+    if (out.running) onUpRef.current();
+  }, []);
+
+  // 回前台：重新读一次节点状态。锁屏期间进程可能被系统挂了或杀了；节点没在跑、而开关
+  // 还是开着的，就照存着的 key 把它重新起起来（起完 onUp 会重新比地址、重建连接）。
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state !== 'active' || !tailnetSupported() || !prefsLoadedRef.current) return;
+      void (async () => {
+        const st = await readTailnetStatus();
+        setNative(st);
+        if (st.running || !prefsRef.current.enabled) return;
+        setStarting(true);
+        const p = prefsRef.current;
+        const out = await startTailnet(p.authKey, p.hostname || DEFAULT_TAILNET_HOSTNAME);
+        setStarting(false);
+        setNative(out);
+        if (out.running) onUpRef.current();
+      })();
+    });
+    return () => sub.remove();
   }, []);
 
   const view = useMemo<TailnetView>(() => {
@@ -193,5 +230,5 @@ export function useTailnet(onUp: () => void): TailnetApi {
     };
   }, [running]);
 
-  return { view, instances, refreshInstances, start, stop };
+  return { view, instances, refreshInstances, start, stop, restart };
 }

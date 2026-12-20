@@ -72,76 +72,47 @@ const STAY_AWAY = 320;
 /** 两次点击间隔在这以内算双击（回到底部） */
 const DOUBLE_TAP = 300;
 
-/** 细条：这一段对话花了多少、跑多快、上下文占了多少、用的哪个模型 */
+/** 读操作条：跳过审批的提示和模型切换。花费 / 速度 / 上下文这些只读数字在标题栏的副标题里 */
 const MetaStrip = memo(function MetaStrip({
   snapshot,
-  live,
   onOpenInfo,
   onOpenModels,
 }: {
   snapshot: Snapshot;
-  live: Live;
   onOpenInfo: () => void;
   onOpenModels: () => void;
 }) {
   const { tokens: t } = useTheme();
-  const { usage, context, model, session } = snapshot;
-  const ratio = context.window > 0 ? context.estimate / context.window : 0;
-  const ctxColor = ratio >= 0.9 ? t.red : ratio >= 0.75 ? t.amber : t.faint;
-  const streaming = session.running;
-  // 停下来的那一轮保留最后一次速度（桌面同一条规矩：工具边界之后变暗），
-  // 否则每轮结束后这里都退回「—」，看着像从没测到过。
-  const tps = live.tps || live.lastTps;
+  const { model, session } = snapshot;
 
   return (
     <View style={[styles.strip, { borderBottomColor: t.border }]}>
-      {/* 指标收进一个轻量药丸里（桌面把它们收进顶栏的 `.titlebar-metrics`），而不是一条通栏的底色 */}
-      <View style={[styles.metrics, { backgroundColor: t.wash }]}>
-        <Text style={[styles.money, TABULAR_NUMS, { color: t.dim }]}>¥{usage.cost.toFixed(3)}</Text>
-        <Text style={[styles.sep, { color: t.faint }]}>·</Text>
-        <View style={[styles.tps, { opacity: streaming ? 1 : 0.62 }]}>
-          <PulseDot color={streaming ? t.green : t.faint} size={5} active={streaming} />
-          <Text style={[TABULAR_NUMS, { color: streaming ? t.dim : t.faint, fontSize: 12.5 }]}>
-            {tps ? `${Math.round(tps)} tok/s` : '—'}
-          </Text>
-        </View>
-        <Text style={[styles.sep, { color: t.faint }]}>·</Text>
-        <Pressable onPress={onOpenInfo} style={styles.ctx}>
-          <View style={[styles.ctxBar, { backgroundColor: t.borderStrong }]}>
-            <View style={[styles.ctxFill, { width: `${Math.min(100, Math.round(ratio * 100))}%`, backgroundColor: ctxColor }]} />
-          </View>
-          <Text style={[TABULAR_NUMS, { color: ctxColor, fontSize: 12.5 }]}>{Math.round(ratio * 100)}%</Text>
-        </Pressable>
-      </View>
-
       {snapshot.skipApproval ? (
         <View style={[styles.skipChip, { borderColor: t.amberLine, backgroundColor: t.amberWash }]}>
-          <Text style={{ color: t.amber, fontSize: 11.5 }} numberOfLines={1}>跳过审批</Text>
+          <Text style={{ color: t.amber, fontSize: 12.5 }} numberOfLines={1}>跳过审批</Text>
         </View>
       ) : null}
 
-      <View style={styles.stripRight}>
-        {session.readOnly ? (
-          <Text style={[styles.chip, { color: t.faint, borderColor: t.border }]} numberOfLines={1}>
+      {session.readOnly ? (
+        <Text style={[styles.chip, { color: t.faint, borderColor: t.border }]} numberOfLines={1}>
+          {model}
+        </Text>
+      ) : (
+        <Pressable
+          onPress={onOpenModels}
+          style={({ pressed }) => [
+            styles.chipBtn,
+            { borderColor: t.borderStrong, backgroundColor: pressed ? t.wash : 'transparent' },
+          ]}
+        >
+          <Text style={{ color: t.dim, fontSize: 12.5 }} numberOfLines={1}>
             {model}
           </Text>
-        ) : (
-          <Pressable
-            onPress={onOpenModels}
-            style={({ pressed }) => [
-              styles.chipBtn,
-              { borderColor: t.borderStrong, backgroundColor: pressed ? t.wash : 'transparent' },
-            ]}
-          >
-            <Text style={{ color: t.dim, fontSize: 12.5 }} numberOfLines={1}>
-              {model}
-            </Text>
-          </Pressable>
-        )}
-        <Pressable onPress={onOpenInfo} style={styles.iconBtn}>
-          <Feather name="more-horizontal" size={19} color={t.faint} />
         </Pressable>
-      </View>
+      )}
+      <Pressable onPress={onOpenInfo} style={[styles.iconBtn, styles.stripRight]}>
+        <Feather name="more-horizontal" size={19} color={t.faint} />
+      </Pressable>
     </View>
   );
 });
@@ -299,6 +270,12 @@ function AttachItem({ icon, label, onPress }: { icon: keyof typeof Feather.glyph
  * 「已经发出去了」，而桌面那边是排队、在本轮工具调用结束后再插入。所以这里只有两件事：
  * 运行中发送 = 排队；「立即发送 · 打断」= 先停这一轮，等它真的结束了再把队列发出去。
  */
+// 草稿按会话存着（文字 + 还没发出去的附件）：草稿属于这一段对话的界面状态，但手机端切到终端页 /
+// 文件预览 / 会话信息 / 列表 / 新建或设置页时 Chat 会整个卸载，Composer 自己的 state 跟着就没了；
+// 换个会话再回来也一样。按 session id 存在模块级 Map 里，切回来时原样装回。
+type Draft = { text: string; files: Attach[] };
+const draftStore = new Map<string, Draft>();
+
 const Composer = memo(function Composer({
   running,
   waiting,
@@ -350,7 +327,8 @@ const Composer = memo(function Composer({
 }) {
   const { tokens: t } = useTheme();
   const insets = useSafeAreaInsets();
-  const [text, setText] = useState('');
+  const [draftSid, setDraftSid] = useState(currentId);
+  const [text, setText] = useState(() => draftStore.get(currentId)?.text ?? '');
   // 输入岛聚焦时换成赤陶的边（桌面 `.composer-box:focus-within` 那圈 --shadow-dock-focus）
   const [focused, setFocused] = useState(false);
   // 光标所在的那个 `#` 查询；null = 没有候选面板。起止点都记下来：插入时要把
@@ -358,9 +336,32 @@ const Composer = memo(function Composer({
   const [refPick, setRefPick] = useState<{ start: number; end: number; query: string } | null>(null);
   const caretRef = useRef(0);
   // 文本的镜像：onSelectionChange 里的闭包可能是上一个 render 的，读 state 会晚一拍。
-  const textRef = useRef('');
+  const textRef = useRef(text);
   // 待发的文件：传完的带 file，正在传的没有，失败的那条带 error（读者可以删掉它再来一次）
-  const [files, setFiles] = useState<Attach[]>([]);
+  const [files, setFiles] = useState<Attach[]>(() => draftStore.get(currentId)?.files ?? []);
+  // 换会话时（宽屏下 Composer 不卸载）先把上一位的草稿写回，再把这一位的装进来。在 render 里
+  // 同步，免得新会话的第一帧还挂着上一段对话的字。
+  // 传完的（file）和失败的（error）才进草稿：正在上传的那一条不进 —— 人走了之后那次上传的
+  // 回调已经无人接收，存进去就永远是个转圈的上传中。
+  const savableFiles = (list: Attach[]) => list.filter((f) => f.file || f.error);
+  if (draftSid !== currentId) {
+    const keep = savableFiles(files);
+    if (text || keep.length > 0) draftStore.set(draftSid, { text, files: keep });
+    else draftStore.delete(draftSid);
+    const saved = draftStore.get(currentId);
+    setDraftSid(currentId);
+    setText(saved?.text ?? '');
+    setFiles(saved?.files ?? []);
+    textRef.current = saved?.text ?? '';
+    caretRef.current = (saved?.text ?? '').length;
+  }
+  // 每次输入 / 改动附件都落进草稿；清空就把这一条删掉，不让空草稿一直挂着。
+  useEffect(() => {
+    if (!currentId || draftSid !== currentId) return;
+    const keep = files.filter((f) => f.file || f.error);
+    if (text || keep.length > 0) draftStore.set(currentId, { text, files: keep });
+    else draftStore.delete(currentId);
+  }, [currentId, draftSid, text, files]);
   const [menu, setMenu] = useState(false);
   const inputRef = useRef<ComponentRef<typeof TextInput>>(null);
   // 已经为「字还没提交」重试过一次；防止真的空着也反复失焦
@@ -747,7 +748,7 @@ const Composer = memo(function Composer({
         <View style={[styles.runHint, styles.column]}>
           <PulseDot color={short ? t.amber : t.accent} size={5} active />
           <Text style={{ color: t.faint, fontSize: 11.5 }} numberOfLines={1}>
-            {short ? `停在这里${short}` : '正在跑 · 发送会排队'}
+            {short ? `停在这里${short}` : '发送会排队'}
           </Text>
         </View>
       ) : null}
@@ -1391,6 +1392,9 @@ export const Chat = memo(function Chat({
     if (providers.length > 0) setModelPickerQuery('');
     else onOpenModels();
   }, [providers.length, onOpenModels]);
+  const headTps = live.tps || live.lastTps;
+  const headCtxRatio = snapshot.context.window > 0 ? snapshot.context.estimate / snapshot.context.window : 0;
+  const headCtxColor = headCtxRatio >= 0.9 ? t.red : headCtxRatio >= 0.75 ? t.amber : t.faint;
   const tapAt = useRef(0);
   const onPressTitle = useCallback(() => {
     const now = Date.now();
@@ -1436,11 +1440,18 @@ export const Chat = memo(function Chat({
               </View>
             ) : null}
           </View>
+          {/* 副标题只放「只读事实」：在哪台机器上、花了多少、跑多快、上下文占了多少。
+              项目名与「空闲 / 正在跑」不再写在这里 —— 状态由右上角的胶囊说一次就够了。 */}
           <Text style={[styles.headSub, { color: t.faint }]} numberOfLines={1}>
             {machine ? <Text style={{ color: machineColor ?? t.accent2 }}>{machine}</Text> : null}
             {machine ? ' · ' : ''}
-            {s.projectName ? `${s.projectName} · ` : ''}
-            {s.readOnly ? '来自别的任务' : s.running ? '正在跑' : '空闲'}
+            <Text style={[{ color: t.dim }, TABULAR_NUMS]}>¥{snapshot.usage.cost.toFixed(3)}</Text>
+            {' · '}
+            <Text style={[{ color: s.running ? t.dim : t.faint }, TABULAR_NUMS]}>
+              {headTps ? `${Math.round(headTps)} tok/s` : '—'}
+            </Text>
+            {' · '}
+            <Text style={[{ color: headCtxColor }, TABULAR_NUMS]}>{Math.round(headCtxRatio * 100)}%</Text>
           </Text>
         </Pressable>
         {onOpenTerminal ? (
@@ -1472,7 +1483,7 @@ export const Chat = memo(function Chat({
         <StatePill session={s} t={t} />
       </View>
 
-      <MetaStrip snapshot={snapshot} live={live} onOpenInfo={onOpenInfo} onOpenModels={openModelsBar} />
+      <MetaStrip snapshot={snapshot} onOpenInfo={onOpenInfo} onOpenModels={openModelsBar} />
 
       {onOpenTerminal && terminalBadge?.waitingName ? (
         <Pressable
@@ -1689,38 +1700,25 @@ const styles = StyleSheet.create({
   termWaitText: { flex: 1, fontSize: 13.5 },
   termWaitAct: { fontSize: 13.5, fontWeight: '600' },
 
+  // 系统字体放大（allowFontScaling）时这一行会装不下：让它换行，右半部分（模型 + ⋯）整块落到
+  // 下一行，而不是把模型名挤成只剩一个圆。正常字号下仍是一行。
   strip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    flexWrap: 'wrap',
+    rowGap: 6,
+    columnGap: 6,
     paddingHorizontal: 14,
     paddingVertical: 7,
     minHeight: 46,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  // 指标药丸（桌面 `.titlebar-metrics`：wash 底、pill 圆角）
-  // 禁止被右侧挤扁溢出到「跳过审批」上；空间紧张时由右侧模型名截断让位。
-  metrics: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 11,
-    paddingVertical: 6,
-    borderRadius: 999,
-    flexShrink: 0,
-    overflow: 'hidden',
-  },
-  money: { fontSize: 12.5, fontWeight: '600' },
-  sep: { fontSize: 12.5, opacity: 0.45 },
-  tps: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-  tpsDot: { width: 5, height: 5, borderRadius: 2.5 },
-  ctx: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  ctxBar: { width: 26, height: 5, borderRadius: 3, overflow: 'hidden' },
-  ctxFill: { height: 5, borderRadius: 3 },
-  skipChip: { borderWidth: 1, borderRadius: 20, paddingHorizontal: 9, paddingVertical: 5, flexShrink: 0 },
-  stripRight: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 6, minWidth: 0 },
-  chip: { fontSize: 12.5, borderWidth: 1, borderRadius: 20, paddingHorizontal: 12, paddingVertical: 7, maxWidth: 160, minWidth: 0, flexShrink: 1 },
-  chipBtn: { borderWidth: 1, borderRadius: 20, paddingHorizontal: 12, paddingVertical: 7, maxWidth: 160, minWidth: 0, flexShrink: 1 },
+  skipChip: { borderWidth: 1, borderRadius: 20, paddingHorizontal: 12, paddingVertical: 7, flexShrink: 0 },
+  // 「跳过审批」和模型紧挨着排在一块，⚙ 用 marginLeft:auto 顶到最右 —— 不把它们分到两端。
+  // 模型名过长时自己截断（maxWidth），不挤掉左边的标签。
+  stripRight: { marginLeft: 'auto' },
+  chip: { fontSize: 12.5, borderWidth: 1, borderRadius: 20, paddingHorizontal: 12, paddingVertical: 7, maxWidth: 200, minWidth: 56, flexShrink: 1 },
+  chipBtn: { fontSize: 12.5, borderWidth: 1, borderRadius: 20, paddingHorizontal: 12, paddingVertical: 7, maxWidth: 200, minWidth: 56, flexShrink: 1 },
   iconBtn: { width: 40, height: 40, borderRadius: 10, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
 
   messages: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 20 },

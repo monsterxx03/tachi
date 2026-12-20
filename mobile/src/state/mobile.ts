@@ -22,6 +22,7 @@ import { commandTitle, FALLBACK_MOBILE_COMMANDS, skipsLocalEcho } from '../ui/sl
 import { displayOf } from './attach';
 import { applyEvent, emptyChat, messageOfError, type ChatState } from './chat';
 import { buildOverview, waitingCount, type OverviewRow } from './overview';
+import { tailnetAddresses } from '../api/tailnet';
 import { useTailnet, type TailnetApi } from './tailnet';
 
 /**
@@ -31,6 +32,8 @@ import { useTailnet, type TailnetApi } from './tailnet';
 const DROP_HEAL_GAP_MS = 5_000;
 /** 探测全失败时换地址的节流。它比探测间隔长：换过去之后要留出重连的时间，否则会来回跳。 */
 const ROTATE_GAP_MS = 12_000;
+/** 回前台那次探测自己的超时：只回答「tailnet 这条现在通不通」，不宜像平时那样等 8 秒 */
+const RESUME_TAILNET_PROBE_MS = 2_000;
 /**
  * tailnet 自动发现多久跑一轮（只在前台）。发现的就是局域网/越网都走同一条路：
  * 探 tailnet 里在线设备的 8787，是 Tachi 就领令牌、加进设备簿。
@@ -531,6 +534,30 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
   tailnetUpRef.current = tailnet.view.phase === 'running';
   const tailnetInstancesRef = useRef(tailnet.instances);
   tailnetInstancesRef.current = tailnet.instances;
+  const tailnetRestartRef = useRef(tailnet.restart);
+  tailnetRestartRef.current = tailnet.restart;
+
+  /**
+   * 回前台时校正地址，外加上 tailnet 节点这一层。
+   *
+   * 节点「在跑」不等于能用：锁屏挂起后 tsnet 的 dial 经常已经坏了（手动断开再开就好），
+   * 而状态表里仍是 running，所以看「地址通不通」才算数。这里直接拿这台机器的 tailnet
+   * 地址做一次短超时探测：不通就把节点重启（onUp 会重新比地址并重连）。只探 tailnet
+   * 地址，不探局域网。
+   */
+  const healOnResume = useCallback(
+    async (dev: Pairing) => {
+      void heal(dev);
+      if (!tailnetUpRef.current) return;
+      const tails = tailnetAddresses(normalizeAddresses(dev));
+      if (tails.length === 0) return;
+      const probe = async () =>
+        (await fastestPairing({ ...dev, baseUrl: tails[0], urls: tails }, RESUME_TAILNET_PROBE_MS)) != null;
+      if (await probe()) return;
+      if (tailnetUpRef.current) void tailnetRestartRef.current();
+    },
+    [heal],
+  );
 
   // 启动时读一次「记住的电脑」：列表 + 当前那一台；同时把上次看到的会话列表画出来
   useEffect(() => {
@@ -1147,12 +1174,12 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
     if (!pairing) return;
     // 回前台最常见的变化是「网络换了」（离开家 / 回到家）：比一次才知道该走哪条地址。
     // 它不挡着下面的读取 —— 真要换地址，那次 setPairing 会自己把连接重建一遍。
-    void heal(pairing);
+    void healOnResume(pairing);
     // 所有机器一起重读：挂后台期间别的机器上也发生了事，只重读当前这台会留下过时的列表
     await refreshAll();
     // 回前台也顺带再找一遍 tailnet（别的机器可能刚开机）
     void discoverTailnet();
-  }, [reload, pairing, heal, refreshAll, discoverTailnet]);
+  }, [reload, pairing, healOnResume, refreshAll, discoverTailnet]);
 
   /**
    * 上滑翻页：游标是画面上最旧一条的记录序号（协议里那条：不是时间戳 —— 时间戳会撞）。

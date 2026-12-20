@@ -388,6 +388,15 @@ export const TerminalView = memo(function TerminalView({
     }
   }, [startingShell, pairing, sessionId, onRefreshList, loadSnapshot]);
 
+  // 打开终端页时，如果这段会话还没有任何终端，自动新建一个辅助终端。只在第一次拿到列表时试
+  // 一次（按会话记）：之后读者自己关掉最后一个标签，不会被立刻又开一个。
+  const autoStartedRef = useRef('');
+  useEffect(() => {
+    if (!loaded || autoStartedRef.current === sessionId) return;
+    autoStartedRef.current = sessionId;
+    if (entries.length === 0) void handleNewShell();
+  }, [loaded, entries.length, sessionId, handleNewShell]);
+
   const handleStop = useCallback(async () => {
     if (!snapshot?.name || !snapshot.running || stopping) return;
     hapticMedium();

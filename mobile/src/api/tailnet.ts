@@ -95,6 +95,19 @@ export function isTailnetHost(host: string): boolean {
   return h.endsWith('.ts.net');
 }
 
+/** 一组地址里只留 tailnet 的那些（100.x / *.ts.net） */
+export function tailnetAddresses(urls: string[]): string[] {
+  return urls.filter((raw) => {
+    const m = /^https?:\/\/(\[[^\]]+\]|[^/:?#]+)/i.exec(raw.trim());
+    return m ? isTailnetHost(m[1]) : false;
+  });
+}
+
+/** 这组地址里有没有 tailnet 的（100.x / *.ts.net）—— 有，才值得为「节点没恢复」去重启它 */
+export function hasTailnetAddress(urls: string[]): boolean {
+  return tailnetAddresses(urls).length > 0;
+}
+
 /**
  * 把一条 URL 改写成走回环网关的形状（纯函数，测试用）。
  * 只改写 http:// 和 ws:// 的 tailnet 地址；别的地址、没有网关时原样返回。

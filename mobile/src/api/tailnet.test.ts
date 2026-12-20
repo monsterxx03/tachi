@@ -1,4 +1,4 @@
-import { isTailnetHost, mapTailnetUrl } from './tailnet';
+import { hasTailnetAddress, isTailnetHost, mapTailnetUrl, tailnetAddresses } from './tailnet';
 
 const GW = { addr: '127.0.0.1:4567', secret: 's3cr3t' };
 
@@ -24,6 +24,24 @@ describe('isTailnetHost', () => {
     expect(isTailnetHost('127.0.0.1')).toBe(false);
     expect(isTailnetHost('example.com')).toBe(false);
     expect(isTailnetHost('')).toBe(false);
+  });
+});
+
+describe('hasTailnetAddress', () => {
+  it('flags a list that contains any tailnet address', () => {
+    expect(hasTailnetAddress(['http://192.168.1.10:8787'])).toBe(false);
+    expect(hasTailnetAddress(['http://192.168.1.10:8787', 'http://100.82.88.50:8787'])).toBe(true);
+    expect(hasTailnetAddress(['https://my-mac.tail1234.ts.net'])).toBe(true);
+    expect(hasTailnetAddress(['http://[fd7a:115c:a1e0::1]:8787'])).toBe(true);
+    expect(hasTailnetAddress([])).toBe(false);
+    expect(hasTailnetAddress(['not a url', 'http://100.63.0.1:8787'])).toBe(false);
+  });
+
+  it('keeps only the tailnet URLs', () => {
+    expect(
+      tailnetAddresses(['http://192.168.1.10:8787', 'http://100.82.88.50:8787', 'https://nas.tail1234.ts.net']),
+    ).toEqual(['http://100.82.88.50:8787', 'https://nas.tail1234.ts.net']);
+    expect(tailnetAddresses([])).toEqual([]);
   });
 });
 

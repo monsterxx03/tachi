@@ -70,6 +70,17 @@ export interface ChatState {
 
 export const emptyChat: ChatState = { snapshot: null, live: emptyLive, btw: [], notices: [], terminalVersion: 0 };
 
+/**
+ * 两段话算不算「同一段」：只看文字本身，空白差别（流式里没落的换行、首尾空格）不算；
+ * 一方是另一方的片段（流式断在最后一块之前）也算同一段。
+ */
+function sameReply(a: string, b: string): boolean {
+  const norm = (s: string) => s.replace(/\s+/g, ' ').trim();
+  const x = norm(a);
+  const y = norm(b);
+  return x !== '' && (x === y || x.includes(y) || y.includes(x));
+}
+
 /** 判断上一轮实时流出的纯文本是否未落盘（典型如 /skill list、/trim、/stopall 的输出） */
 function ephemeralLiveText(st: ChatState, nextSnap: Snapshot): string {
   if (!st.snapshot || st.snapshot.session.id !== nextSnap.session.id) return '';
@@ -84,7 +95,7 @@ function ephemeralLiveText(st: ChatState, nextSnap: Snapshot): string {
   // 如果磁盘快照最后几条助手消息里已经包含了这段文本，说明是正常落盘的回复，无需另挂便签
   for (let i = nextSnap.messages.length - 1; i >= Math.max(0, nextSnap.messages.length - 4); i--) {
     const m = nextSnap.messages[i];
-    if (m.role === 'assistant' && m.content.trim() === text) return '';
+    if (m.role === 'assistant' && sameReply(m.content, text)) return '';
   }
   return text;
 }
@@ -130,19 +141,27 @@ export function applyEvent(
       const sameSession = st.snapshot?.session.id === ev.snapshot.session.id;
       const prevNotices = sameSession ? (st.notices ?? []) : [];
       const extraText = ephemeralLiveText(st, ev.snapshot);
-      const nextNotices = extraText
-        ? [
-            ...prevNotices,
-            {
-              id: `cmd-${Date.now()}-${prevNotices.length}`,
-              title: st.snapshot?.state.detail?.startsWith('/') ? st.snapshot.state.detail : '命令输出',
-              text: extraText,
-            },
-          ]
-        : prevNotices;
+      const slashDetail = st.snapshot?.state.detail ?? '';
+      const slashCommand = slashDetail.startsWith('/');
+      // 这一轮还在跑、快照里又没有这段文字：那是**正在写的回复**（解锁、重连、lagged 都会在
+      // 这一刻重读一次快照，而记录里还没有这句还没写完的话）。它不是命令输出 —— 不能挂「命令
+      // 输出」便签，实时内容也不能清掉，接着往下写。
+      const inFlightReply =
+        extraText !== '' && !slashCommand && (ev.snapshot.session.running || !!st.snapshot?.session.running);
+      const nextNotices =
+        extraText && !inFlightReply
+          ? [
+              ...prevNotices,
+              {
+                id: `cmd-${Date.now()}-${prevNotices.length}`,
+                title: slashCommand ? slashDetail : '命令输出',
+                text: extraText,
+              },
+            ]
+          : prevNotices;
       return same({
         snapshot: mergeSnapshot(st.snapshot, ev.snapshot),
-        live: { ...emptyLive, lastTps: st.live.lastTps },
+        live: inFlightReply ? st.live : { ...emptyLive, lastTps: st.live.lastTps },
         btw: sameSession ? st.btw : [],
         notices: nextNotices,
         terminalVersion: sameSession ? st.terminalVersion : 0,

@@ -239,6 +239,30 @@ describe('applyEvent —— 即时命令输出不因快照重读而消失', () =
     expect(st.notices).toHaveLength(0);
   });
 
+  it('正在写的回复碰上中途快照（解锁 / 重连重读）不当命令输出，实时内容留着', () => {
+    const liveSession = { ...snap().session, running: true };
+    let st = applyEvent(emptyChat, { type: 'snapshot', snapshot: snap({ session: liveSession }) }, 'mobile').state;
+    st = applyEvent(st, { type: 'text', text: '第一段，还在写' }, 'mobile').state;
+    // 这一轮还没写完，快照里只有历史 —— 实时内容不丢，也不挂便签
+    st = applyEvent(st, { type: 'snapshot', snapshot: snap({ session: liveSession }) }, 'mobile').state;
+    expect(st.notices).toHaveLength(0);
+    expect(st.live.parts).toEqual([{ type: 'text', text: '第一段，还在写' }]);
+    // 写完落盘：快照里有了同一段话，实时内容清掉，仍然没有便签
+    const done = snap({ messages: [{ index: 1, role: 'assistant', content: '第一段，还在写' }] });
+    st = applyEvent(st, { type: 'snapshot', snapshot: done }, 'mobile').state;
+    expect(st.notices).toHaveLength(0);
+    expect(st.live.parts).toEqual([]);
+  });
+
+  it('流式文字和落盘内容只差空白时算同一段，不挂便签', () => {
+    const liveSession = { ...snap().session, running: true };
+    let st = applyEvent(emptyChat, { type: 'snapshot', snapshot: snap({ session: liveSession }) }, 'mobile').state;
+    st = applyEvent(st, { type: 'text', text: '第一行\n\n第二行' }, 'mobile').state;
+    const done = snap({ messages: [{ index: 1, role: 'assistant', content: '第一行\n第二行' }] });
+    st = applyEvent(st, { type: 'snapshot', snapshot: done }, 'mobile').state;
+    expect(st.notices).toHaveLength(0);
+  });
+
   it('oneoff /commit 结束事件会显示结果便签（忽略 start）', () => {
     let st = applyEvent(emptyChat, { type: 'snapshot', snapshot: snap() }, 'mobile').state;
     st = applyEvent(st, { type: 'oneoff', kind: 'commit', phase: 'start' }, 'mobile').state;
