@@ -1,9 +1,10 @@
 import { Feather } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
-import { memo, useCallback, useEffect, useRef, useState, type ComponentRef, type ComponentType, type Ref } from 'react';
+import { memo, useCallback, useEffect, useRef, useState, type ComponentProps, type ComponentRef, type ComponentType, type Ref } from 'react';
 import {
   ActivityIndicator,
   Keyboard,
+  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -12,6 +13,7 @@ import {
   View,
 } from 'react-native';
 import Animated from 'react-native-reanimated';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView, type WebViewProps } from 'react-native-webview';
 import { api, type Pairing } from '../api/client';
 import { loadTerminalFontSize, saveTerminalFontSize } from '../api/storage';
@@ -46,6 +48,25 @@ function allowLocalShellRequest(url: string): boolean {
   return !url || url === 'about:blank' || url.startsWith('data:');
 }
 
+function TermMenuRow({
+  icon,
+  label,
+  color,
+  onPress,
+}: {
+  icon: ComponentProps<typeof Feather>['name'];
+  label: string;
+  color: string;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable onPress={onPress} style={({ pressed }) => [styles.menuRow, pressed && styles.menuRowPressed]}>
+      <Feather name={icon} size={17} color={color} />
+      <Text style={[styles.menuRowText, { color }]}>{label}</Text>
+    </Pressable>
+  );
+}
+
 export const TerminalView = memo(function TerminalView({
   pairing,
   sessionId,
@@ -70,6 +91,8 @@ export const TerminalView = memo(function TerminalView({
   onClose: () => void;
 }) {
   const { tokens: t } = useTheme();
+  const insets = useSafeAreaInsets();
+  const [menuOpen, setMenuOpen] = useState(false);
   const handleClose = useCallback(() => {
     Keyboard.dismiss();
     onClose();
@@ -566,37 +589,6 @@ export const TerminalView = memo(function TerminalView({
           </Text>
         )}
         <View style={styles.headerActions}>
-          {snapshot && snapshot.plain ? (
-            <Pressable
-              onPress={() => void handleCopy()}
-              accessibilityLabel="复制终端内容"
-              style={({ pressed }) => [styles.iconBtn, pressed && { backgroundColor: t.wash }]}
-            >
-              <Feather name={copied ? 'check' : 'copy'} size={20} color={copied ? t.green : t.dim} />
-            </Pressable>
-          ) : null}
-          {canQuote ? (
-            <Pressable
-              onPress={handleQuote}
-              accessibilityLabel="发给 AI"
-              style={({ pressed }) => [styles.iconBtn, pressed && { backgroundColor: t.accentSoft }]}
-            >
-              <Feather name="message-square" size={20} color={t.accent2} />
-            </Pressable>
-          ) : null}
-          {snapshot?.running && snapshot.interactive ? (
-            <Pressable
-              onPress={() => void handleTogglePrivacy()}
-              accessibilityLabel={snapshot.privacy ? '关闭隐私保护' : '开启隐私保护'}
-              style={({ pressed }) => [
-                styles.iconBtn,
-                snapshot.privacy && { backgroundColor: t.amberWash },
-                pressed && { opacity: 0.7 },
-              ]}
-            >
-              <Feather name="shield" size={20} color={snapshot.privacy ? t.amber : t.dim} />
-            </Pressable>
-          ) : null}
           {snapshot?.running && snapshot.kind !== 'shell' ? (
             <Pressable
               onPress={() => void handleStop()}
@@ -619,32 +611,101 @@ export const TerminalView = memo(function TerminalView({
               <Feather name="plus" size={22} color={t.dim} />
             )}
           </Pressable>
-          <View style={styles.fontControls}>
-            <Pressable
-              onPress={() => adjustFontSize(-1)}
-              disabled={fontSize <= MIN_TERM_FONT_SIZE}
-              hitSlop={6}
-              style={styles.fontBtn}
-              accessibilityLabel="缩小字号"
-            >
-              <Text style={[styles.fontBtnText, { color: t.faint, opacity: fontSize <= MIN_TERM_FONT_SIZE ? 0.4 : 1 }]}>
-                A-
-              </Text>
-            </Pressable>
-            <Pressable
-              onPress={() => adjustFontSize(1)}
-              disabled={fontSize >= MAX_TERM_FONT_SIZE}
-              hitSlop={6}
-              style={styles.fontBtn}
-              accessibilityLabel="放大字号"
-            >
-              <Text style={[styles.fontBtnText, { color: t.faint, opacity: fontSize >= MAX_TERM_FONT_SIZE ? 0.4 : 1 }]}>
-                A+
-              </Text>
-            </Pressable>
-          </View>
+          <Pressable
+            onPress={() => {
+              hapticSelect();
+              setMenuOpen(true);
+            }}
+            accessibilityLabel="更多终端操作"
+            style={({ pressed }) => [styles.iconBtn, pressed && { backgroundColor: t.wash }]}
+          >
+            <Feather name="more-horizontal" size={22} color={t.dim} />
+          </Pressable>
         </View>
       </View>
+
+      <Modal visible={menuOpen} transparent animationType="fade" onRequestClose={() => setMenuOpen(false)}>
+        <Pressable
+          style={[styles.menuBackdrop, { backgroundColor: t.scrim, paddingBottom: Math.max(20, insets.bottom + 14) }]}
+          onPress={() => setMenuOpen(false)}
+        >
+          <View
+            style={[styles.menuSheet, { backgroundColor: t.panel, borderColor: t.border, shadowColor: t.shadow }]}
+          >
+            {snapshot && snapshot.plain ? (
+              <TermMenuRow
+                icon={copied ? 'check' : 'copy'}
+                label={copied ? '已复制' : '复制终端内容'}
+                color={copied ? t.green : t.dim}
+                onPress={() => {
+                  void handleCopy();
+                  setMenuOpen(false);
+                }}
+              />
+            ) : null}
+            {canQuote ? (
+              <TermMenuRow
+                icon="message-square"
+                label="发给 AI"
+                color={t.accent2}
+                onPress={() => {
+                  handleQuote();
+                  setMenuOpen(false);
+                }}
+              />
+            ) : null}
+            {snapshot?.running && snapshot.interactive ? (
+              <TermMenuRow
+                icon="shield"
+                label={snapshot.privacy ? '关闭隐私保护（AI 可以看）' : '开启隐私保护（AI 暂时看不到）'}
+                color={snapshot.privacy ? t.amber : t.dim}
+                onPress={() => {
+                  void handleTogglePrivacy();
+                  setMenuOpen(false);
+                }}
+              />
+            ) : null}
+            <View style={[styles.menuFontRow, { borderTopColor: t.border }]}>
+              <Text style={[styles.menuFontLabel, { color: t.dim }]}>字号</Text>
+              <View style={styles.menuFontBtns}>
+                <Pressable
+                  onPress={() => adjustFontSize(-1)}
+                  disabled={fontSize <= MIN_TERM_FONT_SIZE}
+                  hitSlop={6}
+                  style={[styles.menuFontBtn, { borderColor: t.borderStrong }]}
+                  accessibilityLabel="缩小字号"
+                >
+                  <Text
+                    style={[
+                      styles.menuFontBtnText,
+                      { color: t.text, opacity: fontSize <= MIN_TERM_FONT_SIZE ? 0.4 : 1 },
+                    ]}
+                  >
+                    A-
+                  </Text>
+                </Pressable>
+                <Text style={[styles.menuFontSize, { color: t.faint }]}>{fontSize}</Text>
+                <Pressable
+                  onPress={() => adjustFontSize(1)}
+                  disabled={fontSize >= MAX_TERM_FONT_SIZE}
+                  hitSlop={6}
+                  style={[styles.menuFontBtn, { borderColor: t.borderStrong }]}
+                  accessibilityLabel="放大字号"
+                >
+                  <Text
+                    style={[
+                      styles.menuFontBtnText,
+                      { color: t.text, opacity: fontSize >= MAX_TERM_FONT_SIZE ? 0.4 : 1 },
+                    ]}
+                  >
+                    A+
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+          </View>
+        </Pressable>
+      </Modal>
 
       {snapshot?.running && (snapshot.echoOff || snapshot.privacy) ? (
         <View style={[styles.banner, { backgroundColor: t.amberWash, borderBottomColor: t.amberLine }]}>
@@ -706,6 +767,7 @@ export const TerminalView = memo(function TerminalView({
             onShouldStartLoadWithRequest={(req) => allowLocalShellRequest(req.url)}
             javaScriptEnabled
             scrollEnabled
+            contentInsetAdjustmentBehavior="never"
             showsVerticalScrollIndicator
             showsHorizontalScrollIndicator
             onLoadEnd={() => {
@@ -871,9 +933,41 @@ const styles = StyleSheet.create({
   dot: { width: 6, height: 6, borderRadius: 3 },
   tabText: { fontSize: 13.5, flexShrink: 1 },
   tabClose: { paddingRight: 9, paddingLeft: 2, paddingVertical: 9 },
-  fontControls: { flexDirection: 'row', alignItems: 'center', gap: 2 },
-  fontBtn: { paddingHorizontal: 9, paddingVertical: 9 },
-  fontBtnText: { fontSize: 13, fontWeight: '600' },
+  menuBackdrop: { flex: 1, justifyContent: 'flex-end', paddingHorizontal: 14 },
+  menuSheet: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 16,
+    paddingVertical: 6,
+    paddingHorizontal: 6,
+    shadowOpacity: 0.16,
+    shadowRadius: 16,
+    shadowOffset: { width: 0, height: 6 },
+    elevation: 6,
+  },
+  menuRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 12, paddingVertical: 13, borderRadius: 10 },
+  menuRowPressed: { opacity: 0.6 },
+  menuRowText: { fontSize: 14.5, flex: 1 },
+  menuFontRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginTop: 2,
+  },
+  menuFontLabel: { fontSize: 14.5 },
+  menuFontBtns: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  menuFontBtn: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 9,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    minWidth: 48,
+    alignItems: 'center',
+  },
+  menuFontBtnText: { fontSize: 13.5, fontWeight: '600' },
+  menuFontSize: { fontSize: 12.5, minWidth: 20, textAlign: 'center' },
   banner: {
     flexDirection: 'row',
     alignItems: 'center',

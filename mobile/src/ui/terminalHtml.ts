@@ -7,6 +7,8 @@ export const TERMINAL_SHELL_HTML = `<!DOCTYPE html>
   html, body {
     margin: 0;
     padding: 0;
+    height: 100%;
+    overflow: hidden;
     background: #282c34;
     color: #ffffff;
     font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
@@ -15,15 +17,25 @@ export const TERMINAL_SHELL_HTML = `<!DOCTYPE html>
     -webkit-text-size-adjust: 100%;
     -webkit-tap-highlight-color: transparent;
   }
+  /* 滚动只发生在这个固定铺满 WebView 的容器里，不让文档本身滚动：iOS 上键盘弹出时
+     WebView 的窗口变矮，文档级的 window.scrollTo 和 innerHeight 会把滚动位置算到内容之外
+     （看到一片底色），收起键盘、窗口长回来才恢复。容器跟着 WebView 的实际大小走，
+     scrollTop 永远被钳在内容范围内。 */
+  #scroller {
+    position: fixed;
+    inset: 0;
+    overflow: auto;
+    -webkit-overflow-scrolling: touch;
+    background: #282c34;
+  }
   #screen {
     position: relative;
     padding: 10px 12px 24px;
     white-space: pre;
-    overflow-x: auto;
-    /* 不要 min-height: 100vh：键盘弹出后 WebView 可视区变矮，而 iOS 上 100vh 仍是整屏高度，
-       容器底部那一截就变成空白；每次渲染都滚到底，看到的是空白而不是最后一行。空白区域照样
-       能接收点击（监听挂在 document 上），所以不需要靠容器撑满来扩大触区。 */
     box-sizing: border-box;
+    width: max-content;
+    min-width: 100%;
+    min-height: 100%;
   }
   #content > div, pre.plain {
     margin: 0;
@@ -81,15 +93,23 @@ export const TERMINAL_SHELL_HTML = `<!DOCTYPE html>
 </style>
 </head>
 <body>
-<div id="screen"><span id="ruler">0000000000</span><div id="content"></div><span id="cursor"></span></div>
+<style id="term-style"></style>
+<div id="scroller"><div id="screen"><span id="ruler">0000000000</span><div id="content"></div><span id="cursor"></span></div></div>
 <script>
   (function () {
+    var scrollerEl = document.getElementById('scroller');
     var contentEl = document.getElementById('content');
     var cursorEl = document.getElementById('cursor');
     var rulerEl = document.getElementById('ruler');
+    var termStyleEl = document.getElementById('term-style');
     var lastState = null;
     var lastScrolledUp = false;
     var scrollRaf = 0;
+    // 上一次画进去的行（按 HTML 片段比）。每次打字只重画变了的那几行 —— 整屏 innerHTML
+    // 整个换掉的话，回滚越长节点越多，iOS WebKit 来不及铺完就只剩底色，要点一下屏幕才重绘。
+    var lastRows = [];
+    var lastStyle = null;
+    var lastPlain = null;
 
     function post(msg) {
       if (window.ReactNativeWebView) {
@@ -164,18 +184,43 @@ export const TERMINAL_SHELL_HTML = `<!DOCTYPE html>
     var ROOT_DIV_OPEN = '<div style="font-family: monospace; white-space: pre;">';
     var ROOT_DIV_BOUNDARY = '</div>' + ROOT_DIV_OPEN;
 
-    function formatTerminalRowsHTML(html) {
-      if (!html) return '';
+    // 把 libghostty 的整份 HTML 拆成 <style> 和一行一条的 HTML 片段；形状不认识时回 null，
+    // 调用方退回整段 innerHTML。
+    function splitTerminalHTML(html) {
+      if (!html) return null;
       var m = html.match(/^([\\s\\S]*?<\\/style>)([\\s\\S]*)$/);
-      if (!m) return html;
+      if (!m) return null;
       var wrapped = m[2];
-      if (wrapped.slice(0, ROOT_DIV_OPEN.length) !== ROOT_DIV_OPEN || wrapped.slice(-6) !== '</div>') return html;
+      if (wrapped.slice(0, ROOT_DIV_OPEN.length) !== ROOT_DIV_OPEN || wrapped.slice(-6) !== '</div>') return null;
       var body = wrapped.slice(ROOT_DIV_OPEN.length, wrapped.length - 6).split(ROOT_DIV_BOUNDARY).join('\\n');
       var parts = body.split('\\n');
       var rows = parts.map(function (row) {
         return '<div class="terminal-row">' + (row ? wrapRowCells(row) : '<br>') + '</div>';
-      }).join('');
-      return m[1] + ROOT_DIV_OPEN + rows + '</div>';
+      });
+      return { style: m[1], rows: rows };
+    }
+
+    // 只换掉从第一条不同的行起往后的节点：打字回显通常只动最后一行。
+    function renderRows(rows) {
+      var n = Math.min(lastRows.length, rows.length);
+      var i = 0;
+      while (i < n && lastRows[i] === rows[i]) i++;
+      if (i === lastRows.length && rows.length === lastRows.length) return;
+      while (contentEl.childNodes.length > i) contentEl.removeChild(contentEl.lastChild);
+      var tail = rows.slice(i).join('');
+      if (tail) {
+        var tpl = document.createElement('template');
+        tpl.innerHTML = tail;
+        contentEl.appendChild(tpl.content);
+      }
+      lastRows = rows;
+    }
+
+    function renderAll(html) {
+      contentEl.innerHTML = html;
+      lastRows = [];
+      lastStyle = null;
+      lastPlain = null;
     }
 
     function measureCell() {
@@ -208,8 +253,11 @@ export const TERMINAL_SHELL_HTML = `<!DOCTYPE html>
     }
 
     function nearBottom() {
-      var doc = document.documentElement;
-      return (window.scrollY + window.innerHeight) >= (doc.scrollHeight - 48);
+      return (scrollerEl.scrollTop + scrollerEl.clientHeight) >= (scrollerEl.scrollHeight - 48);
+    }
+
+    function scrollToBottom() {
+      scrollerEl.scrollTop = scrollerEl.scrollHeight;
     }
 
     function reportScroll() {
@@ -220,7 +268,7 @@ export const TERMINAL_SHELL_HTML = `<!DOCTYPE html>
       }
     }
 
-    window.addEventListener('scroll', function () {
+    scrollerEl.addEventListener('scroll', function () {
       if (scrollRaf) return;
       scrollRaf = window.requestAnimationFrame(function () {
         scrollRaf = 0;
@@ -234,14 +282,30 @@ export const TERMINAL_SHELL_HTML = `<!DOCTYPE html>
       if (st.fontSize) {
         document.body.style.fontSize = st.fontSize + 'px';
       }
-      var nextContent = st.html
-        ? formatTerminalRowsHTML(st.html)
-        : '<pre class="plain">' + escapeHTML(st.plain || '（暂无输出）') + '</pre>';
-      if (!lastState || lastState._raw !== nextContent) {
-        contentEl.innerHTML = nextContent;
+      var split = st.html ? splitTerminalHTML(st.html) : null;
+      if (split) {
+        if (split.style !== lastStyle) {
+          // libghostty 的 style 段是整只 <style>…</style> 标签，塞进 <style> 元素的 textContent
+          // 必须是纯 CSS —— 原样塞进去会被当成文字，调色板的 class 一条都不生效（颜色全没了）。
+          var sm = split.style.match(/<style[^>]*>([\\s\\S]*?)<\\/style>/);
+          termStyleEl.textContent = sm ? sm[1] : split.style;
+          lastStyle = split.style;
+        }
+        if (lastPlain !== null) {
+          // 从纯文本换回有样式的画面：清掉旧的整段
+          contentEl.innerHTML = '';
+          lastRows = [];
+          lastPlain = null;
+        }
+        renderRows(split.rows);
+      } else {
+        var plain = '<pre class="plain">' + escapeHTML(st.plain || '（暂无输出）') + '</pre>';
+        if (lastPlain !== plain) {
+          renderAll(plain);
+          lastPlain = plain;
+        }
       }
       lastState = {
-        _raw: nextContent,
         showCursor: Boolean(st.showCursor),
         cursorX: st.cursorX || 0,
         cursorY: st.cursorY || 0,
@@ -249,7 +313,7 @@ export const TERMINAL_SHELL_HTML = `<!DOCTYPE html>
       };
       placeCursor(lastState);
       if (shouldStick) {
-        window.scrollTo(0, document.body.scrollHeight);
+        scrollToBottom();
       }
       reportScroll();
     };
@@ -259,7 +323,7 @@ export const TERMINAL_SHELL_HTML = `<!DOCTYPE html>
       var stick = nearBottom();
       document.body.style.fontSize = size + 'px';
       if (lastState) placeCursor(lastState);
-      if (stick) window.scrollTo(0, document.body.scrollHeight);
+      if (stick) scrollToBottom();
       reportScroll();
     };
 
@@ -270,7 +334,7 @@ export const TERMINAL_SHELL_HTML = `<!DOCTYPE html>
     };
 
     window.__tachiScrollBottom = function () {
-      window.scrollTo(0, document.body.scrollHeight);
+      scrollToBottom();
       reportScroll();
     };
 

@@ -1,12 +1,13 @@
 import { Feather } from '@expo/vector-icons';
 import { StatusBar } from 'expo-status-bar';
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   AppState,
   BackHandler,
   Keyboard,
   Linking,
+  PanResponder,
   Platform,
   Pressable,
   StyleSheet,
@@ -26,7 +27,7 @@ import Animated, {
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { AttachmentRef, PendingMessage, SessionSummary, TerminalEntry } from './src/api/types';
 import { api, type Pairing as PairingInfo } from './src/api/client';
-import { deviceKey, type Device } from './src/api/storage';
+import { deviceKey, loadSidebarPrefs, saveSidebarPrefs, type Device } from './src/api/storage';
 import type { ChatState, MobileApi } from './src/state/mobile';
 import { useMobile } from './src/state/mobile';
 import type { OverviewRow } from './src/state/overview';
@@ -50,6 +51,13 @@ import { Opening } from './src/ui/Opening';
 
 const NOTICE_MS = 8000;
 const KB_EASING = Easing.bezier(0.38, 0.7, 0.125, 1);
+/** 平板分栏的左栏宽度（dp）：默认 320，可拖，记住上次 */
+const SIDE_DEFAULT = 320;
+const SIDE_MIN = 240;
+const SIDE_MAX = 480;
+function clampSideWidth(w: number): number {
+  return Math.min(SIDE_MAX, Math.max(SIDE_MIN, Math.round(w)));
+}
 
 const NoticeBar = memo(function NoticeBar({ text, onDismiss }: { text: string; onDismiss: () => void }) {
   const { tokens: t } = useTheme();
@@ -519,9 +527,11 @@ const ChatPane = memo(function ChatPane({
 function Shell() {
   const { tokens: t, isDark } = useTheme();
   const m = useMobile();
-  const { width } = useWindowDimensions();
+  const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
-  const wide = width >= 768; // 平板：列表和对话并排
+  // 平板：列表和对话并排。宽和高都要够 —— 手机横屏宽度也上 800，但高度只有 400 上下，
+  // 两栏一挤两边都看不清；那种情况仍按单栏用。
+  const wide = width >= 768 && height >= 600;
   const [showSettings, setShowSettings] = useState(false);
   const [deviceDetail, setDeviceDetail] = useState<number | null>(null);
   const [filterKey, setFilterKey] = useState<string | null>(null);
@@ -536,6 +546,49 @@ function Shell() {
   const [openUpload, setOpenUpload] = useState<string | null>(null);
   const [previewPath, setPreviewPath] = useState<string | null>(null);
   const [sideCollapsed, setSideCollapsed] = useState(false);
+  const [sideWidth, setSideWidth] = useState(SIDE_DEFAULT);
+  const sideWidthRef = useRef(sideWidth);
+  sideWidthRef.current = sideWidth;
+  const sideCollapsedRef = useRef(sideCollapsed);
+  sideCollapsedRef.current = sideCollapsed;
+  useEffect(() => {
+    let dead = false;
+    void loadSidebarPrefs().then((p) => {
+      if (dead || !p) return;
+      setSideWidth(clampSideWidth(p.width));
+      setSideCollapsed(p.collapsed);
+    });
+    return () => {
+      dead = true;
+    };
+  }, []);
+  // 左栏右边那条细缝：按住左右拖调宽度，松手记住
+  const dragStart = useRef(0);
+  const resizer = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => true,
+        onMoveShouldSetPanResponder: () => true,
+        onPanResponderTerminationRequest: () => false,
+        onPanResponderGrant: () => {
+          dragStart.current = sideWidthRef.current;
+        },
+        onPanResponderMove: (_ev, g) => {
+          const next = clampSideWidth(dragStart.current + g.dx);
+          if (next !== sideWidthRef.current) {
+            sideWidthRef.current = next;
+            setSideWidth(next);
+          }
+        },
+        onPanResponderRelease: () => {
+          void saveSidebarPrefs({ width: sideWidthRef.current, collapsed: sideCollapsedRef.current });
+        },
+        onPanResponderTerminate: () => {
+          void saveSidebarPrefs({ width: sideWidthRef.current, collapsed: sideCollapsedRef.current });
+        },
+      }),
+    [],
+  );
   const onOpenTerminal = useCallback((name?: string) => {
     setTerminalTarget(name || '');
     setShowTerminal(true);
@@ -667,7 +720,14 @@ function Shell() {
 
   const openSettings = useCallback(() => setShowSettings(true), []);
   const openNew = useCallback(() => setShowNew(true), []);
-  const toggleSide = useCallback(() => setSideCollapsed((v) => !v), []);
+  const toggleSide = useCallback(() => {
+    setSideCollapsed((v) => {
+      const next = !v;
+      sideCollapsedRef.current = next;
+      void saveSidebarPrefs({ width: sideWidthRef.current, collapsed: next });
+      return next;
+    });
+  }, []);
 
   const list = (onForward?: () => void) => (
     <SessionList
@@ -818,7 +878,14 @@ function Shell() {
           )
         ) : wide ? (
           <View style={[styles.wide, { backgroundColor: t.sid }]}>
-            {sideCollapsed ? null : <View style={styles.wideSide}>{list()}</View>}
+            {sideCollapsed ? null : (
+              <>
+                <View style={[styles.wideSide, { width: sideWidth }]}>{list()}</View>
+                <View style={styles.sideResizer} {...resizer.panHandlers}>
+                  <View style={[styles.sideResizerLine, { backgroundColor: t.borderStrong }]} />
+                </View>
+              </>
+            )}
             <View
               style={[
                 styles.wideMain,
@@ -862,7 +929,9 @@ const styles = StyleSheet.create({
   root: { flex: 1 },
   phoneStack: { flex: 1, overflow: 'hidden' },
   wide: { flex: 1, flexDirection: 'row' },
-  wideSide: { width: 320 },
+  wideSide: {},
+  sideResizer: { width: 9, alignItems: 'center', justifyContent: 'center' },
+  sideResizerLine: { width: 2, height: 44, borderRadius: 1, opacity: 0.5 },
   wideMain: {
     flex: 1,
     marginTop: 6,

@@ -1,8 +1,8 @@
 import { Feather } from '@expo/vector-icons';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { Device } from '../api/storage';
-import { deviceKey } from '../api/storage';
+import { deviceKey, loadNewSessionPrefs, saveNewSessionPrefs } from '../api/storage';
 import type { ProjectRef } from '../api/types';
 import Animated from 'react-native-reanimated';
 import { useTheme } from '../theme/ThemeContext';
@@ -40,6 +40,27 @@ export function NewSession({
   // '' = 无项目（普通会话），否则就是项目 id
   const [projectId, setProjectId] = useState('');
   const [workingDir, setWorkingDir] = useState('~/workspace');
+  // 上次建会话选的那一套（机器、项目、目录）直接带回来：每次重选太啰嗦。项目要等它那台
+  // 电脑的项目列表读回来才认得，先搁在 ref 里，列表到了再挑。
+  const restoreProjectRef = useRef<{ device: string; projectId: string } | null>(null);
+  const restoredRef = useRef(false);
+  useEffect(() => {
+    if (restoredRef.current) return;
+    let dead = false;
+    void loadNewSessionPrefs().then((prefs) => {
+      if (dead || restoredRef.current) return;
+      restoredRef.current = true;
+      if (!prefs) return;
+      const idx = devices.findIndex((d) => deviceKey(d) === prefs.device);
+      if (idx < 0) return;
+      setDeviceIndex(idx);
+      setWorkingDir(prefs.workingDir);
+      if (prefs.projectId) restoreProjectRef.current = { device: prefs.device, projectId: prefs.projectId };
+    });
+    return () => {
+      dead = true;
+    };
+  }, [devices]);
 
   const pick = (id: string) => {
     hapticSelect();
@@ -50,18 +71,33 @@ export function NewSession({
   useEffect(() => {
     if (deviceIndex == null) return;
     let dead = false;
+    const dev = devices[deviceIndex];
+    const restore = restoreProjectRef.current;
     setProjects([]);
     setProjectId('');
     setLoadingProjects(true);
-    void loadProjects(deviceIndex).then((list) => {
-      if (!dead) setProjects(list);
-    }).finally(() => {
-      if (!dead) setLoadingProjects(false);
-    });
+    void loadProjects(deviceIndex)
+      .then((list) => {
+        if (dead) return;
+        setProjects(list);
+        // 带回来的项目还在这台机器上才选中；不在了（删掉/不可用）就停在「无项目」
+        if (
+          restore &&
+          dev &&
+          restore.device === deviceKey(dev) &&
+          list.some((p) => p.id === restore.projectId && p.runnable)
+        ) {
+          setProjectId(restore.projectId);
+        }
+        restoreProjectRef.current = null;
+      })
+      .finally(() => {
+        if (!dead) setLoadingProjects(false);
+      });
     return () => {
       dead = true;
     };
-  }, [deviceIndex, loadProjects]);
+  }, [deviceIndex, devices, loadProjects]);
 
   return (
       <Animated.View style={[styles.root, { backgroundColor: t.bg }, back.style]}>
@@ -153,6 +189,14 @@ export function NewSession({
           onPress={() => {
             if (deviceIndex == null) return;
             hapticLight();
+            const dev = devices[deviceIndex];
+            if (dev) {
+              void saveNewSessionPrefs({
+                device: deviceKey(dev),
+                projectId,
+                workingDir: workingDir.trim() || '~/workspace',
+              });
+            }
             onCreate(
               deviceIndex,
               projectId === '' ? { workingDir: workingDir.trim() } : { projectId },

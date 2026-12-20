@@ -1,7 +1,11 @@
 import { Feather } from '@expo/vector-icons';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { File, Paths } from 'expo-file-system';
+import * as Sharing from 'expo-sharing';
 import {
   ActivityIndicator,
+  Alert,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -139,6 +143,7 @@ export function FileViewer({
   const [loading, setLoading] = useState(isText);
   const [reloadTick, setReloadTick] = useState(0);
   const [copied, setCopied] = useState(false);
+  const [sharing, setSharing] = useState(false);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     return () => {
@@ -224,6 +229,29 @@ export function FileViewer({
     });
   };
 
+  // 存给自己/发给别人：先把文件取到本地缓存（带着鉴权头），再交给系统分享面板 ——
+  // 存到相册、发给微信、存到文件都走那一张面板，不用各做一个按钮。
+  const onShare = () => {
+    if (sharing || Platform.OS === 'web') return;
+    setSharing(true);
+    const { url, headers } = remoteRef.current;
+    const safeName = file.name.replace(/[/\\]/g, '_') || 'file';
+    const dest = new File(Paths.cache, safeName);
+    File.downloadFileAsync(url, dest, { headers, idempotent: true })
+      .then(async () => {
+        if (!(await Sharing.isAvailableAsync())) {
+          Alert.alert('这台设备不支持分享');
+          return;
+        }
+        await Sharing.shareAsync(dest.uri, {
+          mimeType: file.mimeType || undefined,
+          dialogTitle: file.name,
+        });
+      })
+      .catch(() => Alert.alert('分享失败', '文件没取下来，检查网络后再试。'))
+      .finally(() => setSharing(false));
+  };
+
   return (
     <Animated.View style={[styles.root, { backgroundColor: t.bg }, back.style]}>
       <View style={[styles.header, { borderBottomColor: t.border, backgroundColor: t.bgTop }]}>
@@ -249,6 +277,25 @@ export function FileViewer({
           >
             <Feather name={copied ? 'check' : 'copy'} size={13} color={copied ? t.green : t.faint} />
             <Text style={{ color: copied ? t.green : t.faint, fontSize: 12 }}>{copied ? '已复制' : '复制'}</Text>
+          </Pressable>
+        ) : null}
+        {Platform.OS !== 'web' && file.downloadable ? (
+          <Pressable
+            onPress={onShare}
+            disabled={sharing}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel="分享或保存文件"
+            style={({ pressed }) => [styles.copyBtn, pressed && { backgroundColor: t.wash }]}
+          >
+            {sharing ? (
+              <ActivityIndicator size="small" color={t.faint} />
+            ) : (
+              <>
+                <Feather name="share" size={13} color={t.faint} />
+                <Text style={{ color: t.faint, fontSize: 12 }}>分享</Text>
+              </>
+            )}
           </Pressable>
         ) : null}
       </View>

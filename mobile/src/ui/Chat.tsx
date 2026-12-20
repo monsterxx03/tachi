@@ -72,51 +72,6 @@ const STAY_AWAY = 320;
 /** 两次点击间隔在这以内算双击（回到底部） */
 const DOUBLE_TAP = 300;
 
-/** 读操作条：跳过审批的提示和模型切换。花费 / 速度 / 上下文这些只读数字在标题栏的副标题里 */
-const MetaStrip = memo(function MetaStrip({
-  snapshot,
-  onOpenInfo,
-  onOpenModels,
-}: {
-  snapshot: Snapshot;
-  onOpenInfo: () => void;
-  onOpenModels: () => void;
-}) {
-  const { tokens: t } = useTheme();
-  const { model, session } = snapshot;
-
-  return (
-    <View style={[styles.strip, { borderBottomColor: t.border }]}>
-      {snapshot.skipApproval ? (
-        <View style={[styles.skipChip, { borderColor: t.amberLine, backgroundColor: t.amberWash }]}>
-          <Text style={{ color: t.amber, fontSize: 12.5 }} numberOfLines={1}>跳过审批</Text>
-        </View>
-      ) : null}
-
-      {session.readOnly ? (
-        <Text style={[styles.chip, { color: t.faint, borderColor: t.border }]} numberOfLines={1}>
-          {model}
-        </Text>
-      ) : (
-        <Pressable
-          onPress={onOpenModels}
-          style={({ pressed }) => [
-            styles.chipBtn,
-            { borderColor: t.borderStrong, backgroundColor: pressed ? t.wash : 'transparent' },
-          ]}
-        >
-          <Text style={{ color: t.dim, fontSize: 12.5 }} numberOfLines={1}>
-            {model}
-          </Text>
-        </Pressable>
-      )}
-      <Pressable onPress={onOpenInfo} style={[styles.iconBtn, styles.stripRight]}>
-        <Feather name="more-horizontal" size={19} color={t.faint} />
-      </Pressable>
-    </View>
-  );
-});
-
 /**
  * 停止按钮：和桌面那个一模一样 —— 一圈红色在转，中间一个小方块。
  *
@@ -1443,19 +1398,36 @@ export const Chat = memo(function Chat({
     if (providers.length > 0) setModelPickerQuery('');
     else onOpenModels();
   }, [providers.length, onOpenModels]);
-  const headTps = live.tps || live.lastTps;
   const headCtxRatio = snapshot.context.window > 0 ? snapshot.context.estimate / snapshot.context.window : 0;
   const headCtxColor = headCtxRatio >= 0.9 ? t.red : headCtxRatio >= 0.75 ? t.amber : t.faint;
   const tapAt = useRef(0);
+  const tapTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // 单击标题换模型（原来那一行「模型 + 跳过审批 + ⋯」整个收掉了），双击回到底部，长按改名。
+  // 单击要等双击窗口过去才触发，否则双击的第一下就会先把模型选择器弹出来。
   const onPressTitle = useCallback(() => {
     const now = Date.now();
     if (now - tapAt.current < DOUBLE_TAP) {
       tapAt.current = 0;
+      if (tapTimer.current) {
+        clearTimeout(tapTimer.current);
+        tapTimer.current = null;
+      }
       toBottom();
       return;
     }
     tapAt.current = now;
-  }, [toBottom]);
+    if (tapTimer.current) clearTimeout(tapTimer.current);
+    tapTimer.current = setTimeout(() => {
+      tapTimer.current = null;
+      tapAt.current = 0;
+      openModelsBar();
+    }, DOUBLE_TAP);
+  }, [toBottom, openModelsBar]);
+  useEffect(() => {
+    return () => {
+      if (tapTimer.current) clearTimeout(tapTimer.current);
+    };
+  }, []);
 
   return (
       <Animated.View style={[styles.root, { backgroundColor: t.bg }, back.style]}>
@@ -1475,7 +1447,7 @@ export const Chat = memo(function Chat({
             setRenaming({ id: s.id, title: s.title });
           }}
           delayLongPress={400}
-          accessibilityHint="双击回到底部，长按改名"
+          accessibilityHint="单击换模型，双击回到底部，长按改名"
           style={styles.headInfo}
         >
           {/* 标题旁边说明这段对话属于哪个渠道：答复发在那边，而这一屏只能读和补充。 */}
@@ -1490,19 +1462,22 @@ export const Chat = memo(function Chat({
                 </Text>
               </View>
             ) : null}
+            {snapshot.skipApproval ? (
+              <View style={[styles.headTag, { borderColor: t.amberLine, backgroundColor: t.amberWash }]}>
+                <Text style={[styles.headTagText, { color: t.amber }]} numberOfLines={1}>
+                  跳过审批
+                </Text>
+              </View>
+            ) : null}
           </View>
-          {/* 副标题只放「只读事实」：在哪台机器上、花了多少、跑多快、上下文占了多少。
-              项目名与「空闲 / 正在跑 / 等你回答」不写在这里（顶栏不再挂状态胶囊）。 */}
+          {/* 副标题只放「只读事实」：在哪台机器上、用的哪个模型、上下文占了多少。
+              花费、速度在「会话信息」里；项目名与「空闲 / 正在跑 / 等你回答」不写在这里。 */}
           <View style={styles.headSubRow}>
             {reconnecting ? <PulseDot color={t.amber} size={5} active /> : null}
             <Text style={[styles.headSub, { color: t.faint }]} numberOfLines={1}>
             {machine ? <Text style={{ color: machineColor ?? t.accent2 }}>{machine}</Text> : null}
             {machine ? ' · ' : ''}
-            <Text style={[{ color: t.dim }, TABULAR_NUMS]}>¥{snapshot.usage.cost.toFixed(3)}</Text>
-            {' · '}
-            <Text style={[{ color: s.running ? t.dim : t.faint }, TABULAR_NUMS]}>
-              {headTps ? `${Math.round(headTps)} tok/s` : '—'}
-            </Text>
+            <Text style={{ color: s.running ? t.dim : t.faint }}>{snapshot.model}</Text>
             {' · '}
             <Text style={[{ color: headCtxColor }, TABULAR_NUMS]}>{Math.round(headCtxRatio * 100)}%</Text>
           </Text>
@@ -1544,9 +1519,15 @@ export const Chat = memo(function Chat({
             ) : null}
           </Pressable>
         ) : null}
+        <Pressable
+          onPress={onOpenInfo}
+          accessibilityRole="button"
+          accessibilityLabel="会话信息"
+          style={({ pressed }) => [styles.termBtn, pressed && { backgroundColor: t.wash }]}
+        >
+          <Feather name="more-horizontal" size={20} color={t.dim} />
+        </Pressable>
       </View>
-
-      <MetaStrip snapshot={snapshot} onOpenInfo={onOpenInfo} onOpenModels={openModelsBar} />
 
       {onOpenTerminal && terminalBadge?.waitingName ? (
         <Pressable
@@ -1728,25 +1709,6 @@ const styles = StyleSheet.create({
   termWaitText: { flex: 1, fontSize: 13.5 },
   termWaitAct: { fontSize: 13.5, fontWeight: '600' },
 
-  // 系统字体放大（allowFontScaling）时这一行会装不下：让它换行，右半部分（模型 + ⋯）整块落到
-  // 下一行，而不是把模型名挤成只剩一个圆。正常字号下仍是一行。
-  strip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    rowGap: 6,
-    columnGap: 6,
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-    minHeight: 46,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  skipChip: { borderWidth: 1, borderRadius: 20, paddingHorizontal: 12, paddingVertical: 7, flexShrink: 0 },
-  // 「跳过审批」和模型紧挨着排在一块，⚙ 用 marginLeft:auto 顶到最右 —— 不把它们分到两端。
-  // 模型名过长时自己截断（maxWidth），不挤掉左边的标签。
-  stripRight: { marginLeft: 'auto' },
-  chip: { fontSize: 12.5, borderWidth: 1, borderRadius: 20, paddingHorizontal: 12, paddingVertical: 7, maxWidth: 200, minWidth: 56, flexShrink: 1 },
-  chipBtn: { fontSize: 12.5, borderWidth: 1, borderRadius: 20, paddingHorizontal: 12, paddingVertical: 7, maxWidth: 200, minWidth: 56, flexShrink: 1 },
   iconBtn: { width: 40, height: 40, borderRadius: 10, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
 
   messages: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 20 },
@@ -1755,10 +1717,8 @@ const styles = StyleSheet.create({
   list: { flex: 1 },
   jumpWrap: {
     position: 'absolute',
-    left: 0,
-    right: 0,
-    bottom: 10,
-    alignItems: 'center',
+    right: 16,
+    bottom: 12,
   },
   jump: {
     flexDirection: 'row',

@@ -21,6 +21,10 @@ const THEME_KEY = 'tachi.theme';
 const TERM_FONT_KEY = 'tachi.termFont';
 /** 内嵌 tailnet：开关、授权 key（凭据，和配对令牌一样进钥匙串）、设备名 */
 const TAILNET_KEY = 'tachi.tailnet';
+/** 平板分栏偏好：左栏宽度、有没有收起 */
+const SIDEBAR_KEY = 'tachi.sidebar';
+/** 新建会话上次选的机器、项目、目录 —— 下次打开直接带回来 */
+const NEW_SESSION_KEY = 'tachi.newSession';
 
 export interface TailnetPrefs {
   enabled: boolean;
@@ -131,6 +135,64 @@ export async function saveTailnetPrefs(p: TailnetPrefs): Promise<void> {
     await writeRaw(TAILNET_KEY, JSON.stringify(p));
   } catch {
     // 写不进去只是下次要重新填 key，不影响已经连上的节点
+  }
+}
+
+export interface SidebarPrefs {
+  /** 左栏宽度（dp） */
+  width: number;
+  collapsed: boolean;
+}
+
+export async function loadSidebarPrefs(): Promise<SidebarPrefs | null> {
+  const raw = await readRaw(SIDEBAR_KEY);
+  if (!raw) return null;
+  try {
+    const p = JSON.parse(raw) as Partial<SidebarPrefs>;
+    const width = Number(p.width);
+    if (!Number.isFinite(width)) return null;
+    return { width, collapsed: !!p.collapsed };
+  } catch {
+    return null;
+  }
+}
+
+export async function saveSidebarPrefs(p: SidebarPrefs): Promise<void> {
+  try {
+    await writeRaw(SIDEBAR_KEY, JSON.stringify(p));
+  } catch {
+    // 记不住只是下次回到默认宽度
+  }
+}
+
+export interface NewSessionPrefs {
+  /** 那台电脑的 deviceKey（不是设备簿的下标 —— 下标会变） */
+  device: string;
+  projectId: string;
+  workingDir: string;
+}
+
+export async function loadNewSessionPrefs(): Promise<NewSessionPrefs | null> {
+  const raw = await readRaw(NEW_SESSION_KEY);
+  if (!raw) return null;
+  try {
+    const p = JSON.parse(raw) as Partial<NewSessionPrefs>;
+    if (typeof p.device !== 'string' || !p.device) return null;
+    return {
+      device: p.device,
+      projectId: typeof p.projectId === 'string' ? p.projectId : '',
+      workingDir: typeof p.workingDir === 'string' && p.workingDir ? p.workingDir : '~/workspace',
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function saveNewSessionPrefs(p: NewSessionPrefs): Promise<void> {
+  try {
+    await writeRaw(NEW_SESSION_KEY, JSON.stringify(p));
+  } catch {
+    // 记不住只是下次要重新选
   }
 }
 
