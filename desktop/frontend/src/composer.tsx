@@ -2034,6 +2034,16 @@ export function Composer({ api, running, cronRunning, onStop, onPageTurn, status
   const { isEmpty, canSend, composerRef, composingRef, syncFromEditor, saveCurrentRange, syncAtRef, closeAt, at, setAt, acceptAt, cmdOpen, cmdMatches, cmdIdx, setCmdIdx, setCmdDismissed, cmdQuery, acceptCommand, commitOpen, commitItems, commitIdx, setCommitIdx, commitChoiceAt, toggleCommitChoice, dismissCommitPicker, pending, dropPending, editPending, clearPending, sendPendingNow, sendingNow, send, focusTranscript, inputStyle, startHeightDrag, onHeightKey, nudgeHeight, onPaste, pasteError, attachments, removeAttachment, voiceState, voiceAvailable, voiceNotice, slashHint, toggleVoice, inspected, setInspected, removeInspectedQuote } = api
   const [composing, setComposing] = useState(false)
 
+  // 斜杠补全打开时把系统输入法切到英文（和终端面板同一套原生切换 `SetInputMethod`），
+  // 关掉再切回中文 —— 命令名是英文，中文输入法会把字母拼成候选词，补全筛不出来。
+  // 只在开关跳变时切一次（`cmdOpen` 每次渲染重算，只在它变了时才动系统输入法）。
+  const slashImeOpenRef = useRef(false)
+  useEffect(() => {
+    if (cmdOpen === slashImeOpenRef.current) return
+    slashImeOpenRef.current = cmdOpen
+    void AgentService.SetInputMethod(cmdOpen ? 'en' : 'zh').catch(() => {})
+  }, [cmdOpen])
+
   // ONE line above the box, because a paste failure and a recording's complaint can never both be
   // news at the same moment — and two stacked notices would push the conversation up twice.
   const notice = pasteError ? `⚠ ${pasteError}` : voiceNotice ? voiceNotice : slashHint
