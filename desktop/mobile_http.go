@@ -687,6 +687,38 @@ func (m *mobileServer) handleTerminalPrivacy(w http.ResponseWriter, r *http.Requ
 	mobileWriteJSON(w, map[string]any{"ok": true})
 }
 
+// mobileTermMouseReq carries one pointer event for a terminal that asked for mouse
+// reporting. Numbers match pkg/termvt/mouse.go (action 0/1/2, buttons 1..5, mods bitmask);
+// coordinates are 0-based grid cells plus the rendered cell size for pixel formats.
+type mobileTermMouseReq struct {
+	Action int `json:"action"`
+	Button int `json:"button"`
+	Mods   int `json:"mods"`
+	Col    int `json:"col"`
+	Row    int `json:"row"`
+	CellW  int `json:"cellW"`
+	CellH  int `json:"cellH"`
+}
+
+func (m *mobileServer) handleTerminalMouse(w http.ResponseWriter, r *http.Request) {
+	id, ok := m.requireMobileSession(w, r)
+	if !ok {
+		return
+	}
+	var req mobileTermMouseReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		mobileFail(w, http.StatusBadRequest, "bad_request")
+		return
+	}
+	svc := &AgentService{desk: m.desk}
+	res := svc.SendSessionTerminalMouse(id, r.PathValue("name"), req.Action, req.Button, req.Mods, req.Col, req.Row, req.CellW, req.CellH)
+	if res != "ok" {
+		mobileFail(w, http.StatusConflict, "terminal_failed")
+		return
+	}
+	mobileWriteJSON(w, map[string]any{"ok": true})
+}
+
 // ── 受限文件预览 ─────────────────────────────────────────────────────────────
 //
 // 仅放行三种来源：会话工作区根目录内、本会话自己的目录内、或本会话历史助手消息里

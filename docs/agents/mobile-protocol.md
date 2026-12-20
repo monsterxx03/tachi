@@ -63,6 +63,15 @@
 | GET | `/v1/sessions/{id}/files/{attachmentId}` | — | 文件本身 |
 | GET | `/v1/sessions/{id}/roots` | — | `{primary, roots: [{path, label?, exists}]}`，文件树从这些工作目录开始（主目录在前） |
 | GET | `/v1/sessions/{id}/tree?path=<绝对路径>` | — | 一层目录的 `DirListing`（`path/root/label/entries/total/truncated/error`，条目是 `FileNodeVO`） |
+| GET | `/v1/sessions/{id}/terminals` | — | `{terminals: [TerminalEntry]}`，这段会话**活着的**终端（运行中的 AI 命令含等输入的，加上辅助终端） |
+| POST | `/v1/sessions/{id}/terminals/shell` | — | `{name}`，在这段会话的工作目录新开一个辅助终端 |
+| GET | `/v1/sessions/{id}/terminals/{name}` | — | `{terminal: TerminalSnapshot}`（不存在是 404 `no_terminal`） |
+| POST | `/v1/sessions/{id}/terminals/{name}/input` | `{data}` | `{ok: true}`，用户本人打进的字节直接放行（含密码、控制键） |
+| POST | `/v1/sessions/{id}/terminals/{name}/resize` | `{cols, rows}` | `{ok: true}` |
+| POST | `/v1/sessions/{id}/terminals/{name}/stop` | — | `{message}`，停掉运行中的 AI 任务或辅助终端（辅助终端不会给 AI 发提醒） |
+| DELETE | `/v1/sessions/{id}/terminals/{name}` | — | `{ok: true}`，关掉标签（还活着的辅助终端会被一起停掉） |
+| POST | `/v1/sessions/{id}/terminals/{name}/privacy` | `{enabled}` | `{ok: true}`，打开后 AI 读快照只看到「已由用户隐藏」 |
+| POST | `/v1/sessions/{id}/terminals/{name}/mouse` | `{action, button, mods, col, row, cellW, cellH}` | `{ok: true}`，把指针事件交给要了鼠标的程序 |
 
 **以 `/` 开头的 `text` 是一条命令，不是要说给模型听的话**（桌面 composer 的 `route` 是同一条规则）：
 服务器按命令表分派，`mode` 只能是 `send`（命令没有可插话的回合），带 `attachments` 直接 `bad_request`
@@ -90,6 +99,7 @@
 - **`hostname` 是那台机器自己的名字**（`os.Hostname()`，见 `mobile_http.go`），它和 `name` 不是一回事：`name` 是产品名，每台安装都一样。「记住多台电脑」的手机拿它当默认显示名（去掉 macOS 的 `.local`），用户可以在手机上改名 —— **改名只在手机上生效，协议里没有写回它的端点**。
 - **`deviceId` 是那台机器稳定的身份**（`~/.tachi/machine.json`，随机、首次用到时生成）：手机可以记住好几台电脑，而会话 id 只在一台机器上有意义，所以推送的深链（`tachi://session/<id>?device=<deviceId>`）必须说清是哪一台。它和 `hostname` 不通用：名字会改、地址会变，这个值不变。老配对没有它，下次 ping 时手机把它补上。
 - **文件树按需一层一层读，和桌面同一份逻辑**（`desktop/filetree.go` 的 `listWorkspaceDir`）：`tree` 只列一个目录，路径必须落在会话的某个工作目录里 —— 不在里面是 `403 forbidden`（和预览同一种拒绝），相对路径或没带 `path` 是 `400 bad_request`；`.git` 不列，被 `.gitignore` 忽略的照列（带 `ignored` 规则，手机上灰显）。目录读不了（已被删 / 权限）是 `200` + `error` 一句：路径是被允许的，「读不了」和「不许看」不是一回事。点文件预览复用已有的 `GET /v1/sessions/{id}/preview?path=`，所以文件树本身不新增第二种读文件的权限。
+- **终端只列活着的，画面是完整一屏**：`GET .../terminals` 是运行中的 AI 命令（等输入的也算）加辅助终端；AI 任务一结束就自己消失，结束那屏只有 AI 读快照用，不进这份列表。`TerminalSnapshot` 同时带 `html`（带颜色的画面，给界面画）和 `plain`（去样式的干净文本，给复制 / 发给 AI）；每次拿的都是完整当前状态，不靠补发增量。`mouseTracking` / `mouseAnyMotion` 是程序当前是否在收鼠标事件，`mouse` 端点只在它为真时才有意义；坐标是 0 基格，`action` 0 按 / 1 松 / 2 移动，`button` 1 左 2 右 3 中 4 滚上 5 滚下，`mods` 是 shift=1 ctrl=2 alt=4 meta=8 位掩码，编码（X10/SGR/URxvt/SGR-Pixels）由宿主按程序开的模式决定。终端操作失败统一是 409 `terminal_failed`（终端已结束、没有会话等）。
 - **附件端点不接受路径**：`attachmentId` 就是那次 `SendFile` 调用的 id，只回记录里反查，查不到就是 404。记录里的 `path` 可能是相对的，按那次调用所属会话的工作目录解析。这样「令牌 = 任意文件读取」这个洞从一开始就不存在。
 - **手机发文件是两步，而且第二步只认名字。** 上传（`POST .../files`）把字节写进**这段会话自己的目录**（`uploads/`，与 `pasted/` 并排：删会话一起删，绝不落进用户的工作区），回的是它存下来的 `name`、大小和 `kind`。发送时 `attachments` 递的就是那个 `name` —— 服务端只在**这段会话的 `uploads/` 里**按名字解析，递一个 `../../x` 或一个不存在的名字都是拒绝（`bad_request` / `no_such_upload`），不是跳过。所以令牌仍然不等于「读那台机器上任意文件」。
 - **文件不经过另一条路进模型**：解析出来的名字变成一句 `@<绝对路径>`，和桌面上拖进来的文件是同一个引用，展开（文本内联 / 图片变多模态 / 其它让 agent 用工具读）走 `atfile.Expand`。附件只是「这句话里带着几个文件」，没有第二种传输。
@@ -135,6 +145,8 @@
 | 文件没存下来（磁盘出错等） | 500 `store_failed` | 文件没存下来，在电脑上看看日志 |
 | 发送时点了一个这个会话里不存在的文件 | 409 `no_such_upload` | 文件没传上去，删掉它重新选 |
 | 「保持唤醒」的时长越界 | 400 `bad_request` | 时长要在这台电脑接受的范围内 |
+| 终端操作失败（已结束、没有这段会话等） | 409 `terminal_failed` | 终端已结束，或那台机器上操作没成功 |
+| 那个终端不在了 | 404 `no_terminal` | 这个终端已经关了 |
 
 ## WebSocket
 
@@ -174,6 +186,7 @@
 | `usage` / `cost` | 见 `UsageInfo` | 会话金额、缓存命中 |
 | `ask` | `ask` | 新增一条等待（权限或提问） |
 | `ask_answered` | `toolId` | 一条等待已被回答 |
+| `terminal_updated` | `name` | 这段会话的某个终端有新输出、开始等输入或退出了；客户端重读列表和画面（只发给订阅了这段会话的连接） |
 | `user_message` | `text`, `displayText`, `steer`, `origin` | **另一块屏**发来的用户消息 |
 | `session_prefs` | `provider`, `skipApproval`, `notifyOff` | 这段对话的模型 / 审批 / 推送开关被**某一块屏**改了（桌面或手机）；三个一起发 |
 | `sessions_changed` | — | 会话列表变了：任何一块屏新建 / 删除 / **重命名 / 置顶**了一段对话。**广播给每一条连接**（列表不属于某一段会话的流）；手机收到后要重读列表，并把**打开着的那段**的标题、项目、置顶一并修掉 |
@@ -243,6 +256,15 @@ AttachmentRef   { id, name, mimeType, size, downloadable }
 UploadedFile    { name, size, kind }
                 name 是宿主存下来的名字（重名会加 -1、-2），发送时递的就是它
                 kind ∈ image / text / binary —— @-展开会把它当成什么（只用来挑图标）
+TerminalEntry   { name, kind, dir?, command, status, running, interactive, exitCode, startedAt,
+                  finishedAt?, title?, foreground?, echoOff?, privacy?, waitingInput?, waitingReason? }
+                kind ∈ task / shell；status ∈ running / exited / killed / error
+                running 且 waitingInput 时 waitingReason 是一句 WHY（等密码 / 等确认）；
+                echoOff 是检测到隐藏输入（密码自动掩码），privacy 是用户手动的「不让 AI 看」
+TerminalSnapshot = TerminalEntry + { cols, rows, cursorX, cursorY, cursorVisible, scrollbackRows,
+                  plain, html, mouseTracking?, mouseAnyMotion? }
+                html 是整屏带颜色的画面（界面照它画行）；plain 是去样式的干净文本
+                mouseTracking：程序要了鼠标上报；mouseAnyMotion：它还要没按按钮时的移动（模式 1003）
 SessionState    { status, label, detail, waiting }
 WorkspaceInfo   { primary, additional[] }
 UsageInfo       { cost, credit?, cacheHitRate? }

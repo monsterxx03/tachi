@@ -90,6 +90,23 @@ func TestMobileTerminalEndpoints(t *testing.T) {
 		t.Fatalf("resize = (%d,%s)", rec.Code, rec.Body.String())
 	}
 
+	// Mouse reporting endpoint: accepted while the terminal is alive, refused when it is gone
+	// or the body is malformed.
+	rec = mobileJSONReq(t, h, "POST", "/v1/sessions/"+s.ID+"/terminals/ask/mouse", "tok",
+		map[string]any{"action": 0, "button": 1, "mods": 0, "col": 5, "row": 2, "cellW": 8, "cellH": 16})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("mouse = (%d,%s)", rec.Code, rec.Body.String())
+	}
+	rec = mobileJSONReq(t, h, "POST", "/v1/sessions/"+s.ID+"/terminals/nope/mouse", "tok",
+		map[string]any{"action": 0, "button": 1, "col": 0, "row": 0})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("mouse on missing terminal = %d, want 409", rec.Code)
+	}
+	rec = mobileJSONReq(t, h, "POST", "/v1/sessions/"+s.ID+"/terminals/ask/mouse", "tok", "not-an-object")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("mouse with bad body = %d, want 400", rec.Code)
+	}
+
 	// Send input over HTTP.
 	rec = mobileJSONReq(t, h, "POST", "/v1/sessions/"+s.ID+"/terminals/ask/input", "tok", map[string]any{"data": "yes\r"})
 	if rec.Code != http.StatusOK {

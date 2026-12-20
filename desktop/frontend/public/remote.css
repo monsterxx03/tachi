@@ -332,6 +332,26 @@
   flex-shrink: 0;
 }
 
+/* Terminal panel toggle in the header. Same colour language as the native sidebar's
+   .terminal-toggle: accent when a terminal is alive, amber wash when one waits for input. */
+.remote-term-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+  transition: background 0.14s var(--ease), color 0.14s var(--ease);
+}
+.remote-term-toggle:hover { background: var(--hover); color: var(--text); }
+.remote-term-toggle.has-live { color: var(--accent-2); }
+.remote-term-toggle.is-waiting { color: var(--amber); background: var(--amber-wash); }
+
 .remote-notice {
   margin: 8px 18px 0;
   padding: 6px 10px;

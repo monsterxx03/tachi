@@ -1,5 +1,5 @@
 import { Feather } from '@expo/vector-icons';
-import { useCallback, useEffect, useState, type ComponentProps } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ComponentProps } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 import { api, type Pairing } from '../api/client';
@@ -143,19 +143,32 @@ export function FileTree({
     else setRootsTick((x) => x + 1);
   }, [current]);
 
-  if (viewing) {
+  // 这两个对象按离开观看状态才变：每次父组件重渲染都给新对象的话，FileViewer 会跟着重拉文件。
+  const viewingFile = useMemo(
+    () =>
+      viewing
+        ? {
+            id: viewing.path,
+            name: viewing.name,
+            mimeType: previewMimeType(viewing.name),
+            size: viewing.size ?? 0,
+            downloadable: true,
+          }
+        : null,
+    [viewing],
+  );
+  const viewingSource = useMemo(
+    () => (viewing ? api.previewFile(pairing, sessionId, viewing.path) : undefined),
+    [viewing, pairing, sessionId],
+  );
+
+  if (viewing && viewingFile) {
     return (
       <FileViewer
         pairing={pairing}
         sessionId={sessionId}
-        file={{
-          id: viewing.path,
-          name: viewing.name,
-          mimeType: previewMimeType(viewing.name),
-          size: viewing.size ?? 0,
-          downloadable: true,
-        }}
-        sourceOverride={api.previewFile(pairing, sessionId, viewing.path)}
+        file={viewingFile}
+        sourceOverride={viewingSource}
         onClose={() => setViewing(null)}
       />
     );

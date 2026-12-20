@@ -447,6 +447,19 @@ export const api = {
       { method: 'POST', body: JSON.stringify({ enabled }) },
     ),
 
+  /** 程序要了鼠标就把指针事件交给它（action 0/1/2，button 1..5，mods 位掩码，0 基格坐标） */
+  terminalMouse: (
+    c: Pairing,
+    id: string,
+    name: string,
+    ev: { action: number; button: number; mods: number; col: number; row: number; cellW: number; cellH: number },
+  ) =>
+    req<{ ok: boolean }>(
+      c,
+      `/v1/sessions/${encodeURIComponent(id)}/terminals/${encodeURIComponent(name)}/mouse`,
+      { method: 'POST', body: JSON.stringify(ev) },
+    ),
+
   /** 定时任务：立刻跑一次 / 暂停或恢复 / 删除。三条都走桌面同一条写入路径。 */
   cronRun: (c: Pairing, id: string) =>
     req<{ accepted: boolean }>(c, `/v1/cron/${encodeURIComponent(id)}/run`, { method: 'POST' }),

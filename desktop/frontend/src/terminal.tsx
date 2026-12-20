@@ -15,7 +15,7 @@ import {
   type TerminalEntryVO,
   type TerminalSnapshotVO,
 } from '../bindings/github.com/monsterxx03/tachi/desktop'
-import { useTasksChanged, useTerminalUpdated } from './agentEvents'
+import { localTerminalBackend, type TerminalBackend } from './terminalapi'
 import { FindBar, FindButton, useFind } from './find'
 import { Icon, ICON_SM, ICON_XS } from './icons'
 import { clampPanelWidth as clampSharedWidth, copyText, imeActive, panelRoom as panelRoomFor } from './lib'
@@ -223,6 +223,7 @@ export const TerminalPanel = memo(function TerminalPanel({
   onQuoteToComposer,
   onOpenFile,
   onClose,
+  backend = localTerminalBackend,
 }: {
   sessionId: string
   selectedName: string
@@ -233,6 +234,7 @@ export const TerminalPanel = memo(function TerminalPanel({
   onQuoteToComposer?: (source: string, text: string) => void
   onOpenFile?: (file: OpenFile) => void
   onClose: () => void
+  backend?: TerminalBackend
 }) {
   const [entries, setEntries] = useState<TerminalEntryVO[]>(() => getCachedSession(sessionId)?.entries ?? [])
   const [listLoaded, setListLoaded] = useState(() => Boolean(getCachedSession(sessionId)))
@@ -321,7 +323,7 @@ export const TerminalPanel = memo(function TerminalPanel({
         (e.ctrlKey ? MOUSE_MOD_CTRL : 0) |
         (e.altKey ? MOUSE_MOD_ALT : 0) |
         (e.metaKey ? MOUSE_MOD_SUPER : 0)
-      void AgentService.SendSessionTerminalMouse(
+      void backend.mouse(
         sid,
         name,
         action,
@@ -334,7 +336,7 @@ export const TerminalPanel = memo(function TerminalPanel({
       ).catch(() => {})
       return true
     },
-    [mouseTracking],
+    [mouseTracking, backend],
   )
 
   const releaseTerminalMouse = useCallback(
@@ -536,7 +538,7 @@ export const TerminalPanel = memo(function TerminalPanel({
       return []
     }
     try {
-      const list = (await AgentService.ListSessionTerminals(sid)) || []
+      const list = (await backend.list(sid)) || []
       const prevEntries = entriesRef.current
       setCachedEntries(sid, list)
       setEntries(list)
@@ -558,7 +560,7 @@ export const TerminalPanel = memo(function TerminalPanel({
       /* backend unavailable — keep current list */
       return null
     }
-  }, [])
+  }, [backend])
 
   const loadSnapshot = useCallback(async (sid: string, name: string) => {
     const reqId = ++snapReqRef.current
@@ -568,7 +570,7 @@ export const TerminalPanel = memo(function TerminalPanel({
       return
     }
     try {
-      const snap = await AgentService.GetTerminalSnapshot(sid, name)
+      const snap = await backend.snapshot(sid, name)
       if (snapReqRef.current !== reqId) return
       setCachedSnapshot(sid, name, snap ?? null)
       setSnapshot(snap ?? null)
@@ -576,7 +578,7 @@ export const TerminalPanel = memo(function TerminalPanel({
       switchingTabRef.current = false
       /* transient error */
     }
-  }, [])
+  }, [backend])
 
   // Initial load and reload on session switch only (never on tab switch).
   // Opening the terminal panel with no auxiliary terminal yet starts one by itself — the panel is
@@ -617,24 +619,25 @@ export const TerminalPanel = memo(function TerminalPanel({
     void loadSnapshot(sessionId, selectedName)
   }, [sessionId, selectedName, loadSnapshot])
 
-  // Live updates pushed from Go (zero polling).
-  useTerminalUpdated((sid, name) => {
+  // Live updates pushed from the backend (local events, or the remote machine's
+  // terminal_updated). The handler reads the latest render's state through a ref so the
+  // subscription does not churn on every output tick.
+  const liveEventRef = useRef<(sid: string, name: string, refreshOnly: boolean) => void>(() => {})
+  liveEventRef.current = (sid, name, refreshOnly) => {
     if (!sessionId || (sid && sid !== sessionId)) return
     void loadList(sessionId)
-    if (!selectedName) {
-      onSelectName(name)
+    if (!refreshOnly && !selectedName) {
+      if (name) onSelectName(name)
       return
     }
-    if (name === selectedName) {
-      void loadSnapshot(sessionId, name)
-    }
-  })
-
-  useTasksChanged((sid) => {
-    if (!sessionId || (sid && sid !== sessionId)) return
-    void loadList(sessionId)
-    if (selectedName) void loadSnapshot(sessionId, selectedName)
-  })
+    if (selectedName && (refreshOnly || name === selectedName)) void loadSnapshot(sessionId, selectedName)
+  }
+  useEffect(() => {
+    return backend.subscribe(
+      (sid, name) => liveEventRef.current(sid, name, false),
+      (sid) => liveEventRef.current(sid, '', true),
+    )
+  }, [backend])
 
   // Measure monospace cell dimensions and available grid cols/rows whenever
   // the screen container resizes or font scale changes.
@@ -705,7 +708,7 @@ export const TerminalPanel = memo(function TerminalPanel({
     const timer = window.setTimeout(async () => {
       lastResizedRef.current = { name: termName, cols: targetCols, rows: targetRows }
       try {
-        const res = await AgentService.ResizeSessionTerminal(sessionId, termName, targetCols, targetRows)
+        const res = await backend.resize(sessionId, termName, targetCols, targetRows)
         if (res === 'ok') {
           void loadSnapshot(sessionId, termName)
         }
@@ -714,7 +717,7 @@ export const TerminalPanel = memo(function TerminalPanel({
       }
     }, RESIZE_DEBOUNCE_MS)
     return () => window.clearTimeout(timer)
-  }, [sessionId, snapshot?.name, snapshot?.interactive, snapshot?.cols, snapshot?.rows, metrics.cols, metrics.rows, loadSnapshot])
+  }, [sessionId, snapshot?.name, snapshot?.interactive, snapshot?.cols, snapshot?.rows, metrics.cols, metrics.rows, loadSnapshot, backend])
 
   // Auto-scroll to bottom when new output arrives unless the user scrolled up.
   useLayoutEffect(() => {
@@ -809,7 +812,7 @@ export const TerminalPanel = memo(function TerminalPanel({
     stickBottomRef.current = true
     setInputErr('')
     const next = writeQueueRef.current.then(async () => {
-      const res = await AgentService.WriteSessionTerminal(sid, termName, data)
+      const res = await backend.write(sid, termName, data)
       if (res && res !== 'ok') {
         setInputErr(res)
         return
@@ -821,7 +824,7 @@ export const TerminalPanel = memo(function TerminalPanel({
     })
     writeQueueRef.current = next.catch(() => {})
     return next
-  }, [sessionId, snapshot?.name, snapshot?.interactive, loadSnapshot, loadList])
+  }, [sessionId, snapshot?.name, snapshot?.interactive, loadSnapshot, loadList, backend])
 
   // Direct typing handlers on the hidden <textarea> anchored at the terminal cursor.
   const handleTermKeyDown = useCallback((e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -939,32 +942,15 @@ export const TerminalPanel = memo(function TerminalPanel({
     e.stopPropagation()
     clearLinkHighlight()
     if (match.kind === 'url') {
-      void AgentService.OpenURL(match.target).catch(() => {})
+      void backend.openURL(match.target).catch(() => {})
       return
     }
+    // A file path lives on the machine the terminal runs on. The remote backend has no
+    // openPath, so a path click there does nothing rather than opening a path on THIS machine.
+    if (!backend.openPath) return
     const termDir = snapshot?.dir || ''
-    void AgentService.ResolveTerminalPath(sessionId, termDir, match.target)
-      .then((res) => {
-        if (!res?.exists || !res.absPath) return
-        if (res.isDir) {
-          void AgentService.OpenPath(res.absPath).catch(() => {})
-          return
-        }
-        if (onOpenFile) {
-          onOpenFile({
-            path: res.absPath,
-            name: res.name || res.absPath.split('/').pop() || res.absPath,
-            root: res.root || '',
-            label: res.label || '',
-            mode: 'preview',
-            line: res.line && res.line > 0 ? res.line : undefined,
-          })
-        } else {
-          void AgentService.OpenPath(res.absPath).catch(() => {})
-        }
-      })
-      .catch(() => {})
-  }, [sessionId, snapshot?.dir, onOpenFile, clearLinkHighlight])
+    void backend.openPath(sessionId, termDir, match.target, onOpenFile).catch(() => {})
+  }, [sessionId, snapshot?.dir, onOpenFile, clearLinkHighlight, backend])
 
   // Click on the screen focuses direct input unless the user dragged a selection.
   const handleScreenMouseUp = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
@@ -978,19 +964,19 @@ export const TerminalPanel = memo(function TerminalPanel({
   const handleTogglePrivacy = useCallback(async () => {
     if (!sessionId || !snapshot?.name || !snapshot.running) return
     const next = !snapshot.privacy
-    const res = await AgentService.SetSessionTerminalPrivacy(sessionId, snapshot.name, next)
+    const res = await backend.privacy(sessionId, snapshot.name, next)
     if (res === 'ok') {
       void loadSnapshot(sessionId, snapshot.name)
       void loadList(sessionId)
     }
-  }, [sessionId, snapshot, loadSnapshot, loadList])
+  }, [sessionId, snapshot, loadSnapshot, loadList, backend])
 
   const handleNewShell = useCallback(async () => {
     if (!sessionId || startingShell) return
     setStartingShell(true)
     setInputErr('')
     try {
-      const res = await AgentService.StartSessionShell(sessionId)
+      const res = await backend.startShell(sessionId)
       if (res?.error) {
         setInputErr(res.error)
         return
@@ -1004,7 +990,7 @@ export const TerminalPanel = memo(function TerminalPanel({
     } finally {
       setStartingShell(false)
     }
-  }, [sessionId, startingShell, onSelectName, loadList, loadSnapshot])
+  }, [sessionId, startingShell, onSelectName, loadList, loadSnapshot, backend])
   handleNewShellRef.current = handleNewShell
 
   const handleSendToAI = useCallback(() => {
@@ -1037,7 +1023,7 @@ export const TerminalPanel = memo(function TerminalPanel({
 
   const handleDismiss = useCallback(async (name: string) => {
     if (!sessionId || !name) return
-    const res = await AgentService.DismissSessionTerminal(sessionId, name)
+    const res = await backend.dismiss(sessionId, name)
     if (res !== 'ok') return
     const oldIdx = entries.findIndex((e) => e.name === name)
     const nextList = entries.filter((e) => e.name !== name)
@@ -1053,7 +1039,7 @@ export const TerminalPanel = memo(function TerminalPanel({
         setSnapshot(null)
       }
     }
-  }, [sessionId, entries, selectedName, onSelectName])
+  }, [sessionId, entries, selectedName, onSelectName, backend])
 
   const formatted = useMemo(
     () => (snapshot?.html ? formatTerminalRowsHTML(snapshot.html) : { html: '', rowCount: 0 }),

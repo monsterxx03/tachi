@@ -145,6 +145,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/sessions/{id}/terminals/{name}/stop", s.guard(s.handleTerminalStop))
 	mux.HandleFunc("DELETE /v1/sessions/{id}/terminals/{name}", s.guard(s.handleTerminalDismiss))
 	mux.HandleFunc("POST /v1/sessions/{id}/terminals/{name}/privacy", s.guard(s.handleTerminalPrivacy))
+	mux.HandleFunc("POST /v1/sessions/{id}/terminals/{name}/mouse", s.guard(s.handleTerminalMouse))
 	mux.HandleFunc("POST /v1/sessions/{id}/messages", s.guard(s.handleMessage))
 	mux.HandleFunc("POST /v1/sessions/{id}/stop", s.guard(s.handleStop))
 	mux.HandleFunc("DELETE /v1/sessions/{id}", s.guard(s.handleDeleteSession))

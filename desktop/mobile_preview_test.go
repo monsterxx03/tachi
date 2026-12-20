@@ -1,10 +1,13 @@
 package main
 
 import (
+	"compress/gzip"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -64,5 +67,61 @@ func TestMobilePreviewFileAllowlist(t *testing.T) {
 	rec = mobileJSONReq(t, h, "GET", "/v1/sessions/"+s.ID+"/preview?path="+url.QueryEscape(filepath.Join(workDir, "missing.txt")), "tok", nil)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("missing file = %d, want 404", rec.Code)
+	}
+}
+
+// A phone's fetch sends Accept-Encoding: gzip, so the preview route answers through the gzip
+// middleware. It used to declare the UNCOMPRESSED length as Content-Length, which made every
+// preview read stop early ("取不到这个文件了" on the phone). The decoded body must arrive whole
+// and the declared length must not contradict the compressed bytes.
+func TestMobilePreviewGzippedResponseIsComplete(t *testing.T) {
+	d, sm := newMobileApp(t)
+	workDir := t.TempDir()
+	var body strings.Builder
+	for i := 0; i < 300; i++ {
+		body.WriteString("a line of source code that compresses well\n")
+	}
+	file := filepath.Join(workDir, "big.go")
+	if err := os.WriteFile(file, []byte(body.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := sm.New("p", workDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ts := mobileTestServer(t, d)
+
+	req, err := http.NewRequest(http.MethodGet, ts.URL+"/v1/sessions/"+s.ID+"/preview?path="+url.QueryEscape(file), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer secret")
+	req.Header.Set("Accept-Encoding", "gzip")
+	resp, err := (&http.Client{Transport: &http.Transport{}}).Do(req)
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Encoding") != "gzip" {
+		t.Fatalf("status=%d encoding=%q", resp.StatusCode, resp.Header.Get("Content-Encoding"))
+	}
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read compressed body: %v", err)
+	}
+	// Content-Length, if present, describes the wire bytes (the compressed body), never the file.
+	if cl := resp.Header.Get("Content-Length"); cl != "" && cl != strconv.Itoa(len(raw)) {
+		t.Fatalf("Content-Length = %s but compressed body is %d bytes", cl, len(raw))
+	}
+	zr, err := gzip.NewReader(strings.NewReader(string(raw)))
+	if err != nil {
+		t.Fatalf("gzip reader: %v", err)
+	}
+	decoded, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if string(decoded) != body.String() {
+		t.Fatalf("decoded %d bytes, want %d", len(decoded), body.Len())
 	}
 }

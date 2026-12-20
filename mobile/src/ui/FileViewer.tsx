@@ -36,6 +36,11 @@ const BASE_SCALE = 1.01;
 const DISMISS_RATIO = 0.14;
 /** 甩得比这快就不用拖那么远（pt/s） */
 const DISMISS_VELOCITY = 900;
+/**
+ * 文本预览的等待上限。普通接口请求是 15 秒（见 api/client.ts），预览文件可能更大、
+ * 又可能走 tailnet，所以宽一点；超过就中止请求并显示失败，不让加载圈一直转下去。
+ */
+const PREVIEW_TIMEOUT_MS = 30_000;
 
 /**
  * 图片那一屏：捏合、放大后拖动、双击来回**归缩放**（见 ./Zoomable），
@@ -132,6 +137,7 @@ export function FileViewer({
   const [text, setText] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const [loading, setLoading] = useState(isText);
+  const [reloadTick, setReloadTick] = useState(0);
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
@@ -151,12 +157,23 @@ export function FileViewer({
     () => sourceOverride ?? api.file(pairing, sessionId, file),
     [sourceOverride, pairing, sessionId, file],
   );
+  // 只按「地址 + 请求头内容」判断要不要重取：调用方每次渲染给的 remote 对象都是新的，
+  // 拿对象本身当依赖会让父组件一重渲染就重拉一遍。最新的 remote 放在 ref 里给 effect 读。
+  const remoteRef = useRef(remote);
+  remoteRef.current = remote;
+  const remoteKey = `${remote.url}\n${JSON.stringify(remote.headers)}`;
 
   useEffect(() => {
     if (!isText) return;
     let alive = true;
-    const { url, headers } = remote;
-    fetch(url, { headers })
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), PREVIEW_TIMEOUT_MS);
+    const { url, headers } = remoteRef.current;
+    // 新的尝试开始时先把上一次的失败/正文清掉，否则重试或换文件时会一闪而过旧错误。
+    setFailed(false);
+    setLoading(true);
+    setText(null);
+    fetch(url, { headers, signal: ctrl.signal })
       .then((r) => {
         if (!r.ok) throw new Error(String(r.status));
         return r.text();
@@ -169,11 +186,28 @@ export function FileViewer({
       })
       .finally(() => {
         if (alive) setLoading(false);
+        clearTimeout(timer);
       });
     return () => {
       alive = false;
+      clearTimeout(timer);
+      ctrl.abort();
     };
-  }, [remote, isText]);
+  }, [remoteKey, isText, reloadTick]);
+
+  const failedBlock = (
+    <View style={{ alignItems: 'center', paddingTop: 20 }}>
+      <Text style={{ color: t.red, fontSize: 13 }}>取不到这个文件了。</Text>
+      <Pressable
+        onPress={() => setReloadTick((x) => x + 1)}
+        accessibilityRole="button"
+        accessibilityLabel="再试一次"
+        style={({ pressed }) => [styles.retryBtn, { borderColor: t.border, backgroundColor: pressed ? t.wash : t.panel }]}
+      >
+        <Text style={{ color: t.dim, fontSize: 12.5 }}>再试一次</Text>
+      </Pressable>
+    </View>
+  );
 
   const lang = codeLanguage(file.name);
   // 认得出语言、且文件不太大才上色；超了按纯文本显示（和桌面 codeview 同一道上限）
@@ -230,7 +264,7 @@ export function FileViewer({
           {loading ? (
             <ActivityIndicator color={t.faint} style={{ marginTop: 30 }} />
           ) : failed ? (
-            <Text style={{ color: t.red, fontSize: 13 }}>取不到这个文件了。</Text>
+            failedBlock
           ) : (
             <View style={[styles.docCard, { backgroundColor: t.panel, borderColor: t.border }]}>
               <Markdown text={text ?? ''} />
@@ -300,6 +334,13 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 6,
     borderRadius: 8,
+  },
+  retryBtn: {
+    marginTop: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderWidth: 1,
+    borderRadius: 9,
   },
   notice: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 30 },
 });

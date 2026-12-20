@@ -5,6 +5,8 @@
 //
 // 能力是收窄的，而且收窄的方式是**不画**：文件树、diff/评审、rewind/分支、设置写入、
 // MCP 编辑、@ 引用、一次性命令 —— 这些在远端都不出现，而不是留一个灰色按钮让人反复点。
+// 右侧终端面板是一个例外：它复用本地同一个组件（terminal.tsx），只是数据源换成那台机器
+// 的终端接口（terminalapi.ts）——能做的事和本地一致，只有「点文件路径」在远端不生效。
 // 第一次连上一台机器时说一次它不能做什么，之后可以在页面头部回看。
 //
 // 数据全程走手机那套接口（见 desktop/remote_*.go）：一条 WebSocket 订阅一段会话，
@@ -29,11 +31,16 @@ import { clampMenu, usePopoverPosition } from './popover'
 import { TurnPart } from './parts'
 import { appendPartDelta, finishNotice, finishToolPart, processLiveText, pushPart, turnView, updateToolPart, type IndexedPart } from './transcript'
 import { Icon, ICON_MD, ICON_SM, ICON_XS } from './icons'
-import { ArrowLeft, Clock, Paperclip, PenLine, Plus, Trash2, X } from 'lucide-react'
+import { TerminalPanel, TERMINAL_PANEL_DEFAULT_WIDTH, TERMINAL_PANEL_MIN_WIDTH } from './terminal'
+import { remoteTerminalBackend } from './terminalapi'
+import { buildDraftModelText } from './drafteditor'
+import { ArrowLeft, Clock, Paperclip, PenLine, Plus, Terminal, Trash2, X } from 'lucide-react'
 
 // The machine this window was last looking at. It is a UI preference, not state: it only has
 // to survive a restart, and localStorage is the place for "only the page reads it".
 const LAST_HOST_KEY = 'tachi.remoteHost'
+// The terminal column's width on this page is a local UI preference, like LAST_HOST_KEY.
+const TERMINAL_WIDTH_KEY = 'tachi.remoteTerminalWidth'
 
 // 一条提示停留多久。它和窗口里那个操作提示同一条规矩：一句「已保存到…」或一次拒绝都只说明
 // 刚刚发生了什么，没有理由一直压在对话上面。点一下仍然可以立刻收掉。
@@ -474,6 +481,20 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
   const cronPop = usePopoverPosition(openPanel === 'cron')
   const [skipApproval, setSkipApproval] = useState(false)
 
+  // Right-column terminal panel for the conversation on screen (same panel as the native window;
+  // data comes from that machine via terminalapi.ts). Open/tab memory is per remote session.
+  const [terminalOpenBySession, setTerminalOpenBySession] = useState<Record<string, boolean>>({})
+  const [selectedTerminals, setSelectedTerminals] = useState<Record<string, string>>({})
+  const [terminalWidth, setTerminalWidth] = useState(() => {
+    try {
+      const saved = Number(localStorage.getItem(TERMINAL_WIDTH_KEY))
+      if (saved >= TERMINAL_PANEL_MIN_WIDTH) return saved
+    } catch { /* private mode: default width */ }
+    return TERMINAL_PANEL_DEFAULT_WIDTH
+  })
+  const [waitingTerminal, setWaitingTerminal] = useState<{ name: string; reason: string } | null>(null)
+  const [hasLiveTerminal, setHasLiveTerminal] = useState(false)
+
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
   // 已经传到那台机器、还没随消息发出去的文件。名字才是发送时要递的东西（协议如此）。
@@ -522,6 +543,65 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
   hostRef.current = hostID
   openRef.current = openID
   openPanelRef.current = openPanel
+
+  const terminalOpenRef = useRef(false)
+  const terminalOpen = !!(openID && terminalOpenBySession[openID])
+  terminalOpenRef.current = terminalOpen
+  const autoOpenedWaitRef = useRef('')
+  const waitingTimerRef = useRef(0)
+  const terminalBackend = useMemo(() => remoteTerminalBackend(hostID), [hostID])
+
+  const setTerminalVisible = useCallback((open: boolean, name?: string) => {
+    const id = openRef.current
+    if (id) setTerminalOpenBySession((prev) => (!!prev[id] === open ? prev : { ...prev, [id]: open }))
+    if (id && name !== undefined) {
+      setSelectedTerminals((prev) => (prev[id] === name ? prev : { ...prev, [id]: name }))
+    }
+  }, [])
+  const setSelectedTerminal = useCallback((name: string) => {
+    const id = openRef.current
+    if (!id) return
+    setSelectedTerminals((prev) => (prev[id] === name ? prev : { ...prev, [id]: name }))
+  }, [])
+  const commitTerminalWidth = useCallback((px: number) => {
+    setTerminalWidth(px)
+    try { localStorage.setItem(TERMINAL_WIDTH_KEY, String(px)) } catch { /* ignore */ }
+  }, [])
+  // Terminal list read for the badge and the 「等输入就自动展开」 behaviour, the same rule the
+  // native window has: a command waiting for a password/confirmation opens its tab once; closing
+  // it again does not make it pop back up for the same prompt.
+  const refreshTerminalWaiting = useCallback(async () => {
+    const hostNow = hostRef.current
+    const id = openRef.current
+    if (!hostNow || !id) {
+      setWaitingTerminal(null)
+      setHasLiveTerminal(false)
+      autoOpenedWaitRef.current = ''
+      return
+    }
+    const [list, why] = await AgentService.RemoteListTerminals(hostNow, id).catch(() => [null, ''] as [null, string])
+    if (why || !list || openRef.current !== id) return
+    const hit = list.find((t) => t.running && t.waitingInput)
+    setWaitingTerminal(hit ? { name: hit.name, reason: hit.waitingReason || '等待输入' } : null)
+    setHasLiveTerminal(list.some((t) => t.running))
+    if (hit) {
+      const key = `${id}\0${hit.name}`
+      if (autoOpenedWaitRef.current !== key) {
+        autoOpenedWaitRef.current = key
+        setTerminalVisible(true, hit.name)
+      }
+    } else {
+      autoOpenedWaitRef.current = ''
+    }
+  }, [setTerminalVisible])
+  // terminal_updated fires on every coalesced output tick (~80ms while a command prints). The
+  // waiting/badge rule does not need that cadence, and each check is a round trip to the other
+  // machine: coalesce to one read after a short quiet window.
+  const scheduleTerminalWaitingRefresh = useCallback(() => {
+    window.clearTimeout(waitingTimerRef.current)
+    waitingTimerRef.current = window.setTimeout(() => { void refreshTerminalWaiting() }, 120)
+  }, [refreshTerminalWaiting])
+  useEffect(() => () => window.clearTimeout(waitingTimerRef.current), [])
 
   useLayoutEffect(() => {
     if (confirmDel) confirmBoxRef.current?.focus()
@@ -607,6 +687,13 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
     void refreshPanels()
   }, [openID, refreshPanels])
 
+  useEffect(() => {
+    setWaitingTerminal(null)
+    setHasLiveTerminal(false)
+    autoOpenedWaitRef.current = ''
+    if (openID) void refreshTerminalWaiting()
+  }, [openID, refreshTerminalWaiting])
+
   // Switching machines closes the old subscription and drops everything that belonged to it:
   // a session id only means something on the machine it came from.
   const selectHost = useCallback((id: string) => {
@@ -642,6 +729,11 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
     setPanels(null)
     setOpenPanel('')
     setPanelNotice('')
+    setTerminalOpenBySession({})
+    setSelectedTerminals({})
+    setWaitingTerminal(null)
+    setHasLiveTerminal(false)
+    autoOpenedWaitRef.current = ''
     setSending(false)
     setUploading(false)
     setConfirmDel(null)
@@ -965,12 +1057,17 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
           flashNotice('')
           void refreshSessions(hostRef.current)
           if (openRef.current) void reload()
+          void refreshTerminalWaiting()
           return
         case 'sessions_changed':
           void refreshSessions(hostRef.current)
           return
         case 'cron_changed':
           void refreshPanels()
+          return
+        case 'terminal_updated':
+          // Terminal output never touches the transcript; only the badge / auto-open rule reads it.
+          scheduleTerminalWaitingRefresh()
           return
         case 'session_state': {
           const id = String(ev.sessionId || '')
@@ -982,6 +1079,7 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
         }
         case 'lagged':
           void reload()
+          void refreshTerminalWaiting()
           return
       }
       if (!onScreen) return
@@ -1101,7 +1199,18 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
       }
     })
     return () => off?.()
-  }, [applySnapshot, flushQueue, refreshPanels, reload, refreshSessions, steerNext])
+  }, [applySnapshot, flushQueue, refreshPanels, refreshTerminalWaiting, reload, scheduleTerminalWaitingRefresh, refreshSessions, steerNext])
+
+  // 「发给 AI」 from the remote terminal lands in THIS machine's composer draft. The wording is
+  // built by the native composer's quote serializer, so both screens send the model the same text.
+  const quoteTerminalToDraft = useCallback((source: string, text: string) => {
+    const raw = text.trim()
+    if (!raw) return
+    const quote = buildDraftModelText([{ type: 'quote', quote: { id: 'terminal', source, text: raw } }])
+    setDraft((prev) => (prev.trim() ? `${prev.trimEnd()}\n${quote}` : quote))
+    flashNotice('已放入输入框')
+    window.setTimeout(() => inputRef.current?.focus(), 20)
+  }, [flashNotice])
 
   // ── Scroll ────────────────────────────────────────────────────────────────
   const pinBottom = useCallback(() => {
@@ -1420,6 +1529,11 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
         setOpenPanel('')
         return
       }
+      if (terminalOpenRef.current) {
+        e.preventDefault()
+        setTerminalVisible(false)
+        return
+      }
       const el = document.activeElement
       if (el instanceof HTMLElement && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT')) {
         el.blur()
@@ -1430,7 +1544,7 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [addOpen, closeAdd, confirmDel, editingId, menu, onBack, openPanel, renamingHost])
+  }, [addOpen, closeAdd, confirmDel, editingId, menu, onBack, openPanel, renamingHost, setTerminalVisible])
 
   // The two read-only panels dismiss on a press outside, the same contract the native popovers
   // have. CronPanel registers its own (it also has a two-step delete to unwind first).
@@ -1460,13 +1574,20 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
         return
       }
       if (!isMod(e) || e.shiftKey || e.altKey) return
-      if (e.key.toLowerCase() !== 'n') return
+      const key = e.key.toLowerCase()
+      if (key === 'j') {
+        if (!openRef.current) return
+        e.preventDefault()
+        setTerminalVisible(!terminalOpenRef.current)
+        return
+      }
+      if (key !== 'n') return
       e.preventDefault()
       void newSession()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [askDeleteCurrent, newSession])
+  }, [askDeleteCurrent, newSession, setTerminalVisible])
 
   // ── What the transcript shows ─────────────────────────────────────────────
   const turns = useMemo(() => buildTurns(messages as unknown as SessionMessage[]), [messages])
@@ -1635,6 +1756,18 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
           </div>
           <div className="remote-head-actions">
             {openID ? (
+              <button
+                className={`remote-term-toggle ${terminalOpen ? '' : 'is-collapsed'} ${waitingTerminal ? 'is-waiting' : (hasLiveTerminal ? 'has-live' : '')}`}
+                onClick={() => setTerminalVisible(!terminalOpen)}
+                title={waitingTerminal
+                  ? `终端等待输入：${waitingTerminal.name}（${waitingTerminal.reason} · ${MOD_KEY}J）`
+                  : terminalOpen ? `收起终端面板（${MOD_KEY}J）` : `展开终端面板（${MOD_KEY}J）`}
+                aria-label="终端"
+              >
+                <Icon as={Terminal} size={ICON_SM} />
+              </button>
+            ) : null}
+            {openID ? (
               <div className="titlebar-metrics remote-metrics">
                 {tps.now > 0 ? <span className={`usage-tps tps-${tpsTier(tps.now)}`} title="当前输出速率">{tps.now}/s</span>
                   : tps.last > 0 ? <span className="usage-tps tps-paused" title="最近输出速率">{tps.last}/s</span>
@@ -1668,7 +1801,7 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
               <div className="remote-welcome">
                 <div className="remote-welcome-title">选一段对话</div>
                 <div className="remote-welcome-sub">
-                  这是一个收窄的客户端：会话、对话、审批和模型都能用；
+                  这是一个收窄的客户端：会话、对话、审批、模型和终端都能用；
                   文件树、diff 与评审、回退和分支、设置只在那台机器的桌面窗口里。
                 </div>
               </div>
@@ -1807,6 +1940,22 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
           </div>
         ) : null}
       </main>
+      {terminalOpen && openID ? (
+        <TerminalPanel
+          sessionId={openID}
+          backend={terminalBackend}
+          selectedName={selectedTerminals[openID] || ''}
+          onSelectName={setSelectedTerminal}
+          width={terminalWidth}
+          onResizeCommit={commitTerminalWidth}
+          onStopProcess={async (name) => {
+            await AgentService.RemoteStopTerminal(hostID, openID, name).catch(() => '')
+            void refreshTerminalWaiting()
+          }}
+          onQuoteToComposer={quoteTerminalToDraft}
+          onClose={() => setTerminalVisible(false)}
+        />
+      ) : null}
 
       {menu && (() => {
         const row = menu.kind === 'session' ? sessions.find((s) => s.id === menu.id) : undefined

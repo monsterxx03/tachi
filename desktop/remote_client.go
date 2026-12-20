@@ -516,6 +516,151 @@ func (s *AgentService) RemoteSetSkipApproval(hostID, sessionID string, skip bool
 	return "ok"
 }
 
+// ── Terminals on the other machine ──────────────────────────────────────────
+//
+// The remote terminal panel is the SAME component as the local one; what differs is where the
+// data comes from. These methods speak the host's terminal endpoints (mobile-protocol.md), whose
+// payload shapes are the desktop's own TerminalEntryVO / TerminalSnapshotVO / StartShellResultVO
+// — the same structs the local bindings returned, so the panel needs no second set of types.
+// Shapes are NOT redefined here.
+
+func terminalPath(sessionID, name, suffix string) string {
+	return sessionPath(sessionID, "/terminals/"+url.PathEscape(name)+suffix)
+}
+
+// RemoteListTerminals lists what the right-side terminal panel would show on that machine:
+// running AI commands (including ones waiting for input) then the user's auxiliary shells.
+func (s *AgentService) RemoteListTerminals(hostID, sessionID string) ([]TerminalEntryVO, string) {
+	e, _, why := s.remoteEndpoint(hostID)
+	if why != "" {
+		return nil, why
+	}
+	var out struct {
+		Terminals []TerminalEntryVO `json:"terminals"`
+	}
+	if err := e.call(context.Background(), http.MethodGet, sessionPath(sessionID, "/terminals"), nil, &out); err != nil {
+		return nil, remoteReason(err)
+	}
+	if out.Terminals == nil {
+		out.Terminals = []TerminalEntryVO{}
+	}
+	return out.Terminals, ""
+}
+
+// RemoteTerminalSnapshot returns the live or archived screen of one terminal on that machine.
+func (s *AgentService) RemoteTerminalSnapshot(hostID, sessionID, name string) (*TerminalSnapshotVO, string) {
+	e, _, why := s.remoteEndpoint(hostID)
+	if why != "" {
+		return nil, why
+	}
+	var out struct {
+		Terminal *TerminalSnapshotVO `json:"terminal"`
+	}
+	if err := e.call(context.Background(), http.MethodGet, terminalPath(sessionID, name, ""), nil, &out); err != nil {
+		return nil, remoteReason(err)
+	}
+	return out.Terminal, ""
+}
+
+// RemoteStartShell opens a new auxiliary shell in that session's working directory on the other
+// machine (never this window's directory).
+func (s *AgentService) RemoteStartShell(hostID, sessionID string) (StartShellResultVO, string) {
+	e, _, why := s.remoteEndpoint(hostID)
+	if why != "" {
+		return StartShellResultVO{}, why
+	}
+	var out struct {
+		Name string `json:"name"`
+	}
+	if err := e.call(context.Background(), http.MethodPost, sessionPath(sessionID, "/terminals/shell"), nil, &out); err != nil {
+		return StartShellResultVO{}, remoteReason(err)
+	}
+	return StartShellResultVO{Name: out.Name}, ""
+}
+
+// RemoteWriteTerminal types bytes into a live terminal on that machine. The host applies the
+// same rule as locally: text typed by the reader goes straight in without a permission prompt.
+func (s *AgentService) RemoteWriteTerminal(hostID, sessionID, name, data string) string {
+	e, _, why := s.remoteEndpoint(hostID)
+	if why != "" {
+		return why
+	}
+	body := map[string]any{"data": data}
+	if err := e.call(context.Background(), http.MethodPost, terminalPath(sessionID, name, "/input"), body, nil); err != nil {
+		return remoteReason(err)
+	}
+	return "ok"
+}
+
+// RemoteResizeTerminal fits a live terminal on that machine to the panel's grid.
+func (s *AgentService) RemoteResizeTerminal(hostID, sessionID, name string, cols, rows int) string {
+	e, _, why := s.remoteEndpoint(hostID)
+	if why != "" {
+		return why
+	}
+	body := map[string]any{"cols": cols, "rows": rows}
+	if err := e.call(context.Background(), http.MethodPost, terminalPath(sessionID, name, "/resize"), body, nil); err != nil {
+		return remoteReason(err)
+	}
+	return "ok"
+}
+
+// RemoteStopTerminal stops a running AI task or auxiliary shell on that machine.
+func (s *AgentService) RemoteStopTerminal(hostID, sessionID, name string) string {
+	e, _, why := s.remoteEndpoint(hostID)
+	if why != "" {
+		return why
+	}
+	if err := e.call(context.Background(), http.MethodPost, terminalPath(sessionID, name, "/stop"), nil, nil); err != nil {
+		return remoteReason(err)
+	}
+	return "ok"
+}
+
+// RemoteDismissTerminal removes a finished/stoppable terminal tab on that machine. Closing an
+// auxiliary shell stops it there, exactly like the local panel.
+func (s *AgentService) RemoteDismissTerminal(hostID, sessionID, name string) string {
+	e, _, why := s.remoteEndpoint(hostID)
+	if why != "" {
+		return why
+	}
+	if err := e.call(context.Background(), http.MethodDelete, terminalPath(sessionID, name, ""), nil, nil); err != nil {
+		return remoteReason(err)
+	}
+	return "ok"
+}
+
+// RemoteSetTerminalPrivacy toggles manual AI-invisibility of a terminal on that machine.
+func (s *AgentService) RemoteSetTerminalPrivacy(hostID, sessionID, name string, enabled bool) string {
+	e, _, why := s.remoteEndpoint(hostID)
+	if why != "" {
+		return why
+	}
+	body := map[string]any{"enabled": enabled}
+	if err := e.call(context.Background(), http.MethodPost, terminalPath(sessionID, name, "/privacy"), body, nil); err != nil {
+		return remoteReason(err)
+	}
+	return "ok"
+}
+
+// RemoteSendTerminalMouse forwards a pointer event to a terminal on that machine. The host's
+// terminal engine encodes it for whichever mouse mode the running program enabled (X10, SGR,
+// URxvt, SGR-Pixels), so the panel does not care about formats.
+func (s *AgentService) RemoteSendTerminalMouse(hostID, sessionID, name string, action, button, mods, col, row, cellW, cellH int) string {
+	e, _, why := s.remoteEndpoint(hostID)
+	if why != "" {
+		return why
+	}
+	body := map[string]any{
+		"action": action, "button": button, "mods": mods,
+		"col": col, "row": row, "cellW": cellW, "cellH": cellH,
+	}
+	if err := e.call(context.Background(), http.MethodPost, terminalPath(sessionID, name, "/mouse"), body, nil); err != nil {
+		return remoteReason(err)
+	}
+	return "ok"
+}
+
 // RemoteDisconnect drops the live connection to one machine. Leaving the remote view calls
 // this: a connection nobody draws should not keep collecting another machine's events.
 func (s *AgentService) RemoteDisconnect(hostID string) {

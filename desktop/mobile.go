@@ -275,6 +275,7 @@ func (m *mobileServer) handler() http.Handler {
 	mux.HandleFunc("POST /v1/sessions/{id}/terminals/{name}/stop", m.guard(m.handleTerminalStop))
 	mux.HandleFunc("DELETE /v1/sessions/{id}/terminals/{name}", m.guard(m.handleTerminalDismiss))
 	mux.HandleFunc("POST /v1/sessions/{id}/terminals/{name}/privacy", m.guard(m.handleTerminalPrivacy))
+	mux.HandleFunc("POST /v1/sessions/{id}/terminals/{name}/mouse", m.guard(m.handleTerminalMouse))
 	mux.HandleFunc("POST /v1/sessions/{id}/messages", m.guard(m.handleMessage))
 	mux.HandleFunc("POST /v1/sessions/{id}/stop", m.guard(m.handleStop))
 	mux.HandleFunc("DELETE /v1/sessions/{id}", m.guard(m.handleDeleteSession))
@@ -398,10 +399,31 @@ func mobileGzip(next http.Handler) http.Handler {
 // through the compressor.
 type gzipResponseWriter struct {
 	http.ResponseWriter
-	out io.Writer
+	out         io.Writer
+	wroteHeader bool
 }
 
-func (g *gzipResponseWriter) Write(b []byte) (int, error) { return g.out.Write(b) }
+// headerCommit drops a Content-Length a handler may have declared for the UNCOMPRESSED body (the
+// preview route does) right before the headers are committed: gzip makes the body a different
+// length, and a client reading the declared byte count would stop early or see the connection cut
+// off. Letting Go compute/chunk the compressed length is the only correct answer here.
+func (g *gzipResponseWriter) headerCommit() {
+	if g.wroteHeader {
+		return
+	}
+	g.Header().Del("Content-Length")
+	g.wroteHeader = true
+}
+
+func (g *gzipResponseWriter) WriteHeader(code int) {
+	g.headerCommit()
+	g.ResponseWriter.WriteHeader(code)
+}
+
+func (g *gzipResponseWriter) Write(b []byte) (int, error) {
+	g.headerCommit()
+	return g.out.Write(b)
+}
 
 // guard is the bearer check for HTTP. The comparison is constant time: the token IS the
 // credential, and a byte-by-byte early exit would leak it one request at a time.

@@ -867,12 +867,28 @@ export function RemoteDisconnect(hostID: string): $CancellablePromise<void> {
 }
 
 /**
+ * RemoteDismissTerminal removes a finished/stoppable terminal tab on that machine. Closing an
+ * auxiliary shell stops it there, exactly like the local panel.
+ */
+export function RemoteDismissTerminal(hostID: string, sessionID: string, name: string): $CancellablePromise<string> {
+    return $Call.ByID(2782535086, hostID, sessionID, name);
+}
+
+/**
  * RemoteDownloadFile fetches one attachment the other machine's agent delivered (a SendFile call)
  * and writes it under this machine's Downloads. The id is that tool call's id — the only handle
  * the protocol offers, and the reason a token cannot be turned into "read any file over there".
  */
 export function RemoteDownloadFile(hostID: string, sessionID: string, attachmentID: string, name: string): $CancellablePromise<[string, string]> {
     return $Call.ByID(3813141532, hostID, sessionID, attachmentID, name);
+}
+
+/**
+ * RemoteListTerminals lists what the right-side terminal panel would show on that machine:
+ * running AI commands (including ones waiting for input) then the user's auxiliary shells.
+ */
+export function RemoteListTerminals(hostID: string, sessionID: string): $CancellablePromise<[$models.TerminalEntryVO[] | null, string]> {
+    return $Call.ByID(4165338799, hostID, sessionID);
 }
 
 /**
@@ -920,6 +936,13 @@ export function RemoteRenameSession(hostID: string, sessionID: string, title: st
 }
 
 /**
+ * RemoteResizeTerminal fits a live terminal on that machine to the panel's grid.
+ */
+export function RemoteResizeTerminal(hostID: string, sessionID: string, name: string, cols: number, rows: number): $CancellablePromise<string> {
+    return $Call.ByID(2017403886, hostID, sessionID, name, cols, rows);
+}
+
+/**
  * RemoteRunCronJob runs one scheduled job now. The reply is only "accepted": the run happens
  * over there, and what it does arrives as a normal turn in the conversation it belongs to.
  */
@@ -935,6 +958,15 @@ export function RemoteRunCronJob(hostID: string, jobID: string): $CancellablePro
  */
 export function RemoteSend(hostID: string, sessionID: string, text: string, mode: string, attachments: string[] | null): $CancellablePromise<string> {
     return $Call.ByID(2402662792, hostID, sessionID, text, mode, attachments);
+}
+
+/**
+ * RemoteSendTerminalMouse forwards a pointer event to a terminal on that machine. The host's
+ * terminal engine encodes it for whichever mouse mode the running program enabled (X10, SGR,
+ * URxvt, SGR-Pixels), so the panel does not care about formats.
+ */
+export function RemoteSendTerminalMouse(hostID: string, sessionID: string, name: string, action: number, button: number, mods: number, col: number, row: number, cellW: number, cellH: number): $CancellablePromise<string> {
+    return $Call.ByID(674837963, hostID, sessionID, name, action, button, mods, col, row, cellW, cellH);
 }
 
 export function RemoteSessions(hostID: string): $CancellablePromise<[$models.RemoteSessionVO[] | null, string]> {
@@ -967,8 +999,37 @@ export function RemoteSetSkipApproval(hostID: string, sessionID: string, skip: b
     return $Call.ByID(1839963418, hostID, sessionID, skip);
 }
 
+/**
+ * RemoteSetTerminalPrivacy toggles manual AI-invisibility of a terminal on that machine.
+ */
+export function RemoteSetTerminalPrivacy(hostID: string, sessionID: string, name: string, enabled: boolean): $CancellablePromise<string> {
+    return $Call.ByID(3555201722, hostID, sessionID, name, enabled);
+}
+
+/**
+ * RemoteStartShell opens a new auxiliary shell in that session's working directory on the other
+ * machine (never this window's directory).
+ */
+export function RemoteStartShell(hostID: string, sessionID: string): $CancellablePromise<[$models.StartShellResultVO, string]> {
+    return $Call.ByID(3262638404, hostID, sessionID);
+}
+
 export function RemoteStop(hostID: string, sessionID: string): $CancellablePromise<string> {
     return $Call.ByID(373461490, hostID, sessionID);
+}
+
+/**
+ * RemoteStopTerminal stops a running AI task or auxiliary shell on that machine.
+ */
+export function RemoteStopTerminal(hostID: string, sessionID: string, name: string): $CancellablePromise<string> {
+    return $Call.ByID(1767304330, hostID, sessionID, name);
+}
+
+/**
+ * RemoteTerminalSnapshot returns the live or archived screen of one terminal on that machine.
+ */
+export function RemoteTerminalSnapshot(hostID: string, sessionID: string, name: string): $CancellablePromise<[$models.TerminalSnapshotVO | null, string]> {
+    return $Call.ByID(2911537294, hostID, sessionID, name);
 }
 
 /**
@@ -978,6 +1039,14 @@ export function RemoteStop(hostID: string, sessionID: string): $CancellablePromi
  */
 export function RemoteUploadFile(hostID: string, sessionID: string, path: string): $CancellablePromise<[$models.RemoteUploadVO, string]> {
     return $Call.ByID(400732433, hostID, sessionID, path);
+}
+
+/**
+ * RemoteWriteTerminal types bytes into a live terminal on that machine. The host applies the
+ * same rule as locally: text typed by the reader goes straight in without a permission prompt.
+ */
+export function RemoteWriteTerminal(hostID: string, sessionID: string, name: string, data: string): $CancellablePromise<string> {
+    return $Call.ByID(1902793345, hostID, sessionID, name, data);
 }
 
 /**

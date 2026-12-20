@@ -504,3 +504,30 @@ func (s *Server) handleTerminalPrivacy(w http.ResponseWriter, r *http.Request) {
 	s.notifyTerminal(id, name)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
+
+func (s *Server) handleTerminalMouse(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	name := r.PathValue("name")
+	var req struct {
+		Action int `json:"action"`
+		Button int `json:"button"`
+		Mods   int `json:"mods"`
+		Col    int `json:"col"`
+		Row    int `json:"row"`
+		CellW  int `json:"cellW"`
+		CellH  int `json:"cellH"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		fail(w, http.StatusBadRequest, "bad_request")
+		return
+	}
+	s.mu.Lock()
+	t := s.findMockTerminal(id, name)
+	running := t != nil && t.Running
+	s.mu.Unlock()
+	if !running {
+		fail(w, http.StatusConflict, "terminal_failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
