@@ -829,6 +829,47 @@
 }
 .palette-input::placeholder { color: var(--text-faint); }
 .palette-list { max-height: 48vh; overflow: auto; padding: 6px; }
+/* The horizontal tab strip: one search box, four groups (全部 / 会话 / 项目 / 文件). The active tab
+   is the same filled block the selected row uses (a wash plus lifted ink), so the two "where am I"
+   marks in this box read as one gesture. Counts ride beside the label, faint and tabular; a group
+   with no hits shows no number rather than a 0. */
+.palette-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 10px 6px;
+  border-bottom: 1px solid var(--border);
+}
+.palette-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  font-family: inherit;
+  font-size: var(--fs-label);
+  color: var(--text-faint);
+  cursor: pointer;
+}
+.palette-tab.is-on { background: var(--hover-2); color: var(--text); font-weight: 560; }
+.palette-tab-count { font-size: var(--fs-micro); color: var(--text-faint); font-variant-numeric: tabular-nums; }
+.palette-tab.is-on .palette-tab-count { color: var(--text-dim); }
+/* Group headings inside 全部: a small label with a hairline running to the right, so "会话 / 项目 /
+   文件" read as sections of one list rather than as taller rows. */
+.palette-section {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px 2px;
+  font-size: var(--fs-micro);
+  color: var(--text-faint);
+}
+.palette-section-line { flex: 1; height: 1px; background: var(--border); }
+/* A line inside the list that is not a row (e.g. 「输入文件名或路径开始搜索」 in 全部's 文件
+   section). Same metrics as .palette-empty so opening 全部 does not shift the box's height. */
+.palette-hintrow { padding: 8px 12px; font-size: var(--fs-micro); color: var(--text-faint); }
 .palette-empty { padding: 14px 12px; font-size: var(--fs-label); color: var(--text-faint); }
 .palette-row {
   display: flex;

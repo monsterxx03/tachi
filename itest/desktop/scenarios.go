@@ -2287,6 +2287,21 @@ func scenarios() []scenario {
 		// ⌘O 文件搜索：模糊匹配这个会话工作区里的文件，回车在内容列里打开预览。它读盘、不派活
 		// 给模型，所以 Go 那一半断言的是「一个请求都没发」——而所有有意义的事实都在 driver 那边：
 		// 回车打开的到底是哪一行。两个根里各有一份 notes.md 是同名文件那一半的 fixture。
+		//
+		// search-tabs: 统一搜索框的横向分组 tab —— ⌘K / ⌘P / ⌘O 是同一只框的三扇门。Tab / Shift+Tab
+		// 或点击切「全部 / 会话 / 项目 / 文件」，焦点留在输入框里、切 tab 不丢查询，三个键各自落在
+		// 自己的分组上，同一个键再按一次关掉。断言全在 driver 里（drivers/search-tabs.js）；Go 这一半
+		// 只钉「翻分组与打字没有惊动模型」。
+		{
+			name: "search-tabs",
+			files: map[string]string{
+				"README.md": "# smoke\n\n搜索框分组的 fixture。\n",
+				"notes.md":  "# smoke\n\nNOTES-FOR-TABS\n",
+			},
+			after: func(c *checkCtx) {
+				c.check("翻分组与打字没有向模型发过任何请求", len(c.requests) == 0, requestCount(c.requests))
+			},
+		},
 		{
 			name: "file-palette",
 			files: map[string]string{

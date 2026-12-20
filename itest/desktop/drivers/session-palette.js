@@ -28,10 +28,12 @@
     const b = smoke.q('.palette-box')
     return b ? b.getAttribute('aria-label') : ''
   }
-  const boxOpen = () => boxLabel() === '会话搜索'
-  const names = () => smoke.allText('.palette-name')
-  const rowCount = () => smoke.qa('.palette-row').length
-  const selected = () => smoke.text('.palette-row[aria-selected="true"] .palette-name')
+  // ⌘K 打开的是统一搜索框的「全部」分组（label '搜索'）；这个场景只数/读会话那几行 ——
+  // 「全部」下面还跟着项目分组，那不是要钉的东西。
+  const boxOpen = () => boxLabel() === '搜索'
+  const names = () => smoke.qa('.palette-row-session').map((r) => smoke.text(r.querySelector('.palette-name')))
+  const rowCount = () => smoke.qa('.palette-row-session').length
+  const selected = () => smoke.text('.palette-row-session[aria-selected="true"] .palette-name')
   const sessionId = () => smoke.q('.app').getAttribute('data-session-id')
   const activeTitle = () => smoke.text('.session.active .session-title')
   // 侧栏里有多少条会话：**不能数 `.session`** —— 同时只开一组（聚焦规则），所以那只数得到展开那一组
@@ -109,12 +111,12 @@
   const heights = projStyle.concat(looseStyle).map((s) => s.h)
   smoke.check('挂标签和没挂的第二行一样高（行高不随内容变）',
     heights.length === 3 && new Set(heights).size === 1, heights.join(' | '))
-  const rowHeights = smoke.qa('.palette-row').map((r) => Math.round(r.getBoundingClientRect().height))
+  const rowHeights = smoke.qa('.palette-row-session').map((r) => Math.round(r.getBoundingClientRect().height))
   smoke.check('所有行一样高（键盘滚动时列表不会跳）',
     new Set(rowHeights).size === 1, rowHeights.join(' | '))
   smoke.check('当前会话那行标着「当前会话」', smoke.qa('.palette-here').length === 1,
     smoke.allText('.palette-here').join(' | '))
-  const times = smoke.allText('.palette-meta')
+  const times = smoke.qa('.palette-row-session .palette-meta').map((el) => smoke.text(el))
   smoke.check('每行都写着上次更新的时间（顺序才不是凭空的）',
     times.length === 3 && times.every((t) => t.length > 0), times.join(' | '))
 
@@ -146,10 +148,15 @@
   smoke.type('.palette-input', '冒烟')
   const hit = await smoke.waitFor(() => (rowCount() === 1 ? true : null), '按标题过滤到一个会话', 4000)
   smoke.check('按标题过滤：只剩冒烟会话', !!hit && names()[0] === '冒烟会话', names().join(' | '))
+  // 项目名：会话也按它匹配（同项目的会话留下），统一搜索框里还多出「项目」分组那一行。
   smoke.type('.palette-input', PROJECT)
-  const none = await smoke.waitFor('.palette-empty', '项目名搜不到会话', 4000)
-  smoke.check('搜项目名没有结果，空态指向 ⌘P',
-    !!none && smoke.text('.palette-empty').indexOf(smoke.MOD + 'P') >= 0, smoke.text('.palette-empty'))
+  const projHit = await smoke.waitFor(
+    () => (smoke.qa('.palette-row-project').length === 1 ? true : null), '项目名命中项目分组', 4000)
+  smoke.check('搜项目名：命中落在「项目」分组里，会话组里同项目的会话也留下',
+    !!projHit && rowCount() === 1 && names()[0] === '冒烟会话'
+      && smoke.text('.palette-row-project .palette-name') === PROJECT,
+    '项目行：' + smoke.allText('.palette-row-project .palette-name').join(' | ')
+      + ' · 会话行：' + names().join(' | '))
 
   // ── 3. 中文输入法：组合不参与过滤，落字才参与 ───────────────────────────────
   // 这三条是「打字过程中不要有干扰」的全部内容：列表不动（拼音不是查询），输入框不动（不打断候选），
@@ -177,9 +184,11 @@
   // Ctrl+N / Ctrl+P 是 TUI 那套键位（readline 的 next/previous），在带输入框的浮层里顶替 ↑↓。
   smoke.type('.palette-input', '')
   if (!(await smoke.waitFor(() => (rowCount() === 3 ? true : null), '清空后回到全量', 4000))) return smoke.finish()
-  smoke.key('.palette-input', 'n', { ctrlKey: true })
-  smoke.key('.palette-input', 'n', { ctrlKey: true })
-  const walked = await smoke.waitFor(() => (selected() === '无项目会话' ? true : null), 'Ctrl+N 走到最后一个会话', 4000)
+  // 走位按它自己的位置算（列表下面还跟着项目分组，别写死按几次）。
+  const targetIdx = names().indexOf('无项目会话')
+  if (targetIdx < 0) return smoke.fail('列表里有「无项目会话」这一行', names().join(' | '))
+  for (let i = 0; i < targetIdx; i++) smoke.key('.palette-input', 'n', { ctrlKey: true })
+  const walked = await smoke.waitFor(() => (selected() === '无项目会话' ? true : null), 'Ctrl+N 走到「无项目会话」', 4000)
   smoke.check('Ctrl+N 下移高亮（不靠鼠标）', !!walked, selected() || '(没有高亮行)')
   smoke.key('.palette-input', 'Enter')
   const switched = await smoke.waitFor(() => (sessionId() !== boot ? true : null), '回车切到选中的会话', 10000)

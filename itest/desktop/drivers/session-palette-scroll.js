@@ -14,7 +14,7 @@
 
   const boxOpen = () => {
     const b = smoke.q('.palette-box')
-    return !!b && b.getAttribute('aria-label') === '会话搜索'
+    return !!b && b.getAttribute('aria-label') === '搜索'
   }
   const listEl = () => smoke.q('.palette-list')
   const rowsAll = () => smoke.qa('.palette-row')

@@ -36,7 +36,7 @@ import { onQuoteSelection, SelectionAsk } from './selask'
 import { parseDisplayTokens } from './drafteditor'
 import { useFileTree, type OpenFile } from './useFileTree'
 import { RewindChainOverlay } from './rewindchain'
-import { ProjectPalette, SessionPalette, FilePalette, ModelPalette, type ProjectChoice } from './palette'
+import { SearchPalette, ModelPalette, type ProjectChoice, type SearchTab } from './palette'
 import type { OneOffRun } from './agentEvents'
 import type { BackgroundTaskVO, OneOffVO, PeerBoardVO, ProjectVO, RewindPreviewVO, RewindTurnVO, CronJobVO, CronTargetVO, FileMatchVO, TurnChangesVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import { PlanChip, PlanInlineCard, PlanPanel } from './plan'
@@ -777,29 +777,19 @@ function App() {
   const [rewindMenu, setRewindMenu] = useState<{ x: number; y: number; msg: Message; sid: string; turns: RewindTurnVO[] | null } | null>(null)
   const [rewindCard, setRewindCard] = useState<{ sid: string; turn: number; conversationOnly: boolean; preview: RewindPreviewVO; error?: string } | null>(null)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
-  // ⌘P / ⌘K: the two palettes. Neither is about the session on screen — they are the way to GET
-  // to one — so they hold no per-opening state here (each palette owns its query, its highlight
-  // and, for ⌘P, its refusal notice; see palette.tsx). Only ONE is ever open: they are the same
-  // box in the same place, so ⌘K closes ⌘P and vice versa.
-  const [paletteOpen, setPaletteOpen] = useState(false)
-  // ⌘K: the session palette. It reads the list the sidebar already renders — no fetch — and picks
-  // a conversation by TITLE; ⌘P is the project one.
-  const [sessionPaletteOpen, setSessionPaletteOpen] = useState(false)
-  // ⌘O: the file palette — fuzzy search over the session's workspace, Enter opens the file in the
-  // content column. One box with the other two (same place, same keyboard), so opening it closes
-  // them and vice versa.
-  const [filePaletteOpen, setFilePaletteOpen] = useState(false)
+  // ⌘K / ⌘P / ⌘O: ONE search box, three doors. They differ only in the tab they land on —
+  // ⌘K 全部, ⌘P 项目, ⌘O 文件 — and the panel itself owns its query, its highlight, its tab and
+  // its refusal notice (see palette.tsx). null = closed.
+  const [searchPalette, setSearchPalette] = useState<SearchTab | null>(null)
   // /model: the model palette — searchable modal for switching the active session's model.
-  // Shares the same box/position/keyboard contract as ⌘P / ⌘K / ⌘O, so opening it closes them.
+  // Shares the same box/position/keyboard contract as the search box, so opening it closes it.
   const [modelPalette, setModelPalette] = useState<{ initialQuery: string } | null>(null)
   // The search buttons (the sidebar's top row and the collapsed rail's twin) are the on-screen door
-  // to the session palette: ⌘K has always opened it, and this is the click for a reader who does
-  // not know the key. Opening it closes the other palettes — one box, same place.
+  // to the search box: ⌘K has always opened it, and this is the click for a reader who does not
+  // know the key. Opening it closes the model palette — one box, same place.
   const openSessionPalette = useCallback(() => {
-    setPaletteOpen(false)
-    setFilePaletteOpen(false)
     setModelPalette(null)
-    setSessionPaletteOpen(true)
+    setSearchPalette('all')
   }, [])
   const [reminderModal, setReminderModal] = useState<string | null>(null)
   const [editingId, setEditingId] = useState('')
@@ -1542,9 +1532,7 @@ function App() {
   }, [])
 
   const openModelPalette = useCallback((initialQuery = '') => {
-    setPaletteOpen(false)
-    setSessionPaletteOpen(false)
-    setFilePaletteOpen(false)
+    setSearchPalette(null)
     void refreshProviders()
     setModelPalette({ initialQuery })
   }, [refreshProviders])
@@ -3021,15 +3009,15 @@ function App() {
         // as "somebody else used this key". An unconditional preventDefault would swallow every
         // Escape before the panel's handler could see it as unclaimed.
         if (shortcutsOpen || confirmDel || menu || rewindMenu || rewindCard || reminderModal || chain
-          || projectMenu || projectForm || confirmDelProject || editingProject || paletteOpen
-          || sessionPaletteOpen || filePaletteOpen || !!modelPalette) e.preventDefault()
+          || projectMenu || projectForm || confirmDelProject || editingProject || searchPalette !== null
+          || !!modelPalette) e.preventDefault()
         setShortcutsOpen(false); setConfirmDel(null); setMenu(null); setRewindMenu(null)
         setRewindCard(null); setReminderModal(null); setChain(null)
         // The project surfaces dismiss with the same gesture. The rename editor is last: it is
         // the one the user is typing in, so a stray Escape there closes the editor, not the
         // window's other layers.
         setProjectMenu(null); setConfirmDelProject(null); setEditingProject(null)
-        setPaletteOpen(false); setSessionPaletteOpen(false); setFilePaletteOpen(false); setModelPalette(null)
+        setSearchPalette(null); setModelPalette(null)
         if (projectForm) setProjectForm(null)
         return
       }
@@ -3041,7 +3029,7 @@ function App() {
       // such rule — its navigation is Ctrl while its shortcuts are ⌘ — which is why the collision
       // only ever showed up on Linux. ⌘K stays out of it: no list key is named k, so its toggle
       // still closes the box (see the two branches below).
-      const paletteUp = (paletteOpen || sessionPaletteOpen || filePaletteOpen || !!modelPalette) && !IS_MAC
+      const paletteUp = (searchPalette !== null || !!modelPalette) && !IS_MAC
       if (e.key === '/' && !e.shiftKey) { e.preventDefault(); composer.focusInput() }
       else if (e.key === ',') { e.preventDefault(); setView('settings') }
       // The reading size. ⌘= / ⌘⇧= and ⌘- / ⌘⇧- are the same press on a US layout (the shifted
@@ -3064,18 +3052,18 @@ function App() {
         e.preventDefault()
         setTerminalVisible(!terminalOpen, !terminalOpen && waitingTerminal ? waitingTerminal.name : undefined)
       }
-      // All palettes are the same box in the same place, so opening one closes the others —
-      // and each is a toggle, so its own key closes it again.
+      // One search box: the three keys land on different tabs of it, and each is a toggle — the
+      // same key closes it again, a different one switches the tab.
       else if (e.key.toLowerCase() === 'p' && !e.shiftKey && !paletteUp) {
-        e.preventDefault(); setSessionPaletteOpen(false); setFilePaletteOpen(false); setModelPalette(null); setPaletteOpen((v) => !v)
+        e.preventDefault(); setModelPalette(null); setSearchPalette((v) => (v === 'projects' ? null : 'projects'))
       }
       else if (e.key.toLowerCase() === 'k' && !e.shiftKey) {
-        e.preventDefault(); setPaletteOpen(false); setFilePaletteOpen(false); setModelPalette(null); setSessionPaletteOpen((v) => !v)
+        e.preventDefault(); setModelPalette(null); setSearchPalette((v) => (v === 'all' ? null : 'all'))
       }
-      // ⌘O is 「打开文件」: the third palette, and the keyboard's way into the file view (the tree is
-      // the pointer's). It is a toggle like the other two, and it closes them: same box, same place.
+      // ⌘O is 「打开文件」: the keyboard's way into the file view (the tree is the pointer's). It
+      // opens the same box on its 文件 tab.
       else if (e.key.toLowerCase() === 'o' && !e.shiftKey) {
-        e.preventDefault(); setPaletteOpen(false); setSessionPaletteOpen(false); setModelPalette(null); setFilePaletteOpen((v) => !v)
+        e.preventDefault(); setModelPalette(null); setSearchPalette((v) => (v === 'files' ? null : 'files'))
       }
       else if (e.key.toLowerCase() === 'n' && !e.shiftKey && !paletteUp) {
         e.preventDefault()
@@ -3121,7 +3109,7 @@ function App() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [newChat, newChatLikeCurrent, askDeleteCurrent, jumpToAttention, shortcutsOpen, confirmDel, menu, rewindMenu, rewindCard, reminderModal, chain, openChain, currentId, allSessions,
-    projectMenu, projectForm, confirmDelProject, editingProject, paletteOpen, sessionPaletteOpen, filePaletteOpen, modelPalette, view,
+    projectMenu, projectForm, confirmDelProject, editingProject, searchPalette, modelPalette, view,
     // ⌘E and ⌘J carry their right-column states (both are toggles), so both halves are dependencies.
     fileTreeOpen, setFileTreeVisible, terminalOpen, setTerminalVisible, waitingTerminal,
     // Listed because it is captured by value: availability arrives once, after mount, and a closure
@@ -4667,18 +4655,13 @@ function App() {
           </div>
         </div>
       )}
-      {paletteOpen && (
-        <ProjectPalette projects={projects} sessions={allSessions}
-          onPick={pickProject} onClose={() => setPaletteOpen(false)} />
-      )}
-      {sessionPaletteOpen && (
-        <SessionPalette sessions={allSessions} projects={projects} activeId={currentId}
+      {searchPalette !== null && (
+        <SearchPalette key={searchPalette} initialTab={searchPalette}
+          sessions={allSessions} projects={projects} activeId={currentId}
           waitingOf={waitingOf} running={runningSet}
-          onPick={pickSession} onClose={() => setSessionPaletteOpen(false)} />
-      )}
-      {filePaletteOpen && (
-        <FilePalette sessionId={currentId} gitStatus={tree.gitStatus} onPick={openSearchedFile}
-          onClose={() => setFilePaletteOpen(false)} />
+          sessionId={currentId} gitStatus={tree.gitStatus}
+          onPickSession={pickSession} onPickProject={pickProject} onPickFile={openSearchedFile}
+          onClose={() => setSearchPalette(null)} />
       )}
       {modelPalette && (
         <ModelPalette providers={providers} activeProvider={providerName}
@@ -4700,9 +4683,9 @@ function App() {
               <div className="shortcut-row"><kbd>{MOD_KEY} N</kbd><span>新建会话（当前会话属于项目时，就在该项目里新建）</span></div>
               <div className="shortcut-row"><kbd>{MOD_KEY} ⇧ N</kbd><span>新建会话（不属于任何项目，侧栏停在新建的那一行）</span></div>
               <div className="shortcut-row"><kbd>{MOD_KEY} ⇧ ⌫</kbd><span>删除当前会话（先弹确认框，按 Enter 确认）</span></div>
-              <div className="shortcut-row"><kbd>{MOD_KEY} P</kbd><span>项目搜索（回车打开该项目最近的会话，没有就新建）</span></div>
-              <div className="shortcut-row"><kbd>{MOD_KEY} K</kbd><span>会话搜索（按标题过滤，回车切到该会话）</span></div>
-              <div className="shortcut-row"><kbd>{MOD_KEY} O</kbd><span>文件搜索（模糊匹配工作区里的文件名或路径，回车打开预览）</span></div>
+              <div className="shortcut-row"><kbd>{MOD_KEY} K</kbd><span>搜索：会话、项目、文件一个框（Tab 切换分组，回车打开当前行）</span></div>
+              <div className="shortcut-row"><kbd>{MOD_KEY} P</kbd><span>搜索框打开在「项目」分组（回车打开该项目最近的会话，没有就新建）</span></div>
+              <div className="shortcut-row"><kbd>{MOD_KEY} O</kbd><span>搜索框打开在「文件」分组（模糊匹配工作区里的文件名或路径，回车打开预览）</span></div>
               <div className="shortcut-row"><kbd>{MOD_KEY} ⇧ ↑ / ↓</kbd><span>加高 / 变矮输入框（在输入框里按）</span></div>
               <div className="shortcut-row"><kbd>{MOD_KEY} ⇧ J</kbd><span>跳到下一个等待审批/提问或未读的会话</span></div>
               <div className="shortcut-row"><kbd>{MOD_KEY} ⇧ H</kbd><span>回退链（本会话的可回退点）</span></div>

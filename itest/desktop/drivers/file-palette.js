@@ -39,7 +39,9 @@
   // ── 1. ⌘O 打开空框，敲字窄化，回车打开 ───────────────────────────────────
   openPalette()
   if (!(await smoke.waitFor(() => (fileBoxOpen() ? true : null), '⌘O 打开文件搜索', 6000))) return smoke.finish()
-  smoke.check('起手就有行（空查询列的是工作区顶层的文件）', true, paths().join(' | ').slice(0, 120))
+  const hint = await smoke.waitFor('.palette-empty', '空查询时提示输入文件名', 4000)
+  smoke.check('空查询不列文件，只提示输入文件名或路径',
+    !!hint && smoke.text('.palette-empty').indexOf('输入文件名') >= 0, smoke.text('.palette-empty'))
 
   smoke.type('.palette-input', 'desktop')
   if (!(await waitRow('desktop.md'))) return smoke.finish()
@@ -107,8 +109,10 @@
   openPalette()
   if (!(await smoke.waitFor(() => (fileBoxOpen() ? true : null), '第四次打开文件搜索', 6000))) return smoke.finish()
   smoke.key('.palette-input', 'k', { metaKey: true })
-  if (!(await smoke.waitFor(() => (boxLabel() === '会话搜索' ? true : null), '⌘K 把文件搜索换成会话搜索', 6000))) return smoke.finish()
-  smoke.check('同一个框只站一个：文件搜索被换掉', !smoke.q('.palette-row .palette-path'), boxLabel())
+  if (!(await smoke.waitFor(() => (boxLabel() === '搜索' ? true : null), '⌘K 把文件搜索换成「全部」分组', 6000))) return smoke.finish()
+  smoke.check('同一个框只站一个：⌘K 把文件分组换成「全部」',
+    smoke.text('.palette-tab.is-on').indexOf('全部') === 0 && smoke.qa('.palette-row-file').length === 0,
+    '当前分组=' + smoke.text('.palette-tab.is-on') + ' · 文件行 ' + smoke.qa('.palette-row-file').length)
   smoke.key('.palette-input', 'o', { metaKey: true })
   if (!(await smoke.waitFor(() => (fileBoxOpen() ? true : null), '⌘O 又把它换回来', 6000))) return smoke.finish()
   smoke.check('再按 ⌘O 换回文件搜索', fileBoxOpen(), boxLabel())

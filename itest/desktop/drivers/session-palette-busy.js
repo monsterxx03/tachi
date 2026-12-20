@@ -16,10 +16,11 @@
 
   const boxOpen = () => {
     const b = smoke.q('.palette-box')
-    return !!b && b.getAttribute('aria-label') === '会话搜索'
+    return !!b && b.getAttribute('aria-label') === '搜索'
   }
-  const names = () => smoke.allText('.palette-name')
-  const paletteRow = (i) => smoke.qa('.palette-row')[i]
+  // 会话行（统一搜索框的「全部」下面还有项目分组，这里只数会话）。
+  const names = () => smoke.qa('.palette-row-session').map((r) => smoke.text(r.querySelector('.palette-name')))
+  const paletteRow = (i) => smoke.qa('.palette-row-session')[i]
   const rowOf = (title) => smoke.qa('.session').find((s) => smoke.text(s.querySelector('.session-title')) === title)
   const clickRow = (title) => { const r = rowOf(title); return r ? smoke.click(r) : false }
   const headOf = (name) => smoke.qa('.proj-head').find((h) => smoke.text(h).indexOf(name) >= 0)
@@ -29,7 +30,7 @@
     return !!t && t.getAttribute('aria-expanded') === 'true'
   }
   const titleOf = (el) => (el && el.getAttribute('title')) || ''
-  const rowHeights = () => smoke.qa('.palette-row').map((r) => Math.round(r.getBoundingClientRect().height))
+  const rowHeights = () => smoke.qa('.palette-row-session').map((r) => Math.round(r.getBoundingClientRect().height))
 
   // ── 起手：冒烟会话跑一轮，停在权限授权上（在等你）────────────────────────────
   smoke.type('.composer-input', '读一下那个文件')

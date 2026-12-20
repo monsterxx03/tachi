@@ -2,7 +2,6 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Command } from 'cmdk'
 import { AgentService, type FileMatchVO, type GitStatusVO, type ProjectVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import { fmtTime, imeActive, latestSessionOf, looseMatches, looseMembers, newestOf, projectMatches, providerMatches, sessionChoices, sessionMatches, useFilterInput, LOOSE_LABEL, LOOSE_LABEL_HINT, LOOSE_GROUP_KEY, type ProviderChoice } from './lib'
-import { MOD_KEY } from './platform'
 import type { SessionItem } from './types'
 
 // ProjectChoice is one ⌘P row: a project, or the project-less bucket (无项目). The bucket is a row
@@ -13,9 +12,6 @@ import type { SessionItem } from './types'
 // The bucket is not a ProjectVO on purpose: it has no id, no name of its own to rename and no
 // directory to drive, and a fake one would be a row the project machinery could be handed.
 export type ProjectChoice = { kind: 'project'; project: ProjectVO } | { kind: 'loose' }
-
-/** choiceKey is a row's identity in the list — the same key facts() shows and cmdk selects by. */
-const choiceKey = (c: ProjectChoice) => (c.kind === 'project' ? c.project.id : LOOSE_GROUP_KEY)
 
 // The keys cmdk's root handler consumes. They matter only while an IME owns the keyboard, where a
 // synthetic composition carries neither of cmdk's own guards (`isComposing`, `keyCode === 229`) —
@@ -116,202 +112,93 @@ function useKeepSelectionInView(listRef: React.RefObject<HTMLDivElement>, value:
   }, [listRef, value])
 }
 
-// ProjectPalette is ⌘P: type to filter the desktop's projects and the 无项目 bucket, Enter to open
-// the chosen one. "Open" is the only decision it makes — switch to that row's most recent
-// conversation, or make one — and it makes it by delegating: `onPick` returns the refusal REASON (or
-// "" when the choice was handled), so the rule about what a row can be opened into lives in App.tsx
-// with the two actions it picks between.
+/** 统一搜索框的四个分组 tab：全部 / 会话 / 项目 / 文件。 */
+export type SearchTab = 'all' | 'sessions' | 'projects' | 'files'
+
+// FILE_PALETTE_LIMIT is how many matches a keystroke asks for: one screenful of rows the reader can
+// walk with ↑↓. The backend caps a root's share of it, so a big root cannot crowd the others out.
+const FILE_PALETTE_LIMIT = 50
+
+// FILE_PALETTE_DEBOUNCE_MS is how long typing settles before the search runs. The index is cached
+// (fileindex), but a keystroke is still a round trip — and the typing that follows one is what the
+// reader is actually spending it on.
+const FILE_PALETTE_DEBOUNCE_MS = 120
+
+const SEARCH_TABS: SearchTab[] = ['all', 'sessions', 'projects', 'files']
+const SEARCH_TAB_LABEL: Record<SearchTab, string> = {
+  all: '全部', sessions: '会话', projects: '项目', files: '文件',
+}
+// The dialog's aria-label names the view on screen: the scoped ones keep the old palette labels,
+// so "which panel is open" is still answerable from the DOM.
+const SEARCH_TAB_ARIA: Record<SearchTab, string> = {
+  all: '搜索', sessions: '会话搜索', projects: '项目搜索', files: '文件搜索',
+}
+const SEARCH_TAB_PLACEHOLDER: Record<SearchTab, string> = {
+  all: '搜索会话、项目或文件',
+  sessions: '搜索会话标题、项目名或分支',
+  projects: '搜索项目（名字或目录）',
+  files: '搜索工作区的文件（名字或路径）',
+}
+
+type SearchRow =
+  | { kind: 'session'; key: string; session: SessionItem }
+  | { kind: 'project'; key: string; choice: ProjectChoice }
+  | { kind: 'file'; key: string; file: FileMatchVO }
+
+// SearchPalette is THE search box: ⌘K opens it on 全部, ⌘P on 项目, ⌘O on 文件 (the same box, the
+// same keyboard, just a different starting tab). Rows are grouped into 会话 / 项目 / 文件, with a
+// horizontal tab strip to narrow to one group; typing filters every group at once.
 //
-// Every row therefore says what Enter will do before it is pressed: the title of the
-// conversation that will open, 「新建会话」 for a row with none, or the reason it can do
-// neither. A palette that only listed names would make Enter a guess, and the guess would be
-// wrong exactly where it matters — a project whose directory is gone, where the backend
-// would otherwise create an UNBOUND session (NewSession falls back to the last used
-// workspace when the project cannot drive, and nothing says so).
-export function ProjectPalette({ projects, sessions, onPick, onClose }: {
-  projects: ProjectVO[]
+// Each group keeps the rules it had in its own palette:
+//   • 会话 — one row per conversation (`sessionChoices`: a compaction chain folds under its newest
+//     link), working / parked-on-you conversations lifted to the head, matched against title,
+//     project name and worktree branch.
+//   • 项目 — projects + the 无项目 bucket (last, reached by its own name only), each row saying what
+//     Enter will do; a project that cannot be opened into anything returns its reason and is shown
+//     in place instead of closing the box.
+//   • 文件 — from the BACKEND (SearchFiles): the fuzzy index over every root of the session, only
+//     when there is a query, DEBOUNCED and sequence-guarded so a slow answer for an earlier query
+//     never replaces a later one. Only files are rows (a directory has nothing to open).
+//
+// Keyboard: ↑↓ / Home/End (cmdk), Ctrl+N·P and Enter/Esc (paletteKeys), Tab / Shift+Tab cycles the
+// tabs (ignored while an IME is composing). Enter acts on the selected row's kind; Shift+Enter is
+// 新建会话 on a project and 看未提交改动 on a file.
+export function SearchPalette({
+  initialTab = 'all', sessions, projects, activeId, waitingOf, running, sessionId, gitStatus,
+  onPickSession, onPickProject, onPickFile, onClose,
+}: {
+  initialTab?: SearchTab
   sessions: SessionItem[]
-  // onPick handles the chosen row. It returns "" when the palette should close, or the
-  // reason to show IN PLACE of closing (a refusal must not look like success).
-  // forceNew (Shift+Enter) starts a fresh session in the project instead of jumping to its latest.
-  onPick: (c: ProjectChoice, forceNew?: boolean) => string
+  projects: ProjectVO[]
+  activeId: string
+  // waitingOf answers WHO is parked on the reader and WHAT for — the same source the sidebar reads.
+  waitingOf: (id: string) => string
+  // running is the sidebar's own running set (the session's turn is in flight in this process).
+  running: Set<string>
+  // The session whose workspace 文件 searches — the one on screen.
+  sessionId: string
+  // Optional git status map keyed by absolute path to show modified badges on matching rows.
+  gitStatus?: Record<string, GitStatusVO>
+  onPickSession: (s: SessionItem) => void
+  // Returns "" when it acted, or the reason to show IN PLACE of closing (a project refusal).
+  onPickProject: (c: ProjectChoice, forceNew?: boolean) => string
+  onPickFile: (f: FileMatchVO, mode?: 'preview' | 'diff') => void
   onClose: () => void
 }) {
-  // The selected row is cmdk's `value`: a row's KEY, not an index. A re-filter that drops rows
-  // then cannot leave the selection pointing past the end — cmdk re-selects the first surviving
-  // row itself, which is one of the two effects this file used to carry by hand.
+  // The list filters by the COMMITTED query, exactly as the palettes always did: an IME's candidate
+  // keys must not re-search (and re-order) the list under the reader.
   const { committed: query, composingRef, inputProps } = useFilterInput()
-
-  // The bucket's members, by the SIDEBAR's own membership rule (looseMembers): the row shows how
-  // many there are and which one Enter opens, so the two surfaces cannot disagree about which
-  // sessions belong to it.
-  const loose = useMemo(() => looseMembers(sessions, projects), [sessions, projects])
-
-  // The bucket is LAST, as it is in the sidebar, and a query reaches it by its own name only
-  // (looseMatches): typing a project's name or directory asked for that project, not for this.
-  const rows = useMemo<ProjectChoice[]>(() => {
-    const out: ProjectChoice[] = projects
-      .filter((p) => projectMatches(p, query))
-      .map((p) => ({ kind: 'project', project: p }))
-    if (looseMatches(query)) out.push({ kind: 'loose' })
-    return out
-  }, [projects, query])
-
-  // Start on the FIRST row. Controlled `value` is what lets Ctrl+N/P move the highlight, but it
-  // also takes away cmdk's own initial pick: left empty, the list has no highlight until the first
-  // arrow key — and Enter would do nothing.
-  const [value, setValue] = useState(() => (rows[0] ? choiceKey(rows[0]) : ''))
+  const [tab, setTab] = useState<SearchTab>(initialTab)
   const [notice, setNotice] = useState('')
+  const [value, setValue] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   useKeepSelectionInView(listRef, value)
 
-  // …and keep it inside the list afterwards. cmdk picks the first row once, on mount, and does NOT
-  // re-pick when the selected row filters away (with shouldFilter={false} it never re-runs its own
-  // search): type a query that drops every previous row and the list is left with NO highlight —
-  // Enter then does nothing at all. A whole-paste query (and an IME's one-shot compositionend) hits
-  // exactly that case. Re-seating the selection on the first surviving row is this file's job.
-  // LAYOUT effect, not a passive one: the re-seat has to be in the DOM before the browser paints,
-  // or there is a frame in which the list has rows but no highlight — and the very next Enter (a
-  // driver's, or a reader's fast one) would be aimed at nothing.
-  useLayoutEffect(() => {
-    if (value && rows.some((c) => choiceKey(c) === value)) return
-    if (rows.length > 0) setValue(choiceKey(rows[0]))
-  }, [rows, value])
-
-  // Focus the box on mount: moving this dialog with the keyboard without a text field in
-  // front of it would make typing filter nothing.
   useEffect(() => { inputRef.current?.focus() }, [])
-
-  // A refusal belongs to the query that produced it: retype, and it goes away. The selection needs
-  // no reset here — it follows the COMMITTED query (so an IME composition does not walk it), and
-  // cmdk drops a selection whose row filtered out (our own re-seat effect above backs that up).
   useEffect(() => { setNotice('') }, [query])
 
-  // pick hands the choice to the parent and closes only when it says it acted. A refusal
-  // (the project cannot be opened into anything right now) is shown where the reader is
-  // looking instead: dismissing the box on it would read as "done", and the next ⌘P would
-  // present the same project with the same problem.
-  const pick = (c: ProjectChoice, forceNew = false) => {
-    const reason = onPick(c, forceNew)
-    if (reason) setNotice(reason)
-    else onClose()
-  }
-
-  // facts is what a row SHOWS and what Enter will DO, derived per row because both kinds answer in
-  // one shape. The three action cases are mutually exclusive and exhaustive, and the third is the
-  // one the backend cannot say out loud: an unusable project refuses to CREATE (a session made here
-  // would land unbound). It is ⌘P's only refusal — a bucket session is always openable, and making
-  // one needs no workspace of anyone's — so the bucket row never blocks.
-  const facts = (c: ProjectChoice) => {
-    const p = c.kind === 'project' ? c.project : null
-    const members = p ? sessions.filter((s) => s.projectId === p.id) : loose
-    const latest = p ? latestSessionOf(sessions, p.id) : newestOf(loose)
-    const blocked = !latest && !!p && !p.rootsUsable
-    const action = latest ? `→ ${latest.title || '未命名会话'}`
-      : blocked ? '主目录不可用，无法新建会话'
-        : '→ 新建会话'
-    return {
-      // The sidebar gives the bucket's group this same key: one bucket, one key.
-      key: choiceKey(c),
-      name: p ? p.name : LOOSE_LABEL,
-      where: p ? p.workingDir : LOOSE_LABEL_HINT,
-      whereTitle: p ? p.workingDir : `不属于任何项目：${LOOSE_LABEL_HINT}`,
-      count: members.length,
-      action,
-      blocked,
-    }
-  }
-
-  // ↑↓, Home/End and Enter are cmdk's now (`loop` keeps the wrap this list has always had);
-  // the Ctrl pair and Escape come from paletteKeys. Both halves read the same `value`, so the
-  // keyboard and the pointer can never highlight two different rows.
-  const keys = useMemo(() => rows.map(choiceKey), [rows])
-  const onKeyDown = paletteKeys({
-    keys, value, setValue, onClose, composingRef,
-    onEnter: (key, shift) => {
-      const c = rows.find((x) => choiceKey(x) === key)
-      if (c) pick(c, shift)
-    },
-  })
-
-  return (
-    <div className="palette-overlay" onClick={onClose}>
-      <div className="palette-box" role="dialog" aria-label="项目搜索" onClick={(e) => e.stopPropagation()}>
-        {/* shouldFilter={false}: the rows are already filtered by the sidebar's own rules
-            (projectMatches / looseMatches), including the bucket and the directory match. cmdk
-            filtering a second time would only disagree with them about the same query. */}
-        <Command loop shouldFilter={false} vimBindings={false}
-          value={value} onValueChange={setValue} onKeyDown={onKeyDown}>
-          <input ref={inputRef} className="palette-input" {...inputProps}
-            placeholder="搜索项目（名字或目录）" />
-          <Command.List ref={listRef} className="palette-list" aria-label="项目">
-            {rows.length === 0 ? (
-              <div className="palette-empty">没有匹配的项目</div>
-            ) : rows.map((choice) => {
-              const f = facts(choice)
-              return (
-                <Command.Item key={f.key} value={f.key} className="palette-row"
-                  onSelect={() => pick(choice)}>
-                  <div className="palette-main">
-                    <div className="palette-name">{f.name}</div>
-                    <div className="palette-path" title={f.whereTitle}>{f.where}</div>
-                  </div>
-                  <div className="palette-side">
-                    <div className="palette-meta">{f.count > 0 ? `${f.count} 个会话` : '还没有会话'}</div>
-                    <div className={`palette-action${f.blocked ? ' is-blocked' : ''}`}>{f.action}</div>
-                  </div>
-                </Command.Item>
-              )
-            })}
-          </Command.List>
-        </Command>
-        {notice ? <div className="palette-notice">{notice}</div> : null}
-        <div className="palette-hint">↑↓ 选择 · Enter 打开（没有就新建）· Shift+Enter 新建会话 · Esc 关闭</div>
-      </div>
-    </div>
-  )
-}
-
-// SessionPalette is ⌘K: type to filter the desktop's conversations by title, Enter to open the one
-// chosen. The sibling of the ⌘P palette above and deliberately the same box — the same input
-// behaviour (useFilterInput), the same ↑↓ / Ctrl+N·P navigation (cmdk plus paletteKeys), the same
-// Escape — because the two are one gesture apart, and a reader who has used one has learned the
-// other.
-//
-// Three things it decides for itself:
-//   • which rows there are — one per CONVERSATION (`sessionChoices`: a compaction chain folds under
-//     its newest link, exactly as the sidebar folds it), in the list's own order with the working and
-//     the parked-on-you conversations lifted to the head (see sessionChoices), and the query matched
-//     against the TITLE only (`sessionMatches`).
-//   • what a row says — the project it belongs to as a TAG (the one fact about a conversation that
-//     its title cannot carry; a project the list does not know reads as 无项目, the same bucket the
-//     sidebar puts such a row in), when it was last written to, and — for the rows the order lifted —
-//     the SAME two markers the sidebar row carries (the amber 在等你 dot, the running spinner). Both
-//     halves are load-bearing: an order a reader cannot explain reads as a bug in the list, and one
-//     marker for two different states would make 「要我做什么」 and 「它还在忙」 the same sentence.
-//   • which row is 「当前」 — the one the app is showing, marked so the list has an anchor.
-//
-// Unlike ⌘P there is no refusal to report: opening a conversation always works (a workspace that is
-// gone shows up IN the conversation, not here), so a pick closes the box unconditionally — the
-// reason string ⌘P's `onPick` returns exists for the projects that cannot be opened into anything.
-export function SessionPalette({ sessions, projects, activeId, waitingOf, running, onPick, onClose }: {
-  sessions: SessionItem[]
-  projects: ProjectVO[]
-  activeId: string
-  // waitingOf answers WHO is parked on the reader and WHAT for: the sentence the agent wrote into
-  // that conversation's own state (AgentState.Waiting — an approval card, a question). It is read
-  // here for the order and shown on the row, exactly as the sidebar reads it: one source for "who is
-  // waiting", so the two views cannot disagree about it.
-  waitingOf: (id: string) => string
-  // running is the sidebar's own running set (the session's turn is in flight in this process).
-  running: Set<string>
-  // onPick opens the chosen conversation. It has no refusal to answer with (see above).
-  onPick: (s: SessionItem) => void
-  onClose: () => void
-}) {
-  const { committed: query, composingRef, inputProps } = useFilterInput()
-
+  // ── 会话 ──────────────────────────────────────────────────────────────────
   const projectById = useMemo(() => {
     const m = new Map<string, ProjectVO>()
     for (const p of projects) m.set(p.id, p)
@@ -324,172 +211,69 @@ export function SessionPalette({ sessions, projects, activeId, waitingOf, runnin
     return m
   }, [projects])
 
-  const rows = useMemo(() => {
+  const sessionRows = useMemo<SearchRow[]>(() => {
     const q = query.trim().toLowerCase()
-    return sessionChoices(sessions, (id) => running.has(id) || !!waitingOf(id)).filter((s) => {
+    const rows = sessionChoices(sessions, (id) => running.has(id) || !!waitingOf(id)).filter((s) => {
       if (!q || sessionMatches(s, query)) return true
       const pname = s.projectId ? projectNameById.get(s.projectId) : ''
       if (pname && pname.includes(q)) return true
       if (s.worktreeBranch && s.worktreeBranch.toLowerCase().includes(q)) return true
       return false
     })
+    return rows.map((s) => ({ kind: 'session' as const, key: `s:${s.id}`, session: s }))
   }, [sessions, running, waitingOf, query, projectNameById])
 
-  // Start on the FIRST row, and keep the selection inside the list after every re-filter — cmdk
-  // only picks a row once, on mount (see ProjectPalette for the whole story: a one-shot query
-  // would otherwise leave the list with no highlight at all and Enter would do nothing).
-  const [value, setValue] = useState(() => rows[0]?.id ?? '')
-  const [renderLimit, setRenderLimit] = useState(80)
-  const inputRef = useRef<HTMLInputElement>(null)
-  const listRef = useRef<HTMLDivElement>(null)
-  useKeepSelectionInView(listRef, value)
+  // ── 项目 ──────────────────────────────────────────────────────────────────
+  // The bucket's members, by the SIDEBAR's own membership rule (looseMembers): the row shows how
+  // many there are and which one Enter opens, so the two surfaces cannot disagree about it.
+  const loose = useMemo(() => looseMembers(sessions, projects), [sessions, projects])
 
-  useEffect(() => {
-    setRenderLimit(80)
-  }, [query])
+  const projectRows = useMemo<SearchRow[]>(() => {
+    const out: SearchRow[] = projects
+      .filter((p) => projectMatches(p, query))
+      .map((p) => ({ kind: 'project' as const, key: `p:${p.id}`, choice: { kind: 'project' as const, project: p } }))
+    if (looseMatches(query)) out.push({ kind: 'project', key: `p:${LOOSE_GROUP_KEY}`, choice: { kind: 'loose' } })
+    return out
+  }, [projects, query])
 
-  // Layout, not passive — the array has to carry a highlight before the paint (see ProjectPalette).
-  useLayoutEffect(() => {
-    if (value && rows.some((s) => s.id === value)) return
-    if (rows.length > 0) setValue(rows[0].id)
-  }, [rows, value])
-
-  // Focus the box on mount: moving this dialog with the keyboard without a text field in front of
-  // it would make typing filter nothing.
-  useEffect(() => { inputRef.current?.focus() }, [])
-
-  // The selection follows the COMMITTED query (so an IME composition does not walk it); cmdk drops
-  // the selection when its row filters out, and the re-seat effect above backs that up.
-
-  // The tag says which PROJECT a conversation belongs to, and that it belongs to one AT ALL — the
-  // one fact about a row that its title cannot say. Only a project that still EXISTS names a group
-  // (the sidebar's own rule), so a dangling projectId reads as 无项目 rather than as a heading
-  // nothing renders. A conversation with no project gets plain text and NO chrome: the tag is what
-  // says 「belongs to a project」, so its absence is the distinction (see overlays.css).
-  const projectTag = (s: SessionItem) => {
-    const p = s.projectId ? projectById.get(s.projectId) : undefined
-    return p
-      ? <span className="palette-proj" title={`项目：${p.name}`}>{p.name}</span>
-      : <span className="palette-loose" title="不属于任何项目：它用自己的工作区快照">{LOOSE_LABEL}</span>
-  }
-
-  // ↑↓, Home/End and the wrap are cmdk's (`loop`); the Ctrl pair, Escape and Enter are
-  // paletteKeys'. Enter opens the row this list has selected — see there for why cmdk is not the
-  // one resolving it.
-  const keys = useMemo(() => rows.map((s) => s.id), [rows])
-  const selectedIndex = useMemo(() => rows.findIndex((s) => s.id === value), [rows, value])
-  const visibleCount = Math.min(rows.length, Math.max(renderLimit, selectedIndex >= 0 ? selectedIndex + 15 : renderLimit))
-  const visibleRows = useMemo(() => rows.slice(0, visibleCount), [rows, visibleCount])
-  const onListScroll = (e: React.UIEvent<HTMLDivElement>) => {
-    if (renderLimit >= rows.length) return
-    const el = e.currentTarget
-    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 160) {
-      setRenderLimit((n) => Math.min(rows.length, Math.max(n, visibleCount) + 60))
+  // facts is what a row SHOWS and what Enter will DO, derived per row because both kinds answer in
+  // one shape (same table the ⌘P palette always had).
+  const facts = (c: ProjectChoice) => {
+    const p = c.kind === 'project' ? c.project : null
+    const members = p ? sessions.filter((s) => s.projectId === p.id) : loose
+    const latest = p ? latestSessionOf(sessions, p.id) : newestOf(loose)
+    const blocked = !latest && !!p && !p.rootsUsable
+    const action = latest ? `→ ${latest.title || '未命名会话'}`
+      : blocked ? '主目录不可用，无法新建会话'
+        : '→ 新建会话'
+    return {
+      key: c.kind === 'project' ? c.project.id : LOOSE_GROUP_KEY,
+      name: p ? p.name : LOOSE_LABEL,
+      where: p ? p.workingDir : LOOSE_LABEL_HINT,
+      whereTitle: p ? p.workingDir : `不属于任何项目：${LOOSE_LABEL_HINT}`,
+      count: members.length,
+      action,
+      blocked,
     }
   }
-  const onKeyDown = paletteKeys({
-    keys, value, setValue, onClose, composingRef,
-    onEnter: (key) => {
-      const s = rows.find((x) => x.id === key)
-      if (s) { onPick(s); onClose() }
-    },
-  })
 
-  return (
-    <div className="palette-overlay" onClick={onClose}>
-      <div className="palette-box" role="dialog" aria-label="会话搜索" onClick={(e) => e.stopPropagation()}>
-        {/* shouldFilter={false}: sessionChoices + sessionMatches already decided which rows exist
-            and in what order (chains folded, working/waiting lifted). A second filter inside cmdk
-            would disagree with the sidebar about the same query. */}
-        <Command loop shouldFilter={false} vimBindings={false}
-          value={value} onValueChange={setValue} onKeyDown={onKeyDown}>
-          <input ref={inputRef} className="palette-input" {...inputProps}
-            placeholder="搜索会话标题、项目名或分支" />
-          <Command.List ref={listRef} className="palette-list" aria-label="会话" onScroll={onListScroll}>
-            {rows.length === 0 ? (
-              // The empty state names the OTHER search: a reader who typed a project (or a word from
-              // the conversation rather than from its title) is one keystroke away from ⌘P, and
-              // "no match" alone would leave them retyping into the same box.
-              <div className="palette-empty">没有匹配的会话（{MOD_KEY}P 搜的是项目）</div>
-            ) : visibleRows.map((s) => (
-              <Command.Item key={s.id} value={s.id} className="palette-row"
-                onSelect={() => { onPick(s); onClose() }}>
-                <div className="palette-main">
-                  <div className="palette-name">{s.title || '未命名会话'}</div>
-                  <div className="palette-sub">
-                    {/* The two markers the sidebar row carries, in the same order and for the same
-                        reason: the amber dot asks for something (it is the one mark here that does),
-                        the spinner says the turn is still going. They are what explains a row that
-                        sorted to the head — an unexplained jump reads as a bug in the list. */}
-                    {waitingOf(s.id)
-                      ? <span className="wait-dot" role="img" aria-label={waitingOf(s.id)} title={waitingOf(s.id)} />
-                      : null}
-                    {running.has(s.id) ? <span className="spin-dot" title="运行中" /> : null}
-                    {projectTag(s)}
-                  </div>
-                </div>
-                <div className="palette-side">
-                  <div className="palette-meta">{fmtTime(s.updatedAt)}</div>
-                  {s.id === activeId ? <div className="palette-here">当前会话</div> : null}
-                </div>
-              </Command.Item>
-            ))}
-          </Command.List>
-        </Command>
-        <div className="palette-hint">↑↓ 选择 · Enter 打开 · Esc 关闭（进行中、在等你的会话排最前）</div>
-      </div>
-    </div>
-  )
-}
-
-// FILE_PALETTE_LIMIT is how many matches a keystroke asks for: one screenful of rows the reader can
-// walk with ↑↓. The backend caps a root's share of it, so a big root cannot crowd the others out.
-const FILE_PALETTE_LIMIT = 50
-
-// FILE_PALETTE_DEBOUNCE_MS is how long typing settles before the search runs. The index is cached
-// (fileindex), but a keystroke is still a round trip — and the typing that follows one is what the
-// reader is actually spending it on.
-const FILE_PALETTE_DEBOUNCE_MS = 120
-
-// FilePalette is ⌘O: type to fuzzy-match the files of this session's workspace, Enter to open the
-// chosen one in the file view.
-//
-// It is the third box in the same place and deliberately the same keyboard as ⌘P / ⌘K
-// (useFilterInput, the cmdk row list, paletteKeys for ↑↓ / Ctrl+N·P / Enter / Esc), because the
-// three are one gesture apart. What it decides for itself:
-//
-//   • the rows come from the BACKEND (SearchFiles): the same fuzzy index @-completion uses, over
-//     every root of the session — so a file in an additional root is reachable here too, and a
-//     directory the reader cannot browse from the tree is still searchable by name.
-//   • only FILES are rows. This palette opens a preview, and a directory has nothing to read;
-//     a list where half the rows do nothing would make Enter a guess.
-//   • a pick carries the absolute path AND the root the backend attributed it to (AbsPath /
-//     RootPath / Root), never a relative path re-resolved here: two roots can hold the same
-//     relative path, and resolving against the wrong one would open a file the reader never saw.
-//   • the search is DEBOUNCED and its answers are sequence-guarded: a slow answer for an earlier
-//     query must never replace the rows of a later one.
-export function FilePalette({ sessionId, gitStatus, onPick, onClose }: {
-  // The session whose workspace is searched — the one on screen.
-  sessionId: string
-  // Optional git status map keyed by absolute path to show modified badges on matching rows.
-  gitStatus?: Record<string, GitStatusVO>
-  onPick: (f: FileMatchVO, mode?: 'preview' | 'diff') => void
-  onClose: () => void
-}) {
-  // The list filters by the COMMITTED query, exactly as the other two palettes do: an IME's
-  // candidate keys must not re-search (and re-order) the list under the reader.
-  const { committed: query, composingRef, inputProps } = useFilterInput()
-  const [rows, setRows] = useState<FileMatchVO[]>([])
-  const [loading, setLoading] = useState(true)
+  // ── 文件 ──────────────────────────────────────────────────────────────────
+  // Only searched once there is a query (an empty query lists a root's immediate entries, which is
+  // not a search result) and only while 全部 / 文件 is on screen — the other tabs never show them.
+  const wantsFiles = (tab === 'all' || tab === 'files') && query.trim() !== ''
+  const [files, setFiles] = useState<FileMatchVO[]>([])
+  const [filesLoading, setFilesLoading] = useState(false)
   const seq = useRef(0)
 
   useEffect(() => {
-    // No session on screen yet (the shell renders before one is opened): there is no workspace to
-    // search, and asking anyway would reach for the process cwd — the one answer that is never a
-    // workspace here.
-    if (!sessionId) { seq.current++; setRows([]); setLoading(false); return }
+    if (!wantsFiles || !sessionId) {
+      seq.current++
+      setFiles([])
+      setFilesLoading(false)
+      return
+    }
     const mine = ++seq.current
-    setLoading(true)
+    setFilesLoading(true)
     const timer = window.setTimeout(() => {
       let call: Promise<FileMatchVO[] | null>
       try {
@@ -497,84 +281,216 @@ export function FilePalette({ sessionId, gitStatus, onPick, onClose }: {
       } catch {
         // A backend that cannot answer at all still has to clear the spinner: a box stuck on
         // 「搜索中…」 reads as a hang, not as "no workspace".
-        setRows([]); setLoading(false)
+        setFiles([]); setFilesLoading(false)
         return
       }
       call
         .then((res) => {
           if (mine !== seq.current) return // superseded by a newer query
-          setRows((res || []).filter((m) => !m.isDir))
-          setLoading(false)
+          setFiles((res || []).filter((m) => !m.isDir))
+          setFilesLoading(false)
         })
         .catch(() => {
           if (mine !== seq.current) return
-          setRows([]); setLoading(false)
+          setFiles([]); setFilesLoading(false)
         })
     }, FILE_PALETTE_DEBOUNCE_MS)
     return () => window.clearTimeout(timer)
-  }, [sessionId, query])
+  }, [sessionId, query, wantsFiles])
 
-  // Start on the FIRST row and re-seat when a re-search drops the selected one — the same two rules
-  // the other palettes carry (see ProjectPalette): a controlled `value` is what makes Ctrl+N·P work,
-  // and it also takes away cmdk's own initial pick.
-  const [value, setValue] = useState('')
-  const inputRef = useRef<HTMLInputElement>(null)
-  const listRef = useRef<HTMLDivElement>(null)
-  useKeepSelectionInView(listRef, value)
+  const fileRows = useMemo<SearchRow[]>(
+    () => files.map((f) => ({ kind: 'file' as const, key: `f:${f.absPath}`, file: f })),
+    [files],
+  )
+
+  // ── 画什么 ─────────────────────────────────────────────────────────────────
+  const hasQuery = query.trim() !== ''
+  const rows = useMemo<SearchRow[]>(() => {
+    if (tab === 'sessions') return sessionRows
+    if (tab === 'projects') return projectRows
+    if (tab === 'files') return fileRows
+    return [...sessionRows, ...projectRows, ...(hasQuery ? fileRows : [])]
+  }, [tab, sessionRows, projectRows, fileRows, hasQuery])
+
+  // Selection: start on the first row and re-seat whenever the visible rows change (a re-filter or
+  // a tab switch drops the old row). LAYOUT effect — the highlight has to be in the DOM before the
+  // browser paints, or the very next Enter would be aimed at nothing.
+  const keys = useMemo(() => rows.map((r) => r.key), [rows])
   useLayoutEffect(() => {
-    if (value && rows.some((f) => f.absPath === value)) return
-    if (rows.length > 0) setValue(rows[0].absPath)
-  }, [rows, value])
+    if (value && keys.includes(value)) return
+    setValue(keys[0] ?? '')
+  }, [keys, value])
 
-  useEffect(() => { inputRef.current?.focus() }, [])
+  const projectTag = (s: SessionItem) => {
+    const p = s.projectId ? projectById.get(s.projectId) : undefined
+    return p
+      ? <span className="palette-proj" title={`项目：${p.name}`}>{p.name}</span>
+      : <span className="palette-loose" title="不属于任何项目：它用自己的工作区快照">{LOOSE_LABEL}</span>
+  }
 
-  const keys = useMemo(() => rows.map((f) => f.absPath), [rows])
-  const onKeyDown = paletteKeys({
-    keys, value, setValue, onClose, composingRef,
-    onEnter: (key, shift) => {
-      const f = rows.find((x) => x.absPath === key)
-      if (f) { onPick(f, shift ? 'diff' : 'preview'); onClose() }
-    },
-  })
+  const pickProject = (c: ProjectChoice, forceNew = false) => {
+    const reason = onPickProject(c, forceNew)
+    if (reason) setNotice(reason)
+    else onClose()
+  }
 
-  // where is the row's second line: the path below its root, with the root's label in front when
-  // that root has one — the same spelling the file view's header uses, so a row and the document it
-  // opens agree about where the file is.
-  const where = (f: FileMatchVO) => (f.root ? `${f.root}/${f.path}` : f.path)
-  const nameOf = (f: FileMatchVO) => f.path.split('/').pop() || f.absPath
+  const renderRow = (r: SearchRow) => {
+    if (r.kind === 'session') {
+      const s = r.session
+      return (
+        <Command.Item key={r.key} value={r.key} className="palette-row palette-row-session"
+          onSelect={() => { onPickSession(s); onClose() }}>
+          <div className="palette-main">
+            <div className="palette-name">{s.title || '未命名会话'}</div>
+            <div className="palette-sub">
+              {waitingOf(s.id)
+                ? <span className="wait-dot" role="img" aria-label={waitingOf(s.id)} title={waitingOf(s.id)} />
+                : null}
+              {running.has(s.id) ? <span className="spin-dot" title="运行中" /> : null}
+              {projectTag(s)}
+            </div>
+          </div>
+          <div className="palette-side">
+            <div className="palette-meta">{fmtTime(s.updatedAt)}</div>
+            {s.id === activeId ? <div className="palette-here">当前会话</div> : null}
+          </div>
+        </Command.Item>
+      )
+    }
+    if (r.kind === 'project') {
+      const f = facts(r.choice)
+      return (
+        <Command.Item key={r.key} value={r.key} className="palette-row palette-row-project"
+          onSelect={() => pickProject(r.choice)}>
+          <div className="palette-main">
+            <div className="palette-name">{f.name}</div>
+            <div className="palette-path" title={f.whereTitle}>{f.where}</div>
+          </div>
+          <div className="palette-side">
+            <div className="palette-meta">{f.count > 0 ? `${f.count} 个会话` : '还没有会话'}</div>
+            <div className={`palette-action${f.blocked ? ' is-blocked' : ''}`}>{f.action}</div>
+          </div>
+        </Command.Item>
+      )
+    }
+    const f = r.file
+    const git = gitStatus?.[f.absPath]
+    const where = f.root ? `${f.root}/${f.path}` : f.path
+    const name = f.path.split('/').pop() || f.absPath
+    return (
+      <Command.Item key={r.key} value={r.key} className="palette-row palette-row-file"
+        onSelect={() => { onPickFile(f, 'preview'); onClose() }}>
+        <div className="palette-main">
+          <div className="palette-name">{name}</div>
+          <div className="palette-path" title={f.absPath}>{where}</div>
+        </div>
+        {git ? (
+          <div className="palette-side">
+            <span className="palette-proj" title={`未提交改动：${git.label}`}>{git.code}</span>
+          </div>
+        ) : null}
+      </Command.Item>
+    )
+  }
+
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    // Tab / Shift+Tab cycle the group tabs — but never while an IME owns the keyboard.
+    if (e.key === 'Tab' && !composingRef.current && !imeActive(e)) {
+      e.preventDefault()
+      const at = SEARCH_TABS.indexOf(tab)
+      setTab(SEARCH_TABS[(at + (e.shiftKey ? SEARCH_TABS.length - 1 : 1)) % SEARCH_TABS.length])
+      return
+    }
+    paletteKeys({
+      keys, value, setValue, onClose, composingRef,
+      onEnter: (key, shift) => {
+        const r = rows.find((x) => x.key === key)
+        if (!r) return
+        if (r.kind === 'session') { onPickSession(r.session); onClose() }
+        else if (r.kind === 'project') pickProject(r.choice, shift)
+        else { onPickFile(r.file, shift ? 'diff' : 'preview'); onClose() }
+      },
+    })(e)
+  }
+
+  const fileHint = !hasQuery ? '输入文件名或路径开始搜索' : filesLoading && files.length === 0 ? '搜索中…' : '没有匹配的文件'
+  const totalCount = sessionRows.length + projectRows.length + (hasQuery ? files.length : 0)
+  const tabCount = (t: SearchTab): number => {
+    if (t === 'all') return totalCount
+    if (t === 'sessions') return sessionRows.length
+    if (t === 'projects') return projectRows.length
+    return hasQuery ? files.length : 0
+  }
+  const hint = tab === 'sessions'
+    ? '↑↓ 选择 · Tab 切换分组 · Enter 打开 · Esc 关闭'
+    : tab === 'projects'
+      ? '↑↓ 选择 · Tab 切换分组 · Enter 打开（没有就新建）· Shift+Enter 新建会话 · Esc 关闭'
+      : tab === 'files'
+        ? '↑↓ 选择 · Tab 切换分组 · Enter 打开预览 · Shift+Enter 看改动 · Esc 关闭'
+        : '↑↓ 选择 · Tab 切换分组 · Enter 打开 · Shift+Enter 新建会话 / 看改动 · Esc 关闭'
+
+  const groups: { key: SearchTab; label: string; rows: SearchRow[] }[] = tab === 'all'
+    ? [
+        { key: 'sessions', label: '会话', rows: sessionRows },
+        { key: 'projects', label: '项目', rows: projectRows },
+        { key: 'files', label: '文件', rows: hasQuery ? fileRows : [] },
+      ]
+    : [{ key: tab, label: '', rows }]
+
+  const emptyText = filesLoading && hasQuery && (tab === 'files' || tab === 'all')
+    ? '搜索中…'
+    : tab === 'sessions' ? '没有匹配的会话'
+      : tab === 'projects' ? '没有匹配的项目'
+        : tab === 'files' ? fileHint
+          : '没有匹配的内容'
 
   return (
     <div className="palette-overlay" onClick={onClose}>
-      <div className="palette-box" role="dialog" aria-label="文件搜索" onClick={(e) => e.stopPropagation()}>
-        {/* shouldFilter={false}: the backend already ranked the rows (its fuzzy score, per root), and
-            filtering them a second time here would only disagree with it. */}
+      <div className="palette-box" role="dialog" aria-label={SEARCH_TAB_ARIA[tab]} onClick={(e) => e.stopPropagation()}>
+        {/* shouldFilter={false}: every group already decided which rows exist and in what order
+            (chains folded, working/waiting lifted, backend-ranked files). */}
         <Command loop shouldFilter={false} vimBindings={false}
           value={value} onValueChange={setValue} onKeyDown={onKeyDown}>
           <input ref={inputRef} className="palette-input" {...inputProps}
-            placeholder="搜索工作区的文件（名字或路径）" />
-          <Command.List ref={listRef} className="palette-list" aria-label="文件">
-            {rows.length === 0 ? (
-              <div className="palette-empty">{loading ? '搜索中…' : '没有匹配的文件'}</div>
-            ) : rows.map((f) => {
-              const git = gitStatus?.[f.absPath]
+            placeholder={SEARCH_TAB_PLACEHOLDER[tab]} />
+          <div className="palette-tabs" role="tablist" aria-label="搜索分组">
+            {SEARCH_TABS.map((t) => {
+              const n = tabCount(t)
               return (
-                <Command.Item key={f.absPath} value={f.absPath} className="palette-row"
-                  onSelect={() => { onPick(f, 'preview'); onClose() }}>
-                  <div className="palette-main">
-                    <div className="palette-name">{nameOf(f)}</div>
-                    <div className="palette-path" title={f.absPath}>{where(f)}</div>
-                  </div>
-                  {git ? (
-                    <div className="palette-side">
-                      <span className="palette-proj" title={`未提交改动：${git.label}`}>{git.code}</span>
-                    </div>
-                  ) : null}
-                </Command.Item>
+                <button key={t} type="button" role="tab" aria-selected={tab === t}
+                  className={`palette-tab${tab === t ? ' is-on' : ''}`}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setTab(t)}>
+                  {SEARCH_TAB_LABEL[t]}{n > 0 ? <span className="palette-tab-count">{n}</span> : null}
+                </button>
               )
             })}
+          </div>
+          <Command.List ref={listRef} className="palette-list" aria-label={SEARCH_TAB_LABEL[tab]}>
+            {rows.length === 0 ? (
+              <div className="palette-empty">{emptyText}</div>
+            ) : (
+              groups.map((g) => {
+                if (g.rows.length === 0 && !(g.key === 'files' && !hasQuery)) return null
+                return (
+                  <div key={g.key} className="palette-group">
+                    {tab === 'all' ? (
+                      <div className="palette-section">{g.label}<span className="palette-section-line" /></div>
+                    ) : null}
+                    {g.key === 'files' && !hasQuery
+                      ? <div className="palette-hintrow">输入文件名或路径开始搜索</div>
+                      : g.rows.map(renderRow)}
+                    {g.key === 'files' && hasQuery && filesLoading && g.rows.length === 0 ? (
+                      <div className="palette-hintrow">搜索中…</div>
+                    ) : null}
+                  </div>
+                )
+              })
+            )}
           </Command.List>
         </Command>
-        <div className="palette-hint">↑↓ 选择 · Enter 打开预览 · Shift+Enter 看改动 · Esc 关闭</div>
+        {notice ? <div className="palette-notice">{notice}</div> : null}
+        <div className="palette-hint">{hint}</div>
       </div>
     </div>
   )
