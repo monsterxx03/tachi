@@ -59,6 +59,8 @@ type Snapshot struct {
 	EchoOff        bool        `json:"echoOff"`
 	Running        bool        `json:"running"`
 	ExitCode       int         `json:"exitCode"`
+	MouseTracking  bool        `json:"mouseTracking,omitempty"`
+	MouseAnyMotion bool        `json:"mouseAnyMotion,omitempty"`
 }
 
 // Session owns a running command attached to a PTY and a libghostty-vt Screen.
@@ -276,6 +278,24 @@ func (s *Session) waitLoop() {
 	close(s.done)
 }
 
+// SendMouse delivers a pointer event to the running program, encoded for the
+// mouse tracking mode and format that program has enabled. When the program
+// is not listening for mouse events, nothing is written and (0, nil) returned.
+func (s *Session) SendMouse(ev MouseEvent) (int, error) {
+	if !s.running.Load() || s.isClosed() {
+		return 0, nil
+	}
+	out, err := s.screen.EncodeMouse(ev)
+	if err != nil || len(out) == 0 {
+		return 0, err
+	}
+	n, err := s.ptmx.Write(out)
+	if err != nil {
+		return n, fmt.Errorf("termvt: write mouse event: %w", err)
+	}
+	return n, nil
+}
+
 // WriteInput sends keystrokes or bytes to the running terminal process.
 // When the user presses Ctrl+L on the primary screen (not in nvim/htop/less),
 // scrollback is cleared immediately so clearing is instant and old output
@@ -421,6 +441,8 @@ func (s *Session) Snapshot() (Snapshot, error) {
 		EchoOff:        s.IsEchoOff(),
 		Running:        s.running.Load(),
 		ExitCode:       int(s.exitCode.Load()),
+		MouseTracking:  s.running.Load() && sc.MouseTracking,
+		MouseAnyMotion: s.running.Load() && sc.MouseAnyMotion,
 	}, nil
 }
 

@@ -128,6 +128,8 @@ type TerminalSnapshot struct {
 	Privacy        bool          `json:"privacy,omitempty"`
 	WaitingInput   bool          `json:"waitingInput,omitempty"`
 	WaitingReason  string        `json:"waitingReason,omitempty"`
+	MouseTracking  bool          `json:"mouseTracking,omitempty"`
+	MouseAnyMotion bool          `json:"mouseAnyMotion,omitempty"`
 }
 
 // EnableTerminal opts this ProcessManager into libghostty-vt backed terminal
@@ -530,6 +532,34 @@ func (pm *ProcessManager) WriteTerminalInput(name string, data []byte) error {
 	return pm.writeInputToSession(name, mp.termSess, mp.termState, data)
 }
 
+// SendTerminalMouse forwards a pointer event to a live PTY terminal (a running
+// background task, an adopted foreground command, or an in-flight foreground
+// bash command). Unlike WriteTerminalInput it never marks a prompt answered:
+// mouse events are not input submissions.
+func (pm *ProcessManager) SendTerminalMouse(name string, ev termvt.MouseEvent) error {
+	if pm == nil {
+		return fmt.Errorf("process manager unavailable")
+	}
+	if v, ok := pm.fgTerms.Load(name); ok {
+		fg := v.(*fgTerminal)
+		_, err := fg.sess.SendMouse(ev)
+		return err
+	}
+	v, ok := pm.processes.Load(name)
+	if !ok {
+		return fmt.Errorf("终端 %q 未在运行", name)
+	}
+	mp := v.(*ManagedProcess)
+	if mp.status.Load() != _psRunning {
+		return fmt.Errorf("终端 %q 已结束", name)
+	}
+	if mp.termSess == nil {
+		return fmt.Errorf("终端 %q 不支持鼠标", name)
+	}
+	_, err := mp.termSess.SendMouse(ev)
+	return err
+}
+
 // SetTerminalPrivacy toggles manual AI-visibility protection on a running terminal.
 // While enabled, AI reads (list_bg, wait_name, exit events) receive a redaction
 // placeholder instead of the screen contents.
@@ -712,6 +742,8 @@ func buildTerminalSnapshot(name, command string, startedAt time.Time, raw termvt
 		Privacy:        state != nil && state.privacy.Load(),
 		WaitingInput:   waiting,
 		WaitingReason:  reason,
+		MouseTracking:  isRunning && raw.MouseTracking,
+		MouseAnyMotion: isRunning && raw.MouseAnyMotion,
 	}
 	if !finishedAt.IsZero() {
 		snap.FinishedAt = finishedAt.Format(time.RFC3339)

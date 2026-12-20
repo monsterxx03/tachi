@@ -2412,6 +2412,8 @@ export interface TerminalSnapshotVO {
     "privacy"?: boolean;
     "waitingInput"?: boolean;
     "waitingReason"?: string;
+    "mouseTracking"?: boolean;
+    "mouseAnyMotion"?: boolean;
 }
 
 /**

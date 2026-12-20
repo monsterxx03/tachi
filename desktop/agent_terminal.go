@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/monsterxx03/tachi/agent"
+	"github.com/monsterxx03/tachi/pkg/termvt"
 	"github.com/monsterxx03/tachi/session"
 )
 
@@ -83,6 +84,8 @@ type TerminalSnapshotVO struct {
 	Privacy        bool   `json:"privacy,omitempty"`
 	WaitingInput   bool   `json:"waitingInput,omitempty"`
 	WaitingReason  string `json:"waitingReason,omitempty"`
+	MouseTracking  bool   `json:"mouseTracking,omitempty"`
+	MouseAnyMotion bool   `json:"mouseAnyMotion,omitempty"`
 }
 
 // StartShellResultVO is returned by StartSessionShell.
@@ -181,6 +184,8 @@ func (s *AgentService) GetTerminalSnapshot(id, name string) *TerminalSnapshotVO 
 		Privacy:        snap.Privacy,
 		WaitingInput:   snap.WaitingInput,
 		WaitingReason:  snap.WaitingReason,
+		MouseTracking:  snap.MouseTracking,
+		MouseAnyMotion: snap.MouseAnyMotion,
 	}
 }
 
@@ -259,6 +264,39 @@ func (s *AgentService) WriteSessionTerminal(id, name, data string) string {
 		return "没有在跑的会话"
 	}
 	if err := a.Config.ProcessManager.WriteTerminalInput(name, []byte(data)); err != nil {
+		return err.Error()
+	}
+	return "ok"
+}
+
+// SendSessionTerminalMouse forwards a pointer event (press / release / motion)
+// to a live terminal in session id. Coordinates are 0-based grid cells; the
+// terminal engine encodes them for whatever mouse reporting mode the running
+// program enabled, so programs that never ask for mouse events simply ignore it.
+func (s *AgentService) SendSessionTerminalMouse(id, name string, action, button, mods, col, row, cellW, cellH int) string {
+	ev := termvt.MouseEvent{
+		Action:  termvt.MouseAction(action),
+		Button:  termvt.MouseButton(button),
+		Mods:    termvt.MouseMods(mods),
+		Col:     col,
+		Row:     row,
+		CellWPx: cellW,
+		CellHPx: cellH,
+	}
+	if ut := s.desk.findUserShell(id, name); ut != nil {
+		if !ut.running.Load() {
+			return "终端已结束"
+		}
+		if _, err := ut.sess.SendMouse(ev); err != nil {
+			return err.Error()
+		}
+		return "ok"
+	}
+	a, _ := s.desk.agentOf(id)
+	if a == nil || a.Config.ProcessManager == nil {
+		return "没有在跑的会话"
+	}
+	if err := a.Config.ProcessManager.SendTerminalMouse(name, ev); err != nil {
 		return err.Error()
 	}
 	return "ok"

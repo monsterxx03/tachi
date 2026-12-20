@@ -254,6 +254,8 @@ func (ut *userTerminal) snapshot() *TerminalSnapshotVO {
 		HTML:           raw.HTML,
 		EchoOff:        isRunning && raw.EchoOff,
 		Privacy:        ut.privacy.Load(),
+		MouseTracking:  isRunning && raw.MouseTracking,
+		MouseAnyMotion: isRunning && raw.MouseAnyMotion,
 	}
 }
 

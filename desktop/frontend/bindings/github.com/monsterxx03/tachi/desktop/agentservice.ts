@@ -1318,6 +1318,16 @@ export function SendMessage(sessionID: string, text: string, display: string): $
     return $Call.ByID(729126489, sessionID, text, display);
 }
 
+/**
+ * SendSessionTerminalMouse forwards a pointer event (press / release / motion)
+ * to a live terminal in session id. Coordinates are 0-based grid cells; the
+ * terminal engine encodes them for whatever mouse reporting mode the running
+ * program enabled, so programs that never ask for mouse events simply ignore it.
+ */
+export function SendSessionTerminalMouse(id: string, name: string, action: number, button: number, mods: number, col: number, row: number, cellW: number, cellH: number): $CancellablePromise<string> {
+    return $Call.ByID(1239378541, id, name, action, button, mods, col, row, cellW, cellH);
+}
+
 export function SetCronJobPaused(id: string, paused: boolean): $CancellablePromise<string> {
     return $Call.ByID(881010093, id, paused);
 }

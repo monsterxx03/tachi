@@ -2,6 +2,9 @@ package termvt
 
 import (
 	"context"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -314,4 +317,115 @@ func TestSession_CloseStopsRunningProcess(t *testing.T) {
 
 	_, err = sess.Snapshot()
 	require.ErrorIs(t, err, ErrClosed)
+}
+
+func TestScreen_MouseTrackingAndEncoding(t *testing.T) {
+	sc, err := NewScreen(80, 24)
+	require.NoError(t, err)
+	defer sc.Close()
+
+	tracking, anyMotion, err := sc.MouseState()
+	require.NoError(t, err)
+	require.False(t, tracking)
+	require.False(t, anyMotion)
+
+	// Without mouse reporting enabled, events encode to nothing.
+	out, err := sc.EncodeMouse(MouseEvent{Action: MouseActionPress, Button: MouseButtonLeft, Col: 5, Row: 2})
+	require.NoError(t, err)
+	require.Empty(t, out)
+
+	// Button-event tracking in SGR format.
+	_, err = sc.Write([]byte("\x1b[?1002h\x1b[?1006h"))
+	require.NoError(t, err)
+	tracking, anyMotion, err = sc.MouseState()
+	require.NoError(t, err)
+	require.True(t, tracking)
+	require.False(t, anyMotion)
+
+	out, err = sc.EncodeMouse(MouseEvent{Action: MouseActionPress, Button: MouseButtonLeft, Col: 5, Row: 2})
+	require.NoError(t, err)
+	require.Equal(t, "\x1b[<0;6;3M", string(out))
+
+	out, err = sc.EncodeMouse(MouseEvent{Action: MouseActionRelease, Button: MouseButtonLeft, Col: 5, Row: 2})
+	require.NoError(t, err)
+	require.Equal(t, "\x1b[<0;6;3m", string(out))
+
+	// Wheel is reported as buttons 64/65.
+	out, err = sc.EncodeMouse(MouseEvent{Action: MouseActionPress, Button: MouseButtonWheelUp, Col: 5, Row: 2})
+	require.NoError(t, err)
+	require.Equal(t, "\x1b[<64;6;3M", string(out))
+
+	out, err = sc.EncodeMouse(MouseEvent{Action: MouseActionPress, Button: MouseButtonWheelDown, Col: 5, Row: 2})
+	require.NoError(t, err)
+	require.Equal(t, "\x1b[<65;6;3M", string(out))
+
+	// Motion without a button is not reported in button-event mode.
+	out, err = sc.EncodeMouse(MouseEvent{Action: MouseActionMotion, Col: 7, Row: 4})
+	require.NoError(t, err)
+	require.Empty(t, out)
+
+	// Dragging with a button held reports a motion event with the button.
+	out, err = sc.EncodeMouse(MouseEvent{Action: MouseActionMotion, Button: MouseButtonLeft, Col: 7, Row: 4})
+	require.NoError(t, err)
+	require.Equal(t, "\x1b[<32;8;5M", string(out))
+
+	// Any-event mode adds hover motion without buttons.
+	_, err = sc.Write([]byte("\x1b[?1003h"))
+	require.NoError(t, err)
+	tracking, anyMotion, err = sc.MouseState()
+	require.NoError(t, err)
+	require.True(t, tracking)
+	require.True(t, anyMotion)
+	out, err = sc.EncodeMouse(MouseEvent{Action: MouseActionMotion, Col: 8, Row: 4})
+	require.NoError(t, err)
+	require.Equal(t, "\x1b[<35;9;5M", string(out))
+
+	// Modifiers are carried into the report (shift = +4).
+	out, err = sc.EncodeMouse(MouseEvent{Action: MouseActionPress, Button: MouseButtonLeft, Mods: MouseModShift, Col: 5, Row: 2})
+	require.NoError(t, err)
+	require.Equal(t, "\x1b[<4;6;3M", string(out))
+
+	// Pixel-precise reporting (mode 1016) maps the cell through the supplied
+	// pixel geometry.
+	_, err = sc.Write([]byte("\x1b[?1016h"))
+	require.NoError(t, err)
+	out, err = sc.EncodeMouse(MouseEvent{Action: MouseActionPress, Button: MouseButtonLeft, Col: 5, Row: 2, CellWPx: 8, CellHPx: 16})
+	require.NoError(t, err)
+	require.Equal(t, "\x1b[<0;44;40M", string(out))
+
+	// Turning mouse reporting off stops encoding.
+	_, err = sc.Write([]byte("\x1b[?1000l\x1b[?1002l\x1b[?1003l"))
+	require.NoError(t, err)
+	tracking, _, err = sc.MouseState()
+	require.NoError(t, err)
+	require.False(t, tracking)
+	out, err = sc.EncodeMouse(MouseEvent{Action: MouseActionPress, Button: MouseButtonLeft, Col: 5, Row: 2})
+	require.NoError(t, err)
+	require.Empty(t, out)
+}
+
+func TestSession_SendMouseWritesEncodedSequence(t *testing.T) {
+	outFile := filepath.Join(t.TempDir(), "mouse.bin")
+	script := fmt.Sprintf(`printf '\033[?1000h\033[?1006h'; stty raw -echo; cat > %q`, outFile)
+	sess, err := Start(context.Background(), StartOptions{
+		Command: "/bin/sh",
+		Args:    []string{"-c", script},
+		Cols:    80,
+		Rows:    24,
+	})
+	require.NoError(t, err)
+	defer sess.Close()
+
+	require.Eventually(t, func() bool {
+		snap, serr := sess.Snapshot()
+		return serr == nil && snap.MouseTracking
+	}, 5*time.Second, 20*time.Millisecond)
+
+	_, err = sess.SendMouse(MouseEvent{Action: MouseActionPress, Button: MouseButtonLeft, Col: 5, Row: 2})
+	require.NoError(t, err)
+
+	require.Eventually(t, func() bool {
+		b, rerr := os.ReadFile(outFile)
+		return rerr == nil && string(b) == "\x1b[<0;6;3M"
+	}, 5*time.Second, 20*time.Millisecond)
 }

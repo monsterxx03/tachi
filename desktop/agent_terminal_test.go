@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +12,7 @@ import (
 	"github.com/monsterxx03/tachi/agent"
 	"github.com/monsterxx03/tachi/agent/tools"
 	"github.com/monsterxx03/tachi/config"
+	"github.com/monsterxx03/tachi/pkg/termvt"
 	"github.com/monsterxx03/tachi/session"
 	"github.com/stretchr/testify/require"
 )
@@ -221,4 +224,38 @@ func TestResolveTerminalPath(t *testing.T) {
 
 	gotMissing := svc.ResolveTerminalPath("s-path", root, "nope/missing.go:9")
 	require.False(t, gotMissing.Exists)
+}
+
+func TestTerminalBindings_MouseReporting(t *testing.T) {
+	d := newDesktopApp()
+	svc := &AgentService{desk: d}
+
+	pm := tools.NewProcessManager()
+	t.Cleanup(pm.KillAll)
+
+	a := &agent.AIAgent{Config: agent.AgentConfig{ProcessManager: pm}}
+	d.mu.Lock()
+	r := d.getRun("s1")
+	r.agent = a
+	d.mu.Unlock()
+	d.bindTaskChange(a, nil, "s1")
+
+	// The program asks for SGR mouse reporting and records the bytes it receives.
+	outFile := filepath.Join(t.TempDir(), "mouse.bin")
+	cmd := fmt.Sprintf(`printf '\033[?1000h\033[?1006h'; stty raw -echo; cat > %q`, outFile)
+	_, err := pm.Start(context.Background(), "mouse", cmd)
+	require.NoError(t, err)
+
+	require.Eventually(t, func() bool {
+		snap := svc.GetTerminalSnapshot("s1", "mouse")
+		return snap != nil && snap.Running && snap.MouseTracking
+	}, 5*time.Second, 25*time.Millisecond)
+
+	require.Equal(t, "ok", svc.SendSessionTerminalMouse("s1", "mouse",
+		int(termvt.MouseActionPress), int(termvt.MouseButtonLeft), 0, 5, 2, 8, 16))
+
+	require.Eventually(t, func() bool {
+		b, rerr := os.ReadFile(outFile)
+		return rerr == nil && string(b) == "\x1b[<0;6;3M"
+	}, 5*time.Second, 25*time.Millisecond)
 }

@@ -355,6 +355,8 @@ export interface TerminalSnapshot extends TerminalEntry {
   scrollbackRows: number;
   plain: string;
   html: string;
+  mouseTracking?: boolean;
+  mouseAnyMotion?: boolean;
 }
 
 export type ServerEvent =

@@ -37,8 +37,23 @@ const (
 	terminalDataCursorY        uint32 = 4
 	terminalDataActiveScreen   uint32 = 6
 	terminalDataCursorVisible  uint32 = 7
+	terminalDataMouseTracking  uint32 = 11
 	terminalDataTitle          uint32 = 12
 	terminalDataScrollbackRows uint32 = 15
+	terminalDataMode           uint32 = 37
+
+	// Mouse encoder options (include/ghostty/vt/mouse/encoder.h).
+	mouseEncOptSize             uint32 = 3
+	mouseEncOptAnyButtonPressed uint32 = 4
+	mouseEncOptTrackLastCell    uint32 = 5
+
+	// GhosttyMouseEncoderSize on wasm32: size_t + 8 x uint32.
+	mouseSizeStructBytes = 36
+	mouseEventBufBytes   = 128
+	maxMouseCellPx       = 1024
+
+	// GhosttyResult values (include/ghostty/vt/types.h).
+	ghosttyOutOfSpace int32 = -3
 
 	// wasm32 pointer / size_t width in bytes.
 	wasmPtrSize uint32 = 4
@@ -86,6 +101,8 @@ type ScreenSnapshot struct {
 	Title          string
 	Cols           uint16
 	Rows           uint16
+	MouseTracking  bool
+	MouseAnyMotion bool
 }
 
 // Screen wraps a single libghostty-vt terminal instance backed by an isolated
@@ -118,6 +135,26 @@ type Screen struct {
 	fnFmtSet      api.Function
 	fnFmtAlloc    api.Function
 	fnFmtFree     api.Function
+
+	fnMouseEncNew             api.Function
+	fnMouseEncFree            api.Function
+	fnMouseEncSet             api.Function
+	fnMouseEncSetFromTerminal api.Function
+	fnMouseEncEncode          api.Function
+	fnMouseEvNew              api.Function
+	fnMouseEvFree             api.Function
+	fnMouseEvSetAction        api.Function
+	fnMouseEvSetButton        api.Function
+	fnMouseEvClearButton      api.Function
+	fnMouseEvSetMods          api.Function
+	fnMouseEvSetPosition      api.Function
+
+	// Mouse encoder/event opaque handles and the last geometry given to the
+	// encoder, all guarded by mu.
+	mouseEnc     uint32
+	mouseEv      uint32
+	mouseSize    [4]uint32
+	mouseSizeSet bool
 }
 
 // NewScreen creates a virtual terminal screen of cols x rows cells.
@@ -161,6 +198,19 @@ func NewScreen(cols, rows uint16) (*Screen, error) {
 		fnFmtSet:      mod.ExportedFunction("ghostty_formatter_set"),
 		fnFmtAlloc:    mod.ExportedFunction("ghostty_formatter_format_alloc"),
 		fnFmtFree:     mod.ExportedFunction("ghostty_formatter_free"),
+
+		fnMouseEncNew:             mod.ExportedFunction("ghostty_mouse_encoder_new"),
+		fnMouseEncFree:            mod.ExportedFunction("ghostty_mouse_encoder_free"),
+		fnMouseEncSet:             mod.ExportedFunction("ghostty_mouse_encoder_set"),
+		fnMouseEncSetFromTerminal: mod.ExportedFunction("ghostty_mouse_encoder_set_from_terminal"),
+		fnMouseEncEncode:          mod.ExportedFunction("ghostty_mouse_encoder_encode"),
+		fnMouseEvNew:              mod.ExportedFunction("ghostty_mouse_event_new"),
+		fnMouseEvFree:             mod.ExportedFunction("ghostty_mouse_event_free"),
+		fnMouseEvSetAction:        mod.ExportedFunction("ghostty_mouse_event_set_action"),
+		fnMouseEvSetButton:        mod.ExportedFunction("ghostty_mouse_event_set_button"),
+		fnMouseEvClearButton:      mod.ExportedFunction("ghostty_mouse_event_clear_button"),
+		fnMouseEvSetMods:          mod.ExportedFunction("ghostty_mouse_event_set_mods"),
+		fnMouseEvSetPosition:      mod.ExportedFunction("ghostty_mouse_event_set_position"),
 	}
 
 	if err := s.validateExports(); err != nil {
@@ -177,22 +227,34 @@ func NewScreen(cols, rows uint16) (*Screen, error) {
 
 func (s *Screen) validateExports() error {
 	required := map[string]api.Function{
-		"ghostty_wasm_alloc":             s.fnAlloc,
-		"ghostty_wasm_free":              s.fnFree,
-		"ghostty_free":                   s.fnGhosttyFree,
-		"ghostty_wasm_alloc_opaque":      s.fnAllocOpaque,
-		"ghostty_wasm_free_opaque":       s.fnFreeOpaque,
-		"ghostty_wasm_take_opaque":       s.fnTakeOpaque,
-		"ghostty_terminal_new":           s.fnTermNew,
-		"ghostty_terminal_free":          s.fnTermFree,
-		"ghostty_terminal_reset":         s.fnTermReset,
-		"ghostty_terminal_resize":        s.fnTermResize,
-		"ghostty_terminal_vt_write":      s.fnTermWrite,
-		"ghostty_terminal_get":           s.fnTermGet,
-		"ghostty_formatter_terminal_new": s.fnFmtNew,
-		"ghostty_formatter_set":          s.fnFmtSet,
-		"ghostty_formatter_format_alloc": s.fnFmtAlloc,
-		"ghostty_formatter_free":         s.fnFmtFree,
+		"ghostty_wasm_alloc":                      s.fnAlloc,
+		"ghostty_wasm_free":                       s.fnFree,
+		"ghostty_free":                            s.fnGhosttyFree,
+		"ghostty_wasm_alloc_opaque":               s.fnAllocOpaque,
+		"ghostty_wasm_free_opaque":                s.fnFreeOpaque,
+		"ghostty_wasm_take_opaque":                s.fnTakeOpaque,
+		"ghostty_terminal_new":                    s.fnTermNew,
+		"ghostty_terminal_free":                   s.fnTermFree,
+		"ghostty_terminal_reset":                  s.fnTermReset,
+		"ghostty_terminal_resize":                 s.fnTermResize,
+		"ghostty_terminal_vt_write":               s.fnTermWrite,
+		"ghostty_terminal_get":                    s.fnTermGet,
+		"ghostty_formatter_terminal_new":          s.fnFmtNew,
+		"ghostty_formatter_set":                   s.fnFmtSet,
+		"ghostty_formatter_format_alloc":          s.fnFmtAlloc,
+		"ghostty_formatter_free":                  s.fnFmtFree,
+		"ghostty_mouse_encoder_new":               s.fnMouseEncNew,
+		"ghostty_mouse_encoder_free":              s.fnMouseEncFree,
+		"ghostty_mouse_encoder_set":               s.fnMouseEncSet,
+		"ghostty_mouse_encoder_set_from_terminal": s.fnMouseEncSetFromTerminal,
+		"ghostty_mouse_encoder_encode":            s.fnMouseEncEncode,
+		"ghostty_mouse_event_new":                 s.fnMouseEvNew,
+		"ghostty_mouse_event_free":                s.fnMouseEvFree,
+		"ghostty_mouse_event_set_action":          s.fnMouseEvSetAction,
+		"ghostty_mouse_event_set_button":          s.fnMouseEvSetButton,
+		"ghostty_mouse_event_clear_button":        s.fnMouseEvClearButton,
+		"ghostty_mouse_event_set_mods":            s.fnMouseEvSetMods,
+		"ghostty_mouse_event_set_position":        s.fnMouseEvSetPosition,
 	}
 	for name, fn := range required {
 		if fn == nil {
@@ -415,8 +477,9 @@ func (s *Screen) VT() (string, error) {
 	return s.formatWithLocked(ctx, s.fmtVT)
 }
 
-// Snapshot captures plain text, HTML, cursor, scrollback, title, and grid size
-// under a single lock so concurrent writes or resizes cannot produce a torn view.
+// Snapshot captures plain text, HTML, cursor, scrollback, title, grid size, and
+// mouse reporting state under a single lock so concurrent writes or resizes
+// cannot produce a torn view.
 func (s *Screen) Snapshot() (ScreenSnapshot, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -444,6 +507,10 @@ func (s *Screen) Snapshot() (ScreenSnapshot, error) {
 	if err != nil {
 		return ScreenSnapshot{}, err
 	}
+	tracking, anyMotion, err := s.mouseStateLocked(ctx)
+	if err != nil {
+		return ScreenSnapshot{}, err
+	}
 	return ScreenSnapshot{
 		Plain:          plain,
 		HTML:           html,
@@ -452,6 +519,8 @@ func (s *Screen) Snapshot() (ScreenSnapshot, error) {
 		Title:          title,
 		Cols:           s.cols,
 		Rows:           s.rows,
+		MouseTracking:  tracking,
+		MouseAnyMotion: anyMotion,
 	}, nil
 }
 
@@ -620,6 +689,14 @@ func (s *Screen) Close() error {
 	if s.fmtVT != 0 && s.fnFmtFree != nil {
 		_, _ = s.fnFmtFree.Call(ctx, uint64(s.fmtVT))
 		s.fmtVT = 0
+	}
+	if s.mouseEv != 0 && s.fnMouseEvFree != nil {
+		_, _ = s.fnMouseEvFree.Call(ctx, uint64(s.mouseEv))
+		s.mouseEv = 0
+	}
+	if s.mouseEnc != 0 && s.fnMouseEncFree != nil {
+		_, _ = s.fnMouseEncFree.Call(ctx, uint64(s.mouseEnc))
+		s.mouseEnc = 0
 	}
 	if s.term != 0 && s.fnTermFree != nil {
 		_, _ = s.fnTermFree.Call(ctx, uint64(s.term))

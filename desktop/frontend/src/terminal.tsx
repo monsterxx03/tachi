@@ -29,6 +29,21 @@ import { CloseButton } from './viewer'
 const HL_TERM_LINK = 'tachi-term-link'
 const SCROLL_BOTTOM_THRESHOLD = 48
 
+// Mouse reporting numbers sent to desktop/agent_terminal.go (see pkg/termvt/mouse.go).
+const MOUSE_ACTION_PRESS = 0
+const MOUSE_ACTION_RELEASE = 1
+const MOUSE_ACTION_MOTION = 2
+const MOUSE_BTN_LEFT = 1
+const MOUSE_BTN_RIGHT = 2
+const MOUSE_BTN_MIDDLE = 3
+const MOUSE_BTN_WHEEL_UP = 4
+const MOUSE_BTN_WHEEL_DOWN = 5
+const MOUSE_MOD_SHIFT = 1
+const MOUSE_MOD_CTRL = 2
+const MOUSE_MOD_ALT = 4
+const MOUSE_MOD_SUPER = 8
+const WHEEL_STEP_PX = 40
+
 // Width bounds mirrored by desktop/agent_terminal.go (terminalPanelMinWidth / MaxWidth).
 export const TERMINAL_PANEL_DEFAULT_WIDTH = 440
 export const TERMINAL_PANEL_MIN_WIDTH = 320
@@ -259,6 +274,127 @@ export const TerminalPanel = memo(function TerminalPanel({
   const find = useFind(screenRef, '.terminal-html, .terminal-plain', !!snapshot)
   const prevFindOpenRef = useRef(false)
   const lastLinkPointRef = useRef<{ x: number; y: number } | null>(null)
+  // Pointer state for terminal-program mouse reporting: which button is held,
+  // the last motion cell (so repeated moves in one cell stay local), wheel delta
+  // accumulator, and the current screen geometry for mapping a point to a cell.
+  const mousePressedRef = useRef(0)
+  const lastMouseMotionRef = useRef('')
+  const wheelAccumRef = useRef(0)
+  const lastMousePosRef = useRef({ clientX: 0, clientY: 0, shiftKey: false, ctrlKey: false, altKey: false, metaKey: false })
+  const mouseGeomRef = useRef({ scrollback: 0, cellW: 0, cellH: 0, cols: 0, rows: 0, padLeft: 0, padTop: 0 })
+  const mouseTargetRef = useRef({ sessionId: '', name: '' })
+  mouseTargetRef.current = { sessionId, name: snapshot?.name || '' }
+  const mouseTracking = !!(snapshot && snapshot.running && snapshot.interactive && snapshot.mouseTracking)
+  const mouseAnyMotion = !!(mouseTracking && snapshot.mouseAnyMotion)
+
+  // Hand a pointer event to the running program when it asked for mouse
+  // reporting. Callers decide local-vs-program first (Shift selects text and
+  // Cmd/Ctrl opens links locally). Coordinates map onto the active grid.
+  const sendTerminalMouse = useCallback(
+    (action: number, button: number, e: { clientX: number; clientY: number; shiftKey: boolean; ctrlKey: boolean; altKey: boolean; metaKey: boolean }): boolean => {
+      const { sessionId: sid, name } = mouseTargetRef.current
+      if (!sid || !name || !mouseTracking) return false
+      const el = screenRef.current
+      if (!el) return false
+      const g = mouseGeomRef.current
+      if (g.cellW <= 0 || g.cellH <= 0) return false
+      const rect = el.getBoundingClientRect()
+      const x = e.clientX - rect.left + el.scrollLeft - g.padLeft
+      const y = e.clientY - rect.top + el.scrollTop - g.padTop
+      const col = clampInt(Math.floor(x / g.cellW), 0, Math.max(0, g.cols - 1))
+      const row = clampInt(Math.floor(y / g.cellH) - g.scrollback, 0, Math.max(0, g.rows - 1))
+      if (action === MOUSE_ACTION_MOTION) {
+        const key = `${col},${row},${button}`
+        if (lastMouseMotionRef.current === key) return true
+        lastMouseMotionRef.current = key
+      }
+      lastMousePosRef.current = {
+        clientX: e.clientX,
+        clientY: e.clientY,
+        shiftKey: e.shiftKey,
+        ctrlKey: e.ctrlKey,
+        altKey: e.altKey,
+        metaKey: e.metaKey,
+      }
+      const mods =
+        (e.shiftKey ? MOUSE_MOD_SHIFT : 0) |
+        (e.ctrlKey ? MOUSE_MOD_CTRL : 0) |
+        (e.altKey ? MOUSE_MOD_ALT : 0) |
+        (e.metaKey ? MOUSE_MOD_SUPER : 0)
+      void AgentService.SendSessionTerminalMouse(
+        sid,
+        name,
+        action,
+        button,
+        mods,
+        col,
+        row,
+        Math.max(1, Math.round(g.cellW)),
+        Math.max(1, Math.round(g.cellH)),
+      ).catch(() => {})
+      return true
+    },
+    [mouseTracking],
+  )
+
+  const releaseTerminalMouse = useCallback(
+    (e: { clientX: number; clientY: number; shiftKey: boolean; ctrlKey: boolean; altKey: boolean; metaKey: boolean }) => {
+      const btn = mousePressedRef.current
+      if (!btn) return
+      mousePressedRef.current = 0
+      sendTerminalMouse(MOUSE_ACTION_RELEASE, btn, e)
+    },
+    [sendTerminalMouse],
+  )
+
+  // Release can land outside the terminal (and outside the panel), so it is
+  // observed on the window; blur drops a held button rather than leaving the
+  // program stuck mid-drag.
+  useEffect(() => {
+    const onUp = (e: MouseEvent) => releaseTerminalMouse(e)
+    const onBlur = () => {
+      releaseTerminalMouse(lastMousePosRef.current)
+    }
+    window.addEventListener('mouseup', onUp)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      window.removeEventListener('mouseup', onUp)
+      window.removeEventListener('blur', onBlur)
+    }
+  }, [releaseTerminalMouse])
+
+  // Switching terminals or leaving mouse-reporting mode starts with a clean slate.
+  useEffect(() => {
+    mousePressedRef.current = 0
+    lastMouseMotionRef.current = ''
+    wheelAccumRef.current = 0
+  }, [snapshot?.name, mouseTracking])
+
+  // Wheel over a mouse-reporting program becomes wheel button events instead
+  // of local scrollback scrolling; holding Shift still scrolls the buffer.
+  useEffect(() => {
+    const el = screenRef.current
+    if (!el || !mouseTracking) return
+    const onWheel = (e: WheelEvent) => {
+      if (e.shiftKey || e.metaKey || e.ctrlKey || e.deltaY === 0) return
+      e.preventDefault()
+      const deltaY = e.deltaMode === 1 ? e.deltaY * WHEEL_STEP_PX : e.deltaY
+      wheelAccumRef.current += deltaY
+      let ticks = Math.trunc(wheelAccumRef.current / WHEEL_STEP_PX)
+      if (ticks === 0) return
+      wheelAccumRef.current -= ticks * WHEEL_STEP_PX
+      ticks = Math.max(-20, Math.min(20, ticks))
+      const button = ticks > 0 ? MOUSE_BTN_WHEEL_DOWN : MOUSE_BTN_WHEEL_UP
+      const count = Math.abs(ticks)
+      for (let i = 0; i < count; i++) sendTerminalMouse(MOUSE_ACTION_PRESS, button, e)
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+    return () => el.removeEventListener('wheel', onWheel)
+  }, [mouseTracking, sendTerminalMouse])
+
+  const focusTerminal = useCallback(() => {
+    termInputRef.current?.focus({ preventScroll: true })
+  }, [])
 
   const clearLinkHighlight = useCallback(() => {
     setLinkHovered(false)
@@ -393,10 +529,6 @@ export const TerminalPanel = memo(function TerminalPanel({
 
   const shownWidth = clampPanelWidth(width, room)
 
-  const focusTerminal = useCallback(() => {
-    termInputRef.current?.focus({ preventScroll: true })
-  }, [])
-
   const loadList = useCallback(async (sid: string): Promise<TerminalEntryVO[] | null> => {
     if (!sid) {
       setEntries([])
@@ -515,8 +647,12 @@ export const TerminalPanel = memo(function TerminalPanel({
     const cellH = Math.ceil(rect.height)
     if (cellW <= 0 || cellH <= 0) return
     const style = getComputedStyle(screen)
-    const padX = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0)
-    const padY = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0)
+    const padLeft = parseFloat(style.paddingLeft) || 0
+    const padTop = parseFloat(style.paddingTop) || 0
+    mouseGeomRef.current.padLeft = padLeft
+    mouseGeomRef.current.padTop = padTop
+    const padX = padLeft + (parseFloat(style.paddingRight) || 0)
+    const padY = padTop + (parseFloat(style.paddingBottom) || 0)
     const innerW = Math.max(0, screen.clientWidth - padX)
     const innerH = Math.max(0, screen.clientHeight - padY)
     const cols = clampInt(Math.floor(innerW / cellW), MIN_TERM_COLS, MAX_TERM_COLS)
@@ -734,25 +870,62 @@ export const TerminalPanel = memo(function TerminalPanel({
   }, [sendRawInput])
 
   // Cmd/Ctrl+hover underlines URLs and file paths; Cmd/Ctrl+click opens them.
+  // Motion is also forwarded to mouse-reporting programs while dragging, or on
+  // hover when the program asked for any-event tracking (mode 1003).
   const handleScreenMouseMove = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
     lastLinkPointRef.current = { x: e.clientX, y: e.clientY }
-    if (!isMod(e)) {
-      if (linkHovered) clearLinkHighlight()
-      return
-    }
-    const match = extractTerminalLinkAt(screenRef.current, e.clientX, e.clientY)
-    if (!match) {
+    if (isMod(e)) {
+      const match = extractTerminalLinkAt(screenRef.current, e.clientX, e.clientY)
+      if (!match) {
+        clearLinkHighlight()
+      } else {
+        setLinkHovered(true)
+        if (typeof CSS !== 'undefined' && CSS.highlights) {
+          CSS.highlights.set(HL_TERM_LINK, new Highlight(match.range))
+        }
+      }
+    } else if (linkHovered) {
       clearLinkHighlight()
-      return
     }
-    setLinkHovered(true)
-    if (typeof CSS !== 'undefined' && CSS.highlights) {
-      CSS.highlights.set(HL_TERM_LINK, new Highlight(match.range))
+
+    if (!mouseTracking) return
+    const btn = mousePressedRef.current
+    if (btn) {
+      e.preventDefault()
+      sendTerminalMouse(MOUSE_ACTION_MOTION, btn, e)
+    } else if (mouseAnyMotion && !e.shiftKey && !isMod(e)) {
+      sendTerminalMouse(MOUSE_ACTION_MOTION, 0, e)
     }
-  }, [linkHovered, clearLinkHighlight])
+  }, [linkHovered, clearLinkHighlight, mouseTracking, mouseAnyMotion, sendTerminalMouse])
+
+  // In mouse-reporting mode a plain press belongs to the program, not to text
+  // selection; Shift still starts a local selection and Cmd/Ctrl still opens
+  // links. Keeping the keyboard focus on the terminal keeps typing working.
+  const handleScreenMouseDown = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    if (!mouseTracking || e.shiftKey || isMod(e) || e.button > 2) return
+    const btn = e.button === 0 ? MOUSE_BTN_LEFT : e.button === 1 ? MOUSE_BTN_MIDDLE : MOUSE_BTN_RIGHT
+    e.preventDefault()
+    mousePressedRef.current = btn
+    lastMouseMotionRef.current = ''
+    focusTerminal()
+    sendTerminalMouse(MOUSE_ACTION_PRESS, btn, e)
+  }, [mouseTracking, focusTerminal, sendTerminalMouse])
+
+  // Double-click would otherwise select a word from under the program.
+  const handleScreenDoubleClick = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    if (!mouseTracking || e.shiftKey || isMod(e)) return
+    e.preventDefault()
+  }, [mouseTracking])
+
+  // Right-click in mouse-reporting mode is the program's input, not a browser menu.
+  const handleScreenContextMenu = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    if (!mouseTracking || e.shiftKey || isMod(e)) return
+    e.preventDefault()
+  }, [mouseTracking])
 
   const handleScreenMouseLeave = useCallback(() => {
     lastLinkPointRef.current = null
+    lastMouseMotionRef.current = ''
     clearLinkHighlight()
   }, [clearLinkHighlight])
 
@@ -917,6 +1090,14 @@ export const TerminalPanel = memo(function TerminalPanel({
   }, [snapshot, effectiveScrollback])
   const cursorLeft = showCursor ? cursorCol * metrics.w : 0
   const cursorTop = showCursor ? (effectiveScrollback + snapshot.cursorY) * metrics.h : 0
+  mouseGeomRef.current = {
+    ...mouseGeomRef.current,
+    scrollback: effectiveScrollback,
+    cellW: metrics.w,
+    cellH: metrics.h,
+    cols: snapshot?.cols ?? 0,
+    rows: snapshot?.rows ?? 0,
+  }
   // Reserve exact viewport height below scrollback so clear / scroll-to-bottom pushes
   // every prior scrollback line cleanly above the top edge with zero peeking.
   const canvasMinHeight =
@@ -1117,6 +1298,9 @@ export const TerminalPanel = memo(function TerminalPanel({
               onScroll={onScreenScroll}
               onMouseMove={handleScreenMouseMove}
               onMouseLeave={handleScreenMouseLeave}
+              onMouseDown={handleScreenMouseDown}
+              onDoubleClick={handleScreenDoubleClick}
+              onContextMenu={handleScreenContextMenu}
               onClick={handleScreenClick}
               onMouseUp={handleScreenMouseUp}
             >

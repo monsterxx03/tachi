@@ -31,6 +31,7 @@ type mockTerminal struct {
 	Privacy       bool     `json:"privacy,omitempty"`
 	WaitingInput  bool     `json:"waitingInput,omitempty"`
 	WaitingReason string   `json:"waitingReason,omitempty"`
+	MouseTracking bool     `json:"mouseTracking,omitempty"`
 	lines         []string // rendered history + active prompt
 	pending       string   // typed line buffer
 	history       []string
@@ -55,6 +56,7 @@ func (t *mockTerminal) entry() map[string]any {
 		"privacy":       t.Privacy,
 		"waitingInput":  t.WaitingInput,
 		"waitingReason": t.WaitingReason,
+		"mouseTracking": t.MouseTracking,
 	}
 }
 
