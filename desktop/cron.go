@@ -717,7 +717,7 @@ func (d *desktopApp) runCronTurn(ctx context.Context, sessionID string, job *cro
 
 	display := cronDisplayText(job)
 	modelText := cronModelPrompt(job)
-	expanded := atfile.Expand(d.expansionRoot(r), modelText, atfile.Options{Sessions: d.sessionSource()})
+	expanded := atfile.Expand(d.expansionRoot(r), modelText, atfile.Options{Sessions: d.sessionSource(), Agents: d.agentSource()})
 	history := d.runHistory(sessionID)
 	history, modelText = mergeTrailingUserMessage(history, expanded.Text)
 

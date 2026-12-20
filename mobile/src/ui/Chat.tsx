@@ -32,7 +32,7 @@ import type {
 } from '../api/types';
 import type { Live } from '../state/mobile';
 import { buildAskItems, buildItems, buildLiveTail, type Item, type ProcessStep } from '../state/items';
-import { agentRef, hashQuery, hashRefAt, matchAgents, matchSessions, sessionRef, spliceRef } from './refs';
+import { agentRef, candidateNamespaces, hashQuery, hashRefAt, matchAgents, matchSessions, sessionRef, spliceRef } from './refs';
 import { EdgeBackZone, useEdgeBack } from './edgeBack';
 import Animated, {
   Easing,
@@ -314,7 +314,7 @@ const Composer = memo(function Composer({
   sessions: SessionSummary[];
   /** 正在写的这一段：引用自己不会展开出任何有用的东西，所以它不出现在候选里 */
   currentId: string;
-  /** `#a:` 的候选：向那台电脑要一次节点面板（一次会话里不会变） */
+  /** `#a:` 的候选：向那台电脑要一次节点面板（每个会话取一次，失败可重试） */
   loadAgents: () => Promise<AgentPanelRow[]>;
   /** `/` 命令面板的候选：内置命令 + 当前会话启用的技能 */
   loadCommands: () => Promise<{ commands: CommandDef[]; skills: CommandDef[] }>;
@@ -469,29 +469,54 @@ const Composer = memo(function Composer({
 
   const pickKind = refPick ? hashQuery(refPick.query) : { kind: 'none' as const };
   const rest = 'rest' in pickKind ? pickKind.rest : '';
-  // 节点候选取一次就够：一次会话里节点不会变，而那一趟要等网络（那是打开 `#a:` 的人在等）。
-  // 失败就空着 —— 手打 `#a:<身份>` 仍然照常可用，展开在桌面那一侧。
+  // 还没敲完前缀时（`#`、`#a`、`#s`）按前缀收窄：`#a` 只该列节点、`#s` 只该列会话、`#` 两组都列。
+  // 不收窄的话打进 `#a` 会弹出一列会话，点一行还把它替换成 `#s:<id>`。
+  const want = pickKind.kind === 'candidates'
+    ? candidateNamespaces(refPick?.query ?? '')
+    : { sessions: pickKind.kind === 'sessions', agents: pickKind.kind === 'agents' };
+  // 节点候选取一次就够（那一趟要等网络），但失败要能重试、换会话要重取 —— 节点谁在线、
+  // 新 pin 了谁都会变，而宽屏下 Composer 在切会话时不卸载，缓存不能一直沿用。
+  // 手打 `#a:<身份>` 不受这里影响，展开在桌面那一侧。
   const [agents, setAgents] = useState<AgentPanelRow[]>([]);
-  const agentsAsked = useRef(false);
+  const [agentsLoading, setAgentsLoading] = useState(false);
+  // 这两个 ref 都按会话 id 记：宽屏下切会话 Composer 不卸载，上一位的行和标记不能沿用。
+  const agentsLoaded = useRef<string | null>(null);
+  const agentsInFlight = useRef<string | null>(null);
   useEffect(() => {
-    if (pickKind.kind !== 'agents' || agentsAsked.current) return;
-    agentsAsked.current = true;
+    agentsLoaded.current = null;
+    agentsInFlight.current = null;
+    setAgents([]);
+    setAgentsLoading(false);
+    setRefPick(null);
+  }, [currentId]);
+  useEffect(() => {
+    if (!want.agents || agentsLoaded.current === currentId || agentsInFlight.current === currentId) return;
+    agentsInFlight.current = currentId;
+    setAgentsLoading(true);
     void loadAgents()
-      .then((rows) => setAgents(rows))
-      .catch(() => setAgents([]));
-  }, [pickKind.kind, loadAgents]);
+      .then((rows) => {
+        if (agentsInFlight.current !== currentId) return;
+        agentsLoaded.current = currentId;
+        agentsInFlight.current = null;
+        setAgentsLoading(false);
+        setAgents(rows);
+      })
+      .catch(() => {
+        if (agentsInFlight.current !== currentId) return;
+        agentsInFlight.current = null;
+        setAgentsLoading(false);
+        setAgents([]);
+      });
+  }, [want.agents, currentId, loadAgents]);
 
   // 两个命名空间各列各的：`#s:` 是其它对话（手机手里就有），`#a:` 是节点（要问一次那台电脑）。
-  // 还没敲完前缀（`#`、`#a`、`#s`）时两组都可以列 —— 那几行就是「# 能干什么」的答案。
   const sessionRows = useMemo(
-    () => (pickKind.kind === 'sessions' || pickKind.kind === 'candidates'
-      ? matchSessions(sessions, rest, currentId, REF_PICK_LIMIT)
-      : []),
-    [pickKind.kind, rest, sessions, currentId],
+    () => (want.sessions ? matchSessions(sessions, rest, currentId, REF_PICK_LIMIT) : []),
+    [want.sessions, rest, sessions, currentId],
   );
   const agentRows = useMemo(
-    () => (pickKind.kind === 'agents' ? matchAgents(agents, rest, REF_PICK_LIMIT) : []),
-    [pickKind.kind, rest, agents],
+    () => (want.agents ? matchAgents(agents, rest, REF_PICK_LIMIT) : []),
+    [want.agents, rest, agents],
   );
 
   const insertRef = useCallback(
@@ -825,13 +850,19 @@ const Composer = memo(function Composer({
           )}
         </View>
       ) : null}
-      {/* `#s:` 的候选。它挂在输入行上面而不是浮成一个覆盖层：手机上覆盖层会把正在写的那句话
-          挡住，而读者做选择时正需要看那句话。 */}
-      {!slashOpen && (sessionRows.length > 0 || agentRows.length > 0) ? (
+      {/* `#s:` / `#a:` 的候选。它挂在输入行上面而不是浮成一个覆盖层：手机上覆盖层会把正在写
+          的那句话挡住，而读者做选择时正需要看那句话。没匹配时也留一行，否则 `#a` 打完没反应
+          读者分不出是「没有节点」还是「没听懂」。 */}
+      {!slashOpen && (sessionRows.length > 0 || agentRows.length > 0 || want.sessions || want.agents) ? (
         <View style={[styles.refBar, styles.column, { borderColor: t.border, backgroundColor: t.inputBg }]}>
           <Text style={{ color: t.faint, fontSize: 10.5 }}>
-            {agentRows.length > 0 ? '引用一台节点（派活用）' : '引用另一段对话'}
+            {want.sessions && want.agents ? '引用会话或节点' : want.agents ? '引用一台节点（派活用）' : '引用另一段对话'}
           </Text>
+          {sessionRows.length === 0 && agentRows.length === 0 ? (
+            <Text style={{ color: t.faint, fontSize: 12.5, paddingVertical: 6 }}>
+              {want.agents ? (agentsLoading ? '正在向那台电脑要节点…' : '还没有可引用的节点') : '没有匹配的会话'}
+            </Text>
+          ) : null}
           {sessionRows.map((row) => (
             <Pressable
               key={row.id}

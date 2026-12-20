@@ -39,8 +39,8 @@ export function hashRefAt(value: string, caret: number): { start: number; query:
 /**
  * 一段 `#` 之后的查询是在问什么。
  *
- * `candidates` 是「`#` 还没敲完命名空间」（空查询、或 `s` —— `s:` 的前缀）：这时的候选就是
- * 会话，因为手机这里只有这一种实体引用。`none` 是别的命名空间和普通文本 —— 不弹窗。
+ * `candidates` 是「`#` 还没敲完命名空间」（空查询、`a`、`s`）：这时候能列哪几组由
+ * `candidateNamespaces` 收窄。`none` 是别的命名空间和普通文本 —— 不弹窗。
  */
 export type HashQuery =
   | { kind: 'none' }
@@ -53,7 +53,7 @@ export type HashQuery =
  *
  * 两个前缀与桌面的 `hashNamespace`、以及真正做展开的 `atfile.HashQueryNamespace` 是同一条
  * 规则：`a:` 是节点、`s:` 是会话，别的一律普通文本。没敲完前缀（空查询、`a`、`s`）时是
- * candidates —— 那时候两组都可以列。
+ * candidates —— 那时候能列哪些组由 `candidateNamespaces` 说了算。
  */
 export function hashQuery(query: string): HashQuery {
   if (query.startsWith(HASH_AGENT_PREFIX)) return { kind: 'agents', rest: query.slice(HASH_AGENT_PREFIX.length) }
@@ -62,6 +62,20 @@ export function hashQuery(query: string): HashQuery {
     if (prefix.startsWith(query)) return { kind: 'candidates' }
   }
   return { kind: 'none' }
+}
+
+/**
+ * 还没敲完前缀时（`#`、`#a`、`#s`），这个查询可以走向哪几个命名空间。
+ *
+ * `#` 两组都列；`#a` 只列节点、`#s` 只列会话 —— 和桌面的两行前缀候选回答同一个问题
+ * （桌面是显式两行，手机是把两组行直接摊开）。不按这个收窄的话，打进 `#a` 会弹出一列
+ * 会话，点一行还会把刚敲的前缀替换成 `#s:<id>`。
+ */
+export function candidateNamespaces(query: string): { sessions: boolean; agents: boolean } {
+  return {
+    sessions: HASH_SESSION_PREFIX.startsWith(query),
+    agents: HASH_AGENT_PREFIX.startsWith(query),
+  }
 }
 
 /** 引用要插进去的文本：`#s:<id>`。 */

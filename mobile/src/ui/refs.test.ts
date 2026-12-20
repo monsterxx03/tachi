@@ -1,6 +1,6 @@
 import type { SessionSummary } from '../api/types';
 import type { AgentPanelRow } from '../api/types';
-import { agentRef, hashQuery, hashRefAt, matchAgents, matchSessions, sessionRef, spliceRef } from './refs';
+import { agentRef, candidateNamespaces, hashQuery, hashRefAt, matchAgents, matchSessions, sessionRef, spliceRef } from './refs';
 
 function session(id: string, title: string): SessionSummary {
   return { id, title, updatedAt: '刚刚', running: false, waiting: '', readOnly: false, heldByTask: false };
@@ -45,6 +45,13 @@ describe('hashQuery', () => {
   it('treats a bare # and the prefix being typed as candidates', () => {
     expect(hashQuery('')).toEqual({ kind: 'candidates' });
     expect(hashQuery('s')).toEqual({ kind: 'candidates' });
+  });
+
+  it('narrows which groups a half-typed prefix can open', () => {
+    // `#` 两组都列；`#a` 只列节点、`#s` 只列会话 —— 打了 `#a` 弹会话列表是错的
+    expect(candidateNamespaces('')).toEqual({ sessions: true, agents: true });
+    expect(candidateNamespaces('a')).toEqual({ sessions: false, agents: true });
+    expect(candidateNamespaces('s')).toEqual({ sessions: true, agents: false });
   });
 
   it('leaves everything else alone', () => {
