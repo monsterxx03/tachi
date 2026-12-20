@@ -15,6 +15,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 
+	"github.com/monsterxx03/tachi/browser"
 	"github.com/monsterxx03/tachi/node"
 	"github.com/monsterxx03/tachi/pkg/logger"
 	"github.com/monsterxx03/tachi/tailnet"
@@ -117,6 +118,9 @@ func init() {
 	// A dedicated conversation was created or bound. The sidebar must know before
 	// a notification about it can be clicked.
 	application.RegisterEvent[string](sessionsChangedEventName)
+	// Managed browser state: url/title/tabs, pushed when the page or tabs change.
+	// It is what opens the browser panel when the agent starts using the browser.
+	application.RegisterEvent[browser.State](browserStateEventName)
 }
 
 // localAssetRoute is the prefix the webview uses to reach files on disk (see
@@ -415,6 +419,9 @@ func main() {
 		if cache := desk.delegator; cache != nil {
 			cache.Close()
 		}
+		// The managed browser is a child process holding its profile lock; a quit that
+		// left it alive made the next launch's Chrome refuse to start.
+		browser.Default().Close()
 	})
 
 	// Native notifications for the two moments the app waits on the user (a

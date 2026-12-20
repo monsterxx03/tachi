@@ -23,6 +23,7 @@ import (
 // browse on-disk sessions; on failure d.cfg stays nil and turns fall back to the
 // simulated path.
 func (d *desktopApp) initAgent(ctx context.Context) error {
+	d.initBrowser()
 	boot, err := agent.Bootstrap(ctx)
 	if err != nil {
 		d.setConfig(nil)
@@ -324,9 +325,10 @@ func (d *desktopApp) buildAgentForSession(ctx context.Context, sm *session.Manag
 
 		// Plan mode's structured output. The desktop renders it as the footer's plan
 		// panel, which is exactly the "plan card UI" this flag gates registration on.
-		PlanToolEnabled: true,
-		FullConfig:      cfg,
-		SystemConfig:    agent.SystemConfigFromConfig(cfg),
+		PlanToolEnabled:     true,
+		BrowserToolsEnabled: browserPanelAvailable(), // only the windowed desktop shows the browser panel; the tools still need config.browser.enabled
+		FullConfig:          cfg,
+		SystemConfig:        agent.SystemConfigFromConfig(cfg),
 	})
 	if err != nil {
 		return nil, err

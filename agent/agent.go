@@ -336,10 +336,11 @@ func NewAIAgentWithConfig(ctx context.Context, cfg AgentConfig) (*AIAgent, *mcp.
 
 	// Frontend config
 	a.Frontend = FrontendConfig{
-		ACPFileMode:     cfg.ACPFileMode,
-		ACPReadMode:     cfg.ACPReadMode,
-		ACPTerminalBash: cfg.ACPTerminalBash,
-		PlanToolEnabled: cfg.PlanToolEnabled,
+		ACPFileMode:         cfg.ACPFileMode,
+		ACPReadMode:         cfg.ACPReadMode,
+		ACPTerminalBash:     cfg.ACPTerminalBash,
+		PlanToolEnabled:     cfg.PlanToolEnabled,
+		BrowserToolsEnabled: cfg.BrowserToolsEnabled,
 	}
 
 	// Store full config reference for subsystems that need it
@@ -960,6 +961,16 @@ func (a *AIAgent) RegisterTools() {
 			ResultBaseDir:  a.Config.FullConfig.ToolResult.ResultFileDir(),
 			MaxReturnChars: a.Config.FullConfig.ToolResult.MaxResultChars(),
 		}))
+
+		// Managed browser tools: desktop only (its panel is the interface) and only when
+		// config.browser.enabled is on (off by default).
+		if a.Frontend.BrowserToolsEnabled && a.Config.FullConfig.Browser.Enabled {
+			a.Config.ToolRegistry.Register(tools.BrowserOpenTool{})
+			a.Config.ToolRegistry.Register(tools.BrowserSnapshotTool{})
+			a.Config.ToolRegistry.Register(tools.BrowserActTool{})
+			a.Config.ToolRegistry.Register(tools.BrowserTabsTool{})
+			a.Config.ToolRegistry.Register(tools.BrowserWaitTool{})
+		}
 	}
 
 	// RecordMemory / MemoryRecall — only when memory backend is configured (and dropped here

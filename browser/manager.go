@@ -1,0 +1,1053 @@
+package browser
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// ErrNoChrome is returned when no Chrome/Chromium binary can be found.
+var ErrNoChrome = errors.New("no chrome binary")
+
+// Tab describes one page target in the managed browser.
+type Tab struct {
+	ID     string `json:"id"`
+	Title  string `json:"title"`
+	URL    string `json:"url"`
+	Active bool   `json:"active"`
+}
+
+// State is the snapshot of the browser the desktop panel and frontend render.
+type State struct {
+	Running bool   `json:"running"`
+	URL     string `json:"url"`
+	Title   string `json:"title"`
+	Active  string `json:"active"`
+	Tabs    []Tab  `json:"tabs"`
+}
+
+// Page is one attached page target.
+type Page struct {
+	m         *Manager
+	TargetID  string
+	SessionID string
+
+	mu           sync.Mutex
+	url          string
+	title        string
+	refs         map[string]int // ref -> backendDOMNodeId (from the last snapshot)
+	lastSnapshot string
+}
+
+// Manager owns the single managed Chrome process and its pages. Public methods
+// that talk to CDP are serialised by opMu; the read goroutine (events, frames)
+// never takes opMu, so it can keep running while a command waits for its reply.
+type Manager struct {
+	dir        string
+	chromePath string // optional override; empty = search
+
+	opMu sync.Mutex
+
+	conn atomic.Pointer[cdpConn]
+	cmd  *exec.Cmd
+
+	pagesMu       sync.RWMutex
+	pages         map[string]*Page // targetId -> page
+	order         []string         // targetIds in tab order
+	active        string
+	pageBySession sync.Map // sessionId -> *Page
+
+	// initialTargets are the page targets that existed when Chrome started; they
+	// are never adopted as user tabs (guarded by opMu).
+	initialTargets map[string]bool
+
+	subMu      sync.Mutex
+	frameSubs  map[int]chan []byte
+	nextSubID  int
+	lastFrame  []byte
+	screencast bool // whether the active page is currently streaming frames
+
+	stateSubsMu sync.RWMutex
+	stateSubs   []func(State)
+
+	viewport    Viewport
+	viewportSet bool
+}
+
+// Viewport is the CSS size and device pixel ratio the panel wants the page
+// laid out at.
+type Viewport struct {
+	Width  int     `json:"width"`
+	Height int     `json:"height"`
+	DPR    float64 `json:"dpr"`
+}
+
+var (
+	defaultOnce sync.Once
+	defaultMgr  *Manager
+)
+
+// Default returns the process-wide manager, rooted at ~/.tachi/browser.
+func Default() *Manager {
+	defaultOnce.Do(func() {
+		home, _ := os.UserHomeDir()
+		defaultMgr = New(filepath.Join(home, ".tachi", "browser"))
+	})
+	return defaultMgr
+}
+
+// New creates a manager storing its Chrome profile under dir.
+func New(dir string) *Manager {
+	return &Manager{
+		dir:       dir,
+		pages:     map[string]*Page{},
+		frameSubs: map[int]chan []byte{},
+	}
+}
+
+// SetChromePath overrides Chrome discovery (used by tests).
+func (m *Manager) SetChromePath(p string) {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	m.chromePath = p
+}
+
+func (m *Manager) resolveChromeLocked() (string, error) {
+	if m.chromePath != "" {
+		return m.chromePath, nil
+	}
+	path, err := findChrome()
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", ErrNoChrome, err)
+	}
+	return path, nil
+}
+
+func (m *Manager) alive() bool {
+	c := m.conn.Load()
+	if c == nil {
+		return false
+	}
+	select {
+	case <-c.done:
+		return false
+	default:
+		return true
+	}
+}
+
+// ensureLocked starts Chrome and connects CDP if it is not running. opMu held.
+func (m *Manager) ensureLocked() error {
+	if m.alive() {
+		return nil
+	}
+	path, err := m.resolveChromeLocked()
+	if err != nil {
+		return err
+	}
+	// A dead connection leaves its process behind; reap it before relaunching.
+	if m.cmd != nil {
+		_ = m.cmd.Process.Kill()
+		m.cmd = nil
+	}
+	cmd, wsURL, err := launchChrome(path, m.dir)
+	if err != nil {
+		return err
+	}
+	conn, err := dialCDP(wsURL, m.handleEvent)
+	if err != nil {
+		_ = cmd.Process.Kill()
+		return err
+	}
+	m.cmd = cmd
+	m.conn.Store(conn)
+	m.resetPagesLocked()
+	// Discover new page targets (target=_blank, window.open) so they become tabs. The
+	// targets that already exist (Chrome's initial about:blank) are remembered and
+	// skipped by adoptTarget so they can never hijack the active tab.
+	m.initialTargets = map[string]bool{}
+	var targets struct {
+		TargetInfos []struct {
+			TargetID string `json:"targetId"`
+			Type     string `json:"type"`
+		} `json:"targetInfos"`
+	}
+	if conn.call("", "Target.getTargets", nil, &targets) == nil {
+		for _, t := range targets.TargetInfos {
+			if t.Type == "page" {
+				m.initialTargets[t.TargetID] = true
+			}
+		}
+	}
+	_ = conn.call("", "Target.setDiscoverTargets", map[string]any{"discover": true}, nil)
+	return nil
+}
+
+func (m *Manager) resetPagesLocked() {
+	m.pagesMu.Lock()
+	m.pages = map[string]*Page{}
+	m.order = nil
+	m.active = ""
+	m.pagesMu.Unlock()
+	m.pageBySession.Range(func(k, _ any) bool { m.pageBySession.Delete(k); return true })
+	m.subMu.Lock()
+	m.screencast = false
+	m.subMu.Unlock()
+}
+
+// Close terminates the managed Chrome process.
+func (m *Manager) Close() {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	if c := m.conn.Swap(nil); c != nil {
+		c.close()
+	}
+	if m.cmd != nil {
+		_ = m.cmd.Process.Kill()
+		// The Wait goroutine started by launchChrome reaps it.
+		m.cmd = nil
+	}
+	m.resetPagesLocked()
+}
+
+// --- event handling (read goroutine; never takes opMu) ---
+
+func (m *Manager) handleEvent(sessionID, method string, params json.RawMessage) {
+	switch method {
+	case "Page.screencastFrame":
+		var p struct {
+			Data      string `json:"data"`
+			FrameID   int    `json:"sessionId"`
+			SessionID int    `json:"-"`
+		}
+		if err := json.Unmarshal(params, &p); err != nil {
+			return
+		}
+		if c := m.conn.Load(); c != nil {
+			go c.call(sessionID, "Page.screencastFrameAck", map[string]any{"sessionId": p.FrameID}, nil)
+		}
+		if jpeg, err := base64.StdEncoding.DecodeString(p.Data); err == nil {
+			m.publishFrame(jpeg)
+		}
+	case "Page.frameNavigated":
+		var p struct {
+			Frame struct {
+				ID       string `json:"id"`
+				ParentID string `json:"parentId"`
+				URL      string `json:"url"`
+			} `json:"frame"`
+		}
+		if json.Unmarshal(params, &p) == nil && p.Frame.ParentID == "" {
+			if v, ok := m.pageBySession.Load(sessionID); ok {
+				page := v.(*Page)
+				page.mu.Lock()
+				page.url = p.Frame.URL
+				page.mu.Unlock()
+				m.notifyState()
+			}
+		}
+	case "Page.loadEventFired":
+		m.refreshPageInfo(sessionID)
+	case "Target.targetDestroyed":
+		var p struct {
+			TargetID string `json:"targetId"`
+		}
+		if json.Unmarshal(params, &p) == nil && p.TargetID != "" {
+			m.dropTarget(p.TargetID)
+		}
+	case "Target.targetCreated":
+		var p struct {
+			TargetInfo struct {
+				TargetID string `json:"targetId"`
+				Type     string `json:"type"`
+				URL      string `json:"url"`
+			} `json:"targetInfo"`
+		}
+		if json.Unmarshal(params, &p) == nil && p.TargetInfo.Type == "page" && p.TargetInfo.TargetID != "" {
+			go m.adoptTarget(p.TargetInfo.TargetID, p.TargetInfo.URL)
+		}
+	case "Page.javascriptDialogOpening":
+		// PoC: accept alerts/confirms automatically so the page never wedges.
+		if c := m.conn.Load(); c != nil {
+			go c.call(sessionID, "Page.handleJavaScriptDialog", map[string]any{"accept": true}, nil)
+		}
+	}
+}
+
+// refreshPageInfo re-reads url/title of the page behind sessionID off the read
+// goroutine (it is a CDP round trip).
+func (m *Manager) refreshPageInfo(sessionID string) {
+	go func() {
+		v, ok := m.pageBySession.Load(sessionID)
+		if !ok {
+			return
+		}
+		page := v.(*Page)
+		c := m.conn.Load()
+		if c == nil {
+			return
+		}
+		var res struct {
+			Result struct {
+				Value string `json:"value"`
+			} `json:"result"`
+		}
+		err := c.call(sessionID, "Runtime.evaluate", map[string]any{
+			"expression":    "JSON.stringify({url: location.href, title: document.title})",
+			"returnByValue": true,
+		}, &res)
+		if err != nil || res.Result.Value == "" {
+			return
+		}
+		var info struct {
+			URL   string `json:"url"`
+			Title string `json:"title"`
+		}
+		if json.Unmarshal([]byte(res.Result.Value), &info) != nil {
+			return
+		}
+		page.mu.Lock()
+		page.url = info.URL
+		page.title = info.Title
+		page.mu.Unlock()
+		m.notifyState()
+	}()
+}
+
+// removeTarget forgets a tab target in the maps and, when it was the active
+// one, points active at the first remaining tab. Returns whether it existed.
+func (m *Manager) removeTarget(targetID string) bool {
+	m.pagesMu.Lock()
+	page, ok := m.pages[targetID]
+	if ok {
+		delete(m.pages, targetID)
+		if i := indexOf(m.order, targetID); i >= 0 {
+			m.order = append(m.order[:i], m.order[i+1:]...)
+		}
+		if m.active == targetID {
+			m.active = ""
+			if len(m.order) > 0 {
+				m.active = m.order[0]
+			}
+		}
+	}
+	m.pagesMu.Unlock()
+	if ok {
+		m.pageBySession.Delete(page.SessionID)
+	}
+	return ok
+}
+
+// refitActiveTabLocked makes the active tab actually visible again after the
+// previously active one went away (closed by the panel, by window.close(), or
+// crashed): activate the target, re-apply the panel viewport and start its
+// screencast. Without this the panel keeps showing nothing — the closed tab's
+// stream is gone and nobody started one for the tab that became active.
+// opMu held.
+func (m *Manager) refitActiveTabLocked() {
+	c := m.conn.Load()
+	if c == nil {
+		return
+	}
+	page := m.activePageLocked()
+	if page == nil {
+		// Closing the last tab leaves nothing to stream; without clearing the flag
+		// the next page would be created by syncScreencastLocked thinking a stream
+		// is already running.
+		m.subMu.Lock()
+		m.screencast = false
+		m.subMu.Unlock()
+		return
+	}
+	_ = c.call("", "Target.activateTarget", map[string]any{"targetId": page.TargetID}, nil)
+	if m.viewportSet {
+		page.applyViewport(m.viewport)
+	}
+	m.subMu.Lock()
+	m.screencast = false
+	m.subMu.Unlock()
+	m.syncScreencastLocked(page)
+}
+
+// dropTarget handles a target that disappeared on its own (the page called
+// window.close(), crashed, ...). It runs on the CDP read goroutine, so the
+// refit that talks to CDP happens in a goroutine that takes opMu.
+func (m *Manager) dropTarget(targetID string) {
+	if !m.removeTarget(targetID) {
+		return
+	}
+	m.notifyState()
+	go func() {
+		m.opMu.Lock()
+		defer m.opMu.Unlock()
+		if m.alive() {
+			m.refitActiveTabLocked()
+		}
+	}()
+}
+
+// adoptTarget attaches a page target created by the page itself (target=_blank)
+// and makes it the active tab.
+func (m *Manager) adoptTarget(targetID, url string) {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	if !m.alive() {
+		return
+	}
+	if m.initialTargets[targetID] {
+		delete(m.initialTargets, targetID)
+		return
+	}
+	m.pagesMu.RLock()
+	_, exists := m.pages[targetID]
+	m.pagesMu.RUnlock()
+	if exists {
+		return
+	}
+	page, err := m.attachLocked(targetID, url)
+	if err != nil {
+		return
+	}
+	m.pagesMu.Lock()
+	old := m.pages[m.active]
+	m.active = targetID
+	m.pagesMu.Unlock()
+	// Stop the previous tab's stream: with two screencasts running, the old tab's
+	// frames would keep overwriting the canvas with the wrong page.
+	m.restartScreencastLocked(old, page)
+	m.notifyState()
+}
+
+// --- page/frame plumbing (opMu held) ---
+
+func (m *Manager) attachLocked(targetID, url string) (*Page, error) {
+	c := m.conn.Load()
+	var res struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := c.call("", "Target.attachToTarget", map[string]any{"targetId": targetID, "flatten": true}, &res); err != nil {
+		return nil, err
+	}
+	page := &Page{m: m, TargetID: targetID, SessionID: res.SessionID, url: url, refs: map[string]int{}}
+	for _, method := range []string{"Page.enable", "DOM.enable", "Accessibility.enable"} {
+		if err := c.call(page.SessionID, method, nil, nil); err != nil {
+			return nil, err
+		}
+	}
+	m.pagesMu.Lock()
+	m.pages[targetID] = page
+	if indexOf(m.order, targetID) < 0 {
+		m.order = append(m.order, targetID)
+	}
+	m.pagesMu.Unlock()
+	m.pageBySession.Store(page.SessionID, page)
+	if m.viewportSet {
+		page.applyViewport(m.viewport)
+	}
+	return page, nil
+}
+
+// ensurePageLocked returns the active page, creating one if none exists.
+func (m *Manager) ensurePageLocked() (*Page, error) {
+	if err := m.ensureLocked(); err != nil {
+		return nil, err
+	}
+	m.pagesMu.RLock()
+	if p := m.pages[m.active]; p != nil {
+		m.pagesMu.RUnlock()
+		return p, nil
+	}
+	m.pagesMu.RUnlock()
+
+	c := m.conn.Load()
+	var res struct {
+		TargetID string `json:"targetId"`
+	}
+	if err := c.call("", "Target.createTarget", map[string]any{"url": "about:blank"}, &res); err != nil {
+		return nil, err
+	}
+	page, err := m.attachLocked(res.TargetID, "about:blank")
+	if err != nil {
+		return nil, err
+	}
+	m.pagesMu.Lock()
+	m.active = res.TargetID
+	m.pagesMu.Unlock()
+	m.syncScreencastLocked(page)
+	return page, nil
+}
+
+func (m *Manager) activePageLocked() *Page {
+	m.pagesMu.RLock()
+	defer m.pagesMu.RUnlock()
+	return m.pages[m.active]
+}
+
+func indexOf(list []string, v string) int {
+	for i, s := range list {
+		if s == v {
+			return i
+		}
+	}
+	return -1
+}
+
+// State returns the current browser state without touching CDP.
+func (m *Manager) State() State {
+	st := State{Running: m.alive()}
+	m.pagesMu.RLock()
+	defer m.pagesMu.RUnlock()
+	st.Active = m.active
+	for _, id := range m.order {
+		p := m.pages[id]
+		if p == nil {
+			continue
+		}
+		p.mu.Lock()
+		url, title := p.url, p.title
+		p.mu.Unlock()
+		if title == "" {
+			title = url
+		}
+		st.Tabs = append(st.Tabs, Tab{ID: id, Title: title, URL: url, Active: id == m.active})
+		if id == m.active {
+			st.URL, st.Title = url, title
+		}
+	}
+	return st
+}
+
+// AddStateListener registers fn to be called whenever the browser state
+// changes (navigation, title, tabs).
+func (m *Manager) AddStateListener(fn func(State)) {
+	m.stateSubsMu.Lock()
+	m.stateSubs = append(m.stateSubs, fn)
+	m.stateSubsMu.Unlock()
+}
+
+func (m *Manager) notifyState() {
+	m.stateSubsMu.RLock()
+	subs := append([]func(State){}, m.stateSubs...)
+	m.stateSubsMu.RUnlock()
+	if len(subs) == 0 {
+		return
+	}
+	st := m.State()
+	for _, fn := range subs {
+		fn(st)
+	}
+}
+
+// --- frames ---
+
+// SubscribeFrames returns a channel of JPEG frames (latest-wins: a slow reader
+// just misses frames) and an unsubscribe function. The first subscriber starts
+// a screencast on the active page; the last one to leave stops it.
+func (m *Manager) SubscribeFrames() (<-chan []byte, func()) {
+	ch := make(chan []byte, 1)
+	m.subMu.Lock()
+	id := m.nextSubID
+	m.nextSubID++
+	m.frameSubs[id] = ch
+	if m.lastFrame != nil {
+		select {
+		case ch <- m.lastFrame:
+		default:
+		}
+	}
+	m.subMu.Unlock()
+
+	m.opMu.Lock()
+	if page, err := m.ensurePageLocked(); err == nil {
+		m.syncScreencastLocked(page)
+	}
+	m.opMu.Unlock()
+
+	unsub := func() {
+		m.subMu.Lock()
+		if _, ok := m.frameSubs[id]; ok {
+			delete(m.frameSubs, id)
+			close(ch)
+		}
+		last := len(m.frameSubs) == 0
+		if last {
+			// Nobody is watching: the screencast is off, and the cached frame belongs to
+			// whatever page was there before — a later viewer must not see it flashed.
+			m.screencast = false
+			m.lastFrame = nil
+		}
+		m.subMu.Unlock()
+		if last {
+			// Synchronous, and the "still nobody watching" check is repeated under
+			// opMu: a fast reopen that starts a new screencast between the unlock
+			// above and this call must not have it stopped underneath it.
+			m.stopScreencastIfIdle()
+		}
+	}
+	return ch, unsub
+}
+
+// stopScreencastIfIdle asks the active page to stop streaming only when no
+// viewer is left; a subscriber that arrived meanwhile keeps its stream.
+func (m *Manager) stopScreencastIfIdle() {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	m.subMu.Lock()
+	idle := len(m.frameSubs) == 0
+	if idle {
+		m.screencast = false
+	}
+	m.subMu.Unlock()
+	if !idle {
+		return
+	}
+	c := m.conn.Load()
+	if c == nil {
+		return
+	}
+	if page := m.activePageLocked(); page != nil {
+		_ = c.call(page.SessionID, "Page.stopScreencast", nil, nil)
+	}
+}
+
+func (m *Manager) publishFrame(jpeg []byte) {
+	m.subMu.Lock()
+	m.lastFrame = jpeg
+	for _, ch := range m.frameSubs {
+		select {
+		case ch <- jpeg:
+		default:
+			// drop the pending older frame for the new one
+			select {
+			case <-ch:
+			default:
+			}
+			select {
+			case ch <- jpeg:
+			default:
+			}
+		}
+	}
+	m.subMu.Unlock()
+}
+
+func (m *Manager) hasViewers() bool {
+	m.subMu.Lock()
+	defer m.subMu.Unlock()
+	return len(m.frameSubs) > 0
+}
+
+// syncScreencastLocked starts streaming on page if someone is watching, or
+// stops the previous page's stream. opMu held.
+func (m *Manager) syncScreencastLocked(page *Page) {
+	if page == nil {
+		return
+	}
+	watch := m.hasViewers()
+	m.subMu.Lock()
+	already := m.screencast
+	if watch {
+		m.screencast = true
+	} else {
+		m.screencast = false
+	}
+	m.subMu.Unlock()
+	c := m.conn.Load()
+	if watch && !already {
+		_ = c.call(page.SessionID, "Page.startScreencast", map[string]any{
+			"format":        "jpeg",
+			"quality":       70,
+			"maxWidth":      1920,
+			"maxHeight":     1920,
+			"everyNthFrame": 1,
+		}, nil)
+	}
+}
+
+// restartScreencastLocked stops the previous screencast and starts one on the
+// newly active page (used after switching tabs).
+func (m *Manager) restartScreencastLocked(oldPage, newPage *Page) {
+	c := m.conn.Load()
+	if c == nil {
+		return
+	}
+	// The panel's viewport is per-page state in Chrome: a tab that sat inactive while the
+	// panel was resized still has the old size. Without re-applying it here the frames of a
+	// re-activated tab come back at the stale dimensions and look squashed on the canvas.
+	if newPage != nil && m.viewportSet {
+		newPage.applyViewport(m.viewport)
+	}
+	if oldPage != nil && oldPage != newPage {
+		_ = c.call(oldPage.SessionID, "Page.stopScreencast", nil, nil)
+	}
+	if newPage != nil && m.hasViewers() {
+		_ = c.call(newPage.SessionID, "Page.startScreencast", map[string]any{
+			"format":        "jpeg",
+			"quality":       70,
+			"maxWidth":      1920,
+			"maxHeight":     1920,
+			"everyNthFrame": 1,
+		}, nil)
+	}
+}
+
+// --- high-level operations used by tools and the panel ---
+
+// Open navigates the active page (or a new tab) to rawURL.
+func (m *Manager) Open(ctx context.Context, rawURL string, newTab bool) (State, error) {
+	url, err := normalizeURL(rawURL)
+	if err != nil {
+		return State{}, err
+	}
+	m.opMu.Lock()
+	var page *Page
+	if newTab {
+		// ensurePageLocked would create an about:blank tab first, which
+		// newTabLocked would then leave behind as a stray tab.
+		err = m.ensureLocked()
+		if err == nil {
+			page, err = m.newTabLocked("about:blank")
+		}
+	} else {
+		page, err = m.ensurePageLocked()
+	}
+	var ferr error
+	if err == nil {
+		ferr = page.navigate(ctx, url)
+	}
+	m.opMu.Unlock()
+	if err != nil {
+		return State{}, err
+	}
+	if ferr != nil {
+		return State{}, ferr
+	}
+	m.notifyState()
+	return m.State(), nil
+}
+
+// normalizeURL adds a scheme when missing and only allows http/https (plus
+// about:blank): file:// would let a page or a model read local files through
+// Snapshot, and chrome:// / data: reach browser internals or smuggle content.
+func normalizeURL(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", fmt.Errorf("url is required")
+	}
+	lower := strings.ToLower(raw)
+	if strings.HasPrefix(lower, "about:blank") {
+		return "about:blank", nil
+	}
+	scheme := ""
+	if i := strings.Index(raw, "://"); i >= 0 {
+		scheme = strings.ToLower(raw[:i])
+	}
+	switch {
+	case scheme == "http" || scheme == "https":
+		return raw, nil
+	case scheme != "":
+		return "", fmt.Errorf("unsupported url scheme %q (only http and https are allowed)", scheme)
+	case strings.Contains(lower, ":"):
+		// a scheme we know is not an address, e.g. file:/etc/passwd, javascript:...
+		if i := strings.Index(lower, ":"); i > 0 && !strings.Contains(lower[:i], "/") {
+			switch scheme := lower[:i]; scheme {
+			case "about", "data", "file", "chrome", "javascript", "blob", "view-source", "filesystem", "devtools":
+				return "", fmt.Errorf("unsupported url scheme %q (only http and https are allowed)", scheme)
+			}
+		}
+	}
+	return "https://" + raw, nil
+}
+
+// Back goes back in the active page's history.
+func (m *Manager) Back(ctx context.Context) error {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	page, err := m.ensurePageLocked()
+	if err != nil {
+		return err
+	}
+	return page.historyDelta(ctx, -1)
+}
+
+// Forward goes forward in history.
+func (m *Manager) Forward(ctx context.Context) error {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	page, err := m.ensurePageLocked()
+	if err != nil {
+		return err
+	}
+	return page.historyDelta(ctx, 1)
+}
+
+// Reload reloads the active page.
+func (m *Manager) Reload(ctx context.Context) error {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	page, err := m.ensurePageLocked()
+	if err != nil {
+		return err
+	}
+	return page.reload(ctx)
+}
+
+// Snapshot returns the page as text. mode "text" returns the visible text;
+// otherwise an accessibility tree with element refs.
+func (m *Manager) Snapshot(ctx context.Context, detail, mode, query string) (string, error) {
+	if detail == "" {
+		detail = detailStandard
+	}
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	page, err := m.ensurePageLocked()
+	if err != nil {
+		return "", err
+	}
+	if mode == "text" {
+		text, err := page.innerText()
+		if err != nil {
+			return "", err
+		}
+		return truncRunes(text, detailCharLimit(detail)), nil
+	}
+	text, refs, err := page.snapshot(detail, query)
+	if err != nil {
+		return "", err
+	}
+	page.mu.Lock()
+	page.refs = refs
+	page.lastSnapshot = text
+	page.mu.Unlock()
+	return text, nil
+}
+
+// Act executes a sequence of actions against the active page and returns a
+// diff of the page structure before and after.
+func (m *Manager) Act(ctx context.Context, actions []Action) (string, error) {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	if len(actions) == 0 {
+		return "", fmt.Errorf("actions is required")
+	}
+	page, err := m.ensurePageLocked()
+	if err != nil {
+		return "", err
+	}
+	before := ""
+	page.mu.Lock()
+	before = page.lastSnapshot
+	page.mu.Unlock()
+	if before == "" {
+		if text, refs, err := page.snapshot(detailStandard, ""); err == nil {
+			page.mu.Lock()
+			page.refs = refs
+			page.lastSnapshot = text
+			page.mu.Unlock()
+			before = text
+		}
+	}
+	var problems []string
+	for i, a := range actions {
+		if err := page.doAction(ctx, a); err != nil {
+			problems = append(problems, fmt.Sprintf("action %d (%s): %v", i+1, a.Type, err))
+			break
+		}
+	}
+	after, refs, err := page.snapshot(detailStandard, "")
+	if err != nil {
+		if len(problems) > 0 {
+			return "", fmt.Errorf("%s; snapshot: %v", strings.Join(problems, "; "), err)
+		}
+		return "", err
+	}
+	page.mu.Lock()
+	page.refs = refs
+	page.lastSnapshot = after
+	page.mu.Unlock()
+	if len(problems) > 0 {
+		return "", fmt.Errorf("%s", strings.Join(problems, "; "))
+	}
+	return formatDiff(before, after), nil
+}
+
+// ListTabs returns the tabs in order.
+func (m *Manager) ListTabs(ctx context.Context) ([]Tab, error) {
+	return m.State().Tabs, nil
+}
+
+// NewTab opens a blank tab and makes it active.
+func (m *Manager) NewTab(ctx context.Context) (State, error) {
+	m.opMu.Lock()
+	err := m.ensureLocked()
+	if err == nil {
+		_, err = m.newTabLocked("about:blank")
+	}
+	m.opMu.Unlock()
+	if err != nil {
+		return State{}, err
+	}
+	m.notifyState()
+	return m.State(), nil
+}
+
+func (m *Manager) newTabLocked(url string) (*Page, error) {
+	c := m.conn.Load()
+	var res struct {
+		TargetID string `json:"targetId"`
+	}
+	if err := c.call("", "Target.createTarget", map[string]any{"url": url}, &res); err != nil {
+		return nil, err
+	}
+	old := m.activePageLocked()
+	page, err := m.attachLocked(res.TargetID, url)
+	if err != nil {
+		return nil, err
+	}
+	m.pagesMu.Lock()
+	m.active = res.TargetID
+	m.pagesMu.Unlock()
+	m.restartScreencastLocked(old, page)
+	return page, nil
+}
+
+// SelectTab makes the given target the active tab.
+func (m *Manager) SelectTab(ctx context.Context, id string) error {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	if err := m.ensureLocked(); err != nil {
+		return err
+	}
+	m.pagesMu.RLock()
+	page := m.pages[id]
+	old := m.pages[m.active]
+	m.pagesMu.RUnlock()
+	if page == nil {
+		return fmt.Errorf("no such tab: %s", id)
+	}
+	m.pagesMu.Lock()
+	m.active = id
+	m.pagesMu.Unlock()
+	c := m.conn.Load()
+	_ = c.call("", "Target.activateTarget", map[string]any{"targetId": id}, nil)
+	m.restartScreencastLocked(old, page)
+	m.notifyState()
+	return nil
+}
+
+// CloseTab closes the given tab. Closing the last tab leaves the browser
+// running with no tabs; the next tool call opens a fresh one.
+func (m *Manager) CloseTab(ctx context.Context, id string) error {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	if err := m.ensureLocked(); err != nil {
+		return err
+	}
+	m.pagesMu.RLock()
+	_, ok := m.pages[id]
+	m.pagesMu.RUnlock()
+	if !ok {
+		return fmt.Errorf("no such tab: %s", id)
+	}
+	c := m.conn.Load()
+	if err := c.call("", "Target.closeTarget", map[string]any{"targetId": id}, nil); err != nil {
+		return err
+	}
+	if m.removeTarget(id) {
+		m.refitActiveTabLocked()
+		m.notifyState()
+	}
+	return nil
+}
+
+// --- panel input (frames go out through SubscribeFrames; input comes back in) ---
+
+// SetViewport tells Chrome the CSS viewport size the panel is drawing at.
+func (m *Manager) SetViewport(width, height int, dpr float64) {
+	if width <= 0 || height <= 0 {
+		return
+	}
+	if dpr <= 0 || dpr > 4 {
+		dpr = 1
+	}
+	vp := Viewport{Width: min(width, 3840), Height: min(height, 3840), DPR: dpr}
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	if m.viewportSet && m.viewport == vp {
+		return
+	}
+	m.viewport = vp
+	m.viewportSet = true
+	if page := m.activePageLocked(); page != nil {
+		page.applyViewport(vp)
+	}
+}
+
+// MouseMove dispatches a mouse move.
+func (m *Manager) MouseMove(x, y float64) {
+	m.withPage(func(p *Page) { p.mouseMove(x, y) })
+}
+
+// MouseDown / MouseUp dispatch a press/release at (x, y).
+func (m *Manager) MouseDown(x, y float64, button string) {
+	m.withPage(func(p *Page) { p.mouseButton("mousePressed", x, y, button) })
+}
+
+func (m *Manager) MouseUp(x, y float64, button string) {
+	m.withPage(func(p *Page) { p.mouseButton("mouseReleased", x, y, button) })
+}
+
+// Wheel dispatches a scroll wheel at (x, y).
+func (m *Manager) Wheel(x, y, deltaX, deltaY float64) {
+	m.withPage(func(p *Page) { p.wheel(x, y, deltaX, deltaY) })
+}
+
+// KeyPress dispatches a named key (Enter, Tab, Escape, Backspace, arrows…).
+func (m *Manager) KeyPress(name string) {
+	m.withPage(func(p *Page) { p.pressKey(name) })
+}
+
+// InsertText inserts text into the focused element.
+func (m *Manager) InsertText(text string) {
+	m.withPage(func(p *Page) { p.insertText(text) })
+}
+
+func (m *Manager) withPage(fn func(p *Page)) {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	if !m.alive() {
+		return
+	}
+	page := m.activePageLocked()
+	if page == nil {
+		return
+	}
+	fn(page)
+}
+
+func sortedKeys(mp map[string]int) []string {
+	keys := make([]string, 0, len(mp))
+	for k := range mp {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// sleepCtx waits d or until ctx ends.
+func sleepCtx(ctx context.Context, d time.Duration) {
+	select {
+	case <-ctx.Done():
+	case <-time.After(d):
+	}
+}

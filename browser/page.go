@@ -1,0 +1,728 @@
+package browser
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+)
+
+// Action is one step of BrowserAct.
+type Action struct {
+	Type      string   `json:"type"` // click | dblclick | hover | type | press | scroll | select | check | uncheck | upload | back | forward | reload
+	Ref       string   `json:"ref,omitempty"`
+	Text      string   `json:"text,omitempty"`
+	Key       string   `json:"key,omitempty"`
+	Modifiers []string `json:"modifiers,omitempty"` // press only: cmd/ctrl/shift/alt
+	Direction string   `json:"direction,omitempty"` // up | down | left | right
+	Amount    float64  `json:"amount,omitempty"`
+	Value     string   `json:"value,omitempty"` // select: option value
+	Label     string   `json:"label,omitempty"` // select: option text
+	Files     []string `json:"files,omitempty"` // upload: absolute paths on this machine
+}
+
+type keyDef struct {
+	Key  string
+	Code string
+	VK   int
+	Text string
+}
+
+var specialKeys = map[string]keyDef{
+	"enter":      {"Enter", "Enter", 13, "\r"},
+	"tab":        {"Tab", "Tab", 9, ""},
+	"escape":     {"Escape", "Escape", 27, ""},
+	"esc":        {"Escape", "Escape", 27, ""},
+	"backspace":  {"Backspace", "Backspace", 8, ""},
+	"delete":     {"Delete", "Delete", 46, ""},
+	"arrowup":    {"ArrowUp", "ArrowUp", 38, ""},
+	"arrowdown":  {"ArrowDown", "ArrowDown", 40, ""},
+	"arrowleft":  {"ArrowLeft", "ArrowLeft", 37, ""},
+	"arrowright": {"ArrowRight", "ArrowRight", 39, ""},
+	"home":       {"Home", "Home", 36, ""},
+	"end":        {"End", "End", 35, ""},
+	"pageup":     {"PageUp", "PageUp", 33, ""},
+	"pagedown":   {"PageDown", "PageDown", 34, ""},
+	"space":      {" ", "Space", 32, " "},
+}
+
+func (p *Page) conn() *cdpConn {
+	return p.m.conn.Load()
+}
+
+// navigate loads url and waits for the page to finish loading.
+func (p *Page) navigate(ctx context.Context, url string) error {
+	c := p.conn()
+	if c == nil {
+		return fmt.Errorf("browser is not running")
+	}
+	var res struct {
+		ErrorText string `json:"errorText"`
+	}
+	if err := c.callContext(ctx, p.SessionID, "Page.navigate", map[string]any{"url": url}, &res); err != nil {
+		return err
+	}
+	if res.ErrorText != "" {
+		return fmt.Errorf("navigate %s: %s", url, res.ErrorText)
+	}
+	p.waitReady(ctx, 15*time.Second)
+	p.refreshInfo()
+	return nil
+}
+
+func (p *Page) reload(ctx context.Context) error {
+	c := p.conn()
+	if c == nil {
+		return fmt.Errorf("browser is not running")
+	}
+	if err := c.callContext(ctx, p.SessionID, "Page.reload", nil, nil); err != nil {
+		return err
+	}
+	p.waitReady(ctx, 15*time.Second)
+	p.refreshInfo()
+	return nil
+}
+
+// historyDelta moves delta steps through the session history (-1 back, +1
+// forward) and waits for the target page to load.
+func (p *Page) historyDelta(ctx context.Context, delta int) error {
+	c := p.conn()
+	if c == nil {
+		return fmt.Errorf("browser is not running")
+	}
+	var res struct {
+		CurrentIndex int `json:"currentIndex"`
+		Entries      []struct {
+			ID int64 `json:"id"`
+		} `json:"entries"`
+	}
+	if err := c.callContext(ctx, p.SessionID, "Page.getNavigationHistory", nil, &res); err != nil {
+		return err
+	}
+	idx := res.CurrentIndex + delta
+	if idx < 0 || idx >= len(res.Entries) {
+		return fmt.Errorf("no more history in that direction")
+	}
+	if err := c.callContext(ctx, p.SessionID, "Page.navigateToHistoryEntry", map[string]any{"entryId": res.Entries[idx].ID}, nil); err != nil {
+		return err
+	}
+	p.waitReady(ctx, 15*time.Second)
+	p.refreshInfo()
+	return nil
+}
+
+func (p *Page) evaluate(expr string) (string, error) {
+	return p.evaluateCtx(context.Background(), expr)
+}
+
+func (p *Page) evaluateCtx(ctx context.Context, expr string) (string, error) {
+	c := p.conn()
+	if c == nil {
+		return "", fmt.Errorf("browser is not running")
+	}
+	var res struct {
+		Result struct {
+			Value string `json:"value"`
+		} `json:"result"`
+		ExceptionDetails *struct {
+			Text string `json:"text"`
+		} `json:"exceptionDetails"`
+	}
+	if err := c.callContext(ctx, p.SessionID, "Runtime.evaluate", map[string]any{
+		"expression":    expr,
+		"returnByValue": true,
+	}, &res); err != nil {
+		return "", err
+	}
+	if res.ExceptionDetails != nil {
+		return "", fmt.Errorf("script error: %s", res.ExceptionDetails.Text)
+	}
+	return res.Result.Value, nil
+}
+
+// waitReady polls document.readyState until it is complete, the budget runs
+// out, or ctx is cancelled. Errors are ignored: a navigation in flight makes
+// evaluate fail for a moment, and the next poll picks up the new document.
+func (p *Page) waitReady(ctx context.Context, budget time.Duration) {
+	deadline := time.Now().Add(budget)
+	for time.Now().Before(deadline) {
+		if ctx.Err() != nil {
+			return
+		}
+		state, err := p.evaluateCtx(ctx, "document.readyState")
+		if err == nil && state == "complete" {
+			return
+		}
+		sleepCtx(ctx, 100*time.Millisecond)
+	}
+}
+
+func (p *Page) refreshInfo() {
+	raw, err := p.evaluate("JSON.stringify({url: location.href, title: document.title})")
+	if err != nil {
+		return
+	}
+	var info struct {
+		URL   string `json:"url"`
+		Title string `json:"title"`
+	}
+	if json.Unmarshal([]byte(raw), &info) != nil {
+		return
+	}
+	p.mu.Lock()
+	p.url = info.URL
+	p.title = info.Title
+	p.mu.Unlock()
+}
+
+func (p *Page) innerText() (string, error) {
+	return p.evaluate("document.body ? document.body.innerText : ''")
+}
+
+func (p *Page) axNodes() ([]axNode, error) {
+	c := p.conn()
+	if c == nil {
+		return nil, fmt.Errorf("browser is not running")
+	}
+	var res struct {
+		Nodes []axNode `json:"nodes"`
+	}
+	if err := c.call(p.SessionID, "Accessibility.getFullAXTree", nil, &res); err != nil {
+		return nil, err
+	}
+	return res.Nodes, nil
+}
+
+func (p *Page) snapshot(detail, query string) (string, map[string]int, error) {
+	nodes, err := p.axNodes()
+	if err != nil {
+		return "", nil, err
+	}
+	text, refs := formatAX(nodes, detail, query)
+	return text, refs, nil
+}
+
+func (p *Page) lookupRef(ref string) (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if id, ok := p.refs[ref]; ok {
+		return id, nil
+	}
+	return 0, fmt.Errorf("unknown element ref %q — take a fresh BrowserSnapshot first", ref)
+}
+
+// doAction executes one BrowserAct step.
+func (p *Page) doAction(ctx context.Context, a Action) error {
+	switch strings.ToLower(a.Type) {
+	case "click":
+		return p.clickRef(ctx, a.Ref)
+	case "dblclick":
+		return p.doubleClickRef(ctx, a.Ref)
+	case "hover":
+		return p.hoverRef(ctx, a.Ref)
+	case "type":
+		if a.Ref != "" {
+			if err := p.clickRef(ctx, a.Ref); err != nil {
+				return err
+			}
+		}
+		p.insertText(a.Text)
+		p.settle(ctx)
+		return nil
+	case "press":
+		p.pressKeyMods(a.Key, a.Modifiers)
+		p.settle(ctx)
+		return nil
+	case "scroll":
+		if a.Ref != "" {
+			_, _, err := p.centerOfRef(a.Ref)
+			return err
+		}
+		return p.scroll(ctx, a.Direction, a.Amount)
+	case "select":
+		return p.selectRef(ctx, a.Ref, a.Value, a.Label)
+	case "check":
+		return p.checkRef(ctx, a.Ref, true)
+	case "uncheck":
+		return p.checkRef(ctx, a.Ref, false)
+	case "upload":
+		return p.uploadRef(ctx, a.Ref, a.Files)
+	case "back":
+		return p.historyDelta(ctx, -1)
+	case "forward":
+		return p.historyDelta(ctx, 1)
+	case "reload":
+		return p.reload(ctx)
+	default:
+		return fmt.Errorf("unknown action type %q (want click, dblclick, hover, type, press, scroll, select, check, uncheck, upload, back, forward or reload)", a.Type)
+	}
+}
+
+// settle gives the page a moment to react (navigation, re-render) before the
+// next snapshot is taken.
+func (p *Page) settle(ctx context.Context) {
+	sleepCtx(ctx, 200*time.Millisecond)
+	p.waitReady(ctx, 5*time.Second)
+}
+
+// centerOfRef scrolls the element to the viewport center and returns its center
+// point in CSS pixels. Center, not top edge: scrollIntoViewIfNeeded aligns the
+// element to the top, where a fixed site header (bilibili's nav, most sticky
+// toolbars) covers it and the click lands on the header instead of the element.
+func (p *Page) centerOfRef(ref string) (float64, float64, error) {
+	if ref == "" {
+		return 0, 0, fmt.Errorf("ref is required (take a fresh BrowserSnapshot first)")
+	}
+	backendID, err := p.lookupRef(ref)
+	if err != nil {
+		return 0, 0, err
+	}
+	c := p.conn()
+	if c == nil {
+		return 0, 0, fmt.Errorf("browser is not running")
+	}
+	var resolved struct {
+		Object struct {
+			ObjectID string `json:"objectId"`
+		} `json:"object"`
+	}
+	if c.call(p.SessionID, "DOM.resolveNode", map[string]any{"backendNodeId": backendID}, &resolved) == nil && resolved.Object.ObjectID != "" {
+		_ = c.call(p.SessionID, "Runtime.callFunctionOn", map[string]any{
+			"objectId":            resolved.Object.ObjectID,
+			"functionDeclaration": "function(){ this.scrollIntoView({block:'center', inline:'center', behavior:'instant'}); }",
+			"returnByValue":       true,
+		}, nil)
+		_ = c.call(p.SessionID, "Runtime.releaseObject", map[string]any{"objectId": resolved.Object.ObjectID}, nil)
+	} else {
+		_ = c.call(p.SessionID, "DOM.scrollIntoViewIfNeeded", map[string]any{"backendNodeId": backendID}, nil)
+	}
+	var box struct {
+		Model struct {
+			Border []float64 `json:"border"`
+		} `json:"model"`
+	}
+	if err := c.call(p.SessionID, "DOM.getBoxModel", map[string]any{"backendNodeId": backendID}, &box); err != nil {
+		return 0, 0, fmt.Errorf("element %s has no clickable box (hidden or detached?): %w", ref, err)
+	}
+	q := box.Model.Border
+	if len(q) < 8 {
+		return 0, 0, fmt.Errorf("element %s has no box", ref)
+	}
+	return (q[0] + q[2] + q[4] + q[6]) / 4, (q[1] + q[3] + q[5] + q[7]) / 4, nil
+}
+
+// callOnRef resolves an element ref to a remote object and runs fnDecl with
+// `this` bound to it, returning the function's value as JSON text.
+func (p *Page) callOnRef(ref, fnDecl string, args ...any) (string, error) {
+	backendID, err := p.lookupRef(ref)
+	if err != nil {
+		return "", err
+	}
+	c := p.conn()
+	if c == nil {
+		return "", fmt.Errorf("browser is not running")
+	}
+	var resolved struct {
+		Object struct {
+			ObjectID string `json:"objectId"`
+		} `json:"object"`
+	}
+	if err := c.call(p.SessionID, "DOM.resolveNode", map[string]any{"backendNodeId": backendID}, &resolved); err != nil {
+		return "", fmt.Errorf("element %s is gone (take a fresh BrowserSnapshot): %w", ref, err)
+	}
+	if resolved.Object.ObjectID == "" {
+		return "", fmt.Errorf("element %s is gone (take a fresh BrowserSnapshot)", ref)
+	}
+	defer func() {
+		_ = c.call(p.SessionID, "Runtime.releaseObject", map[string]any{"objectId": resolved.Object.ObjectID}, nil)
+	}()
+	arguments := make([]map[string]any, 0, len(args))
+	for _, a := range args {
+		arguments = append(arguments, map[string]any{"value": a})
+	}
+	var res struct {
+		Result struct {
+			Value string `json:"value"`
+		} `json:"result"`
+		ExceptionDetails *struct {
+			Text string `json:"text"`
+		} `json:"exceptionDetails"`
+	}
+	params := map[string]any{
+		"objectId":            resolved.Object.ObjectID,
+		"functionDeclaration": fnDecl,
+		"returnByValue":       true,
+	}
+	if len(arguments) > 0 {
+		params["arguments"] = arguments
+	}
+	if err := c.call(p.SessionID, "Runtime.callFunctionOn", params, &res); err != nil {
+		return "", err
+	}
+	if res.ExceptionDetails != nil {
+		return "", fmt.Errorf("script error: %s", res.ExceptionDetails.Text)
+	}
+	return res.Result.Value, nil
+}
+
+func (p *Page) clickRef(ctx context.Context, ref string) error {
+	x, y, err := p.centerOfRef(ref)
+	if err != nil {
+		return err
+	}
+	p.mouseMove(x, y)
+	p.mouseButton("mousePressed", x, y, "left")
+	p.mouseButton("mouseReleased", x, y, "left")
+	p.settle(ctx)
+	return nil
+}
+
+func (p *Page) doubleClickRef(ctx context.Context, ref string) error {
+	x, y, err := p.centerOfRef(ref)
+	if err != nil {
+		return err
+	}
+	p.mouseMove(x, y)
+	p.mouseButtonAt("mousePressed", x, y, "left", 1)
+	p.mouseButtonAt("mouseReleased", x, y, "left", 1)
+	p.mouseButtonAt("mousePressed", x, y, "left", 2)
+	p.mouseButtonAt("mouseReleased", x, y, "left", 2)
+	p.settle(ctx)
+	return nil
+}
+
+func (p *Page) hoverRef(ctx context.Context, ref string) error {
+	x, y, err := p.centerOfRef(ref)
+	if err != nil {
+		return err
+	}
+	p.mouseMove(x, y)
+	// Hover menus usually open on the next animation frame.
+	sleepCtx(ctx, 150*time.Millisecond)
+	return nil
+}
+
+// selectOptionFn sets a native <select> to the option matching label (text) or
+// value and fires input/change so frameworks notice.
+const selectOptionFn = `function(value, label) {
+  if (this.tagName !== 'SELECT') return 'notselect';
+  const opts = Array.from(this.options);
+  const norm = (s) => (s || '').trim().toLowerCase();
+  let idx = -1;
+  if (label) idx = opts.findIndex(o => norm(o.text) === norm(label));
+  if (idx < 0 && label) idx = opts.findIndex(o => norm(o.text).includes(norm(label)));
+  if (idx < 0 && value) idx = opts.findIndex(o => o.value === value);
+  if (idx < 0 && value) idx = opts.findIndex(o => norm(o.text) === norm(value));
+  if (idx < 0) return 'nooption:' + opts.slice(0, 40).map(o => o.text.trim()).join(' | ');
+  this.selectedIndex = idx;
+  this.dispatchEvent(new Event('input', {bubbles: true}));
+  this.dispatchEvent(new Event('change', {bubbles: true}));
+  return 'ok:' + this.options[idx].text.trim();
+}`
+
+func (p *Page) selectRef(ctx context.Context, ref, value, label string) error {
+	if value == "" && label == "" {
+		return fmt.Errorf("select requires value or label (the option's value or visible text)")
+	}
+	out, err := p.callOnRef(ref, selectOptionFn, value, label)
+	if err != nil {
+		return err
+	}
+	switch {
+	case out == "notselect":
+		return fmt.Errorf("element %s is not a native dropdown; click it to open it, then click the option in a follow-up action", ref)
+	case strings.HasPrefix(out, "nooption:"):
+		want := label
+		if want == "" {
+			want = value
+		}
+		return fmt.Errorf("element %s has no option matching %q; options: %s", ref, want, strings.TrimPrefix(out, "nooption:"))
+	case strings.HasPrefix(out, "ok:"):
+		p.settle(ctx)
+		return nil
+	default:
+		return fmt.Errorf("select %s: unexpected result %q", ref, out)
+	}
+}
+
+const controlStateFn = `function() {
+  const tag = this.tagName ? this.tagName.toLowerCase() : '';
+  return JSON.stringify({tag: tag, type: (this.type || '').toLowerCase(), checked: !!this.checked});
+}`
+
+func (p *Page) checkRef(ctx context.Context, ref string, want bool) error {
+	out, err := p.callOnRef(ref, controlStateFn)
+	if err != nil {
+		return err
+	}
+	var st struct {
+		Tag     string `json:"tag"`
+		Type    string `json:"type"`
+		Checked bool   `json:"checked"`
+	}
+	if err := json.Unmarshal([]byte(out), &st); err != nil {
+		return fmt.Errorf("check %s: unexpected result %q", ref, out)
+	}
+	if st.Tag != "input" || (st.Type != "checkbox" && st.Type != "radio") {
+		return fmt.Errorf("element %s is not a checkbox or radio button", ref)
+	}
+	if st.Checked == want {
+		return nil
+	}
+	if !want && st.Type == "radio" {
+		return fmt.Errorf("element %s is a radio button and cannot be unchecked; choose another option instead", ref)
+	}
+	x, y, err := p.centerOfRef(ref)
+	if err != nil {
+		return err
+	}
+	p.mouseMove(x, y)
+	p.mouseButton("mousePressed", x, y, "left")
+	p.mouseButton("mouseReleased", x, y, "left")
+	p.settle(ctx)
+	return nil
+}
+
+func (p *Page) uploadRef(ctx context.Context, ref string, files []string) error {
+	if len(files) == 0 {
+		return fmt.Errorf("upload requires files: absolute paths on this machine")
+	}
+	for _, f := range files {
+		st, err := os.Stat(f)
+		if err != nil {
+			return fmt.Errorf("upload %s: %w", f, err)
+		}
+		if st.IsDir() {
+			return fmt.Errorf("upload %s: is a directory", f)
+		}
+	}
+	out, err := p.callOnRef(ref, controlStateFn)
+	if err != nil {
+		return err
+	}
+	var st struct {
+		Tag  string `json:"tag"`
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal([]byte(out), &st); err != nil || st.Tag != "input" || st.Type != "file" {
+		return fmt.Errorf("element %s is not a file upload input", ref)
+	}
+	backendID, err := p.lookupRef(ref)
+	if err != nil {
+		return err
+	}
+	c := p.conn()
+	if c == nil {
+		return fmt.Errorf("browser is not running")
+	}
+	if err := c.call(p.SessionID, "DOM.setFileInputFiles", map[string]any{
+		"files": files, "backendNodeId": backendID,
+	}, nil); err != nil {
+		return fmt.Errorf("upload %s: %w", ref, err)
+	}
+	p.settle(ctx)
+	return nil
+}
+
+func (p *Page) scroll(ctx context.Context, direction string, amount float64) error {
+	if amount <= 0 {
+		amount = 400
+	}
+	var dx, dy float64
+	switch strings.ToLower(direction) {
+	case "up":
+		dy = -amount
+	case "down", "":
+		dy = amount
+	case "left":
+		dx = -amount
+	case "right":
+		dx = amount
+	default:
+		return fmt.Errorf("unknown scroll direction %q", direction)
+	}
+	raw, err := p.evaluate("JSON.stringify({w: innerWidth, h: innerHeight})")
+	if err != nil {
+		return err
+	}
+	var sz struct {
+		W float64 `json:"w"`
+		H float64 `json:"h"`
+	}
+	_ = json.Unmarshal([]byte(raw), &sz)
+	if sz.W == 0 || sz.H == 0 {
+		sz.W, sz.H = 800, 600
+	}
+	p.wheel(sz.W/2, sz.H/2, dx, dy)
+	p.settle(ctx)
+	return nil
+}
+
+func (p *Page) mouseMove(x, y float64) {
+	c := p.conn()
+	if c == nil {
+		return
+	}
+	_ = c.call(p.SessionID, "Input.dispatchMouseEvent", map[string]any{
+		"type": "mouseMoved", "x": x, "y": y, "button": "none", "buttons": 0,
+	}, nil)
+}
+
+func (p *Page) mouseButton(kind string, x, y float64, button string) {
+	p.mouseButtonAt(kind, x, y, button, 1)
+}
+
+func (p *Page) mouseButtonAt(kind string, x, y float64, button string, count int) {
+	c := p.conn()
+	if c == nil {
+		return
+	}
+	if button == "" {
+		button = "left"
+	}
+	buttons := 0
+	if kind == "mousePressed" {
+		buttons = 1
+	}
+	_ = c.call(p.SessionID, "Input.dispatchMouseEvent", map[string]any{
+		"type": kind, "x": x, "y": y, "button": button, "buttons": buttons, "clickCount": count,
+	}, nil)
+}
+
+func (p *Page) wheel(x, y, dx, dy float64) {
+	c := p.conn()
+	if c == nil {
+		return
+	}
+	_ = c.call(p.SessionID, "Input.dispatchMouseEvent", map[string]any{
+		"type": "mouseWheel", "x": x, "y": y, "deltaX": dx, "deltaY": dy,
+	}, nil)
+}
+
+func (p *Page) pressKey(name string) {
+	c := p.conn()
+	if c == nil {
+		return
+	}
+	def, ok := specialKeys[strings.ToLower(strings.TrimSpace(name))]
+	if !ok {
+		// A single printable character is text, not a named key.
+		if len([]rune(name)) == 1 {
+			p.insertText(name)
+			return
+		}
+		return
+	}
+	down := map[string]any{
+		"type": "keyDown", "key": def.Key, "code": def.Code,
+		"windowsVirtualKeyCode": def.VK, "nativeVirtualKeyCode": def.VK,
+	}
+	if def.Text != "" {
+		down["text"] = def.Text
+	}
+	up := map[string]any{
+		"type": "keyUp", "key": def.Key, "code": def.Code,
+		"windowsVirtualKeyCode": def.VK, "nativeVirtualKeyCode": def.VK,
+	}
+	_ = c.call(p.SessionID, "Input.dispatchKeyEvent", down, nil)
+	_ = c.call(p.SessionID, "Input.dispatchKeyEvent", up, nil)
+}
+
+// modifierMask maps modifier names to CDP's Input modifier bitmask.
+func modifierMask(mods []string) int {
+	mask := 0
+	for _, m := range mods {
+		switch strings.ToLower(strings.TrimSpace(m)) {
+		case "alt", "option":
+			mask |= 1
+		case "ctrl", "control":
+			mask |= 2
+		case "cmd", "command", "meta":
+			mask |= 4
+		case "shift":
+			mask |= 8
+		}
+	}
+	return mask
+}
+
+// pressKeyMods presses a key with modifier keys held (e.g. cmd+a). Without
+// modifiers it falls back to pressKey.
+func (p *Page) pressKeyMods(name string, mods []string) {
+	mask := modifierMask(mods)
+	if mask == 0 {
+		p.pressKey(name)
+		return
+	}
+	c := p.conn()
+	if c == nil {
+		return
+	}
+	def, ok := specialKeys[strings.ToLower(strings.TrimSpace(name))]
+	if !ok {
+		r := []rune(name)
+		if len(r) != 1 {
+			return
+		}
+		ch := string(r[0])
+		d := keyDef{Key: ch, VK: int(r[0])}
+		switch {
+		case r[0] >= 'a' && r[0] <= 'z':
+			d.Code = "Key" + strings.ToUpper(ch)
+			d.VK = int(r[0] - 'a' + 'A')
+		case r[0] >= 'A' && r[0] <= 'Z':
+			d.Code = "Key" + ch
+		case r[0] >= '0' && r[0] <= '9':
+			d.Code = "Digit" + ch
+		default:
+			return
+		}
+		def = d
+	}
+	down := map[string]any{
+		"type": "keyDown", "key": def.Key, "code": def.Code,
+		"windowsVirtualKeyCode": def.VK, "nativeVirtualKeyCode": def.VK,
+		"modifiers": mask,
+	}
+	up := map[string]any{
+		"type": "keyUp", "key": def.Key, "code": def.Code,
+		"windowsVirtualKeyCode": def.VK, "nativeVirtualKeyCode": def.VK,
+		"modifiers": mask,
+	}
+	// Browser-level shortcuts (cmd/ctrl+a, cmd/ctrl+z) are not reachable from a
+	// raw key event in headless Chrome; the editing command is the one that
+	// actually selects/undoes in the focused field.
+	if mask&(2|4) != 0 {
+		switch strings.ToLower(strings.TrimSpace(name)) {
+		case "a":
+			down["commands"] = []string{"selectAll"}
+		case "z":
+			down["commands"] = []string{"undo"}
+		}
+	}
+	_ = c.call(p.SessionID, "Input.dispatchKeyEvent", down, nil)
+	_ = c.call(p.SessionID, "Input.dispatchKeyEvent", up, nil)
+}
+
+func (p *Page) insertText(text string) {
+	if text == "" {
+		return
+	}
+	c := p.conn()
+	if c == nil {
+		return
+	}
+	_ = c.call(p.SessionID, "Input.insertText", map[string]any{"text": text}, nil)
+}
+
+func (p *Page) applyViewport(vp Viewport) {
+	c := p.conn()
+	if c == nil {
+		return
+	}
+	_ = c.call(p.SessionID, "Emulation.setDeviceMetricsOverride", map[string]any{
+		"width": vp.Width, "height": vp.Height, "deviceScaleFactor": vp.DPR, "mobile": false,
+	}, nil)
+}

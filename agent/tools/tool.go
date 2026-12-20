@@ -28,6 +28,13 @@ const (
 	ToolNameSendFile   = "SendFile"
 	ToolNameSavePlan   = "SavePlan"
 	ToolNameNotifyUser = "NotifyUser"
+
+	// Managed browser tools (agent/tools/browser.go)
+	ToolNameBrowserOpen     = "BrowserOpen"
+	ToolNameBrowserSnapshot = "BrowserSnapshot"
+	ToolNameBrowserAct      = "BrowserAct"
+	ToolNameBrowserTabs     = "BrowserTabs"
+	ToolNameBrowserWait     = "BrowserWait"
 )
 
 // PropertySchema defines a single property in the schema

@@ -1,0 +1,215 @@
+package browser
+
+import (
+	"fmt"
+	"strings"
+)
+
+type axValue struct {
+	Value string `json:"value"`
+}
+
+type axPropertyValue struct {
+	Value any `json:"value"`
+}
+
+type axProperty struct {
+	Name  string          `json:"name"`
+	Value axPropertyValue `json:"value"`
+}
+
+// axNode is the subset of Accessibility.AXNode the snapshot formatter reads.
+type axNode struct {
+	NodeID           string       `json:"nodeId"`
+	Ignored          bool         `json:"ignored"`
+	Role             axValue      `json:"role"`
+	Name             axValue      `json:"name"`
+	Value            axValue      `json:"value"`
+	ChildIDs         []string     `json:"childIds"`
+	BackendDOMNodeID int          `json:"backendDOMNodeId"`
+	Properties       []axProperty `json:"properties"`
+}
+
+const (
+	detailCompact  = "compact"
+	detailStandard = "standard"
+	detailFull     = "full"
+
+	maxNameRunes = 120
+	maxTextRunes = 200
+	maxValueRune = 80
+	maxDepth     = 12
+)
+
+func detailCharLimit(detail string) int {
+	switch detail {
+	case detailCompact:
+		return 4000
+	case detailFull:
+		return 30000
+	default:
+		return 12000
+	}
+}
+
+// rolesSkipped are structural nodes that carry no meaning for the model. Their
+// children are still visited.
+var rolesSkipped = map[string]bool{
+	"none":          true,
+	"generic":       true,
+	"ignored":       true,
+	"presentation":  true,
+	"InlineTextBox": true,
+	"LineBreak":     true,
+}
+
+// stateProps are the AX properties worth printing as flags.
+var stateProps = map[string]bool{
+	"checked":  true,
+	"pressed":  true,
+	"expanded": true,
+	"selected": true,
+	"disabled": true,
+	"required": true,
+	"readonly": true,
+}
+
+// formatAX turns a full AX tree into a compact indented text tree with
+// element refs (`[e12]`) assigned to interactive/named elements. refs maps the
+// assigned ref back to the element's backend DOM node id, which is what the
+// click/type actions resolve coordinates from.
+func formatAX(nodes []axNode, detail, query string) (string, map[string]int) {
+	byID := make(map[string]*axNode, len(nodes))
+	childOf := make(map[string]bool, len(nodes))
+	for i := range nodes {
+		n := &nodes[i]
+		byID[n.NodeID] = n
+		for _, c := range n.ChildIDs {
+			childOf[c] = true
+		}
+	}
+	if len(nodes) == 0 {
+		return "(empty page)", map[string]int{}
+	}
+	root := &nodes[0]
+	for i := range nodes {
+		if !childOf[nodes[i].NodeID] {
+			root = &nodes[i]
+			break
+		}
+	}
+
+	limit := detailCharLimit(detail)
+	refs := map[string]int{}
+	var sb strings.Builder
+	var walk func(n *axNode, depth int)
+	walk = func(n *axNode, depth int) {
+		if n == nil || sb.Len() > limit {
+			return
+		}
+		role := n.Role.Value
+		line := ""
+		showChildrenAt := depth
+		switch {
+		case n.Ignored || rolesSkipped[role]:
+			// structural: skip the line, flatten children one level
+			showChildrenAt = max(depth-1, 0)
+		case role == "RootWebArea":
+			line = fmt.Sprintf("page %q", truncRunes(n.Name.Value, maxNameRunes))
+		case role == "StaticText":
+			txt := truncRunes(strings.TrimSpace(n.Name.Value), maxTextRunes)
+			if txt != "" {
+				line = "text: " + txt
+			}
+		default:
+			var b strings.Builder
+			b.WriteString("- ")
+			b.WriteString(role)
+			if n.Name.Value != "" {
+				fmt.Fprintf(&b, " %q", truncRunes(n.Name.Value, maxNameRunes))
+			}
+			if n.Value.Value != "" {
+				fmt.Fprintf(&b, " value=%q", truncRunes(n.Value.Value, maxValueRune))
+			}
+			for _, p := range n.Properties {
+				if !stateProps[p.Name] || p.Value.Value == nil {
+					continue
+				}
+				flag := fmt.Sprintf("%v", p.Value.Value)
+				if flag == "false" || flag == "" {
+					continue
+				}
+				if flag == "true" {
+					b.WriteString(" [" + p.Name + "]")
+				} else {
+					b.WriteString(" [" + p.Name + "=" + flag + "]")
+				}
+			}
+			if n.BackendDOMNodeID > 0 {
+				ref := fmt.Sprintf("e%d", len(refs)+1)
+				refs[ref] = n.BackendDOMNodeID
+				b.WriteString(" [" + ref + "]")
+			}
+			line = b.String()
+		}
+
+		emitted := false
+		if line != "" && (query == "" || strings.Contains(strings.ToLower(line), strings.ToLower(query))) {
+			indent := strings.Repeat("  ", min(max(showChildrenAt, 0), maxDepth))
+			sb.WriteString(indent)
+			sb.WriteString(line)
+			sb.WriteByte('\n')
+			emitted = true
+		}
+		_ = emitted
+		nextDepth := showChildrenAt + 1
+		for _, cid := range n.ChildIDs {
+			walk(byID[cid], nextDepth)
+		}
+	}
+	walk(root, 0)
+
+	out := sb.String()
+	if strings.TrimSpace(out) == "" {
+		out = "(no visible content)"
+	}
+	if sb.Len() > limit {
+		out += "\n… (truncated; pass a detail level or filter with query)\n"
+	}
+	return out, refs
+}
+
+func truncRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "…"
+}
+
+// formatDiff returns the lines present in `after` but not in `before`, keeping
+// the page's indentation, or a short "unchanged" note. It is intentionally
+// line-set based: good enough for "what changed after I clicked" and far
+// cheaper than shipping the whole tree back on every action.
+func formatDiff(before, after string) string {
+	seen := make(map[string]bool)
+	for _, l := range strings.Split(before, "\n") {
+		seen[strings.TrimSpace(l)] = true
+	}
+	var out []string
+	for _, l := range strings.Split(after, "\n") {
+		t := strings.TrimSpace(l)
+		if t == "" || seen[t] {
+			continue
+		}
+		out = append(out, l)
+	}
+	if len(out) == 0 {
+		return "(page structure unchanged)"
+	}
+	const maxDiffLines = 120
+	if len(out) > maxDiffLines {
+		out = append(out[:maxDiffLines], "… (more changes omitted)")
+	}
+	return strings.Join(out, "\n")
+}

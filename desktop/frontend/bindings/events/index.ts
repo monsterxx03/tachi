@@ -19,6 +19,11 @@ export const AgentAsk = "agent:ask";
 export const AgentAskAnswered = "agent:ask_answered";
 
 /**
+ * Name of the custom event "agent:browser_state".
+ */
+export const AgentBrowserState = "agent:browser_state";
+
+/**
  * Name of the custom event "agent:btw".
  */
 export const AgentBtw = "agent:btw";

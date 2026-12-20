@@ -96,6 +96,14 @@ export function AuthorizeMCPServer(name: string): $CancellablePromise<string> {
 }
 
 /**
+ * BrowserStreamURL is the Wails binding the browser panel calls to open its
+ * websocket to this desktop process.
+ */
+export function BrowserStreamURL(): $CancellablePromise<string> {
+    return $Call.ByID(1168861669);
+}
+
+/**
  * CompleteMCPServerAuth finishes an authorization with the redirect URL the user pasted
  * out of their browser's address bar, and returns "ok" or the reason it failed.
  * 

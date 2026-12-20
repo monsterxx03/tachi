@@ -23,6 +23,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/monsterxx03/tachi/browser"
 	channelmgr "github.com/monsterxx03/tachi/channel/manager"
 	"github.com/monsterxx03/tachi/config"
 	"github.com/monsterxx03/tachi/node"
@@ -175,6 +176,7 @@ func main() {
 	if cache := desk.delegator; cache != nil {
 		cache.Close()
 	}
+	browser.Default().Close()
 	desk.teardownAgent()
 }
 

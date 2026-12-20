@@ -136,6 +136,12 @@ type desktopApp struct {
 	sm  *session.Manager
 	mcp *mcp.Manager // shared MCP manager (nil = no MCP configured)
 
+	// browserSrv is the loopback websocket server that streams the managed browser's
+	// frames and accepts panel input; created lazily by browserStreamURL (see
+	// browser_stream.go).
+	browserSrvMu sync.Mutex
+	browserSrv   *browserStreamServer
+
 	// cfg is the process-wide configuration. Read it through config() and change
 	// it through withConfig(); see those for the two rules that make it safe.
 	//

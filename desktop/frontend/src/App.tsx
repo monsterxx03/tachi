@@ -20,13 +20,14 @@ import {
 } from './components'
 import { clampMenu, usePopoverPosition } from './popover'
 import { Icon, ICON_MD, ICON_SM, ICON_XS } from './icons'
-import { Activity, ArrowDown, Check, Clock, Copy, FileDiff, FileText, Folder, GitFork, PanelLeft, PanelRight, PenLine, Plus, Search, Server, Sparkles, Square, Terminal } from 'lucide-react'
+import { Activity, ArrowDown, Check, Clock, Copy, FileDiff, FileText, Folder, GitFork, Globe, PanelLeft, PanelRight, PenLine, Plus, Search, Server, Sparkles, Square, Terminal } from 'lucide-react'
 import { TurnPart } from './parts'
 import { MarkdownBlock, UserImageStrip } from './markdown'
 import { TurnDiffOverlay } from './diff'
 import { CronPage, CronPanel } from './cron'
 import { TasksPanel, taskKey } from './tasks'
 import { TerminalPanel, TERMINAL_PANEL_DEFAULT_WIDTH } from './terminal'
+import { BrowserPanel } from './browserpanel'
 import { OneOffPanel, useOneOffs, oneOffRunLabel, oneOffRunningLabel, ONE_OFF_PANEL_DEFAULT_WIDTH } from './oneoff'
 import { FileTreePanel, FILE_TREE_DEFAULT_WIDTH } from './filetree'
 import { PreviewPanel, PREVIEW_PANEL_DEFAULT_WIDTH } from './filepreviewpanel'
@@ -1219,6 +1220,10 @@ function App() {
   // so the switch repaints straight into the right state.
   const [terminalOpenBySession, setTerminalOpenBySession] = useState<Record<string, boolean>>({})
   const terminalOpen = !!(currentId && terminalOpenBySession[currentId])
+  // Managed browser panel (PoC): a single right-column slot, opened manually from the titlebar or
+  // automatically when the agent uses the browser tools (agent:browser_state).
+  const [browserOpen, setBrowserOpen] = useState(false)
+  const browserOpenRef = useRef(false)
   const setSelectedTerminal = useCallback((name: string) => {
     const sid = currentIdRef.current
     if (!sid) return
@@ -1264,6 +1269,7 @@ function App() {
     if (open) {
       setPreview(null)
       setFileTreeOpen(false)
+      setBrowserOpen(false)
       const sid = currentIdRef.current
       if (sid) setTerminalOpenBySession((prev) => (prev[sid] ? { ...prev, [sid]: false } : prev))
       AgentService.SetFileTreeOpen(false).catch(() => {})
@@ -1282,6 +1288,7 @@ function App() {
     if (open) {
       setPreview(null)
       setOneoffOpen(false)
+      setBrowserOpen(false)
       const sid = currentIdRef.current
       if (sid) setTerminalOpenBySession((prev) => (prev[sid] ? { ...prev, [sid]: false } : prev))
       AgentService.SetOneOffPanelOpen(false).catch(() => {})
@@ -1303,6 +1310,7 @@ function App() {
       setPreview(null)
       setFileTreeOpen(false)
       setOneoffOpen(false)
+      setBrowserOpen(false)
       AgentService.SetFileTreeOpen(false).catch(() => {})
       AgentService.SetOneOffPanelOpen(false).catch(() => {})
     }
@@ -1317,7 +1325,30 @@ function App() {
   }, [])
   // Opening a preview from anywhere in the conversation (attachment card, reply link, diff panel,
   // plan panel) lands here — one slot, one column (previewopen.ts).
-  useEffect(() => onOpenPreview(setPreview), [])
+  useEffect(() => onOpenPreview((target) => {
+    setPreview(target)
+    if (target) setBrowserOpen(false)
+  }), [])
+  useEffect(() => { browserOpenRef.current = browserOpen }, [browserOpen])
+  const setBrowserVisible = useCallback((open: boolean) => {
+    setBrowserOpen(open)
+    if (open) {
+      setPreview(null)
+      setFileTreeOpen(false)
+      setOneoffOpen(false)
+      const sid = currentIdRef.current
+      if (sid) setTerminalOpenBySession((prev) => (prev[sid] ? { ...prev, [sid]: false } : prev))
+      AgentService.SetFileTreeOpen(false).catch(() => {})
+      AgentService.SetOneOffPanelOpen(false).catch(() => {})
+    }
+  }, [])
+  // The agent started using the managed browser: bring the panel up so the user can watch.
+  useEffect(() => {
+    const off = Events.On('agent:browser_state', () => {
+      if (!browserOpenRef.current) setBrowserVisible(true)
+    })
+    return () => off?.()
+  }, [setBrowserVisible])
   // A preview belongs to the conversation it was opened in (relative links resolve against that
   // session's workspace); switching conversations closes it.
   useEffect(() => { setPreview(null) }, [currentId])
@@ -4009,6 +4040,11 @@ function App() {
                   : terminalOpen ? '收起终端面板' : `展开终端面板（${MOD_KEY}J）`}>
                 <Icon as={Terminal} size={ICON_MD} />
               </button>
+              <button className={`sidebar-toggle browser-toggle no-drag ${browserOpen ? '' : 'is-collapsed'}`}
+                onClick={() => setBrowserVisible(!browserOpen)}
+                title={browserOpen ? '收起浏览器面板' : '展开浏览器面板'}>
+                <Icon as={Globe} size={ICON_MD} />
+              </button>
               <button className={`sidebar-toggle oneoff-toggle no-drag ${oneoffOpen ? '' : 'is-collapsed'}`}
                 onClick={() => setOneOffOpen(!oneoffOpen)}
                 title={oneoffOpen ? '收起旁路面板' : '展开旁路面板（评审 / 提交的过程）'}>
@@ -4340,20 +4376,23 @@ function App() {
           <PreviewPanel target={preview} width={previewWidth}
             onResizeCommit={commitPreviewWidth} onClose={() => setPreview(null)} />
         ) : null}
-        {!preview && fileTreeOpen ? (
+        {!preview && browserOpen ? (
+          <BrowserPanel onClose={() => setBrowserVisible(false)} />
+        ) : null}
+        {!preview && !browserOpen && fileTreeOpen ? (
           <FileTreePanel api={tree} roots={treeRoots} width={fileTreeWidth}
             onResizeCommit={commitFileTreeWidth} onOpenFile={openTreeFile}
             onInsertRef={(path) => void insertTreeRef(path)}
             onClose={() => setFileTreeVisible(false)} />
         ) : null}
-        {!preview && oneoffOpen && !fileTreeOpen && !terminalOpen ? <OneOffPanel api={oneoff} workDir={workDir} busy={isCurrentRunning} width={oneoffWidth}
+        {!preview && !browserOpen && oneoffOpen && !fileTreeOpen && !terminalOpen ? <OneOffPanel api={oneoff} workDir={workDir} busy={isCurrentRunning} width={oneoffWidth}
           onResizeCommit={commitOneOffWidth} onSend={sendFindings}
           /* The re-run asks the SAME question the record says was asked: a whole-tree run is
              re-run as a whole-tree run (re-reading the working tree, which is the point — the
              changes may have moved since), and a turn-scoped one over that turn's files. */
           onRerun={(turn, paths, msgId, whole) => void (whole ? startReviewAll(msgId) : startReview(turn, paths, msgId))}
           onClose={() => setOneOffOpen(false)} /> : null}
-        {!preview && terminalOpen && !fileTreeOpen && !oneoffOpen ? (
+        {!preview && !browserOpen && terminalOpen && !fileTreeOpen && !oneoffOpen ? (
           <TerminalPanel
             sessionId={currentId}
             selectedName={selectedTerminal}

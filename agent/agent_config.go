@@ -106,6 +106,7 @@ type AgentConfig struct {
 	ACPReadMode            bool  // 构造输入 → 派生 FrontendConfig（路由 ReadFile 读操作走客户端 fs/read_text_file）
 	ACPTerminalBash        bool  // 构造输入 → 派生 FrontendConfig（路由 Bash 执行走客户端 terminal API）
 	PlanToolEnabled        bool  // 构造输入 → 派生 FrontendConfig
+	BrowserToolsEnabled    bool  // 构造输入 → 派生 FrontendConfig；只有桌面端会置 true
 	TitleGenEnabled        *bool // 构造输入（nil = config-based）
 	SkipMemoryRecall       bool  // 只读配置
 	DisableSystemReminders bool  // 只读配置：禁用全部 system reminder（非交互模式如 `tachi -p`）
@@ -250,6 +251,10 @@ type FrontendConfig struct {
 	// and the desktop app), while the TUI and channel frontends have no
 	// corresponding plan card UI.
 	PlanToolEnabled bool
+
+	// BrowserToolsEnabled marks a frontend that can show the managed browser (the desktop
+	// panel). Registration additionally requires config.browser.enabled (off by default).
+	BrowserToolsEnabled bool
 }
 
 // ---------------------------------------------------------------------------

@@ -340,6 +340,14 @@ type WebFetchConfig struct {
 	Proxy     string                   `yaml:"proxy"`                 // Optional proxy URL (e.g. socks5://127.0.0.1:1080)
 }
 
+// BrowserConfig gates the built-in managed-browser tools (BrowserOpen /
+// BrowserSnapshot / BrowserAct / BrowserTabs / BrowserWait, package browser). Off
+// by default, and only the windowed desktop entry turns it on (the live panel is
+// their interface; the other entries have nowhere to show the browser).
+type BrowserConfig struct {
+	Enabled bool `yaml:"enabled,omitempty"`
+}
+
 // WebFetchProviderConfig is a single web fetch provider entry.
 type WebFetchProviderConfig struct {
 	Type    string `yaml:"type" default:"firecrawl"` // WebFetchProviderFirecrawl (native always falls back, no config needed)
@@ -1414,6 +1422,7 @@ type Config struct {
 	IgnoreSystemProxy bool                 `yaml:"ignore_system_proxy,omitempty"`
 	WebSearch         WebSearchConfig      `yaml:"web_search"`
 	WebFetch          WebFetchConfig       `yaml:"web_fetch"`
+	Browser           BrowserConfig        `yaml:"browser"`            // built-in managed browser tools (desktop only, off by default)
 	MCPServers        []MCPServerConfig    `yaml:"-"`                  // Loaded from JSON files via LoadMCPServers(); not in YAML
 	ActiveMCPProfile  string               `yaml:"active_mcp_profile"` // Which profile to load (empty = none)
 	MCPToolSearch     MCPToolSearchConfig  `yaml:"mcp_tool_search"`

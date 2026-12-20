@@ -425,6 +425,17 @@ var settingsTable = []settingApply{
 		},
 	},
 	{
+		Key:      "browser",
+		Category: catTools,
+		Mode:     applyPush,
+		Note:     "内置浏览器工具（BrowserOpen / BrowserSnapshot / BrowserAct / BrowserTabs / BrowserWait）的总开关，默认关；只在桌面端生效，保存后正在运行的会话立即卸载或补上这几个工具。",
+		Apply: func(d *desktopApp, _ *config.Config) error {
+			return pushError("浏览器工具", d.applyToLiveAgents(func(a *agent.AIAgent) error {
+				return a.ReloadTools()
+			}))
+		},
+	},
+	{
 		Key:      "tool_result",
 		Category: catTools,
 		Mode:     applyPush,

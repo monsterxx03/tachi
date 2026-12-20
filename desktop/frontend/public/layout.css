@@ -1889,3 +1889,74 @@ body.is-resizing-y .jump-latest {
   border-radius: 50%;
   box-shadow: inset 0 0 0 1px var(--text-faint);
 }
+
+/* ── Browser panel（右列：受管浏览器直播画面，PoC） ─────────────────────────── */
+.browser-panel { min-width: 360px; }
+/* One toolbar row (back / reload / address / new tab / close), same height as the other
+   panels' header so the browser does not eat a whole extra row for its own title. */
+.browser-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.browser-address-form { flex: 1; min-width: 0; display: flex; }
+.browser-address {
+  box-sizing: border-box;
+  width: 100%;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel-solid);
+  color: var(--text);
+  font-size: var(--fs-ui);
+  outline: none;
+}
+.browser-address:focus { border-color: var(--accent-line-soft); }
+/* The terminal's tab strip lives inside a horizontal header (flex:1 there means grow ALONG the
+   row); inside this column it must not grow — flex:1 squashed it to zero height and the tabs
+   overlapped the picture. It is a fixed-height row here. */
+.browser-tabstrip {
+  flex: 0 0 auto;
+  padding: 4px 8px;
+}
+.browser-view {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+  background: #fff;
+}
+.browser-view canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  outline: none;
+  cursor: default;
+}
+/* The off-screen textarea that receives keystrokes (incl. IME composition). */
+.browser-ime {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  resize: none;
+  pointer-events: none;
+}
+.browser-placeholder {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-dim);
+  font-size: var(--fs-ui);
+  background: var(--app-bg);
+}

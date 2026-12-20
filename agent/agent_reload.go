@@ -93,6 +93,20 @@ func (a *AIAgent) ReloadTools() error {
 	if cfg != nil && !tools.NewWebSearchTool(webSearchToolConfig(cfg)).Configured() {
 		a.UnregisterTool(tools.ToolNameWebSearch)
 	}
+	// Browser tools are registered only when the frontend can show the browser and
+	// config.browser.enabled is on; RegisterTools adds nothing when that stops holding,
+	// so a live session must drop them explicitly.
+	if !a.Frontend.BrowserToolsEnabled || cfg == nil || !cfg.Browser.Enabled {
+		for _, name := range []string{
+			tools.ToolNameBrowserOpen,
+			tools.ToolNameBrowserSnapshot,
+			tools.ToolNameBrowserAct,
+			tools.ToolNameBrowserTabs,
+			tools.ToolNameBrowserWait,
+		} {
+			a.UnregisterTool(name)
+		}
+	}
 	a.applyAskUserGating()
 	a.applyNotifyGating()
 	return nil

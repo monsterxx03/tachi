@@ -7,6 +7,9 @@ import type { Events } from "@wailsio/runtime";
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import type * as browser$0 from "../../../../monsterxx03/tachi/browser/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import type * as main$0 from "../../../../monsterxx03/tachi/desktop/models.js";
 
 declare module "@wailsio/runtime" {
@@ -14,6 +17,7 @@ declare module "@wailsio/runtime" {
         interface CustomEvents {
             "agent:ask": main$0.AskEvent;
             "agent:ask_answered": main$0.AskAnsweredEvent;
+            "agent:browser_state": browser$0.State;
             "agent:btw": { [_ in string]?: any } | null;
             "agent:cron_changed": string;
             "agent:cron_turn": main$0.CronTurnEvent;
