@@ -20,7 +20,9 @@ export const TERMINAL_SHELL_HTML = `<!DOCTYPE html>
     padding: 10px 12px 24px;
     white-space: pre;
     overflow-x: auto;
-    min-height: 100vh;
+    /* 不要 min-height: 100vh：键盘弹出后 WebView 可视区变矮，而 iOS 上 100vh 仍是整屏高度，
+       容器底部那一截就变成空白；每次渲染都滚到底，看到的是空白而不是最后一行。空白区域照样
+       能接收点击（监听挂在 document 上），所以不需要靠容器撑满来扩大触区。 */
     box-sizing: border-box;
   }
   #content > div, pre.plain {

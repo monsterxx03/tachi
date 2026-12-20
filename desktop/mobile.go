@@ -264,6 +264,7 @@ func (m *mobileServer) handler() http.Handler {
 	mux.HandleFunc("GET /v1/sessions/{id}/roots", m.guard(m.handleRoots))
 	mux.HandleFunc("GET /v1/sessions/{id}/tree", m.guard(m.handleTree))
 	mux.HandleFunc("POST /v1/sessions/{id}/files", m.guard(m.handleUpload))
+	mux.HandleFunc("GET /v1/sessions/{id}/uploads/{name}", m.guard(m.handleUploadFile))
 	mux.HandleFunc("GET /v1/sessions/{id}/panels", m.guard(m.handlePanels))
 	mux.HandleFunc("GET /v1/sessions/{id}/commands", m.guard(m.handleCommands))
 	mux.HandleFunc("GET /v1/sessions/{id}/plan", m.guard(m.handlePlan))

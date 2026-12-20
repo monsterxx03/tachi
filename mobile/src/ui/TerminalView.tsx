@@ -7,7 +7,6 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
-  Platform,
   Text,
   TextInput,
   View,
@@ -238,12 +237,13 @@ export const TerminalView = memo(function TerminalView({
   }, [webLoaded, termFocused]);
 
   // 键盘弹起后终端可视区变矮：等布局落定再把画面推回最下面，提示符不被键盘挡住。
+  // 用 keyboardDidShow 而不是 willShow：iOS 的 willShow 在动画开始前就触发，那时 WebView 还没
+  // 变矮，滚过去的「底」是旧高度算出来的；动画结束后再补一次才能落在真正的最后一行。
   useEffect(() => {
-    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
-    const sub = Keyboard.addListener(showEvent, () => {
+    const sub = Keyboard.addListener('keyboardDidShow', () => {
       setTimeout(() => {
         webRef.current?.injectJavaScript('window.__tachiScrollBottom && window.__tachiScrollBottom();true;');
-      }, Platform.OS === 'ios' ? 260 : 80);
+      }, 60);
     });
     return () => sub.remove();
   }, []);

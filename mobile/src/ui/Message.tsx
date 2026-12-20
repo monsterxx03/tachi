@@ -61,6 +61,7 @@ export const ToolCard = memo(function ToolCard({
   args,
   result,
   isError,
+  truncated,
   running,
   defaultOpen,
 }: {
@@ -69,6 +70,8 @@ export const ToolCard = memo(function ToolCard({
   args?: string;
   result?: string;
   isError?: boolean;
+  /** 结果在线上只带了开头一段：卡片里要说清楚，否则那半句话看起来就是全部 */
+  truncated?: boolean;
   running?: boolean;
   defaultOpen?: boolean;
 }) {
@@ -128,6 +131,11 @@ export const ToolCard = memo(function ToolCard({
           ) : null}
           {!isError && result ? (
             <Text style={[styles.block, { color: t.dim, backgroundColor: t.wash }]}>{result.trimEnd()}</Text>
+          ) : null}
+          {truncated && result ? (
+            <Text style={{ color: t.faint, fontSize: 12, marginTop: 4 }}>
+              结果太长，只显示了开头一段（完整内容在电脑上看）
+            </Text>
           ) : null}
           {!args && !result ? (
             <Text style={{ color: t.faint, fontSize: 12 }}>{running ? '还在跑…' : '没有留下参数'}</Text>
@@ -464,6 +472,27 @@ function fileFromSendFileArgs(msg: SessionMessage): AttachmentRef | null {
   };
 }
 
+/** 气泡里能直接画的图片后缀（和服务端上传时认的同一组） */
+const IMAGE_UPLOAD_RE = /\.(png|jpe?g|gif|webp)$/i;
+
+/**
+ * 把「用户的话 + 每行一个 📎 名字」拆回两半：文字照常渲染，图片那几行换成缩略图。
+ * 规则与 `state/attach.ts` 的 displayOf、服务端 `mobileMessageWithFiles` 是同一条。
+ */
+function splitUploadLines(text: string): { text: string; images: string[] } {
+  const keep: string[] = [];
+  const images: string[] = [];
+  for (const line of text.split('\n')) {
+    const m = /^📎\s+(.+)$/.exec(line.trim());
+    if (m && IMAGE_UPLOAD_RE.test(m[1])) {
+      images.push(m[1]);
+      continue;
+    }
+    keep.push(line);
+  }
+  return { text: keep.join('\n').trim(), images };
+}
+
 export const MessageView = memo(function MessageView({
   msg,
   toolResult,
@@ -471,6 +500,8 @@ export const MessageView = memo(function MessageView({
   ask,
   attachments,
   fileSource,
+  uploadSource,
+  onOpenUpload,
   onDecide,
   onAnswer,
   onDecline,
@@ -483,6 +514,9 @@ export const MessageView = memo(function MessageView({
   ask?: PendingAsk;
   attachments: AttachmentRef[];
   fileSource?: (a: AttachmentRef) => FileSource | null;
+  /** 手机上传过的文件（按名字）——用户气泡里画图片缩略图 */
+  uploadSource?: (name: string) => FileSource | null;
+  onOpenUpload?: (name: string) => void;
   /** 带 toolId：卡片自己绑不上它，见下面的 PermissionCard 调用 */
   onDecide: (toolId: string, allow: boolean) => void;
   onAnswer: (answers: Record<string, string>) => void;
@@ -503,7 +537,8 @@ export const MessageView = memo(function MessageView({
     return <QuestionCard questions={ask.questions} onAnswer={onAnswer} onDecline={onDecline} />;
 
   if (msg.role === 'user') {
-    const userText = stripReminders(msg.displayContent ?? msg.content);
+    const raw = stripReminders(msg.displayContent ?? msg.content);
+    const { text: userText, images } = splitUploadLines(raw);
     const wide = hasBlockMarkdown(userText);
     return (
       // 桌面 `.msg-user .msg-content`：一层平的暖色 + 深墨 + 一条很淡的边，没有渐变也没有尾巴。
@@ -514,7 +549,32 @@ export const MessageView = memo(function MessageView({
           { backgroundColor: t.userBg, borderColor: t.border },
         ]}
       >
-        <Markdown text={userText} ink={t.userInk} wide={wide} />
+        {userText ? <Markdown text={userText} ink={t.userInk} wide={wide} /> : null}
+        {images.map((name) => {
+          const src = uploadSource?.(name);
+          if (!src) {
+            return (
+              <Text key={name} style={{ color: t.userInkDim, fontSize: 13 }}>
+                📎 {name}
+              </Text>
+            );
+          }
+          return (
+            <Pressable
+              key={name}
+              onPress={() => onOpenUpload?.(name)}
+              accessibilityRole="button"
+              accessibilityLabel={`查看图片 ${name}`}
+              style={({ pressed }) => [styles.uploadThumb, pressed && { opacity: 0.85 }]}
+            >
+              <Image
+                source={{ uri: src.url, headers: src.headers }}
+                style={styles.uploadThumbImg}
+                resizeMode="cover"
+              />
+            </Pressable>
+          );
+        })}
         {msg.timestamp ? (
           <Text style={[styles.msgTime, { color: t.userInkDim, textAlign: 'right' }]}>
             {formatMessageTime(msg.timestamp)}
@@ -551,6 +611,7 @@ export const MessageView = memo(function MessageView({
         args={msg.args}
         result={toolResult?.toolResult}
         isError={toolResult?.isError}
+        truncated={toolResult?.truncated}
         running={running}
         defaultOpen={msg.autoExpand}
       />
@@ -666,6 +727,8 @@ const styles = StyleSheet.create({
   fileName: { fontFamily: MONO_FONT, fontSize: 13 },
   fileMeta: { flex: 1, minWidth: 0 },
   imageMeta: { paddingHorizontal: 10, paddingVertical: 8 },
+  uploadThumb: { marginTop: 8, borderRadius: 10, overflow: 'hidden', alignSelf: 'flex-start' },
+  uploadThumbImg: { width: 180, height: 180, backgroundColor: 'rgba(0,0,0,0.06)' },
   imageCard: { borderWidth: 1, borderRadius: 10, overflow: 'hidden', marginVertical: 8, maxWidth: 320 },
   thumb: { width: '100%', height: 170 },
   imagePh: { height: 130, alignItems: 'center', justifyContent: 'center' },

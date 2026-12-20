@@ -316,6 +316,14 @@ func (m *mobileServer) handleFile(w http.ResponseWriter, r *http.Request) {
 	m.desk.serveMobileAttachment(w, r, r.PathValue("id"), r.PathValue("attachmentId"))
 }
 
+// handleUploadFile serves one file the phone uploaded earlier, by the name the upload endpoint
+// answered with. The name is resolved inside THIS session's uploads directory and nowhere else —
+// the same rule as mobileUploadRefs, and it is what lets the transcript draw the photo the reader
+// just sent without handing out a path.
+func (m *mobileServer) handleUploadFile(w http.ResponseWriter, r *http.Request) {
+	m.desk.serveMobileUpload(w, r, r.PathValue("id"), r.PathValue("name"))
+}
+
 // handleUpload stores a file the phone sends into the session's own directory and answers the name
 // to cite when the message goes out.
 //

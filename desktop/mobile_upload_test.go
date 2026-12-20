@@ -3,9 +3,11 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -205,5 +207,54 @@ func TestMobilePingCarriesTheUploadCeiling(t *testing.T) {
 	mb, ok := out["maxUploadMb"].(float64)
 	if !ok || int64(mb) != (config.MobileConfig{}).MaxAttachmentBytes()/(1024*1024) {
 		t.Fatalf("ping maxUploadMb = %v, want the configured default in MB", out["maxUploadMb"])
+	}
+}
+
+// TestMobileUploadServesBackByStoredName: the transcript draws a photo the reader sent by asking
+// for the NAME the upload answered with, inside this session's uploads/ — and nothing outside it.
+func TestMobileUploadServesBackByStoredName(t *testing.T) {
+	d, sm := newMobileApp(t)
+	s, err := sm.New("p", t.TempDir())
+	if err != nil {
+		t.Fatalf("new session: %v", err)
+	}
+	other, err := sm.New("p", t.TempDir())
+	if err != nil {
+		t.Fatalf("new other session: %v", err)
+	}
+	_, ts := mobileTestServer(t, d)
+
+	code, out := mobileUploadFile(t, ts, s.ID, "secret", "照片.png", "image/png", pngTestBytes)
+	if code != http.StatusOK {
+		t.Fatalf("upload = %d %v", code, out)
+	}
+	file, _ := out["file"].(map[string]any)
+	name, _ := file["name"].(string)
+
+	get := func(sessionID, uploadName string) (int, string, []byte) {
+		req, _ := http.NewRequest("GET", ts.URL+"/v1/sessions/"+sessionID+"/uploads/"+uploadName, nil)
+		req.Header.Set("Authorization", "Bearer secret")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("get upload: %v", err)
+		}
+		defer res.Body.Close()
+		body, _ := io.ReadAll(res.Body)
+		return res.StatusCode, res.Header.Get("Content-Type"), body
+	}
+
+	code, ctype, body := get(s.ID, url.PathEscape(name))
+	if code != http.StatusOK || ctype != "image/png" || !bytes.Equal(body, pngTestBytes) {
+		t.Fatalf("serve upload = %d %q %v, want 200 image/png with the uploaded bytes", code, ctype, body)
+	}
+	// Another session cannot reach it, and a name that was never uploaded is a 404.
+	if code, _, _ := get(other.ID, url.PathEscape(name)); code != http.StatusNotFound {
+		t.Errorf("other session serve = %d, want 404", code)
+	}
+	if code, _, _ := get(s.ID, "never-uploaded.png"); code != http.StatusNotFound {
+		t.Errorf("unknown name serve = %d, want 404", code)
+	}
+	if code, _, _ := get(s.ID, url.PathEscape("../meta.json")); code != http.StatusBadRequest && code != http.StatusNotFound {
+		t.Errorf("traversal serve = %d, want 400/404", code)
 	}
 }

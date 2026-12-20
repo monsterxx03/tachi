@@ -1067,6 +1067,7 @@ const ProcessFold = memo(function ProcessFold({ steps, running }: { steps: Proce
                   args={step.pair.msg.args}
                   result={step.pair.result?.toolResult}
                   isError={step.pair.result?.isError}
+                  truncated={step.pair.result?.truncated}
                   running={running === true && step.pair.result === undefined}
                 />
               </View>
@@ -1180,6 +1181,8 @@ export const Chat = memo(function Chat({
   onPickModel,
   loadCommands,
   fileSource,
+  uploadSource,
+  onOpenUpload,
   onBack,
   onToggleList,
   onDecide,
@@ -1246,6 +1249,9 @@ export const Chat = memo(function Chat({
   /** /btw 旁注（见 api/types 的 BtwNote）。它不是对话的一部分：桌面不写，重载就没了。 */
   btw: BtwNote[];
   fileSource?: (a: AttachmentRef) => FileSource | null;
+  /** 手机上传过的文件（按名字）：消息气泡里的图片缩略图 */
+  uploadSource?: (name: string) => FileSource | null;
+  onOpenUpload?: (name: string) => void;
   onBack: () => void;
   /** 宽屏：收起 / 展开左边那栏。没有它（窄屏）时 header 显示返回键。 */
   onToggleList?: () => void;
@@ -1288,18 +1294,21 @@ export const Chat = memo(function Chat({
   // 实时那一轮每个字都在变；它跟着进数组的话，整份数组每个字都重建一次，而列表单元是按
   // 引用判断要不要重画的（RN 的单元是 PureComponent，renderItem 就在它的 props 里）——
   // 一次重建就是整列重画，长会话里每来一段文字都要把可见消息的 markdown 重新解析一遍。
-  // 所以历史只依赖 snapshot，实时那一轮和待答项挂在列表头部（见 ListHeaderComponent）。
-  const history = useMemo(() => buildItems(snapshot), [snapshot]);
+  // 所以历史只依赖消息数组本身（每次只改状态也会换一份 snapshot 对象，按整份快照算的话
+  // 状态一变历史就整份重建、整列重画），实时那一轮和待答项挂在列表头部（见 ListHeaderComponent）。
+  const history = useMemo(() => buildItems(snapshot.messages), [snapshot.messages]);
   // FlatList 是 inverted 的：数据倒过来喂，视觉上第一条在底部
   const reversed = useMemo(() => history.slice().reverse(), [history]);
   const liveTail = useMemo(() => buildLiveTail(live), [live]);
-  const asks = useMemo(() => buildAskItems(snapshot), [snapshot]);
+  const asks = useMemo(() => buildAskItems(snapshot.asks, snapshot.messages[0]), [snapshot.asks, snapshot.messages]);
 
   // 会变的东西走 ref：renderItem 的引用必须永久稳定，否则上层每帧新建的箭头函数
   // 会把它变成一个每帧都换引用的新函数，memo 和 PureComponent 就全都失效了。
   const env = useRef({
     t,
     fileSource,
+    uploadSource,
+    onOpenUpload,
     onDecide,
     onAnswer,
     onDecline,
@@ -1309,6 +1318,8 @@ export const Chat = memo(function Chat({
   env.current = {
     t,
     fileSource,
+    uploadSource,
+    onOpenUpload,
     onDecide,
     onAnswer,
     onDecline,
@@ -1329,6 +1340,8 @@ export const Chat = memo(function Chat({
         running={item.running}
         attachments={e.attachments}
         fileSource={e.fileSource}
+        uploadSource={e.uploadSource}
+        onOpenUpload={e.onOpenUpload}
         onDecide={e.onDecide}
         onAnswer={e.onAnswer}
         onDecline={e.onDecline}

@@ -51,6 +51,7 @@ type Message struct {
 	Title          string `json:"title,omitempty"`
 	ToolResult     string `json:"toolResult,omitempty"`
 	IsError        bool   `json:"isError,omitempty"`
+	Truncated      bool   `json:"truncated,omitempty"`
 	Thinking       string `json:"thinking,omitempty"`
 	// AutoExpand：用户自己点名的调用（/sh）。手机上卡片直接摊开，和真实现同一个字段名。
 	AutoExpand bool `json:"autoExpand,omitempty"`
@@ -139,8 +140,9 @@ type session struct {
 	Snapshot
 	// 记录里的下一个 index（翻页与新增都用它）
 	nextIndex int
-	// 手机传上来的文件名：假服务端只留名字（不存字节），够验证「上传 → 发送」那条链
-	Uploads []string
+	// 手机传上来的文件：名字够验证「上传 → 发送」那条链，字节留着给气泡里的缩略图
+	Uploads    []string
+	UploadData map[string][]byte
 }
 
 // append 把一条假消息放进会话，并给它盖上时刻：手机现在会把它显示在气泡上，没有时刻的

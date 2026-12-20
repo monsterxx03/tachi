@@ -284,9 +284,12 @@ func mobileMessages(raw []session.Message, kept []int) []mobileMessage {
 				Iteration: rm.Iteration, Seq: rm.Seq, Timestamp: rm.Timestamp.Format(time.RFC3339),
 			})
 		case session.MessageTypeToolResult:
+			// 同一个上限、同一个标记，和实时那条 tool_result 事件一一对应：不然跑的时候只看到
+			// 开头一段，重开又突然变成全文，而一次重开要传几十 KB 没人看得完。
+			result, truncated := truncateMobileText(rm.Result, mobileToolResultLimit)
 			out = append(out, mobileMessage{
 				Index: index, Role: "tool_result", ToolName: rm.Name, ToolCallID: rm.ToolCallID,
-				ToolResult: rm.Result, IsError: rm.IsError,
+				ToolResult: result, IsError: rm.IsError, Truncated: truncated,
 				Iteration: rm.Iteration, Seq: rm.Seq, Timestamp: rm.Timestamp.Format(time.RFC3339),
 			})
 		}

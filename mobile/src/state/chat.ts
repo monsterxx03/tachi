@@ -11,6 +11,8 @@ export interface ToolRun {
   args?: string;
   result?: string;
   isError?: boolean;
+  /** 结果只带了开头一段（服务端按 2 KiB 截的，见 mobile-protocol.md） */
+  truncated?: boolean;
   /** 用户自己点名的调用（桌面的 /sh）：卡片默认摊开，见 mobile-protocol.md 的 tool_start */
   autoExpand?: boolean;
 }
@@ -234,7 +236,10 @@ export function applyEvent(
     case 'tool_result':
       return same({
         ...st,
-        live: { ...st.live, parts: patchTool(st.live.parts, ev.toolId, { result: ev.result, isError: ev.isError }) },
+        live: {
+          ...st.live,
+          parts: patchTool(st.live.parts, ev.toolId, { result: ev.result, isError: ev.isError, truncated: ev.truncated }),
+        },
       });
 
     case 'state': {

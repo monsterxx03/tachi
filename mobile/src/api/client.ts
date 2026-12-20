@@ -521,6 +521,17 @@ export const api = {
   uploadFile: (c: Pairing, id: string, f: PickedFile) => upload(c, id, f),
 
   /**
+   * 手机上传过的文件（按存下来的名字）。气泡里画缩略图和点开大图用；
+   * 名字只在会话自己的 uploads/ 里解析，令牌同样走请求头。
+   */
+  uploadFileSource: (c: Pairing, sessionId: string, name: string) => ({
+    url: routeUrl(
+      `${c.baseUrl}/v1/sessions/${encodeURIComponent(sessionId)}/uploads/${encodeURIComponent(name)}`,
+    ),
+    headers: { Authorization: `Bearer ${c.token}` },
+  }),
+
+  /**
    * 附件的下载地址与请求头。
    *
    * 令牌走**请求头**、不进 URL —— URL 会进日志和 WebView 的历史。图片用 Image 的

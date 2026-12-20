@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -131,6 +132,46 @@ func (d *desktopApp) mobileUploadRefs(sessionID string, names []string) (refs []
 		refs = append(refs, string(atfile.FileRefMark)+path)
 	}
 	return refs, 0, ""
+}
+
+// serveMobileUpload streams one file the phone uploaded into this session, by its stored name.
+// Only names inside this session's own uploads/ directory exist here (same rule and same reason as
+// mobileUploadRefs): the transcript uses it to draw the photo the reader just sent.
+func (d *desktopApp) serveMobileUpload(w http.ResponseWriter, r *http.Request, sessionID, name string) {
+	if d.sessionRecord(sessionID) == nil {
+		mobileFail(w, http.StatusNotFound, "no_session")
+		return
+	}
+	if !fileutil.IsSinglePathElement(name) {
+		mobileFail(w, http.StatusBadRequest, "bad_request")
+		return
+	}
+	store := d.sessionStore()
+	if store == nil {
+		mobileFail(w, http.StatusInternalServerError, "store_failed")
+		return
+	}
+	dir, err := session.UploadDir(store.BaseDir(), sessionID)
+	if err != nil {
+		mobileFail(w, http.StatusNotFound, "no_session")
+		return
+	}
+	path := filepath.Join(dir, name)
+	st, err := os.Stat(path)
+	if err != nil || !st.Mode().IsRegular() {
+		mobileFail(w, http.StatusNotFound, "no_such_file")
+		return
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		mobileFail(w, http.StatusNotFound, "no_such_file")
+		return
+	}
+	defer f.Close()
+	w.Header().Set("Content-Type", mobileMimeType(name))
+	w.Header().Set("Content-Length", fmt.Sprint(st.Size()))
+	w.Header().Set("Content-Disposition", "inline; filename="+filepath.Base(path))
+	_, _ = io.Copy(w, f)
 }
 
 // mobileMessageWithFiles builds the two strings one message needs once files are attached: what the

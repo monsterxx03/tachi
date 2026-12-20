@@ -64,7 +64,10 @@ type mobileMessage struct {
 	Title          string `json:"title,omitempty"`
 	ToolResult     string `json:"toolResult,omitempty"`
 	IsError        bool   `json:"isError,omitempty"`
-	Thinking       string `json:"thinking,omitempty"`
+	// Truncated：这条工具结果在线上只带了开头一段（与 tool_result 事件的 truncated 同一件事，
+	// 同一份上限）。不标出来，读者看到的是一段看起来完整、其实停在半句话的输出。
+	Truncated bool   `json:"truncated,omitempty"`
+	Thinking  string `json:"thinking,omitempty"`
 	// AutoExpand：这次调用是用户自己点名的（桌面的 /sh）。手机据此把卡片直接摊开——输出就是
 	// 他要看的东西。它只影响显示（见 session.Message.AutoExpand）。
 	AutoExpand bool `json:"autoExpand,omitempty"`
@@ -186,8 +189,8 @@ const (
 	mobileEvTerminalUpdated = "terminal_updated"
 	// mobileEvPlanUpdated carries an external ACP plan update (update_steps / session plan
 	// notification) as SavePlan JSON args, mirroring desktop's agent:plan event.
-	mobileEvPlanUpdated = "plan_updated"
-	mobileEvState           = "state"
+	mobileEvPlanUpdated  = "plan_updated"
+	mobileEvState        = "state"
 	mobileEvTps          = "tps"
 	mobileEvUsage        = "usage"
 	mobileEvCost         = "cost"

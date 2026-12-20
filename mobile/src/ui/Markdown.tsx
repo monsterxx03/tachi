@@ -12,6 +12,7 @@ import { copyText } from './clipboard';
 import { HighlightedCode } from './CodeHighlight';
 import { hapticSuccess } from './haptics';
 import { splitMarkdownBlocks } from './markdownSplit';
+import { refTokenAt } from './refs';
 import { Mermaid } from './Mermaid';
 
 /**
@@ -270,10 +271,52 @@ function cachedStyle(t: ThemeTokens, color: string, inUser: boolean, wide: boole
   return style;
 }
 
-// Allow file:// links to parse as normal clickable links instead of rendering raw markdown syntax.
+// Allow file:// links and our own tachi-ref: links to parse as normal clickable links instead of
+// rendering raw markdown syntax.
 const markdownIt = createMarkdownIt();
 const defaultValidateLink = markdownIt.validateLink.bind(markdownIt);
-markdownIt.validateLink = (url: string) => /^file:\/\//i.test(url) || defaultValidateLink(url);
+markdownIt.validateLink = (url: string) =>
+  /^file:\/\//i.test(url) || /^tachi-ref:/i.test(url) || defaultValidateLink(url);
+
+// 正文里的 #s:<id> / #a:<id> 是引用，不是普通文字：inline 规则把它们变成一条指向 tachi-ref: 的
+// 链接（点击由 onLinkPress 接住），规则和真正做展开的 agent/atfile 同一条 —— 只有会被展开的
+// 那些 token 才会被画成可点的（#include、C# 这些照旧是纯文本）。
+function tachiRefInline(state: {
+  src: string;
+  pos: number;
+  posMax: number;
+  push: (type: string, tag: string, nesting: number) => { attrs: [string, string][] | null; content: string };
+}, silent: boolean): boolean {
+  const start = state.pos;
+  const tok = refTokenAt(state.src, start);
+  if (!tok || tok.end > state.posMax) return false;
+  if (!silent) {
+    const open = state.push('link_open', 'a', 1);
+    open.attrs = [['href', `tachi-ref://${tok.kind}/${encodeURIComponent(tok.id)}`]];
+    const text = state.push('text', '', 0);
+    text.content = state.src.slice(start, tok.end);
+    state.push('link_close', 'a', -1);
+  }
+  state.pos = tok.end;
+  return true;
+}
+markdownIt.inline.ruler.push('tachi_ref', tachiRefInline);
+
+export type RefLinkHandlers = {
+  onOpenSession?: (id: string) => void;
+  onOpenAgent?: (id: string) => void;
+};
+
+const RefLinkContext = createContext<RefLinkHandlers | null>(null);
+
+export function RefLinkProvider({
+  onOpenSession,
+  onOpenAgent,
+  children,
+}: RefLinkHandlers & { children: React.ReactNode }) {
+  const value = useMemo(() => ({ onOpenSession, onOpenAgent }), [onOpenSession, onOpenAgent]);
+  return <RefLinkContext.Provider value={value}>{children}</RefLinkContext.Provider>;
+}
 
 const FileLinkContext = createContext<((path: string) => void) | null>(null);
 
@@ -307,6 +350,7 @@ export const Markdown = memo(function Markdown({
 }) {
   const { tokens: t } = useTheme();
   const onOpenFilePath = useContext(FileLinkContext);
+  const onOpenRef = useContext(RefLinkContext);
   const color = ink ?? t.text;
   const rules = cachedRules(t);
   const style = cachedStyle(t, color, ink != null, wide);
@@ -326,9 +370,23 @@ export const Markdown = memo(function Markdown({
         }
         return false;
       }
+      if (/^tachi-ref:/i.test(url)) {
+        const m = /^tachi-ref:\/\/(session|agent)\/(.*)$/i.exec(url);
+        if (m) {
+          let id = m[2];
+          try {
+            id = decodeURIComponent(id);
+          } catch {
+            /* 原样用 */
+          }
+          if (m[1].toLowerCase() === 'session') onOpenRef?.onOpenSession?.(id);
+          else onOpenRef?.onOpenAgent?.(id);
+        }
+        return false;
+      }
       return true;
     },
-    [onOpenFilePath],
+    [onOpenFilePath, onOpenRef],
   );
 
   return (

@@ -646,7 +646,13 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
 
     // 流式文字按 48ms 合批。首段立即挂起定时器，非文本事件（快照、工具边界、回合结束）
     // 到来前强制 flush，既保证边界零延迟，又把长回复期间的重排开销降低约三分之二。
-    const streamBuf = { text: '', thinking: '' };
+    // 服务端每吐一个 token 就跟着发一次 tps（速度），也并进同一个批次：一次 tps 一次
+    // 整屏重绘的话，跑的时候一秒几十次，把 48ms 合批省下来的开销又还回去了。
+    const streamBuf = {
+      text: '',
+      thinking: '',
+      tps: null as { tps: number; lastTps: number } | null,
+    };
     let streamTimer: ReturnType<typeof setTimeout> | null = null;
     // 攒着的字属于哪一段对话。换了会话（或从列表进另一段）之后，上一段没吐完的字
     // 绝不能落到新画面上——那会凭空长出一段没发生过的正文。
@@ -658,22 +664,32 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
       }
       streamBuf.text = '';
       streamBuf.thinking = '';
+      streamBuf.tps = null;
     };
     const flushStream = () => {
       if (streamTimer !== null) {
         clearTimeout(streamTimer);
         streamTimer = null;
       }
-      const { text, thinking } = streamBuf;
-      if (!text && !thinking) return;
+      const { text, thinking, tps } = streamBuf;
+      if (!text && !thinking && !tps) return;
       streamBuf.text = '';
       streamBuf.thinking = '';
+      streamBuf.tps = null;
       setChat((st) => {
         let next = st;
         if (thinking) next = applyEvent(next, { type: 'thinking', text: thinking }, 'mobile').state;
         if (text) next = applyEvent(next, { type: 'text', text }, 'mobile').state;
+        if (tps) next = applyEvent(next, { type: 'tps', ...tps }, 'mobile').state;
         return next;
       });
+    };
+    const scheduleStream = () => {
+      if (streamTimer !== null) return;
+      streamTimer = setTimeout(() => {
+        streamTimer = null;
+        flushStream();
+      }, STREAM_FLUSH_MS);
     };
     const queueStream = (kind: 'text' | 'thinking', text: string) => {
       if (streamOwner !== openIdRef.current) {
@@ -681,11 +697,15 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
         streamOwner = openIdRef.current;
       }
       streamBuf[kind] += text;
-      if (streamTimer !== null) return;
-      streamTimer = setTimeout(() => {
-        streamTimer = null;
-        flushStream();
-      }, STREAM_FLUSH_MS);
+      scheduleStream();
+    };
+    const queueTps = (tps: number, lastTps: number) => {
+      if (streamOwner !== openIdRef.current) {
+        dropStream();
+        streamOwner = openIdRef.current;
+      }
+      streamBuf.tps = { tps, lastTps };
+      scheduleStream();
     };
 
     const sock = new MobileSocket(pairing, {
@@ -695,6 +715,11 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
         if (ev.type === 'text' || ev.type === 'thinking') {
           if (!openIdRef.current) return;
           queueStream(ev.type, ev.text);
+          return;
+        }
+        if (ev.type === 'tps') {
+          if (!openIdRef.current) return;
+          queueTps(ev.tps, ev.lastTps);
           return;
         }
         if (ev.type === 'session_state') {

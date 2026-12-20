@@ -50,6 +50,7 @@
 | POST | `/v1/awake` | `{on, durationMin?}` | `{awake: AwakeState}`，改完立刻广播 |
 | GET | `/v1/sessions/{id}/page` | `?before=<index>&limit=<n>` | `{messages: [Message], hasMore, session}` |
 | POST | `/v1/sessions/{id}/files` | multipart，一个 `file` 部件 | `{file: UploadedFile}`，把文件存进这段会话自己的目录 |
+| GET | `/v1/sessions/{id}/uploads/{name}` | — | 文件本身，只认这段会话 `uploads/` 里的名字（气泡里画缩略图、点开看大图用） |
 | POST | `/v1/sessions/{id}/messages` | `{text, mode, attachments?}` | `{accepted: true}` |
 | POST | `/v1/sessions/{id}/stop` | — | `{accepted: true}` |
 | DELETE | `/v1/sessions/{id}` | — | `{accepted: true}` |
@@ -101,6 +102,7 @@
 - **文件树按需一层一层读，和桌面同一份逻辑**（`desktop/filetree.go` 的 `listWorkspaceDir`）：`tree` 只列一个目录，路径必须落在会话的某个工作目录里 —— 不在里面是 `403 forbidden`（和预览同一种拒绝），相对路径或没带 `path` 是 `400 bad_request`；`.git` 不列，被 `.gitignore` 忽略的照列（带 `ignored` 规则，手机上灰显）。目录读不了（已被删 / 权限）是 `200` + `error` 一句：路径是被允许的，「读不了」和「不许看」不是一回事。点文件预览复用已有的 `GET /v1/sessions/{id}/preview?path=`，所以文件树本身不新增第二种读文件的权限。
 - **终端只列活着的，画面是完整一屏**：`GET .../terminals` 是运行中的 AI 命令（等输入的也算）加辅助终端；AI 任务一结束就自己消失，结束那屏只有 AI 读快照用，不进这份列表。`TerminalSnapshot` 同时带 `html`（带颜色的画面，给界面画）和 `plain`（去样式的干净文本，给复制 / 发给 AI）；每次拿的都是完整当前状态，不靠补发增量。`mouseTracking` / `mouseAnyMotion` 是程序当前是否在收鼠标事件，`mouse` 端点只在它为真时才有意义；坐标是 0 基格，`action` 0 按 / 1 松 / 2 移动，`button` 1 左 2 右 3 中 4 滚上 5 滚下，`mods` 是 shift=1 ctrl=2 alt=4 meta=8 位掩码，编码（X10/SGR/URxvt/SGR-Pixels）由宿主按程序开的模式决定。终端操作失败统一是 409 `terminal_failed`（终端已结束、没有会话等）。
 - **附件端点不接受路径**：`attachmentId` 就是那次 `SendFile` 调用的 id，只回记录里反查，查不到就是 404。记录里的 `path` 可能是相对的，按那次调用所属会话的工作目录解析。这样「令牌 = 任意文件读取」这个洞从一开始就不存在。
+- **上传过的文件按名字取回来，同样不出这段会话的 `uploads/`**（`GET .../uploads/{name}`）：名字必须是一个路径元素、且文件确实在这段会话的 `uploads/` 里，否则 400 / 404 `no_such_file`。手机用它给气泡里自己发过的图片画缩略图、点开看大图；这和发送时按名字解析是同一条规则，令牌依旧读不到别处的文件。
 - **手机发文件是两步，而且第二步只认名字。** 上传（`POST .../files`）把字节写进**这段会话自己的目录**（`uploads/`，与 `pasted/` 并排：删会话一起删，绝不落进用户的工作区），回的是它存下来的 `name`、大小和 `kind`。发送时 `attachments` 递的就是那个 `name` —— 服务端只在**这段会话的 `uploads/` 里**按名字解析，递一个 `../../x` 或一个不存在的名字都是拒绝（`bad_request` / `no_such_upload`），不是跳过。所以令牌仍然不等于「读那台机器上任意文件」。
 - **文件不经过另一条路进模型**：解析出来的名字变成一句 `@<绝对路径>`，和桌面上拖进来的文件是同一个引用，展开（文本内联 / 图片变多模态 / 其它让 agent 用工具读）走 `atfile.Expand`。附件只是「这句话里带着几个文件」，没有第二种传输。
 - **气泡显示文件名，不显示路径**：记录里的 `displayContent` 是「用户的话 + 每行一个 `📎 <名字>`」（服务端 `mobileMessageWithFiles` 那一句，手机本地回声镜像同一条规则）。两边读的是同一条记录，所以桌面上看这段对话也是这句话。
@@ -194,7 +196,7 @@
 | `awake_changed` | `awake` | 这台电脑的「保持唤醒」变了：桌面托盘勾的、另一块屏改的、或者到点自己关的。**广播给每一条连接**，带着完整的 `AwakeState` —— 收到就照它画，不用再读什么 |
 | `lagged` | — | 你跟不上了，重读快照 |
 
-- 参数与结果都截断：一条 `ReadFile` 的结果可以有几十 KB，而手机屏幕本来就会折叠它们。**完整输出是桌面的事。**
+- 参数与结果都截断：一条 `ReadFile` 的结果可以有几十 KB，而手机屏幕本来就会折叠它们。**完整输出是桌面的事。** 快照里的 `toolResult` 走同一个上限、同样带 `truncated`，所以跑的时候和退出重进之后看到的是同一段。
 - `tool_start.autoExpand` 说的是「这次调用是**用户自己点名**的」（桌面的 `/sh`），所以它的输出就是要看的东西：手机要把卡片**直接摊开**，别让人再点一下才看见自己刚要求的输出。缺省/`false` 表示模型自己决定调用的，照旧折叠。这一条只是显示提示，不改任何数据。
 - `origin` 是 `desktop` / `mobile` / `badge` / `cron`：一块屏改了共享状态要告诉另一块，收到时**自己发的那条**不重复画。
 - `session_prefs` 没有 origin：这几个开关是**幂等**的共享状态，谁改的都要落到每一块屏上，收到就照它更新即可（开关写的是会话记录，事件只是让它立刻可见）。
@@ -223,9 +225,11 @@ SessionSummary  { id, title, projectName?, updatedAt, running, waiting, readOnly
                 昨天 / M月D日」——**别改成相对时间发过来**：那样「几点」只在发出去那一刻成立，
                 列表停在手机上几分钟就会说谎
 Message         { index, role, content, displayContent?, timestamp?, iteration?, seq?, turn?,
-                  toolName?, toolCallId?, args?, title?, toolResult?, isError?, thinking? }
+                  toolName?, toolCallId?, args?, title?, toolResult?, isError?, truncated?, thinking? }
                 role ∈ user / assistant / tool_call / tool_result / reminder
                 index 是它在会话记录文件里的绝对位置 —— 翻页游标就是它
+                toolResult 和 tool_result 事件一样截到 2 KiB，超出的那条带 truncated: true ——
+                快照与实时流用同一个上限、同一个标记，手机据此说「只显示了开头一段」
 Panels          { mcp:[{name, type, connected, needsAuth, loaded, tools}],
                   agents:{peers:[{name, label, id, url, note, reach, skills[], err}], checkedAt, anyChecked},
                   // id 是节点的**身份**（pin 住的那一个），也是 #a: 引用唯一认的东西。

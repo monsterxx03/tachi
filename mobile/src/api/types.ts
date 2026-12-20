@@ -78,6 +78,8 @@ export interface SessionMessage {
   title?: string;
   toolResult?: string;
   isError?: boolean;
+  /** 工具结果在线上只带了开头一段（2 KiB），完整输出只在电脑上 */
+  truncated?: boolean;
   /**
    * 这次调用是**用户自己点名**的（桌面的 /sh）——输出就是要看的东西，卡片直接摊开。
    * 只有实时那一轮带它：记录里没有这个字段（它是一次显示提示，不是对话内容）。

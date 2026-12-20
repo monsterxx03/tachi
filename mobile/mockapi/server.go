@@ -136,6 +136,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/sessions/{id}/tree", s.guard(s.handleTree))
 	mux.HandleFunc("GET /v1/sessions/{id}/preview", s.guard(s.handlePreview))
 	mux.HandleFunc("POST /v1/sessions/{id}/files", s.guard(s.handleUpload))
+	mux.HandleFunc("GET /v1/sessions/{id}/uploads/{name}", s.guard(s.handleUploadFile))
 	mux.HandleFunc("GET /v1/sessions/{id}/panels", s.guard(s.handlePanels))
 	mux.HandleFunc("GET /v1/sessions/{id}/terminals", s.guard(s.handleTerminals))
 	mux.HandleFunc("POST /v1/sessions/{id}/terminals/shell", s.guard(s.handleStartShell))
@@ -592,10 +593,44 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	sess.Uploads = append(sess.Uploads, name)
+	if sess.UploadData == nil {
+		sess.UploadData = map[string][]byte{}
+	}
+	sess.UploadData[name] = buf
 	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"file": map[string]any{"name": name, "size": len(buf), "kind": kind},
 	})
+}
+
+// handleUploadFile 把那次上传的字节原样还回去（真实服务端同样只认这段会话 uploads/ 里的名字）。
+func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request) {
+	sess := s.get(r.PathValue("id"))
+	if sess == nil {
+		fail(w, http.StatusNotFound, "no_session")
+		return
+	}
+	name := r.PathValue("name")
+	s.mu.Lock()
+	data, ok := sess.UploadData[name]
+	s.mu.Unlock()
+	if !ok {
+		fail(w, http.StatusNotFound, "no_such_file")
+		return
+	}
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".png":
+		w.Header().Set("Content-Type", "image/png")
+	case ".jpg", ".jpeg":
+		w.Header().Set("Content-Type", "image/jpeg")
+	case ".gif":
+		w.Header().Set("Content-Type", "image/gif")
+	case ".webp":
+		w.Header().Set("Content-Type", "image/webp")
+	default:
+		w.Header().Set("Content-Type", "application/octet-stream")
+	}
+	_, _ = w.Write(data)
 }
 
 func (s *Server) handleFile(w http.ResponseWriter, r *http.Request) {

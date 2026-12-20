@@ -1359,3 +1359,49 @@ func TestMobileGzip(t *testing.T) {
 		t.Fatal("文件下载被压缩了")
 	}
 }
+
+// TestMobileSnapshotTruncatesToolResults: the wire carries the SAME cut and the same flag for a
+// tool result in the snapshot as in the live event — otherwise reopening a conversation suddenly
+// pulls tens of KB and the reader never learns the half sentence they saw was cut.
+func TestMobileSnapshotTruncatesToolResults(t *testing.T) {
+	d, sm := newMobileApp(t)
+	s, err := sm.New("p", t.TempDir())
+	if err != nil {
+		t.Fatalf("new session: %v", err)
+	}
+	big := strings.Repeat("x", mobileToolResultLimit+100)
+	writeRecords(t, s.ID,
+		`{"type":"user","content":"run it"}`,
+		`{"type":"tool_call","name":"Bash","tool_call_id":"c1","args":{}}`,
+		`{"type":"tool_result","name":"Bash","tool_call_id":"c1","result":"`+big+`"}`,
+		`{"type":"tool_call","name":"Bash","tool_call_id":"c2","args":{}}`,
+		`{"type":"tool_result","name":"Bash","tool_call_id":"c2","result":"short"}`,
+	)
+
+	page, _, _, err := d.mobilePage(s.ID, 0, 0)
+	if err != nil {
+		t.Fatalf("page: %v", err)
+	}
+	var gotBig, gotSmall *mobileMessage
+	for i := range page {
+		if page[i].Role != "tool_result" {
+			continue
+		}
+		if page[i].ToolCallID == "c1" {
+			gotBig = &page[i]
+		} else {
+			gotSmall = &page[i]
+		}
+	}
+	if gotBig == nil || gotSmall == nil {
+		t.Fatalf("tool results missing from page: %+v", page)
+	}
+	if len(gotBig.ToolResult) != mobileToolResultLimit || !gotBig.Truncated {
+		t.Errorf("big result: len=%d truncated=%v, want len=%d truncated=true",
+			len(gotBig.ToolResult), gotBig.Truncated, mobileToolResultLimit)
+	}
+	if gotSmall.ToolResult != "short" || gotSmall.Truncated {
+		t.Errorf("small result = %q truncated=%v, want untouched and not truncated",
+			gotSmall.ToolResult, gotSmall.Truncated)
+	}
+}

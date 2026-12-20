@@ -2,6 +2,7 @@ import { Feather } from '@expo/vector-icons';
 import { StatusBar } from 'expo-status-bar';
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Alert,
   AppState,
   BackHandler,
   Keyboard,
@@ -34,7 +35,8 @@ import { Chat } from './src/ui/Chat';
 import { FileTree } from './src/ui/FileTree';
 import { FileViewer } from './src/ui/FileViewer';
 import { previewMimeType } from './src/ui/fileKind';
-import { FileLinkProvider } from './src/ui/Markdown';
+import { FileLinkProvider, RefLinkProvider } from './src/ui/Markdown';
+import { copyText } from './src/ui/clipboard';
 import { Pairing } from './src/ui/Pairing';
 import { planFromVO, type PlanData } from './src/ui/plan';
 import { SessionInfo } from './src/ui/SessionInfo';
@@ -120,6 +122,9 @@ interface ChatPaneProps {
   tailnetReconnecting: boolean;
   openFile: AttachmentRef | null;
   setOpenFile: (f: AttachmentRef | null) => void;
+  /** 手机上传过的一张图（按存下来的名字）：点气泡缩略图后打开的那一张 */
+  openUpload: string | null;
+  setOpenUpload: (name: string | null) => void;
   previewPath: string | null;
   setPreviewPath: (p: string | null) => void;
   onToggleList?: () => void;
@@ -173,6 +178,8 @@ const ChatPane = memo(function ChatPane({
   tailnetReconnecting,
   openFile,
   setOpenFile,
+  openUpload,
+  setOpenUpload,
   previewPath,
   setPreviewPath,
   onToggleList,
@@ -193,7 +200,7 @@ const ChatPane = memo(function ChatPane({
   const showTerminalRef = useRef(showTerminal);
   showTerminalRef.current = showTerminal;
   const overlayOpenRef = useRef(false);
-  overlayOpenRef.current = Boolean(openFile || previewPath || showInfo || showFiles);
+  overlayOpenRef.current = Boolean(openFile || openUpload || previewPath || showInfo || showFiles);
   const attachmentsRef = useRef(chat.snapshot?.attachments);
   attachmentsRef.current = chat.snapshot?.attachments;
 
@@ -277,6 +284,39 @@ const ChatPane = memo(function ChatPane({
     const { panels } = await loadPanels();
     return panels?.agents.peers ?? [];
   }, [loadPanels]);
+  // 气泡里的 #s: / #a: 引用（见 ui/Markdown 的 tachiRefInline）：会话直接打开，节点弹出身份可复制。
+  const onOpenSessionRef = useCallback((id: string) => void open(id), [open]);
+  const onOpenAgentRef = useCallback(
+    (id: string) => {
+      void loadPanels().then(({ panels }) => {
+        const rows = panels?.agents.peers ?? [];
+        const matches = rows.filter((row) => row.id && (row.id === id || row.id.startsWith(id)));
+        const hit = matches.length === 1 ? matches[0] : null;
+        let detail = `#a:${id}`;
+        if (hit) {
+          detail += `\n${hit.label || hit.name || hit.id}`;
+          if (hit.reach) detail += ` · ${hit.reach}`;
+          if (hit.note) detail += `\n${hit.note}`;
+        } else if (matches.length > 1) {
+          detail += '\n有多台节点匹配这个前缀';
+        } else {
+          detail += '\n本机没有这台节点的记录';
+        }
+        Alert.alert('节点引用', detail, [
+          { text: '复制身份', onPress: () => void copyText(id) },
+          { text: '关闭', style: 'cancel' },
+        ]);
+      });
+    },
+    [loadPanels],
+  );
+  // 手机上传过的文件按名字取（气泡里的图片缩略图和点开大图）：令牌走请求头，名字只在
+  // 这段会话自己的 uploads/ 里解析。
+  const uploadSource = useCallback(
+    (name: string) => (pairing && openId ? api.uploadFileSource(pairing, openId, name) : null),
+    [pairing, openId],
+  );
+  const onOpenUpload = useCallback((name: string) => setOpenUpload(name), [setOpenUpload]);
   const fileSource = useCallback(
     (a: AttachmentRef) => (pairing && openId ? api.file(pairing, openId, a) : null),
     [pairing, openId],
@@ -310,6 +350,23 @@ const ChatPane = memo(function ChatPane({
 
   if (openFile && pairing && openId)
     return <FileViewer pairing={pairing} sessionId={openId} file={openFile} onClose={onCloseFile} />;
+
+  if (openUpload && pairing && openId)
+    return (
+      <FileViewer
+        pairing={pairing}
+        sessionId={openId}
+        file={{
+          id: openUpload,
+          name: openUpload,
+          mimeType: previewMimeType(openUpload),
+          size: 0,
+          downloadable: false,
+        }}
+        sourceOverride={api.uploadFileSource(pairing, openId, openUpload)}
+        onClose={() => setOpenUpload(null)}
+      />
+    );
 
   if (previewPath && pairing && openId) {
     const baseName = previewPath.split('/').pop() || previewPath;
@@ -345,6 +402,7 @@ const ChatPane = memo(function ChatPane({
       <View style={styles.root}>
         <View style={StyleSheet.absoluteFill} pointerEvents={showTerminal || showFiles ? 'none' : 'auto'}>
           <FileLinkProvider onOpenPath={onOpenPreviewPath}>
+            <RefLinkProvider onOpenSession={onOpenSessionRef} onOpenAgent={onOpenAgentRef}>
             <Chat
               sessions={sessions}
               machine={devices[activeDevice]?.label}
@@ -370,6 +428,8 @@ const ChatPane = memo(function ChatPane({
               notices={chat.notices}
               onDismissNotice={dismissNotice}
               fileSource={fileSource}
+              uploadSource={uploadSource}
+              onOpenUpload={onOpenUpload}
               onBack={close}
               onToggleList={onToggleList}
               onDecide={onDecide}
@@ -392,6 +452,7 @@ const ChatPane = memo(function ChatPane({
               onRename={renameSession}
               onEdgeBack={onToggleList ?? close}
             />
+            </RefLinkProvider>
           </FileLinkProvider>
         </View>
         {showFiles && pairing && openId ? (
@@ -472,6 +533,7 @@ function Shell() {
   const [showFiles, setShowFiles] = useState(false);
   const [terminalTarget, setTerminalTarget] = useState('');
   const [openFile, setOpenFile] = useState<AttachmentRef | null>(null);
+  const [openUpload, setOpenUpload] = useState<string | null>(null);
   const [previewPath, setPreviewPath] = useState<string | null>(null);
   const [sideCollapsed, setSideCollapsed] = useState(false);
   const onOpenTerminal = useCallback((name?: string) => {
@@ -532,6 +594,10 @@ function Shell() {
         setOpenFile(null);
         return true;
       }
+      if (openUpload) {
+        setOpenUpload(null);
+        return true;
+      }
       if (previewPath) {
         setPreviewPath(null);
         return true;
@@ -572,7 +638,7 @@ function Shell() {
       return false;
     });
     return () => sub.remove();
-  }, [openFile, previewPath, showTerminal, showFiles, showInfo, showNew, showSettings, deviceDetail, addingDevice, openIdRef, closeChat, wide, sideCollapsed]);
+  }, [openFile, openUpload, previewPath, showTerminal, showFiles, showInfo, showNew, showSettings, deviceDetail, addingDevice, openIdRef, closeChat, wide, sideCollapsed]);
 
   useEffect(() => {
     const sub = AppState.addEventListener('change', (state) => {
@@ -672,6 +738,8 @@ function Shell() {
     tailnetReconnecting: m.tailnet.view.phase === 'starting',
     openFile,
     setOpenFile,
+    openUpload,
+    setOpenUpload,
     previewPath,
     setPreviewPath,
   };

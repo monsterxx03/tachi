@@ -1,6 +1,6 @@
 import type { SessionSummary } from '../api/types';
 import type { AgentPanelRow } from '../api/types';
-import { agentRef, candidateNamespaces, hashQuery, hashRefAt, matchAgents, matchSessions, sessionRef, spliceRef } from './refs';
+import { agentRef, candidateNamespaces, hashQuery, hashRefAt, matchAgents, matchSessions, refTokenAt, sessionRef, spliceRef } from './refs';
 
 function session(id: string, title: string): SessionSummary {
   return { id, title, updatedAt: '刚刚', running: false, waiting: '', readOnly: false, heldByTask: false };
@@ -81,6 +81,24 @@ describe('matchSessions', () => {
 
   it('stops at the limit', () => {
     expect(matchSessions(rows, '', 's9', 2).map((s) => s.id)).toEqual(['s1', 's2']);
+  });
+});
+
+describe('refTokenAt', () => {
+  it('finds a session or agent reference in running text', () => {
+    expect(refTokenAt('看看 #s:abc123 吧', 3)).toEqual({ kind: 'session', id: 'abc123', end: 12 });
+    expect(refTokenAt('#a:9e47c7a3', 0)).toEqual({ kind: 'agent', id: '9e47c7a3', end: 11 });
+  });
+
+  it('follows the same boundary rule as the expander', () => {
+    expect(refTokenAt('C#s:abc', 1)).toBeNull();
+    expect(refTokenAt('foo#a:abc', 3)).toBeNull();
+  });
+
+  it('only recognises the two prefixes with a non-empty id', () => {
+    expect(refTokenAt('#include', 0)).toBeNull();
+    expect(refTokenAt('#s:', 0)).toBeNull();
+    expect(refTokenAt('#a:', 0)).toBeNull();
   });
 });
 

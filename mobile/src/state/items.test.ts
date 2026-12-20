@@ -52,13 +52,17 @@ beforeEach(() => {
  * 三块在渲染时是分开算的（历史、实时、待答各一个纯函数，见 items.ts）—— 历史不跟着
  * 每个字重建，是这次拆开的全部原因。这里拼回一条线，让断言的语义和拆分前一致。
  */
+function itemsOf(s: Snapshot): Item[] {
+  return buildItems(s.messages);
+}
+
 function screen(s: Snapshot, live: Live): Item[] {
-  return [...buildItems(s), ...buildLiveTail(live), ...buildAskItems(s)];
+  return [...buildItems(s.messages), ...buildLiveTail(live), ...buildAskItems(s.asks, s.messages[0])];
 }
 
 describe('buildItems —— 一轮的过程折成一行', () => {
   it('一轮里的工具（含失败步骤）都收进过程折叠，答案留在外面', () => {
-    const items = buildItems(
+    const items = itemsOf(
       snap([
         user('看一下接口'),
         assistant('我先扫一遍'),
@@ -93,7 +97,7 @@ describe('buildItems —— 一轮的过程折成一行', () => {
   });
 
   it('中间夹着 thinking 和内容为空的 assistant，仍然折在一起（真实记录就是这个形状）', () => {
-    const items = buildItems(
+    const items = itemsOf(
       snap([
         user('改一下'),
         call('a'),
@@ -124,7 +128,7 @@ describe('buildItems —— 一轮的过程折成一行', () => {
   });
 
   it('两条用户消息之间各折各的，不跨轮', () => {
-    const items = buildItems(
+    const items = itemsOf(
       snap([
         user('第一轮'),
         call('a'),
@@ -150,7 +154,7 @@ describe('buildItems —— 一轮的过程折成一行', () => {
   });
 
   it('只有思考、没有工具的一轮：折成「思考 N 段」那一条，展开是原文', () => {
-    const items = buildItems(
+    const items = itemsOf(
       snap([
         user('想想'),
         assistant('', '第一段思考'),
@@ -169,7 +173,7 @@ describe('buildItems —— 一轮的过程折成一行', () => {
   });
 
   it('一轮里写了两段话、没有工具：前一段是过程，后一段才是答案', () => {
-    const items = buildItems(snap([user('讲讲'), assistant('先说背景'), assistant('结论是这些')]));
+    const items = itemsOf(snap([user('讲讲'), assistant('先说背景'), assistant('结论是这些')]));
     expect(items.map((i) => i.kind)).toEqual(['msg', 'process', 'msg']);
     const fold = items[1];
     if (fold.kind !== 'process') throw new Error('没有过程项');
@@ -179,7 +183,7 @@ describe('buildItems —— 一轮的过程折成一行', () => {
   });
 
   it('SendFile 不折进过程：它是交付物，露在本轮结尾', () => {
-    const items = buildItems(
+    const items = itemsOf(
       snap([user('把周报发我'), call('a', 'SendFile'), resultOf('a'), assistant('发你了')]),
     );
     // 过程那一行不该出现：折起来等于把「文件在哪」的答案藏在要展开的行后面
@@ -192,7 +196,7 @@ describe('buildItems —— 一轮的过程折成一行', () => {
   });
 
   it('只有一个工具时照旧画成一张卡（折一行没有意义）', () => {
-    const items = buildItems(snap([user('跑一下'), call('a'), resultOf('a')]));
+    const items = itemsOf(snap([user('跑一下'), call('a'), resultOf('a')]));
     expect(items.map((i) => i.kind)).toEqual(['msg', 'msg']);
     expect(items[1].kind === 'msg' && items[1].msg.role).toBe('tool_call');
   });

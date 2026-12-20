@@ -1,4 +1,4 @@
-import type { PendingAsk, SessionMessage, Snapshot } from '../api/types';
+import type { PendingAsk, SessionMessage } from '../api/types';
 import type { Live, ToolRun } from './chat';
 
 /**
@@ -111,6 +111,7 @@ function liveToolStep(tool: ToolRun): Extract<ProcessStep, { kind: 'tool' }> {
               toolCallId: tool.id,
               toolResult: tool.result,
               isError: tool.isError,
+              truncated: tool.truncated,
             },
     },
   };
@@ -155,9 +156,9 @@ function liveTurn(live: Live): { steps: ProcessStep[]; conclusion: string; files
   return { steps, conclusion, files };
 }
 
-export function buildItems(snapshot: Snapshot): Item[] {
+export function buildItems(messages: SessionMessage[]): Item[] {
   const results = new Map<string, SessionMessage>();
-  for (const m of snapshot.messages) {
+  for (const m of messages) {
     if (m.role === 'tool_result' && m.toolCallId) results.set(m.toolCallId, m);
   }
 
@@ -195,7 +196,7 @@ export function buildItems(snapshot: Snapshot): Item[] {
     files = [];
   };
 
-  snapshot.messages.forEach((m, i) => {
+  messages.forEach((m, i) => {
     if (m.role === 'tool_result') return; // 跟着它的 tool_call 一起画
     // key 用**记录序号**，不是数组位置：往上翻页时前面插进一整页，按位置生成的话每一条
     // 的 key 都会变，列表就认不出「读者正看着哪条」了（滚动位置会跳）。
@@ -262,6 +263,6 @@ export function buildLiveTail(live: Live): Item[] {
  * 待答项：读者现在唯一该做的事，画在**视觉最底部**——实时那一轮在它上面，
  * 正在跑的内容永远不能把卡片挤到看不见的地方。
  */
-export function buildAskItems(snapshot: Snapshot): Item[] {
-  return snapshot.asks.map((ask, i) => ({ kind: 'msg', key: `ask${i}`, msg: snapshot.messages[0], ask }));
+export function buildAskItems(asks: PendingAsk[], placeholder: SessionMessage): Item[] {
+  return asks.map((ask, i) => ({ kind: 'msg', key: `ask${i}`, msg: placeholder, ask }));
 }

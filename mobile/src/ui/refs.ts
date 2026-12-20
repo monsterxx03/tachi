@@ -124,6 +124,32 @@ export function matchSessions(sessions: SessionSummary[], rest: string, currentI
 }
 
 /**
+ * 一个已经在文本里的引用记号：从 pos 开始的 `#s:<id>` 或 `#a:<id>`。
+ *
+ * 和 `atfile.Expand` 读回去的是同一条规则（行首或空白之后开始、到下一个空白为止，只认两个
+ * 前缀、id 不能为空）—— 消息里把引用画成可点的东西时，必须只有真的会被展开的那几个才可点。
+ */
+export type RefToken = { kind: 'session' | 'agent'; id: string; end: number };
+
+export function refTokenAt(text: string, pos: number): RefToken | null {
+  if (text[pos] !== HASH_REF_MARK) return null;
+  if (pos > 0 && !isRefBoundary(text[pos - 1])) return null;
+  let end = pos + 1;
+  while (end < text.length && !isRefBoundary(text[end])) end++;
+  const body = text.slice(pos + 1, end);
+  const prefixes: [string, RefToken['kind']][] = [
+    [HASH_SESSION_PREFIX, 'session'],
+    [HASH_AGENT_PREFIX, 'agent'],
+  ];
+  for (const [prefix, kind] of prefixes) {
+    if (body.startsWith(prefix) && body.length > prefix.length) {
+      return { kind, id: body.slice(prefix.length), end };
+    }
+  }
+  return null;
+}
+
+/**
  * 把 [start, end) 换成 text，返回新的文本与光标落点。
  *
  * 插入的引用后面补一个空格（后面已经跟着空白时不补，包括文本末尾）：引用到下一个空白为止，
