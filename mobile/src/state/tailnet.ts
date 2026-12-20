@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AppState } from 'react-native';
+import {
+  discoverInstances,
+  instancesFromFound,
+  type FoundInstance,
+  type TailnetInstance,
+} from '../api/discover';
 import { loadTailnetPrefs, saveTailnetPrefs, type TailnetPrefs } from '../api/storage';
 import {
+  listTailnetPeers,
   readTailnetStatus,
   startTailnet,
   stopTailnet,
@@ -12,11 +20,21 @@ import {
 /** 第一次没填设备名时用的名字（和电脑端默认名一样只是个好认的串） */
 export const DEFAULT_TAILNET_HOSTNAME = 'tachi-phone';
 
+/** 节点开着时，多久重新探一次 tailnet 里的 Tachi 实例（要给每台发 ping，别太密） */
+const INSTANCES_POLL_MS = 10_000;
+
 const NO_PREFS: TailnetPrefs = { enabled: false, authKey: '', hostname: '' };
 
 export interface TailnetApi {
   /** 界面读的那份状态（不含授权 key 和网关令牌） */
   view: TailnetView;
+  /**
+   * tailnet 里**能配对的 Tachi 实例**（探到了的 `tachi-*`），不是所有 tailscale 设备：
+   * 名字、延迟、走哪条路、地址。定位与 `tachi tailnet` 那张表同源，只是筛掉非 Tachi 的。
+   */
+  instances: TailnetInstance[];
+  /** 立刻重新探一次（卡片上的刷新按钮） */
+  refreshInstances: () => Promise<void>;
   /** 开启：存下 key 和设备名，起内嵌节点。返回后 view 已经是新状态 */
   start: (authKey: string, hostname: string) => Promise<void>;
   /** 断开：节点关掉，key 和设备名留着，下次点开启不用再粘一遍 */
@@ -33,6 +51,8 @@ export function useTailnet(onUp: () => void): TailnetApi {
   const [prefs, setPrefs] = useState<TailnetPrefs>(NO_PREFS);
   const [native, setNative] = useState<TailnetNativeStatus>({ running: false });
   const [starting, setStarting] = useState(false);
+  // found 是探到的原始结果（配对要用 ping 里的 deviceId / urls）；instances 是卡片上显示的那份
+  const [found, setFound] = useState<FoundInstance[]>([]);
   const onUpRef = useRef(onUp);
   onUpRef.current = onUp;
 
@@ -93,6 +113,7 @@ export function useTailnet(onUp: () => void): TailnetApi {
     await saveTailnetPrefs(next);
     await stopTailnet();
     setNative({ running: false });
+    setFound([]);
   }, []);
 
   const view = useMemo<TailnetView>(() => {
@@ -142,5 +163,35 @@ export function useTailnet(onUp: () => void): TailnetApi {
     };
   }, [prefs, native, starting]);
 
-  return { view, start, stop };
+  const refreshInstances = useCallback(async () => {
+    const peers = await listTailnetPeers();
+    setFound(await discoverInstances(peers));
+  }, []);
+
+  const instances = useMemo(() => instancesFromFound(found), [found]);
+
+  // 节点开着时定时探一次（只有前台才探：后台探是拿电量换一个没人看的表）。
+  const running = view.phase === 'running';
+  useEffect(() => {
+    if (!running) {
+      setFound([]);
+      return;
+    }
+    let cancelled = false;
+    const tick = async () => {
+      const peers = await listTailnetPeers();
+      const next = await discoverInstances(peers);
+      if (!cancelled) setFound(next);
+    };
+    void tick();
+    const timer = setInterval(() => {
+      if (AppState.currentState === 'active') void tick();
+    }, INSTANCES_POLL_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [running]);
+
+  return { view, instances, refreshInstances, start, stop };
 }

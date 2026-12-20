@@ -16,7 +16,7 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")/.." && pwd)"
-root="$(cd "$here/../../../.." && pwd)"
+root="$(cd "$here/../../.." && pwd)"
 cd "$root"
 
 target="${1:-all}"
@@ -42,8 +42,7 @@ build_android() {
     fi
     export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$latest"
   fi
-  echo "==> 编 Android（$ANDROID_NDK_HOME）"
-  gomobile init -ndk "$ANDROID_NDK_HOME" >/dev/null
+  echo "==> 编 Android（${ANDROID_NDK_HOME}）"
   local tmp
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' RETURN
@@ -58,11 +57,12 @@ build_android() {
 
 build_ios() {
   echo "==> 编 iOS"
-  local out="$here/ios/Tailnetgo.xcframework.new"
-  rm -rf "$out"
-  gomobile bind -target=ios -o "$out" ./mobile/tailnetgo
+  local tmp
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' RETURN
+  gomobile bind -target=ios -o "$tmp/Tailnetgo.xcframework" ./mobile/tailnetgo
   rm -rf "$here/ios/Tailnetgo.xcframework"
-  mv "$out" "$here/ios/Tailnetgo.xcframework"
+  mv "$tmp/Tailnetgo.xcframework" "$here/ios/Tailnetgo.xcframework"
   echo "    -> ios/Tailnetgo.xcframework"
 }
 

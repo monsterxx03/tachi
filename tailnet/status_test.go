@@ -37,7 +37,7 @@ func TestReadReportForwardsAndDisabled(t *testing.T) {
 	require.Equal(t, "tachi-test", rep.Hostname)
 	require.Equal(t, []Forward{
 		{Port: 7080, Target: "127.0.0.1:7080"},
-		{Port: 8787, Target: "127.0.0.1:8787"},
+		{Port: 8787, Target: "127.0.0.1:8787", Mobile: true},
 	}, rep.Forwards)
 
 	cfg := &config.Config{}

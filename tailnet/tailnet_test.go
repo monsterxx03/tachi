@@ -50,7 +50,7 @@ func TestOptionsFromConfigCarriesTheBlockAndForwards(t *testing.T) {
 	require.Equal(t, config.TailnetDir(), o.DataDir)
 	require.Equal(t, []Forward{
 		{Port: 7080, Target: "127.0.0.1:7080"},
-		{Port: 8787, Target: "127.0.0.1:8787"},
+		{Port: 8787, Target: "127.0.0.1:8787", Mobile: true},
 	}, o.Forwards)
 }
 
@@ -60,7 +60,7 @@ func TestForwardsSkipPortsThatCannotBeNamed(t *testing.T) {
 	cfg.Node.Listen = "127.0.0.1:0" // a kernel-chosen port has no name to expose
 	cfg.Mobile.Enabled = true
 	cfg.Mobile.Listen = "192.168.5.40:8787" // a concrete address keeps its own host as target
-	require.Equal(t, []Forward{{Port: 8787, Target: "192.168.5.40:8787"}}, ForwardsFromConfig(cfg))
+	require.Equal(t, []Forward{{Port: 8787, Target: "192.168.5.40:8787", Mobile: true}}, ForwardsFromConfig(cfg))
 
 	cfg.Node.Enabled = false
 	cfg.Mobile.Enabled = false
@@ -158,7 +158,7 @@ func TestForwardPipesToLocalTarget(t *testing.T) {
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go forwardLoop(ctx, front, target.Addr().String(), logger.New("tailnet-test"))
+	go forwardLoop(ctx, front, Forward{Target: target.Addr().String()}, nil, "", logger.New("tailnet-test"))
 	t.Cleanup(func() { _ = front.Close() })
 
 	conn, err := net.Dial("tcp", front.Addr().String())

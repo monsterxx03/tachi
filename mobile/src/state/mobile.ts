@@ -15,6 +15,7 @@ import { deviceKey, loadDevices, saveDevices, type Device } from '../api/storage
 import { deviceLabel } from '../api/label';
 import { parseDeepLink } from '../api/link';
 import type { PickedFile } from '../api/pick';
+import { pairDiscovered } from '../api/discover';
 import type { AwakeState, CommandDef, Panels, PendingMessage, ProjectRef, SessionSummary, UploadedFile } from '../api/types';
 import { MobileSocket, type WsStatus } from '../api/ws';
 import { commandTitle, FALLBACK_MOBILE_COMMANDS, skipsLocalEcho } from '../ui/slash';
@@ -30,6 +31,11 @@ import { useTailnet, type TailnetApi } from './tailnet';
 const DROP_HEAL_GAP_MS = 5_000;
 /** 探测全失败时换地址的节流。它比探测间隔长：换过去之后要留出重连的时间，否则会来回跳。 */
 const ROTATE_GAP_MS = 12_000;
+/**
+ * tailnet 自动发现多久跑一轮（只在前台）。发现的就是局域网/越网都走同一条路：
+ * 探 tailnet 里在线设备的 8787，是 Tachi 就领令牌、加进设备簿。
+ */
+const DISCOVERY_INTERVAL_MS = 60_000;
 
 /**
  * 首页那一列多久重新问一遍每台电脑。
@@ -512,6 +518,8 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
 
   // 内嵌 tailnet 节点起来之后：地址表里那些 100.x 的候选现在才连得上，重新比一遍地址；
   // 正在断着的 socket 也立刻重连一次（它自己下一次重试可能要等十秒）。
+  const tailnetUpRef = useRef(false);
+  const discoveringRef = useRef(false);
   const healAfterTailnetUp = useCallback(() => {
     const cur = devicesRef.current[activeDeviceRef.current];
     if (cur) void heal(cur);
@@ -520,6 +528,9 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
   }, [heal, refreshAll]);
 
   const tailnet = useTailnet(healAfterTailnetUp);
+  tailnetUpRef.current = tailnet.view.phase === 'running';
+  const tailnetInstancesRef = useRef(tailnet.instances);
+  tailnetInstancesRef.current = tailnet.instances;
 
   // 启动时读一次「记住的电脑」：列表 + 当前那一台；同时把上次看到的会话列表画出来
   useEffect(() => {
@@ -920,6 +931,78 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
     [activate],
   );
 
+  /**
+   * 在同一个 tailnet 里自动找其它 Tachi 并配对（不用扫码、也不用去那台机器上点）：
+   * 探 tailnet 里在线设备的 8787，响应的就是一台 Tachi；已经不是已知设备的，就向它领
+   * 配对令牌（`/v1/pair`）后加进设备簿。
+   *
+   * 一台都还没有时（刚装好的手机）直接连上第一台，跳过配对页；已经有设备时只往列表里加，
+   * **不切走**读者正在看的那一台。发现是尽力而为：探不到、领不到都不打断界面。
+   */
+  const discoverTailnet = useCallback(async () => {
+    if (!tailnetUpRef.current || discoveringRef.current) return;
+    // 能配对的 Tachi 实例由 useTailnet 定时探好（卡片上列的也是这份），这里只管配对
+    const found = tailnetInstancesRef.current;
+    if (found.length === 0) return;
+    discoveringRef.current = true;
+    try {
+      const before = devicesRef.current;
+      const knownIds = new Set(before.map((d) => d.deviceId).filter((x): x is string => !!x));
+      const knownAddrs = new Set(before.flatMap((d) => normalizeAddresses(d)));
+      const additions: Device[] = [];
+      for (const f of found) {
+        if (f.ping.deviceId && knownIds.has(f.ping.deviceId)) continue;
+        if (knownAddrs.has(f.url)) continue;
+        const paired = await pairDiscovered(f.url, f.ping);
+        if (!paired) continue;
+        additions.push({
+          ...paired,
+          label: deviceLabel({ hostname: f.ping.hostname, name: f.ping.name }, paired.baseUrl),
+          hostname: f.ping.hostname,
+        });
+        if (paired.deviceId) knownIds.add(paired.deviceId);
+        knownAddrs.add(paired.baseUrl);
+      }
+      if (additions.length === 0) return;
+      // 探测期间读者可能手动加过 / 删过设备：落盘前按最新的列表再对一遍
+      const base = devicesRef.current;
+      const fresh = additions.filter(
+        (a) =>
+          !base.some(
+            (d) => (a.deviceId && d.deviceId === a.deviceId) || d.baseUrl === a.baseUrl,
+          ),
+      );
+      if (fresh.length === 0) return;
+      const next = [...base, ...fresh];
+      devicesRef.current = next;
+      if (base.length === 0) {
+        // 刚装好、一台设备都没有：直接连上刚发现的第一台，跳过配对页
+        await activate(next, 0);
+      } else {
+        setDevices(next);
+        await saveDevices(next, activeDeviceRef.current);
+      }
+    } catch {
+      // 发现失败就是「这次没找到」
+    } finally {
+      discoveringRef.current = false;
+    }
+  }, [activate]);
+
+  // 节点刚起来、或回前台时立刻找一次；开着时每分锟再找一次（只在前台）
+  const instanceSig = tailnet.instances.map((i) => `${i.url}#${i.ping.deviceId ?? ''}`).join('|');
+  useEffect(() => {
+    if (tailnet.view.phase === 'running' && instanceSig !== '') void discoverTailnet();
+  }, [tailnet.view.phase, instanceSig, discoverTailnet]);
+
+  useEffect(() => {
+    if (!ready || tailnet.view.phase !== 'running') return;
+    const timer = setInterval(() => {
+      if (AppState.currentState === 'active') void discoverTailnet();
+    }, DISCOVERY_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, [ready, tailnet.view.phase, discoverTailnet]);
+
   // 改名是本地的事：devices 是这台手机自己的簿子，那台机器并不知道（也不需要知道）。
   // 它刻意不走 activate —— 改名不该断开并重连一条正在用的 WebSocket。
   const renameDevice = useCallback(
@@ -1050,10 +1133,11 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
     [activate, activeDevice],
   );
 
-  /** 下拉刷新 = 把所有电脑都问一遍（不是只问当前这台） */
+  /** 下拉刷新 = 把所有电脑都问一遍（不是只问当前这台），顺手再找一遍 tailnet */
   const refresh = useCallback(async () => {
     await refreshAll();
-  }, [refreshAll]);
+    void discoverTailnet();
+  }, [refreshAll, discoverTailnet]);
 
   /** 回到前台时用：挂后台期间可能什么都没收到，回来先重读一遍 */
   const reloadCurrent = useCallback(async () => {
@@ -1066,7 +1150,9 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
     void heal(pairing);
     // 所有机器一起重读：挂后台期间别的机器上也发生了事，只重读当前这台会留下过时的列表
     await refreshAll();
-  }, [reload, pairing, heal, refreshAll]);
+    // 回前台也顺带再找一遍 tailnet（别的机器可能刚开机）
+    void discoverTailnet();
+  }, [reload, pairing, heal, refreshAll, discoverTailnet]);
 
   /**
    * 上滑翻页：游标是画面上最旧一条的记录序号（协议里那条：不是时间戳 —— 时间戳会撞）。

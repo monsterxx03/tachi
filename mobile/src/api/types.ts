@@ -409,4 +409,15 @@ export interface PendingMessage {
   files: UploadedFile[];
 }
 
+/**
+ * `POST /v1/pair` 的答案：手机经内嵌 tailnet 节点向同一 tailnet 里的 Tachi 领取配对令牌
+ * （不需要二维码和手输令牌；连接必须经由内嵌节点转发，否则 403 `tailnet_only`）。
+ */
+export interface TailnetPair {
+  ok: boolean;
+  token: string;
+  deviceId?: string;
+  hostname?: string;
+}
+
 export type PermissionDecision = 'allow_once' | 'deny';

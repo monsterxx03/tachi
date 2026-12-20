@@ -73,6 +73,33 @@ func (m *mobileServer) handlePing(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (m *mobileServer) handlePair(w http.ResponseWriter, r *http.Request) {
+	// Tailnet auto-pairing (protocol): a phone that found this machine through its own
+	// embedded tailnet node asks for the pairing token here, without a QR code or a typed
+	// token. The caller has no bearer token yet, so the credential is the connection
+	// itself: only a connection forwarded by this machine's tailnet node carries a
+	// verified TAILNET-PEER line (mobile_tailnet.go). Membership in the user's tailnet is
+	// the trust boundary: every device in it may pair.
+	peer := tailnetPeerOf(r)
+	if peer == "" {
+		mobileFail(w, http.StatusForbidden, "tailnet_only")
+		return
+	}
+	m.mu.Lock()
+	token := m.token
+	m.mu.Unlock()
+	if token == "" {
+		mobileFail(w, http.StatusServiceUnavailable, "no_token")
+		return
+	}
+	mobileWriteJSON(w, map[string]any{
+		"ok":       true,
+		"token":    token,
+		"deviceId": machineID(),
+		"hostname": m.hostname,
+	})
+}
+
 func (m *mobileServer) handleSessions(w http.ResponseWriter, r *http.Request) {
 	list, err := m.desk.mobileSessions()
 	if err != nil {

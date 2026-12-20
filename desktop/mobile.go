@@ -61,6 +61,11 @@ type mobileServer struct {
 	mu    sync.Mutex
 	token string
 	conns map[*mobileConn]struct{}
+	// peerProof returns the secret the tailnet forwarder signs its TAILNET-PEER line with
+	// (see mobile_tailnet.go). Set by newMobileServer to ask the tailnet handle; tests
+	// may set it directly. Reading it per connection lets a process attached to a host
+	// that restarted pick up the host's new proof.
+	peerProof func() string
 	// listenErr is why the listener is not up (port taken, bad address). It is NOT fatal: the
 	// settings page reports it, and the desktop keeps running.
 	listenErr string
@@ -127,7 +132,14 @@ func (d *desktopApp) startMobile(cfg *config.Config) {
 		logger.New("desktop").Error(context.Background(), "mobile: listener unavailable at "+addr, err)
 		return
 	}
-	m.ln = ln
+	// Wrapped so a connection forwarded by the embedded tailnet node is recognised: see
+	// mobile_tailnet.go.
+	m.ln = &tailnetPrefixListener{Listener: ln, proof: func() string {
+		if m.peerProof != nil {
+			return m.peerProof()
+		}
+		return ""
+	}}
 	d.setMobileServer(m)
 	go m.serve()
 }
@@ -148,6 +160,12 @@ func newMobileServer(d *desktopApp, token string) *mobileServer {
 		token:    token,
 		hostname: hostname,
 		conns:    make(map[*mobileConn]struct{}),
+		peerProof: func() string {
+			if d == nil {
+				return ""
+			}
+			return d.tailnetHandle().PeerProof()
+		},
 	}
 }
 
@@ -197,7 +215,7 @@ func (m *mobileServer) pairingPort() string {
 }
 
 func (m *mobileServer) serve() {
-	server := &http.Server{Handler: m.handler(), ReadHeaderTimeout: 10 * time.Second}
+	server := &http.Server{Handler: m.handler(), ReadHeaderTimeout: 10 * time.Second, ConnContext: mobileConnContext}
 	m.srv = server
 	err := server.Serve(m.ln)
 	if err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -230,6 +248,9 @@ func (m *mobileServer) close() {
 func (m *mobileServer) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/ping", m.handlePing)
+	// Pairing over the embedded tailnet (protocol): not behind the bearer guard — the
+	// caller has no token yet; the tailnet prefix line is the credential instead.
+	mux.HandleFunc("POST /v1/pair", m.handlePair)
 	mux.HandleFunc("GET /v1/ws", m.handleWS)
 	mux.HandleFunc("GET /v1/sessions", m.guard(m.handleSessions))
 	mux.HandleFunc("POST /v1/sessions", m.guard(m.handleCreateSession))
@@ -282,6 +303,11 @@ func mobileAccessLog(next http.Handler) http.Handler {
 		host, _, err := net.SplitHostPort(r.RemoteAddr)
 		if err != nil {
 			host = r.RemoteAddr
+		}
+		// A request forwarded by the embedded tailnet node arrives over loopback;
+		// log the tailnet peer instead so the phone is not "127.0.0.1".
+		if p := tailnetPeerOf(r); p != "" {
+			host = p
 		}
 		// deferred, and with a panic caught: a handler that dies mid-response would otherwise leave
 		// NO line here, which reads exactly like "the request never arrived" — the opposite conclusion.

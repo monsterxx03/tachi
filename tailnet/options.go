@@ -49,6 +49,8 @@ const (
 
 	// forwardDialTimeout bounds one dial from a tailnet connection to the local target.
 	forwardDialTimeout = 10 * time.Second
+	// whoIsTimeout bounds the peer lookup the mobile forward does for its TAILNET-PEER line.
+	whoIsTimeout = 2 * time.Second
 )
 
 var (
@@ -68,6 +70,10 @@ var (
 type Forward struct {
 	Port   int    `json:"port"`
 	Target string `json:"target"`
+	// Mobile marks the phone interface's forward: the forwarder prefixes every accepted
+	// connection with a signed TAILNET-PEER line naming the tailnet peer that opened it
+	// (see peer.go). Other forwards stay plain TCP pipes.
+	Mobile bool `json:"mobile,omitempty"`
 }
 
 // Options is the whole input of StartOrAttach — nothing read from process globals.

@@ -28,7 +28,8 @@
 ## 传输与鉴权
 
 - 命令走 **HTTP**（能独立重试、能用 `curl` 调），过程走**一条 WebSocket**。
-- 除 `/v1/ping` 外都要 `Authorization: Bearer <token>`；WebSocket 的令牌放在查询串里（`?token=`），因为 React Native 的 WebSocket 设不了握手头。
+- 除 `/v1/ping` 和 `POST /v1/pair` 外都要 `Authorization: Bearer <token>`；WebSocket 的令牌放在查询串里（`?token=`），因为 React Native 的 WebSocket 设不了握手头。
+- **`POST /v1/pair` 不要令牌，但只在经由内嵌 tailnet 节点转发的连接上可用**（tailnet 自动配对）：转发器（`tailnet/` 的 `Forward.Mobile`）在每条转发连接的最前面写一行 `TAILNET-PEER <proof> <peer>`（`proof` 是宿主生成的随机串，随 `tailnet.json` 发布、0600），手机接口的监听（`desktop/mobile_tailnet.go`）只在这行验过时才把连接认作 tailnet 设备。局域网/本地连接拿不到这行（伪造的 proof 不算），一律 403 `tailnet_only`。所以**不要把令牌加进 `/v1/ping`**。
 - 令牌是凭据，不是配置：单独的文件、`0600`、可一键作废，作废时断开所有活连接。
 - V1 是**局域网明文**。拿到令牌就能让那台电脑执行命令 —— 这是被接受的代价，代价写在使用它的那个界面上。
 - 地址：`0.0.0.0:8787`（默认）。**一台电脑对外的地址可能不止一条**，局域网的和 Tailscale 的 100.x 常常同时在 —— 见不变量 11。
@@ -40,6 +41,7 @@
 | 方法 | 路径 | 请求 | 返回 |
 | --- | --- | --- | --- |
 | GET | `/v1/ping` | — | `{ok, name, hostname, version, urls, deviceId, maxUploadMb}`，配对页用它验证地址与令牌 |
+| POST | `/v1/pair` | — | `{ok, token, deviceId, hostname}`，只接受经内嵌 tailnet 节点转发的连接（否则 403 `tailnet_only`），手机自动配对用 |
 | GET | `/v1/sessions` | — | `{sessions: [SessionSummary]}` |
 | POST | `/v1/sessions` | `{projectId?, workingDir?}` | `{session: SessionSummary}` |
 | GET | `/v1/projects` | — | `{projects: [ProjectRef]}`，新建会话时的项目下拉框 |
@@ -267,3 +269,4 @@ Snapshot        { session, messages[], hasMore, state, asks[], model, skipApprov
 13. **channel 拥有的会话（`channelSession`）：手机能读、能说，但那一轮由那个渠道的运行时跑。** 两边各有一份内存历史（channel 按线程、宿主按会话），谁写谁就必须是唯一那个写的人 —— 所以手机发来的消息被**交回**那个线程，走同一个 agent、同一份缓存、同一把线程锁，事件再投影回连接。由此得出的三条：① **没有那个运行时**（窗口版、或那个渠道没开）时明确拒绝 `channel_offline`，绝不退回自己跑一轮；② **同步命令**（`/model`、`/status` …，答复走渠道的那些）拒绝 `channel_command`；`/compact` 和技能激活是轮次形状的，照常可以发；③ 一轮在跑时这条会话报 `running`，手机的下一条会**并入**（steer），Stop 打到这一轮的 context 上；AskUser 的提问仍归渠道回答，不在手机上画第二张卡。手机**不能**反过来把这段对话的归属改成自己 —— 线程与会话是一对一的。
 
 14. **推送开关是会话自己的一个值，两端说的是同一个。** `notifyOff` 写在会话记录上（和 `skipApproval` 同一种东西），写入方是 `setNotifyOffFor`，成功后广播 `session_prefs`；手机上在会话信息页改，桌面上读的是同一条记录。它和「这台电脑的全局推送开关」是两件事：全局关了就谁都不推，这一段关掉只影响这一段。fork 继承它，压缩的子会话也继承（`SkipApproval` 不继承——那是两件不同的意思：一个问「这段要不要问你」，一个问「这段要不要叫你」）。点开推送走 `tachi://session/<id>?device=<deviceId>`：**先按 `deviceId` 找到那台电脑（必要时切过去），再打开会话**，别在旧电脑上打开同 id 的一段。
+15. **同一个 tailnet 里的 Tachi 自动配对（全自动，不点确认）。** 手机的内嵌节点列出 tailnet 设备（`mobile/tailnetgo/peers.go`，与 `tachi tailnet` 的状态表同源），探在线设备的默认端口 `/v1/ping`，认产品名 `tachi-*`，再 `POST /v1/pair` 领令牌 —— 不需要二维码，也不用去那台机器上操作。信任边界就是「在同一个 tailnet 里」（协议的那条确认）：`/v1/pair` 不要 Bearer 令牌，但**只对经内嵌节点转发、带已验 `TAILNET-PEER` 行的连接开放**（见「传输与鉴权」）；局域网直连 403 `tailnet_only`，`/v1/ping` 不泄露令牌。手机端（`mobile/src/api/discover.ts` + `state/mobile.ts`）已按 `deviceId` / 地址去重，一台设备都没有时直接连上第一台、跳过配对页；已有设备时只追加、不切走正在看的那一台。改过默认端口（8787）的机器不在自动发现范围，仍需手动配对。

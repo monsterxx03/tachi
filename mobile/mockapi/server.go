@@ -120,6 +120,9 @@ func (s *Server) get(id string) *session {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/ping", s.handlePing)
+	// 真服务端的 /v1/pair 只接受经内嵌 tailnet 节点转发的连接（带 TAILNET-PEER 标识）；
+	// 假服务端永远是被直连的，所以固定回同一个拒绝。
+	mux.HandleFunc("POST /v1/pair", s.handlePairTailnetOnly)
 	mux.HandleFunc("GET /v1/ws", s.handleWS)
 	mux.HandleFunc("GET /v1/sessions", s.guard(s.handleSessions))
 	mux.HandleFunc("POST /v1/sessions", s.guard(s.handleCreateSession))
@@ -216,6 +219,12 @@ func (s *Server) handlePing(w http.ResponseWriter, r *http.Request) {
 		// 上传上限跟着真服务端那份配置走；假服务端取默认的 50 MB
 		"maxUploadMb": 50,
 	})
+}
+
+// handlePairTailnetOnly 回真服务端在非 tailnet 连接上的那个拒绝（403 tailnet_only）：
+// 假服务端没有内嵌 tailnet 转发器，也就不可能被手机自动配对。
+func (s *Server) handlePairTailnetOnly(w http.ResponseWriter, r *http.Request) {
+	fail(w, http.StatusForbidden, "tailnet_only")
 }
 
 func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {

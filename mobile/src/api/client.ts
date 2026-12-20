@@ -14,6 +14,7 @@ import type {
   SessionMessage,
   SessionSummary,
   Snapshot,
+  TailnetPair,
   TerminalEntry,
   TerminalSnapshot,
   UploadedFile,
@@ -295,6 +296,28 @@ export async function ping(baseUrl: string, signal?: AbortSignal): Promise<PingR
   const out = (await res.json()) as PingResult;
   if (typeof out.maxUploadMb === 'number' && out.maxUploadMb > 0) lastMaxUploadMb = out.maxUploadMb;
   return out;
+}
+
+/**
+ * 经内嵌 tailnet 节点向同一 tailnet 里的 Tachi 领取配对令牌（协议 `POST /v1/pair`）。
+ * 这个端点不要 Bearer 令牌，但只在经由内嵌节点转发的连接上可用：局域网直连会回 403
+ * `tailnet_only`。呼叫方用它完成「不用扫码的自动配对」。
+ */
+export async function tailnetPair(baseUrl: string, timeoutMs = 6_000): Promise<TailnetPair> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(routeUrl(`${baseUrl.replace(/\/+$/, '')}/v1/pair`), {
+      method: 'POST',
+      signal: ctrl.signal,
+    });
+    if (!res.ok) throw new ApiError(res.status, `http_${res.status}`);
+    const out = (await res.json()) as TailnetPair;
+    if (typeof out.token !== 'string' || !out.token) throw new ApiError(res.status, 'pair_no_token');
+    return out;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export const api = {

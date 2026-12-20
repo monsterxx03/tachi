@@ -33,11 +33,16 @@ type localInfo struct {
 	// the status command — another Tachi process — has to be able to ask the host
 	// what its tailnet looks like. Optional on read: a file written by a host that
 	// did not publish it simply has no LocalAPI status.
-	LocalAPICred string    `json:"local_api_cred,omitempty"`
-	Hostname     string    `json:"hostname,omitempty"`
-	IPs          []string  `json:"ips,omitempty"`
-	PID          int       `json:"pid"`
-	StartedAt    time.Time `json:"started_at"`
+	LocalAPICred string `json:"local_api_cred,omitempty"`
+	// Proof is the random secret the tailnet forwarder writes into the mobile
+	// forward's TAILNET-PEER line (peer.go). The phone interface on this machine reads
+	// it to tell a tailnet-forwarded connection from a LAN or local one. Optional on
+	// read so a file written by an older host still parses.
+	Proof     string    `json:"proof,omitempty"`
+	Hostname  string    `json:"hostname,omitempty"`
+	IPs       []string  `json:"ips,omitempty"`
+	PID       int       `json:"pid"`
+	StartedAt time.Time `json:"started_at"`
 }
 
 func (info *localInfo) validate() error {

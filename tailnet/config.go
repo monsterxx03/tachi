@@ -60,6 +60,7 @@ func ForwardsFromConfig(cfg *config.Config) []Forward {
 	}
 	if cfg.Mobile.Enabled {
 		if f, ok := forwardForListen(cfg.Mobile.MobileAddress()); ok {
+			f.Mobile = true
 			out = append(out, f)
 		}
 	}

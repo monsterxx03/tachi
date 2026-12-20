@@ -40,5 +40,9 @@ public class TachiTailnetModule: Module {
     AsyncFunction("status") { () -> String in
       return TailnetgoStatus()
     }
+
+    AsyncFunction("peers") { () -> String in
+      return TailnetgoPeers()
+    }
   }
 }

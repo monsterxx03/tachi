@@ -198,7 +198,51 @@ export function Devices({
               ))}
               <Text style={{ color: t.faint, fontSize: 11.5, lineHeight: 17, marginTop: 8 }}>
                 只有 Tachi 自己发往 tailnet 地址的请求会走这条路，不占系统 VPN，别的 App 不受影响。
+                同一个 tailnet 里的 Tachi 会自动出现在上面的列表里。
               </Text>
+              {tailnet.instances.length > 0 ? (
+                <View style={{ marginTop: 12 }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 4 }}>
+                    <Text style={{ color: t.faint, fontSize: 11, flex: 1 }}>
+                      可配对的 Tachi（{tailnet.instances.length}）
+                    </Text>
+                    <Pressable onPress={() => void tailnet.refreshInstances()} hitSlop={8}>
+                      <Text style={{ color: t.accent2, fontSize: 11 }}>刷新</Text>
+                    </Pressable>
+                  </View>
+                  {tailnet.instances.map((it) => (
+                    <View key={`${it.url}-${it.name}`} style={{ marginTop: 7 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        <View style={[styles.dot, { backgroundColor: t.green }]} />
+                        <Text style={{ color: t.text, fontSize: 12.5, flex: 1 }} numberOfLines={1}>
+                          {it.name}
+                        </Text>
+                        <Text
+                          style={{
+                            color: it.latencyMs ? t.dim : t.faint,
+                            fontSize: 11,
+                            fontFamily: MONO_FONT,
+                          }}
+                        >
+                          {it.latencyMs ? `${Math.round(it.latencyMs)}ms` : '-'}
+                        </Text>
+                      </View>
+                      <Text
+                        style={{
+                          color: t.faint,
+                          fontSize: 10.5,
+                          fontFamily: MONO_FONT,
+                          marginLeft: 12,
+                          marginTop: 2,
+                        }}
+                        numberOfLines={1}
+                      >
+                        {it.path || '在线'} · {it.url.replace(/^https?:\/\//, '')}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              ) : null}
               <Pressable
                 onPress={() => void tailnet.stop()}
                 style={({ pressed }) => [
@@ -213,7 +257,8 @@ export function Devices({
             <View style={{ paddingVertical: 12 }}>
               <Text style={{ color: t.faint, fontSize: 11.5, lineHeight: 17 }}>
                 在 App 里跑一个轻量的 tailnet 节点，人在外面也能直接连家里和公司的电脑。
-                第一次要粘一个 Tailscale 授权 key，身份会留在手机上，以后打开 App 自动重连。
+                第一次要粘一个 Tailscale 授权 key，身份会留在手机上，以后打开 App 自动重连；
+                开着时会在同一个 tailnet 里自动找到其它 Tachi 并加进上面的列表。
               </Text>
               <TextInput
                 value={keyDraft}

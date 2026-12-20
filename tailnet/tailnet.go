@@ -31,6 +31,10 @@ type Handle struct {
 	logger   *logger.Logger
 	hosting  bool
 	hostname string
+	// proof is only set on the hosting process: the secret written into the mobile
+	// forward's TAILNET-PEER line (peer.go). Attached processes read it from the
+	// published local info instead.
+	proof string
 	// host: the info this process published (updated as the node comes up);
 	// attach: the snapshot read from the host's file.
 	info *localInfo
@@ -123,6 +127,7 @@ func host(ctx context.Context, o Options, lock *flock.Lock) (*Handle, error) {
 		ProxyUser:    socksUsername,
 		ProxyCred:    proxyCred,
 		LocalAPICred: localAPICred,
+		Proof:        newRandomHex(16),
 		Hostname:     hostname,
 		PID:          os.Getpid(),
 		StartedAt:    time.Now().UTC(),
@@ -140,6 +145,7 @@ func host(ctx context.Context, o Options, lock *flock.Lock) (*Handle, error) {
 		hosting:  true,
 		hostname: hostname,
 		info:     info,
+		proof:    info.Proof,
 		lock:     lock,
 		server:   s,
 		cancel:   cancel,
@@ -159,9 +165,14 @@ func host(ctx context.Context, o Options, lock *flock.Lock) (*Handle, error) {
 			continue
 		}
 		h.forwards = append(h.forwards, ln)
-		o.Logger.Info(context.Background(), "tailnet: exposing a local port on the tailnet",
-			"port", f.Port, "target", f.Target)
-		go forwardLoop(lifeCtx, ln, f.Target, o.Logger)
+		if f.Mobile {
+			o.Logger.Info(context.Background(), "tailnet: exposing the phone interface on the tailnet",
+				"port", f.Port, "target", f.Target)
+		} else {
+			o.Logger.Info(context.Background(), "tailnet: exposing a local port on the tailnet",
+				"port", f.Port, "target", f.Target)
+		}
+		go forwardLoop(lifeCtx, ln, f, s, info.Proof, o.Logger)
 	}
 
 	go func() {
@@ -242,6 +253,23 @@ func (h *Handle) Enabled() bool { return h != nil }
 // Hosting reports whether THIS process runs the embedded node.
 func (h *Handle) Hosting() bool { return h != nil && h.hosting }
 
+// PeerProof is the secret the tailnet forwarder writes into the mobile forward's
+// TAILNET-PEER line. The phone interface on this machine verifies it to tell a
+// tailnet-forwarded connection from a LAN or loopback one. Nil-safe; "" when there is no
+// host or the published file predates the proof.
+func (h *Handle) PeerProof() string {
+	if h == nil {
+		return ""
+	}
+	if h.hosting {
+		return h.proof
+	}
+	if info, err := readLocalInfo(h.dataDir); err == nil {
+		return info.Proof
+	}
+	return h.info.Proof
+}
+
 // Hostname is the device name this machine has on the tailnet ("" while unknown).
 func (h *Handle) Hostname() string {
 	if h == nil {
@@ -309,7 +337,10 @@ func (h *Handle) setIPs(ips []string) {
 }
 
 // forwardLoop accepts tailnet connections on one listener and pipes each to target.
-func forwardLoop(ctx context.Context, ln net.Listener, target string, log *logger.Logger) {
+// On the phone interface's forward (f.Mobile) the pipe starts with a TAILNET-PEER line
+// naming the tailnet peer that opened the connection, so the phone interface can pair
+// without a token (peer.go).
+func forwardLoop(ctx context.Context, ln net.Listener, f Forward, s *tsnet.Server, proof string, log *logger.Logger) {
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -317,16 +348,44 @@ func forwardLoop(ctx context.Context, ln net.Listener, target string, log *logge
 				return
 			}
 			log.Debug(context.Background(), "tailnet: forward accept failed",
-				"target", target, "err", err.Error())
+				"target", f.Target, "err", err.Error())
 			continue
 		}
-		go pipeToTarget(conn, target, log)
+		prefix := ""
+		if f.Mobile {
+			prefix = PeerPrefixLine(proof, tailnetPeerLabel(s, conn))
+		}
+		go pipeToTarget(conn, f.Target, prefix, log)
 	}
 }
 
-// pipeToTarget joins one tailnet connection to the local service. When either side
-// ends, both are closed so the other copy unblocks.
-func pipeToTarget(from net.Conn, target string, log *logger.Logger) {
+// tailnetPeerLabel names the device on the other end of a connection accepted from the
+// tailnet listener. WhoIs is the authoritative answer; the remote address (which on
+// that listener is the peer's tailnet IP) is the fallback so the line always has a
+// token.
+func tailnetPeerLabel(s *tsnet.Server, conn net.Conn) string {
+	if lc, err := s.LocalClient(); err == nil {
+		wctx, cancel := context.WithTimeout(context.Background(), whoIsTimeout)
+		defer cancel()
+		if who, err := lc.WhoIs(wctx, conn.RemoteAddr().String()); err == nil && who != nil && who.Node != nil {
+			if name := who.Node.ComputedName; name != "" {
+				return name
+			}
+			if name := who.Node.Name; name != "" {
+				return name
+			}
+		}
+	}
+	if host, _, err := net.SplitHostPort(conn.RemoteAddr().String()); err == nil && host != "" {
+		return host
+	}
+	return fallbackPeer
+}
+
+// pipeToTarget joins one tailnet connection to the local service, writing prefix first
+// when it is non-empty. When either side ends, both are closed so the other copy
+// unblocks.
+func pipeToTarget(from net.Conn, target, prefix string, log *logger.Logger) {
 	to, err := net.DialTimeout("tcp", target, forwardDialTimeout)
 	if err != nil {
 		log.Debug(context.Background(), "tailnet: forward target unreachable",
@@ -336,6 +395,11 @@ func pipeToTarget(from net.Conn, target string, log *logger.Logger) {
 	}
 	defer from.Close()
 	defer to.Close()
+	if prefix != "" {
+		if _, err := io.WriteString(to, prefix); err != nil {
+			return
+		}
+	}
 
 	done := make(chan struct{}, 2)
 	go func() {

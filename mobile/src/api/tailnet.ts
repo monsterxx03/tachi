@@ -37,11 +37,28 @@ export interface TailnetView {
   error?: string;
 }
 
+/**
+ * tailnet 里的一台设备，和电脑上 `tachi tailnet` 的状态表是同一份信息：
+ * 名字、在不在线、延迟、走哪条路（direct / peer-relay / derp）、它的 tailnet 地址。
+ */
+export interface TailnetPeer {
+  name: string;
+  dnsName?: string;
+  os?: string;
+  ips: string[];
+  online: boolean;
+  /** 走哪条路：direct <地址> / peer-relay <地址> / derp <区域>；离线时为空 */
+  path?: string;
+  /** disco ping 往返毫秒；0 = 离线或没应答 */
+  latencyMs?: number;
+}
+
 /** 原生模块（modules/tachi-tailnet），返回的都是一串 JSON（Go 那半边定义的形状）。 */
 interface NativeTailnet {
   start(authKey: string, hostname: string): Promise<string>;
   stop(): Promise<void>;
   status(): Promise<string>;
+  peers(): Promise<string>;
 }
 
 function loadNative(): NativeTailnet | null {
@@ -144,5 +161,35 @@ export async function readTailnetStatus(): Promise<TailnetNativeStatus> {
   } catch {
     applyNativeStatus({ running: false });
     return { running: false };
+  }
+}
+
+/**
+ * tailnet 里的全部设备（状态表用），和 `tachi tailnet` 的那张表是同一份信息。
+ * 节点没开、或原生模块是旧版（还没有 peers 方法）时返回空数组。
+ */
+export async function listTailnetPeers(): Promise<TailnetPeer[]> {
+  if (!native || typeof native.peers !== 'function') return [];
+  try {
+    const parsed = JSON.parse(await native.peers()) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const out: TailnetPeer[] = [];
+    for (const raw of parsed) {
+      if (!raw || typeof raw !== 'object') continue;
+      const p = raw as Partial<TailnetPeer>;
+      if (typeof p.name !== 'string') continue;
+      out.push({
+        name: p.name,
+        dnsName: typeof p.dnsName === 'string' ? p.dnsName : undefined,
+        os: typeof p.os === 'string' ? p.os : undefined,
+        ips: Array.isArray(p.ips) ? p.ips.filter((x): x is string => typeof x === 'string') : [],
+        online: !!p.online,
+        path: typeof p.path === 'string' ? p.path : undefined,
+        latencyMs: typeof p.latencyMs === 'number' ? p.latencyMs : 0,
+      });
+    }
+    return out;
+  } catch {
+    return [];
   }
 }
