@@ -2529,6 +2529,11 @@ export interface UIStateVO {
     "fileTreeOpen": boolean;
     "fileTreeWidth"?: number;
     "terminalPanelWidth"?: number;
+
+    /**
+     * FilePreviewPanelWidth is the right-hand file preview column's width; 0 means "never dragged".
+     */
+    "filePreviewPanelWidth"?: number;
 }
 
 /**

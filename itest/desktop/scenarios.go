@@ -530,7 +530,7 @@ const (
 	selectionAskChatAsk    = "这句是什么意思？"
 	selectionAskDefaultAsk = "解释一下？"
 
-	// preview-selection-ask：全屏预览浮层里被选中的那一段、以及读者写下的问题。和上面同一套
+	// preview-selection-ask：右侧预览里被选中的那一段、以及读者写下的问题。和上面同一套
 	// 理由 —— driver 按这串字找那一段，Go 这一半按它断言发出去的正文。
 	previewAskLine     = "这是一份可以全屏打开、然后选中提问的文档。"
 	previewAskQuestion = "这份文档是做什么的？"
@@ -2395,21 +2395,17 @@ func scenarios() []scenario {
 				c.check("读者写的问题也在里面", strings.Contains(ask, previewAskQuestion), strutil.Truncate(ask, 200))
 			},
 		},
-		// Where a preview overlay closes on a click: the backdrop's own ring, the gutter beside a
-		// narrow document, and the paper inside it. The last one is the interesting one — it is the
-		// largest "empty" area a reader sees while reading a short file, and it is the one a
-		// stopPropagation-style guard tends to swallow.
-		//
-		// The driver reports the element under each point BEFORE asserting (elementFromPoint, then a
-		// real click at it): a synthetic el.click() has no hit testing, so it would prove nothing
-		// about where a reader can actually click.
+		// A file preview opens in the right-hand column on the first click (no inline expansion in
+		// the attachment card, no fullscreen overlay). The column holds one panel: opening the
+		// preview moves the file tree aside without closing it, and closing the preview hands the
+		// column back to the tree.
 		{
-			name: "preview-dismiss",
+			name: "preview-panel",
 			files: map[string]string{
 				"PREVIEW.md": "# smoke\n\n" + previewAskLine + "\n",
 			},
 			steps: []mockllm.Step{
-				{Reply: sendFileStream("PREVIEW.md", "call_dismiss")},
+				{Reply: sendFileStream("PREVIEW.md", "call_panel")},
 				{Reply: textStream("已经发给你了。", 700)},
 			},
 			after: func(c *checkCtx) {

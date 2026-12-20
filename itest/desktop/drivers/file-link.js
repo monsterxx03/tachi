@@ -6,8 +6,8 @@
 // workDir 时，这一条就退化成「点了没反应」，而下面「浮层里装着这个文件的内容」正好只有真的解析
 // 对了才可能绿。
 //
-// 断言分两半。driver 侧（这里）：点 README 那条必须开出预览浮层，且浮层里**真的装着这个文件的
-// 内容**（空框也会有 .viewer-overlay，所以「有浮层」本身不算证据）；点不存在那条**不能**开浮层。
+// 断言分两半。driver 侧（这里）：点 README 那条必须在右侧预览那一列打开，且里面**真的装着这个
+// 文件的内容**（空框也会有 .preview-panel，所以「开着」本身不算证据）；点不存在那条**不能**开预览。
 // Go 侧（scenarios.go 的 after）：整个过程一次启动器调用都没有 —— 那才是「它没有走浏览器那条路」
 // 的证据，因为 launcher 在脚本运行里被换成记录器（desktop/demo.go 的 TACHI_DEMO_OPEN_LOG）。
 //
@@ -39,22 +39,22 @@ const MARKER = 'file-link smoke marker'
     file.getAttribute('title') || '(没有 title)')
 
   smoke.click(file)
-  if (!(await smoke.waitFor('.viewer-overlay .viewer-doc', '本地文件链接开出预览浮层', 8000))) return smoke.finish()
-  const shown = smoke.text('.viewer-overlay')
-  smoke.check('浮层里是那个文件的内容，不是空框', shown.indexOf(MARKER) >= 0, shown.slice(0, 140))
+  if (!(await smoke.waitFor('.preview-panel .fileview-doc', '本地文件链接在右侧打开预览', 8000))) return smoke.finish()
+  const shown = smoke.text('.preview-panel')
+  smoke.check('右侧预览里是那个文件的内容，不是空框', shown.indexOf(MARKER) >= 0, shown.slice(0, 140))
 
-  // Esc 关掉它（和附件预览同一个浮层、同一个关闭手势）。
+  // Esc 关掉它（和附件预览同一个面板、同一个关闭手势）。
   document.body.dispatchEvent(
     new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
-  if (!(await smoke.waitFor(() => !smoke.q('.viewer-overlay'), 'Esc 关掉预览浮层', 3000))) return smoke.finish()
+  if (!(await smoke.waitFor(() => !smoke.q('.preview-panel'), 'Esc 关掉右侧预览', 3000))) return smoke.finish()
 
-  // 指向不存在路径的链接：不开浮层。这一条只能「等一小会儿再断它没发生」——要断的是一个**非事件**，
+  // 指向不存在路径的链接：不开预览。这一条只能「等一小会儿再断它没发生」——要断的是一个**非事件**，
   // waitFor 断不了。上面的正向断言是同一次运行里同一手势的对照，所以它不是一条永远为真的断言。
-  // 它没开浮层之后的去向（落到 OpenURL，被后端按 scheme 拒掉）由 Go 侧的启动器记录兜底。
+  // 它没开预览之后的去向（落到 OpenURL，被后端按 scheme 拒掉）由 Go 侧的启动器记录兜底。
   const missing = byLabel('没有这个')
   if (!missing) return smoke.fail('回答里渲染出指向不存在路径的链接', smoke.text('.assistant-text'))
   smoke.click(missing)
   await smoke.sleep(600)
-  smoke.check('路径不存在时不开浮层（按老行为交给后端去拒）', !smoke.q('.viewer-overlay'), '')
+  smoke.check('路径不存在时不开预览（按老行为交给后端去拒）', !smoke.q('.preview-panel'), '')
   smoke.finish()
 })()

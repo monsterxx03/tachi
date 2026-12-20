@@ -373,3 +373,31 @@ func sniffComma(text string) rune {
 	}
 	return best
 }
+
+// The right-hand preview column's width bounds, mirrored by the frontend
+// (desktop/frontend/src/filepreviewpanel.tsx). Same bargain as the other right-column widths: the
+// frontend clamps what a drag produces to the room there is, and this side refuses a hand-edited
+// file value the layout could not honour.
+const (
+	filePreviewPanelMinWidth = 320
+	filePreviewPanelMaxWidth = 1000
+)
+
+func validFilePreviewPanelWidth(px int) bool {
+	return px >= filePreviewPanelMinWidth && px <= filePreviewPanelMaxWidth
+}
+
+// SetFilePreviewPanelWidth remembers how wide the reader made the right-hand preview column,
+// refusing out-of-bounds values (desktop_ui.json is editable by hand).
+func (s *AgentService) SetFilePreviewPanelWidth(px int) {
+	if !validFilePreviewPanelWidth(px) {
+		return
+	}
+	updateUIState(func(st *uiState) bool {
+		if st.FilePreviewPanelWidth == px {
+			return false
+		}
+		st.FilePreviewPanelWidth = px
+		return true
+	})
+}

@@ -1,9 +1,9 @@
-// preview-selection-ask — 预览浮层里选中一段文字，也弹出「复制 | 引用」那枚菜单。
+// preview-selection-ask — 右侧预览里选中一段文字，也弹出「复制 | 引用」那枚菜单。
 //
-// 浮层是第四个宿主（前三个是文件视图、卡片预览、会话全文）：
-//   1. 菜单真的出来了（浮层的 stage 是宿主），层级在浮层之上。
-//   2. Esc 先收菜单，浮层还开着。
-//   3. 点「引用」后人留在浮层里不跳走，输入框里出现缩略引用块；关掉浮层后补充问题发出，
+// 右侧预览是第四个宿主（前三个是文件视图、卡片预览、会话全文）：
+//   1. 菜单真的出来了（右侧预览的正文是宿主），层级在面板之上。
+//   2. Esc 先收菜单，右侧预览还开着。
+//   3. 点「引用」后人留在预览里不跳走，输入框里出现缩略引用块；关掉预览后补充问题发出，
 //      模型收到完整原文和绝对路径。
 ;(async () => {
   if (!(await smoke.waitForSession())) return smoke.finish()
@@ -19,7 +19,7 @@
     el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
   }
   const selectText = (needle) => {
-    const all = smoke.qa('.viewer-stage *')
+    const all = smoke.qa('.preview-panel *')
     const hit = all.filter((e) => e.children.length === 0 && smoke.text(e).indexOf(needle) >= 0)[0]
       || all.find((e) => smoke.text(e).indexOf(needle) >= 0)
     if (!hit) return false
@@ -37,32 +37,28 @@
   smoke.click('.send-btn')
   if (!(await smoke.waitFor('.file-card', '文件卡片出现', 30000))) return smoke.finish()
   if (!smoke.click('.file-card .file-btn')) return smoke.fail('卡片上有「预览」', smoke.allText('.file-card .file-btn').join(' / '))
-  if (!(await smoke.waitFor('.file-preview-body', '卡片里展开预览', 8000))) return smoke.finish()
-  const expander = smoke.q('.file-preview-body .file-expand')
-  if (!expander) return smoke.fail('卡片预览里有全屏按钮', '')
-  if (!smoke.click(expander)) return smoke.finish()
-  const overlay = await smoke.waitFor('.viewer-overlay', '全屏浮层出现', 8000)
-  if (!overlay) return smoke.finish()
+  const panel = await smoke.waitFor('.preview-panel .fileview-doc', '右侧预览打开', 8000)
+  if (!panel) return smoke.finish()
 
-  // ── 1. 选中一段字 → 菜单出来，并且在浮层之上 ──────────────────────────────
-  if (!selectText(LINE)) return smoke.fail('浮层里找到那段字', smoke.allText('.viewer-stage').slice(0, 160))
+  // ── 1. 选中一段字 → 菜单出来，并且在面板之上 ──────────────────────────────
+  if (!selectText(LINE)) return smoke.fail('右侧预览里找到那段字', smoke.allText('.preview-panel').slice(0, 160))
   const menu = await smoke.waitFor('.sel-ask', '选中之后弹出菜单', 4000)
   if (!menu) return smoke.finish()
   const labels = smoke.allText('.sel-ask .sel-ask-btn')
   smoke.check('菜单上是「复制」和「引用」', labels.indexOf('复制') >= 0 && labels.indexOf('引用') >= 0, labels.join(' / '))
 
   const menuZ = zIndexOf(smoke.q('.sel-ask'))
-  smoke.check('菜单画在全屏浮层之上（否则它存在但看不见）', menuZ > zIndexOf(overlay),
-    `菜单 z=${menuZ} · 浮层 z=${zIndexOf(overlay)}`)
+  smoke.check('菜单画在右侧预览之上（否则它存在但看不见）', menuZ > zIndexOf(smoke.q('.preview-panel')),
+    `菜单 z=${menuZ} · 面板 z=${zIndexOf(smoke.q('.preview-panel'))}`)
 
-  // ── 2. Esc 先收菜单，浮层还在 ─────────────────────────────────────────────
+  // ── 2. Esc 先收菜单，预览还在 ─────────────────────────────────────────────
   esc()
   const gone = await smoke.waitFor(() => (!smoke.q('.sel-ask') ? true : null), 'Esc 收掉菜单', 3000)
-  smoke.check('Esc 收掉的是菜单，不是浮层', !!gone && !!smoke.q('.viewer-overlay'),
-    '菜单=' + !!smoke.q('.sel-ask') + ' · 浮层=' + !!smoke.q('.viewer-overlay'))
+  smoke.check('Esc 收掉的是菜单，不是预览', !!gone && !!smoke.q('.preview-panel'),
+    '菜单=' + !!smoke.q('.sel-ask') + ' · 预览=' + !!smoke.q('.preview-panel'))
 
-  // ── 3. 点「引用」→ 人留在浮层里，输入框放入缩略块 ────────────────────────
-  if (!smoke.q('.viewer-overlay')) return smoke.finish()
+  // ── 3. 点「引用」→ 人留在预览里，输入框放入缩略块 ────────────────────────
+  if (!smoke.q('.preview-panel')) return smoke.finish()
   if (!selectText(LINE)) return smoke.finish()
   const menu2 = await smoke.waitFor('.sel-ask', '再选一次，菜单又出来', 4000)
   if (!menu2) return smoke.finish()
@@ -71,14 +67,14 @@
 
   const chip = await smoke.waitFor('.composer-input .composer-quote', '输入框出现缩略引用块', 4000)
   smoke.check('点击「引用」后输入框出现缩略块', !!chip, chip ? smoke.text(chip) : '(没有)')
-  smoke.check('浮层还开着（留在原处）', !!smoke.q('.viewer-overlay'), '')
+  smoke.check('右侧预览还开着（留在原处）', !!smoke.q('.preview-panel'), '')
   smoke.check('焦点没有被抢进输入框', document.activeElement !== smoke.q('.composer-input'), '')
   smoke.check('块里显示文件名和缩略文字', !!chip && smoke.text(chip).indexOf('PREVIEW.md') >= 0 && smoke.text(chip).indexOf('…') >= 0,
     chip ? smoke.text(chip) : '')
 
-  // 关掉浮层，再在引用块后补充问题并发送
+  // 关掉预览，再在引用块后补充问题并发送
   esc()
-  if (!(await smoke.waitFor(() => (!smoke.q('.viewer-overlay') ? true : null), 'Esc 关掉浮层', 4000))) return smoke.finish()
+  if (!(await smoke.waitFor(() => (!smoke.q('.preview-panel') ? true : null), 'Esc 关掉预览', 4000))) return smoke.finish()
   const box = smoke.q('.composer-input')
   box.focus()
   const r = document.createRange()

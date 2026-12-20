@@ -25,7 +25,7 @@ import { AgentsIcon, ApprovalSelect, AskForm, CacheRing, Caret, ContextRing, MCP
 import { PlanInlineCard } from './plan'
 import { ComposerControls, ComposerStatus, PendingBar } from './composer'
 import { CronPanel } from './cron'
-import { usePopoverPosition } from './popover'
+import { clampMenu, usePopoverPosition } from './popover'
 import { TurnPart } from './parts'
 import { appendPartDelta, finishNotice, finishToolPart, processLiveText, pushPart, turnView, updateToolPart, type IndexedPart } from './transcript'
 import { Icon, ICON_MD, ICON_SM, ICON_XS } from './icons'
@@ -67,6 +67,15 @@ const REMOTE_ERRORS: Record<string, string> = {
 function remoteErrorText(code: string): string {
   if (!code) return ''
   return REMOTE_ERRORS[code] || code
+}
+
+// The runtime has five states and only one of them is called "busy": a turn in flight reports
+// thinking / tool_running / busy — the same three the backend's AgentStatus.busy() counts, and
+// the same three the phone treats as running. Reading only "busy" made a conversation opened
+// mid-turn look idle, and every state event during a turn flipped the composer back to send.
+const BUSY_STATUSES = new Set(['thinking', 'tool_running', 'busy'])
+function isBusyStatus(status: string): boolean {
+  return BUSY_STATUSES.has(status)
 }
 
 // hostAddr is the line under a machine's name: the address it will dial FIRST, without the
@@ -509,15 +518,28 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
   // machine/session on screen NOW, not the one that was open when it was registered.
   const hostRef = useRef('')
   const openRef = useRef('')
+  const openPanelRef = useRef('')
   hostRef.current = hostID
   openRef.current = openID
+  openPanelRef.current = openPanel
 
   useLayoutEffect(() => {
     if (confirmDel) confirmBoxRef.current?.focus()
   }, [confirmDel])
 
   const scrollerRef = useRef<HTMLDivElement>(null)
+  const chatContentRef = useRef<HTMLDivElement>(null)
   const stickRef = useRef(true)
+  // Where the last app-initiated scroll landed, plus the content height it saw. A scroll event
+  // that follows a pin (or the browser's own anchoring, which lowers scrollTop when content grows
+  // above the viewport) must not be read as the reader leaving the bottom — the same distinction
+  // the native transcript draws (App.tsx handleScroll).
+  const lastTopRef = useRef(0)
+  const lastHeightRef = useRef(0)
+  // Before a page of older messages is prepended: the height the viewport was anchored to. The
+  // layout effect below puts the same content back at the top instead of leaving the reader
+  // looking at the oldest row of the new page.
+  const prependHeightRef = useRef(0)
   const inputRef = useRef<HTMLTextAreaElement>(null)
 
   const host = hosts.find((h) => h.id === hostID)
@@ -537,7 +559,10 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
       const list = await loadHosts()
       const remembered = localStorage.getItem(LAST_HOST_KEY) || ''
       const pick = list.find((h) => h.id === remembered) || list[0]
-      if (pick) setHostID(pick.id)
+      if (pick) {
+        setHostID(pick.id)
+        localStorage.setItem(LAST_HOST_KEY, pick.id)
+      }
     })()
   }, [loadHosts])
 
@@ -568,11 +593,11 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
     const [vo, why] = await AgentService.RemotePanels(hostNow, id).catch(() => [null, '读不到面板'] as [null, string])
     setPanelsLoading(false)
     if (why || !vo) {
-      if (openPanel !== '') setPanelNotice(remoteErrorText(why || '读不到面板'))
+      if (openPanelRef.current !== '') setPanelNotice(remoteErrorText(why || '读不到面板'))
       return
     }
     setPanels(vo)
-  }, [openPanel])
+  }, [])
 
   useEffect(() => {
     if (!openID) {
@@ -608,6 +633,25 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
     setTps({ now: 0, last: 0 })
     setTurnStat(null)
     setReconnectAttempt(0)
+    setBusy(false)
+    setOpening(false)
+    setOpenError('')
+    setHasMore(false)
+    setModel('')
+    setSkipApproval(false)
+    setPanels(null)
+    setOpenPanel('')
+    setPanelNotice('')
+    setSending(false)
+    setUploading(false)
+    setConfirmDel(null)
+    setEditingId('')
+    setEditTitle('')
+    setRenamingHost('')
+    setHostName('')
+    setMenu(null)
+    prependHeightRef.current = 0
+    stickRef.current = true
   }, [])
 
   useEffect(() => {
@@ -633,11 +677,18 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
     setAsks(snap.asks || [])
     setModel(snap.model)
     setSkipApproval(snap.skipApproval)
-    setBusy(snap.state.status === 'busy')
+    setBusy(isBusyStatus(snap.state?.status || ''))
+    // The snapshot carries the session's usage and context too — without these the header showed
+    // the previous conversation's numbers (or nothing) until the next cost/turn event arrived.
+    const u = snap.usage
+    setUsage({ cost: Number(u?.cost) || 0, credit: Number(u?.credit) || 0, cacheHitRate: Number(u?.cacheHitRate) || 0 })
+    const c = snap.context
+    setCtx({ estimate: Number(c?.estimate) || 0, window: Number(c?.window) || 0, parts: c?.parts || [] })
+    setTps((t) => ({ now: 0, last: t.last }))
     setLive(null)
     setConnected(true)
     flashNotice('')
-  }, [])
+  }, [flashNotice])
 
   const openSession = useCallback(async (id: string) => {
     const hostNow = hostRef.current
@@ -648,6 +699,19 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
     setOpenError('')
     flashNotice('')
     setLive(null)
+    // Everything the previous conversation owned goes before the new snapshot lands: a turn's
+    // last-turn numbers, usage, context and pending asks all belong to the session they came from.
+    setBusy(false)
+    setAsks([])
+    setSnapshot(null)
+    setHasMore(false)
+    setTurnStat(null)
+    setTps({ now: 0, last: 0 })
+    setUsage({ cost: 0, credit: 0, cacheHitRate: 0 })
+    setCtx({ estimate: 0, window: 0, parts: [] })
+    setPanelNotice('')
+    prependHeightRef.current = 0
+    stickRef.current = true
     openRef.current = id
     setOpenID(id)
     const [snap, why] = await AgentService.RemoteOpenSession(hostNow, id).catch(() => [null, '连不上这台机器'] as [null, string])
@@ -656,6 +720,7 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
       setOpenError(remoteErrorText(why || ''))
       setSnapshot(null)
       setMessages([])
+      setBusy(false)
       return
     }
     if (openRef.current !== id) return // 读者已经点了别的会话
@@ -738,9 +803,16 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
       setOpenID('')
       setSnapshot(null)
       setMessages([])
+      setHasMore(false)
       setLive(null)
       setAsks([])
       setQueue([])
+      setBusy(false)
+      setTurnStat(null)
+      setUsage({ cost: 0, credit: 0, cacheHitRate: 0 })
+      setCtx({ estimate: 0, window: 0, parts: [] })
+      setTps({ now: 0, last: 0 })
+      setPanels(null)
     }
   }, [openSession, refreshSessions, sessions, setQueue])
 
@@ -802,17 +874,23 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
     const id = openRef.current
     if (!hostNow || !id || loadingMore || !hasMore || messages.length === 0) return
     const before = messages[0].index
+    // Anchor the viewport before the page is prepended, so the reader stays on the message they
+    // were reading rather than jumping to the oldest row of the new page.
+    prependHeightRef.current = scrollerRef.current?.scrollHeight || 0
     setLoadingMore(true)
     const [page, why] = await AgentService.RemotePage(hostNow, id, before, 100).catch(() => [null, '连不上'] as [null, string])
     setLoadingMore(false)
     if (why || !page) {
+      prependHeightRef.current = 0
       flashNotice(remoteErrorText(why || '连不上这台机器'))
       return
     }
-    if (openRef.current !== id) return
+    if (openRef.current !== id) {
+      prependHeightRef.current = 0
+      return
+    }
     setMessages((prev) => [...(page.messages || []), ...prev])
     setHasMore(page.hasMore)
-    stickRef.current = false // 往上翻的时候不要把人拽回底部
   }, [hasMore, loadingMore, messages])
 
   // steerNext hands ONE queued message over at a tool boundary. The protocol has no steer-point
@@ -940,7 +1018,7 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
           return
         case 'state': {
           const st = ev.state || {}
-          setBusy(st.status === 'busy')
+          setBusy(isBusyStatus(String(st.status || '')))
           return
         }
         case 'ask':
@@ -1026,17 +1104,58 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
   }, [applySnapshot, flushQueue, refreshPanels, reload, refreshSessions, steerNext])
 
   // ── Scroll ────────────────────────────────────────────────────────────────
+  const pinBottom = useCallback(() => {
+    const el = scrollerRef.current
+    if (!el) return
+    el.scrollTop = el.scrollHeight
+    lastTopRef.current = el.scrollTop
+    lastHeightRef.current = el.scrollHeight
+  }, [])
+
   const onScroll = useCallback(() => {
     const el = scrollerRef.current
     if (!el) return
-    stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48
-    if (el.scrollTop < 40 && hasMore && !loadingMore) void loadOlder()
+    const top = el.scrollTop
+    const height = el.scrollHeight
+    // Following ends only when the reader moves the view UP — content growing below the viewport
+    // (or the browser's scroll anchoring reacting to growth above it) is not the reader leaving.
+    const grew = height > lastHeightRef.current + 1
+    const movedUp = top < lastTopRef.current - 1 && !grew
+    lastTopRef.current = top
+    lastHeightRef.current = height
+    if (stickRef.current) {
+      if (movedUp) stickRef.current = false
+    } else if (height - top - el.clientHeight < 48) {
+      stickRef.current = true
+    }
+    if (top < 40 && hasMore && !loadingMore) void loadOlder()
   }, [hasMore, loadOlder, loadingMore])
 
   useLayoutEffect(() => {
     const el = scrollerRef.current
-    if (el && stickRef.current) el.scrollTop = el.scrollHeight
-  }, [messages, live, asks, opening, openError])
+    if (!el) return
+    if (prependHeightRef.current > 0) {
+      el.scrollTop = el.scrollHeight - prependHeightRef.current
+      prependHeightRef.current = 0
+      lastTopRef.current = el.scrollTop
+      lastHeightRef.current = el.scrollHeight
+      return
+    }
+    if (stickRef.current) pinBottom()
+  }, [messages, live, asks, opening, openError, pinBottom])
+
+  // Content can grow without a message update: a mermaid diagram renders, an image lands, a tool
+  // card opens. While the reader is following, that growth must still end pinned — the same
+  // observer the native transcript runs on its content box.
+  useEffect(() => {
+    const el = chatContentRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => {
+      if (stickRef.current) pinBottom()
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [pinBottom])
 
   // ── Sending ───────────────────────────────────────────────────────────────
   const send = useCallback(async () => {
@@ -1236,8 +1355,9 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
     setPairToken('')
     setAddOpen(false)
     await loadHosts()
-    selectHost(vo.id)
-  }, [loadHosts, pairAddr, pairToken, selectHost])
+    if (vo.id === hostRef.current) await refreshSessions(vo.id)
+    else selectHost(vo.id)
+  }, [loadHosts, pairAddr, pairToken, refreshSessions, selectHost])
 
   const closeAdd = useCallback(() => {
     setAddOpen(false)
@@ -1264,6 +1384,19 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
       if (list[0]) selectHost(list[0].id)
     }
   }, [loadHosts, selectHost])
+
+  // A right-click menu closes on the first press outside it (mousedown, before the click lands —
+  // the window's own menu has the same contract) and on Esc (above).
+  useEffect(() => {
+    if (!menu) return
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as HTMLElement | null
+      if (t?.closest('.ctx-menu')) return
+      setMenu(null)
+    }
+    document.addEventListener('mousedown', onDown)
+    return () => document.removeEventListener('mousedown', onDown)
+  }, [menu])
 
   // Esc goes back to the conversation, the same contract the settings page has. A field
   // inside keeps the first press (a half-typed draft is not destroyed by the key that
@@ -1377,9 +1510,8 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
   // Opening or closing a fold changes the transcript's height; a reader pinned to the bottom
   // stays pinned. The child calls this from its own layout effect, i.e. after the DOM changed.
   const scrollIfPinned = useCallback(() => {
-    const el = scrollerRef.current
-    if (el && stickRef.current) el.scrollTop = el.scrollHeight
-  }, [])
+    if (stickRef.current) pinBottom()
+  }, [pinBottom])
 
   return (
     <div className="remote-page">
@@ -1453,6 +1585,7 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
             </button>
           </div>
           <div className="remote-host-list">
+            {hosts.length === 0 ? <div className="remote-empty">还没有机器，点「添加机器」配对一台</div> : null}
             {hosts.map((h) => (
               <div key={h.id} className={`remote-host${h.id === hostID ? ' is-on' : ''}`}
                 onContextMenu={(e) => { e.preventDefault(); setMenu({ kind: 'host', id: h.id, x: e.clientX, y: e.clientY }) }}>
@@ -1528,7 +1661,7 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
 
         <div className="chat-wrap remote-chat-wrap">
           <div className="chat" ref={scrollerRef} onScroll={onScroll}>
-          <div className="chat-content">
+          <div className="chat-content" ref={chatContentRef}>
             {loadingMore ? <div className="remote-empty">正在读更早的记录…</div> : null}
             {!hasMore && messages.length > 0 ? <div className="remote-empty">已经到最早了</div> : null}
             {!openID ? (
@@ -1679,7 +1812,7 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
         const row = menu.kind === 'session' ? sessions.find((s) => s.id === menu.id) : undefined
         const knownNotify = menu.kind === 'session' && menu.id === openID && !!snapshot
         return (
-        <div className="ctx-menu" role="menu" style={{ left: menu.x, top: menu.y }}>
+        <div className="ctx-menu" role="menu" ref={clampMenu(menu.x, menu.y)} style={{ left: menu.x, top: menu.y }}>
           {menu.kind === 'session' ? (
             <>
               <button className="ctx-item" role="menuitem"

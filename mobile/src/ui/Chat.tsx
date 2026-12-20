@@ -101,7 +101,7 @@ const MetaStrip = memo(function MetaStrip({
         <Text style={[styles.sep, { color: t.faint }]}>·</Text>
         <View style={[styles.tps, { opacity: streaming ? 1 : 0.62 }]}>
           <PulseDot color={streaming ? t.green : t.faint} size={5} active={streaming} />
-          <Text style={[TABULAR_NUMS, { color: streaming ? t.dim : t.faint, fontSize: 11.5 }]}>
+          <Text style={[TABULAR_NUMS, { color: streaming ? t.dim : t.faint, fontSize: 12.5 }]}>
             {tps ? `${Math.round(tps)} tok/s` : '—'}
           </Text>
         </View>
@@ -110,13 +110,13 @@ const MetaStrip = memo(function MetaStrip({
           <View style={[styles.ctxBar, { backgroundColor: t.borderStrong }]}>
             <View style={[styles.ctxFill, { width: `${Math.min(100, Math.round(ratio * 100))}%`, backgroundColor: ctxColor }]} />
           </View>
-          <Text style={[TABULAR_NUMS, { color: ctxColor, fontSize: 11.5 }]}>{Math.round(ratio * 100)}%</Text>
+          <Text style={[TABULAR_NUMS, { color: ctxColor, fontSize: 12.5 }]}>{Math.round(ratio * 100)}%</Text>
         </Pressable>
       </View>
 
       {snapshot.skipApproval ? (
         <View style={[styles.skipChip, { borderColor: t.amberLine, backgroundColor: t.amberWash }]}>
-          <Text style={{ color: t.amber, fontSize: 10.5 }} numberOfLines={1}>跳过审批</Text>
+          <Text style={{ color: t.amber, fontSize: 11.5 }} numberOfLines={1}>跳过审批</Text>
         </View>
       ) : null}
 
@@ -133,13 +133,13 @@ const MetaStrip = memo(function MetaStrip({
               { borderColor: t.borderStrong, backgroundColor: pressed ? t.wash : 'transparent' },
             ]}
           >
-            <Text style={{ color: t.dim, fontSize: 11.5 }} numberOfLines={1}>
+            <Text style={{ color: t.dim, fontSize: 12.5 }} numberOfLines={1}>
               {model}
             </Text>
           </Pressable>
         )}
         <Pressable onPress={onOpenInfo} style={styles.iconBtn}>
-          <Feather name="more-horizontal" size={16} color={t.faint} />
+          <Feather name="more-horizontal" size={19} color={t.faint} />
         </Pressable>
       </View>
     </View>
@@ -884,7 +884,7 @@ const Composer = memo(function Composer({
             accessibilityLabel="发送文件"
             style={({ pressed }) => [styles.attachBtn, pressed && { backgroundColor: t.wash }]}
           >
-            <Feather name="paperclip" size={17} color={menu ? t.accent2 : t.faint} />
+            <Feather name="paperclip" size={20} color={menu ? t.accent2 : t.faint} />
           </Pressable>
           <View style={styles.inputWrap}>
             <TextInput
@@ -949,7 +949,7 @@ const Composer = memo(function Composer({
                 },
               ]}
             >
-              <Feather name="arrow-up" size={17} color={canSend ? t.onAccent : t.faint} />
+              <Feather name="arrow-up" size={20} color={canSend ? t.onAccent : t.faint} />
             </Pressable>
           )}
         </View>
@@ -1311,12 +1311,12 @@ export const Chat = memo(function Chat({
       olderLoading ? (
         <View style={styles.olderHead}>
           <ActivityIndicator size="small" color={t.faint} />
-          <Text style={{ color: t.faint, fontSize: 11.5 }}>正在读更早的消息…</Text>
+          <Text style={{ color: t.faint, fontSize: 13 }}>正在读更早的消息…</Text>
         </View>
       ) : snapshot.hasMore ? (
         <Pressable onPress={wantOlder} style={styles.olderHead}>
           <Feather name="chevron-up" size={13} color={t.faint} />
-          <Text style={{ color: t.faint, fontSize: 11.5 }}>上滑（或点这里）看更早的消息</Text>
+          <Text style={{ color: t.faint, fontSize: 13 }}>上滑（或点这里）看更早的消息</Text>
         </Pressable>
       ) : undefined,
     [olderLoading, snapshot.hasMore, wantOlder, t.faint],
@@ -1409,7 +1409,7 @@ export const Chat = memo(function Chat({
           onPress={onToggleList ?? onBack}
           style={({ pressed }) => [styles.back, pressed && { backgroundColor: t.wash }]}
         >
-          <Feather name={onToggleList ? 'menu' : 'chevron-left'} size={onToggleList ? 19 : 22} color={t.dim} />
+          <Feather name={onToggleList ? 'menu' : 'chevron-left'} size={onToggleList ? 20 : 24} color={t.dim} />
         </Pressable>
         {/* 标题这一块是双击回到底部、长按改名的地方（见 onPressTitle）。它本来就不是按钮，
             单击不做任何事，所以这两个手势不会盖掉谁的点击。 */}
@@ -1456,7 +1456,7 @@ export const Chat = memo(function Chat({
           >
             <Feather
               name="terminal"
-              size={16}
+              size={20}
               color={terminalBadge?.waitingName ? t.amber : terminalBadge?.hasLive ? t.accent2 : t.dim}
             />
             {terminalBadge?.waitingName || terminalBadge?.hasLive ? (
@@ -1542,7 +1542,7 @@ export const Chat = memo(function Chat({
             ]}
           >
             <Feather name="arrow-down" size={13} color={t.dim} />
-            <Text style={{ color: t.dim, fontSize: 11.5 }}>回到底部</Text>
+            <Text style={{ color: t.dim, fontSize: 13 }}>回到底部</Text>
             {s.running ? <PulseDot color={t.amber} size={5} active /> : null}
           </Pressable>
         </Animated.View>
@@ -1553,7 +1553,7 @@ export const Chat = memo(function Chat({
 
       {s.readOnly ? (
         <View style={[styles.readOnlyNote, { borderTopColor: t.border }]}>
-          <Text style={{ color: t.faint, fontSize: 12.5 }}>这段对话由别的任务占用，只能查看</Text>
+          <Text style={{ color: t.faint, fontSize: 13.5 }}>这段对话由别的任务占用，只能查看</Text>
         </View>
       ) : (
         <Composer
@@ -1629,7 +1629,7 @@ function StatePill({ session, t }: { session: Snapshot['session']; t: ThemeToken
   return (
     <View style={[styles.statePill, tone]}>
       {isLive ? <PulseDot color={t.accent} size={5} active /> : null}
-      <Text style={{ color: tone.color, fontSize: 11 }}>{label}</Text>
+      <Text style={{ color: tone.color, fontSize: 12.5 }}>{label}</Text>
     </View>
   );
 }
@@ -1639,18 +1639,18 @@ const styles = StyleSheet.create({
   header: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    height: 58,
-    paddingHorizontal: 8,
+    gap: 4,
+    height: 62,
+    paddingHorizontal: 6,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  back: { width: 34, height: 34, borderRadius: 7, alignItems: 'center', justifyContent: 'center' },
+  back: { width: 44, height: 44, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   headInfo: { flex: 1, minWidth: 0, paddingHorizontal: 4 },
-  headTitle: { fontSize: 14.5, fontWeight: '600', flexShrink: 1 },
+  headTitle: { fontSize: 16, fontWeight: '600', flexShrink: 1 },
   headTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  headTag: { borderWidth: 1, borderRadius: 20, paddingHorizontal: 6, paddingVertical: 1 },
-  headTagText: { fontSize: 10.5 },
-  headSub: { fontSize: 11.5, marginTop: 2 },
+  headTag: { borderWidth: 1, borderRadius: 20, paddingHorizontal: 8, paddingVertical: 3 },
+  headTagText: { fontSize: 11.5 },
+  headSub: { fontSize: 12.5, marginTop: 2 },
   statePill: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1658,22 +1658,22 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: 'transparent',
     borderRadius: 20,
-    paddingHorizontal: 9,
-    paddingVertical: 3,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
     marginRight: 4,
   },
   termBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 8,
+    width: 44,
+    height: 44,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
     position: 'relative',
   },
   termDot: {
     position: 'absolute',
-    top: 5,
-    right: 5,
+    top: 9,
+    right: 9,
     width: 6,
     height: 6,
     borderRadius: 3,
@@ -1681,21 +1681,21 @@ const styles = StyleSheet.create({
   termWaitBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 14,
-    paddingVertical: 7,
+    gap: 7,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  termWaitText: { flex: 1, fontSize: 12 },
-  termWaitAct: { fontSize: 12, fontWeight: '600' },
+  termWaitText: { flex: 1, fontSize: 13.5 },
+  termWaitAct: { fontSize: 13.5, fontWeight: '600' },
 
   strip: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    minHeight: 34,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    minHeight: 46,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   // 指标药丸（桌面 `.titlebar-metrics`：wash 底、pill 圆角）
@@ -1703,25 +1703,25 @@ const styles = StyleSheet.create({
   metrics: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
+    gap: 6,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
     borderRadius: 999,
     flexShrink: 0,
     overflow: 'hidden',
   },
-  money: { fontSize: 11.5, fontWeight: '600' },
-  sep: { fontSize: 11.5, opacity: 0.45 },
+  money: { fontSize: 12.5, fontWeight: '600' },
+  sep: { fontSize: 12.5, opacity: 0.45 },
   tps: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   tpsDot: { width: 5, height: 5, borderRadius: 2.5 },
   ctx: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  ctxBar: { width: 20, height: 4, borderRadius: 2, overflow: 'hidden' },
-  ctxFill: { height: 4, borderRadius: 2 },
-  skipChip: { borderWidth: 1, borderRadius: 20, paddingHorizontal: 6, paddingVertical: 2, flexShrink: 0 },
+  ctxBar: { width: 26, height: 5, borderRadius: 3, overflow: 'hidden' },
+  ctxFill: { height: 5, borderRadius: 3 },
+  skipChip: { borderWidth: 1, borderRadius: 20, paddingHorizontal: 9, paddingVertical: 5, flexShrink: 0 },
   stripRight: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 6, minWidth: 0 },
-  chip: { fontSize: 11.5, borderWidth: 1, borderRadius: 20, paddingHorizontal: 9, paddingVertical: 3, maxWidth: 132, minWidth: 0, flexShrink: 1 },
-  chipBtn: { borderWidth: 1, borderRadius: 20, paddingHorizontal: 9, paddingVertical: 3, maxWidth: 132, minWidth: 0, flexShrink: 1 },
-  iconBtn: { width: 26, height: 26, borderRadius: 7, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
+  chip: { fontSize: 12.5, borderWidth: 1, borderRadius: 20, paddingHorizontal: 12, paddingVertical: 7, maxWidth: 160, minWidth: 0, flexShrink: 1 },
+  chipBtn: { borderWidth: 1, borderRadius: 20, paddingHorizontal: 12, paddingVertical: 7, maxWidth: 160, minWidth: 0, flexShrink: 1 },
+  iconBtn: { width: 40, height: 40, borderRadius: 10, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
 
   messages: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 20 },
   // 列表与那个浮出的胶囊共用一块：胶囊绝对定位在它的底部（= 输入框上方）
@@ -1740,15 +1740,15 @@ const styles = StyleSheet.create({
     gap: 5,
     borderWidth: StyleSheet.hairlineWidth,
     borderRadius: 20,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
     shadowOpacity: 0.14,
     shadowRadius: 12,
     shadowOffset: { width: 0, height: 4 },
     elevation: 4,
   },
   jumpDot: { width: 5, height: 5, borderRadius: 2.5 },
-  olderHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, paddingVertical: 10 },
+  olderHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, paddingVertical: 16 },
   // 平板那种宽屏下，一行别横跨整屏 —— 读一句话要来回甩头
   column: { width: '100%', maxWidth: 760, alignSelf: 'center' },
   live: { paddingVertical: 4 },
@@ -1757,11 +1757,11 @@ const styles = StyleSheet.create({
   // 耗时、折叠过程）——不是没地方放，而是那些不属于一个问题。
   btw: { borderLeftWidth: 2, paddingLeft: 12, paddingVertical: 2, marginVertical: 8 },
   btwHead: { flexDirection: 'row', alignItems: 'baseline', flexWrap: 'wrap', gap: 8 },
-  btwLabel: { fontSize: 12, fontWeight: '600' },
-  btwQuestion: { fontSize: 13, fontStyle: 'italic', flexShrink: 1 },
-  btwLive: { fontSize: 11 },
+  btwLabel: { fontSize: 13, fontWeight: '600' },
+  btwQuestion: { fontSize: 14, fontStyle: 'italic', flexShrink: 1 },
+  btwLive: { fontSize: 12 },
   btwTools: { marginTop: 6, gap: 2 },
-  btwTool: { fontSize: 11 },
+  btwTool: { fontSize: 12 },
   btwBody: { marginTop: 8 },
   btwError: { marginTop: 8, fontSize: 13 },
   cmdNotice: {
@@ -1778,19 +1778,19 @@ const styles = StyleSheet.create({
     gap: 8,
     marginBottom: 4,
   },
-  cmdNoticeTitle: { fontSize: 12, fontWeight: '600', fontFamily: MONO_FONT },
+  cmdNoticeTitle: { fontSize: 13, fontWeight: '600', fontFamily: MONO_FONT },
   cmdNoticeBody: { marginTop: 2 },
   liveText: { fontSize: 15, lineHeight: 25 },
   think: { borderLeftWidth: 2, paddingLeft: 10, marginVertical: 6, opacity: 0.9 },
   // 过程那一行：没有边框、没有底色（桌面的 `.tool-card`），按下时才有最淡的一层强调色
   tool: { marginVertical: 3 },
-  toolHead: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 6, paddingVertical: 6, borderRadius: 7 },
-  toolName: { fontSize: 12.5, fontWeight: '600' },
-  toolSum: { flex: 1, fontSize: 12, fontFamily: MONO_FONT },
+  toolHead: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 8, paddingVertical: 10, borderRadius: 10 },
+  toolName: { fontSize: 13.5, fontWeight: '600' },
+  toolSum: { flex: 1, fontSize: 13, fontFamily: MONO_FONT },
   toolBody: { borderTopWidth: StyleSheet.hairlineWidth, padding: 10 },
 
   // 输入区：没有通栏底栏、没有顶线 —— 整块浮在纸上（桌面 `.composer` transparent + `.composer-box`）
-  composer: { paddingTop: 6, paddingBottom: 8, paddingHorizontal: 12 },
+  composer: { paddingTop: 8, paddingBottom: 10, paddingHorizontal: 12 },
   // 待发送队列：桌面的 `.pending-bar` —— 浮起的卡片、一条很淡的强调色边
   pendingBar: {
     borderWidth: 1,
@@ -1804,8 +1804,8 @@ const styles = StyleSheet.create({
     elevation: 1,
   },
   pendingHead: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingBottom: 5 },
-  pendingBtn: { borderRadius: 7, paddingHorizontal: 10, paddingVertical: 4 },
-  pendingItem: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 3 },
+  pendingBtn: { borderRadius: 9, paddingHorizontal: 12, paddingVertical: 8 },
+  pendingItem: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 6 },
   // 上滑 / 下滑时整行换底色，圆角让它看起来是「一条」而不是一段
   pendingRow: { borderRadius: 8 },
   runHint: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 16, paddingBottom: 6 },
@@ -1813,7 +1813,7 @@ const styles = StyleSheet.create({
   // 输入岛（桌面 `.composer-box`：--panel-solid、--radius-xl、--shadow-dock，聚焦时换一圈赤陶的边）
   dock: {
     borderWidth: 1,
-    borderRadius: 18,
+    borderRadius: 20,
     paddingHorizontal: 6,
     paddingVertical: 6,
     shadowOpacity: 0.1,
@@ -1823,7 +1823,7 @@ const styles = StyleSheet.create({
   },
   inputRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   refBar: { marginBottom: 8, paddingVertical: 6, paddingHorizontal: 10, borderWidth: 1, borderRadius: 12, gap: 2 },
-  refRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 5, paddingHorizontal: 2, borderRadius: 8 },
+  refRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 10, paddingHorizontal: 8, borderRadius: 10 },
   slashBar: {
     marginBottom: 8,
     borderWidth: 1,
@@ -1843,10 +1843,10 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   slashList: { maxHeight: 230 },
-  slashRow: { paddingHorizontal: 12, paddingVertical: 9 },
+  slashRow: { paddingHorizontal: 12, paddingVertical: 13 },
   slashRowMain: { flex: 1, minWidth: 0 },
   slashNameLine: { flexDirection: 'row', alignItems: 'center', gap: 7 },
-  slashName: { fontSize: 13, fontWeight: '600', fontFamily: MONO_FONT, flexShrink: 1 },
+  slashName: { fontSize: 14.5, fontWeight: '600', fontFamily: MONO_FONT, flexShrink: 1 },
   slashTag: {
     borderWidth: StyleSheet.hairlineWidth,
     borderRadius: 6,
@@ -1856,7 +1856,7 @@ const styles = StyleSheet.create({
   },
   slashTagText: { fontSize: 10.5, fontFamily: MONO_FONT },
   slashEmpty: { fontSize: 12, textAlign: 'center', paddingVertical: 14 },
-  attachBtn: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
+  attachBtn: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
   attachBar: { paddingBottom: 6, gap: 5 },
   fileChip: {
     flexDirection: 'row',
@@ -1881,14 +1881,14 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 6 },
     elevation: 6,
   },
-  attachItem: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 10, borderRadius: 10 },
-  inputWrap: { flex: 1, paddingHorizontal: 4, paddingVertical: 6 },
-  input: { fontSize: 14, padding: 0, maxHeight: 90 },
-  sendBtn: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
+  attachItem: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingHorizontal: 10, paddingVertical: 16, borderRadius: 12 },
+  inputWrap: { flex: 1, paddingHorizontal: 4, paddingVertical: 10 },
+  input: { fontSize: 16, padding: 0, maxHeight: 110 },
+  sendBtn: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
   stopBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1898,7 +1898,7 @@ const styles = StyleSheet.create({
     elevation: 4,
   },
   // 环比按钮小一圈：桌面是 inset -4（往外扩），手机上往外扩会压到上面那行提示
-  stopRing: { position: 'absolute', width: 30, height: 30, borderRadius: 15, borderWidth: 2, borderColor: 'transparent' },
-  stopSquare: { width: 9, height: 9, borderRadius: 2 },
+  stopRing: { position: 'absolute', width: 40, height: 40, borderRadius: 20, borderWidth: 2, borderColor: 'transparent' },
+  stopSquare: { width: 11, height: 11, borderRadius: 2 },
   readOnlyNote: { borderTopWidth: StyleSheet.hairlineWidth, padding: 14, alignItems: 'center' },
 });

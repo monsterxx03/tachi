@@ -29,6 +29,8 @@ import { TasksPanel, taskKey } from './tasks'
 import { TerminalPanel, TERMINAL_PANEL_DEFAULT_WIDTH } from './terminal'
 import { OneOffPanel, useOneOffs, oneOffRunLabel, oneOffRunningLabel, ONE_OFF_PANEL_DEFAULT_WIDTH } from './oneoff'
 import { FileTreePanel, FILE_TREE_DEFAULT_WIDTH } from './filetree'
+import { PreviewPanel, PREVIEW_PANEL_DEFAULT_WIDTH } from './filepreviewpanel'
+import { onOpenPreview, type PreviewTarget } from './previewopen'
 import { FileView } from './fileview'
 import { onQuoteSelection, SelectionAsk } from './selask'
 import { parseDisplayTokens } from './drafteditor'
@@ -1210,13 +1212,23 @@ function App() {
   // makes the two titlebar toggles self-explaining (one lights up, the other goes out).
   const [fileTreeOpen, setFileTreeOpen] = useState(false)
   const [fileTreeWidth, setFileTreeWidth] = useState(FILE_TREE_DEFAULT_WIDTH)
-  const [terminalOpen, setTerminalOpen] = useState(false)
+  // The right-hand file preview column. It stands in the SAME slot as the tree / terminal / side
+  // panel: opening a preview hides whichever of them was there without closing it, and closing
+  // the preview hands the slot back to it. `null` = no preview.
+  const [preview, setPreview] = useState<PreviewTarget | null>(null)
+  const [previewWidth, setPreviewWidth] = useState(PREVIEW_PANEL_DEFAULT_WIDTH)
   const [terminalWidth, setTerminalWidth] = useState(TERMINAL_PANEL_DEFAULT_WIDTH)
   // Per-session terminal tab memory: switching to another conversation and back lands on the
   // tab the reader was on instead of the first one. The selected name is derived from the
   // current session, so a session switch repaints with its remembered tab in the same render.
   const [selectedTerminals, setSelectedTerminals] = useState<Record<string, string>>({})
   const selectedTerminal = currentId ? selectedTerminals[currentId] ?? '' : ''
+  // Whether the terminal column is open is remembered per SESSION too: a conversation the
+  // reader opened a terminal in comes back with it, and a conversation they never opened one
+  // in (or closed it in) stays closed when switching to it. Derived from the current session,
+  // so the switch repaints straight into the right state.
+  const [terminalOpenBySession, setTerminalOpenBySession] = useState<Record<string, boolean>>({})
+  const terminalOpen = !!(currentId && terminalOpenBySession[currentId])
   const setSelectedTerminal = useCallback((name: string) => {
     const sid = currentIdRef.current
     if (!sid) return
@@ -1250,17 +1262,20 @@ function App() {
         if (st?.fileTreeOpen) { setFileTreeOpen(true); setOneoffOpen(false) }
         if (st?.fileTreeWidth) setFileTreeWidth(st.fileTreeWidth)
         if (st?.terminalPanelWidth) setTerminalWidth(st.terminalPanelWidth)
+        if (st?.filePreviewPanelWidth) setPreviewWidth(st.filePreviewPanelWidth)
       })
       .catch(() => { /* an unreadable preference just means the defaults */ })
   }, [])
   const setOneOffOpen = useCallback((open: boolean) => {
     setOneoffOpen(open)
-    // The two right-hand columns share the edge (see the file-tree state above), so opening this one
+    // The right-hand columns share the edge (see the file-tree state above), so opening this one
     // closes the other. Best effort, like every other uiState write: a failure costs the next launch
     // the panel's position, nothing more.
     if (open) {
+      setPreview(null)
       setFileTreeOpen(false)
-      setTerminalOpen(false)
+      const sid = currentIdRef.current
+      if (sid) setTerminalOpenBySession((prev) => (prev[sid] ? { ...prev, [sid]: false } : prev))
       AgentService.SetFileTreeOpen(false).catch(() => {})
     }
     AgentService.SetOneOffPanelOpen(open).catch(() => {})
@@ -1275,8 +1290,10 @@ function App() {
   const setFileTreeVisible = useCallback((open: boolean) => {
     setFileTreeOpen(open)
     if (open) {
+      setPreview(null)
       setOneoffOpen(false)
-      setTerminalOpen(false)
+      const sid = currentIdRef.current
+      if (sid) setTerminalOpenBySession((prev) => (prev[sid] ? { ...prev, [sid]: false } : prev))
       AgentService.SetOneOffPanelOpen(false).catch(() => {})
     }
     AgentService.SetFileTreeOpen(open).catch(() => {})
@@ -1287,19 +1304,33 @@ function App() {
   }, [])
 
   const setTerminalVisible = useCallback((open: boolean, name?: string) => {
-    setTerminalOpen(open)
+    const sid = currentIdRef.current
+    if (sid) {
+      setTerminalOpenBySession((prev) => (!!prev[sid] === open ? prev : { ...prev, [sid]: open }))
+    }
     if (name !== undefined) setSelectedTerminal(name)
     if (open) {
+      setPreview(null)
       setFileTreeOpen(false)
       setOneoffOpen(false)
       AgentService.SetFileTreeOpen(false).catch(() => {})
       AgentService.SetOneOffPanelOpen(false).catch(() => {})
     }
-  }, [])
+  }, [setSelectedTerminal])
   const commitTerminalWidth = useCallback((px: number) => {
     setTerminalWidth(px)
     AgentService.SetTerminalPanelWidth(px).catch(() => {})
   }, [])
+  const commitPreviewWidth = useCallback((px: number) => {
+    setPreviewWidth(px)
+    AgentService.SetFilePreviewPanelWidth(px).catch(() => {})
+  }, [])
+  // Opening a preview from anywhere in the conversation (attachment card, reply link, diff panel,
+  // plan panel) lands here — one slot, one column (previewopen.ts).
+  useEffect(() => onOpenPreview(setPreview), [])
+  // A preview belongs to the conversation it was opened in (relative links resolve against that
+  // session's workspace); switching conversations closes it.
+  useEffect(() => { setPreview(null) }, [currentId])
   const [mcpServers, setMcpServers] = useState<any[]>([])
   const [mcpLoading, setMcpLoading] = useState<Record<string, boolean>>({})
   const [mcpProfile, setMcpProfile] = useState<{ active: string; available: string[] }>({ active: '', available: [] })
@@ -4317,20 +4348,24 @@ function App() {
         {/* The right column holds ONE of the two: the file tree (navigation) or the side-channel panel
             (a /review or /commit running). Both are 300px+ on the same edge and the conversation has a
             floor, so opening one closes the other (see setFileTreeVisible / setOneOffOpen). */}
-        {fileTreeOpen ? (
+        {preview ? (
+          <PreviewPanel target={preview} width={previewWidth}
+            onResizeCommit={commitPreviewWidth} onClose={() => setPreview(null)} />
+        ) : null}
+        {!preview && fileTreeOpen ? (
           <FileTreePanel api={tree} roots={treeRoots} width={fileTreeWidth}
             onResizeCommit={commitFileTreeWidth} onOpenFile={openTreeFile}
             onInsertRef={(path) => void insertTreeRef(path)}
             onClose={() => setFileTreeVisible(false)} />
         ) : null}
-        {oneoffOpen && !fileTreeOpen && !terminalOpen ? <OneOffPanel api={oneoff} workDir={workDir} busy={isCurrentRunning} width={oneoffWidth}
+        {!preview && oneoffOpen && !fileTreeOpen && !terminalOpen ? <OneOffPanel api={oneoff} workDir={workDir} busy={isCurrentRunning} width={oneoffWidth}
           onResizeCommit={commitOneOffWidth} onSend={sendFindings}
           /* The re-run asks the SAME question the record says was asked: a whole-tree run is
              re-run as a whole-tree run (re-reading the working tree, which is the point — the
              changes may have moved since), and a turn-scoped one over that turn's files. */
           onRerun={(turn, paths, msgId, whole) => void (whole ? startReviewAll(msgId) : startReview(turn, paths, msgId))}
           onClose={() => setOneOffOpen(false)} /> : null}
-        {terminalOpen && !fileTreeOpen && !oneoffOpen ? (
+        {!preview && terminalOpen && !fileTreeOpen && !oneoffOpen ? (
           <TerminalPanel
             sessionId={currentId}
             selectedName={selectedTerminal}

@@ -314,7 +314,7 @@ export function FileView({ api, sessionId, onBack, onInsertRef }: {
 							) : showSource && meta.kind === 'markdown' ? (
 								<CodeView text={meta.text || ''} language="markdown" path={path} />
 							) : (
-								<FileBody meta={meta} path={path} name={selected?.name || ''} variant="view"
+								<FileBody meta={meta} path={path} name={selected?.name || ''}
 									onExpand={() => setZoom(true)} />
 							)}
 			</div>

@@ -217,6 +217,10 @@ func (s *AgentService) StopSessionTerminal(id, name string) string {
 
 // DismissSessionTerminal removes a finished or stopped terminal tab from the
 // session's archive so it no longer appears in the right-side terminal panel.
+//
+// Closing a tab is IDEMPOTENT: a name neither the user shells nor the process manager know is
+// already closed (the same tap twice in quick succession, desktop and phone alike) and answers
+// ok — the state the reader asked for is the state that holds.
 func (s *AgentService) DismissSessionTerminal(id, name string) string {
 	if removed, found := s.desk.dismissUserShell(id, name); found {
 		if !removed {
@@ -226,9 +230,11 @@ func (s *AgentService) DismissSessionTerminal(id, name string) string {
 	}
 	a, _ := s.desk.agentOf(id)
 	if a == nil || a.Config.ProcessManager == nil {
-		return "没有在跑的会话"
+		// No agent means no AI background terminals; a user shell by this name is already gone.
+		return "ok"
 	}
-	if !a.Config.ProcessManager.DismissTerminal(name) {
+	pm := a.Config.ProcessManager
+	if !pm.DismissTerminal(name) && pm.TerminalKnown(name) {
 		return "终端仍在运行或已关闭"
 	}
 	return "ok"

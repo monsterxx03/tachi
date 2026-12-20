@@ -1,10 +1,10 @@
 // file-find — ⌘F inside a file the reader is looking at: the surfaces that host find are surveyed
 // by oneoff-footer / oneoff-report (a diff, a review's report), and this scenario covers the two
-// that show a FILE — the document viewer over an attachment card, and the content column's file
-// view behind it.
+// that show a FILE — the right-hand preview column an attachment card opens, and the content
+// column's file view behind it.
 //
-// The first half needs a file CARD to get to: the card's 预览 unfolds the inline preview and its
-// ⤢ opens the document viewer, which is the surface that owns the find bar. The file repeats one
+// The first half needs a file CARD to get to: the card's 预览 opens the file in the right-hand
+// preview column, which is the surface that owns the find bar. The file repeats one
 // line, so the count is a number this driver can name — and the walk has somewhere to walk to.
 //
 // The second half opens the SAME file in the file view (⌘E for the tree, then its row). That is a
@@ -60,16 +60,13 @@
   smoke.check('一轮只发了文件，收尾后就没有过程条（没有别的东西可折）', !!settled,
     smoke.q('.msg-assistant .process-head') ? '居然有过程条' : '')
 
-  // A file gets to the viewer in two steps: the attachment card (预览), then the card's ⤢.
+  // A file gets to the viewer in one step: the attachment card's 预览 opens the right-hand column.
   const preview = await smoke.waitFor(
     () => smoke.qa('.file-card .file-btn').find((b) => b.textContent === '预览') || null,
     '卡片上有「预览」', 8000)
   if (!preview) return smoke.fail('卡片有「预览」按钮', smoke.allText('.file-card .file-btn').join(' | '))
   preview.click()
-  const expand = await smoke.waitFor('.file-expand', '展开的卡片有全屏入口（⤢）', 8000)
-  if (!expand) return smoke.finish()
-  expand.click()
-  if (!(await smoke.waitFor('.viewer-overlay .viewer-doc', '预览浮层打开', 8000))) return smoke.finish()
+  if (!(await smoke.waitFor('.preview-panel .fileview-doc', '右侧预览打开', 8000))) return smoke.finish()
 
   // The registry is what paints the hits: without it there is nothing to find WITH, so say so
   // here rather than letting every assertion below fail for one reason.
@@ -78,7 +75,7 @@
 
   // ── ⌘F opens the bar and focuses it ────────────────────────────────────────
   cmdF()
-  const bar = await smoke.waitFor('.viewer-overlay .find-bar', '⌘F 在预览浮层里打开查找条', 5000)
+  const bar = await smoke.waitFor('.preview-panel .find-bar', '⌘F 在右侧预览里打开查找条', 5000)
   smoke.check('⌘F 在文件预览里打开查找条', !!bar, '')
   smoke.check('查找条拿到焦点（可以直接开始打字）',
     document.activeElement === smoke.q('.find-bar .find-input'),
@@ -120,13 +117,13 @@
   esc()
   const gone = await smoke.waitFor(() => !smoke.q('.find-bar'), 'Esc 关掉查找条', 3000)
   smoke.check('Esc 关掉查找条', !!gone, '')
-  smoke.check('Esc 只关了查找条，预览浮层还在', !!smoke.q('.viewer-overlay'), '')
+  smoke.check('Esc 只关了查找条，右侧预览还在', !!smoke.q('.preview-panel'), '')
   smoke.check('关掉查找条后高亮也撤了（不留一脸黄）', hits() === 0, String(hits()))
 
-  // …and a second Esc closes the viewer, the way it did before find existed.
+  // …and a second Esc closes the preview column.
   esc()
-  const closed = await smoke.waitFor(() => !smoke.q('.viewer-overlay'), '第二次 Esc 关掉浮层', 3000)
-  smoke.check('第二次 Esc 关掉预览浮层', !!closed, '')
+  const closed = await smoke.waitFor(() => !smoke.q('.preview-panel'), '第二次 Esc 关掉预览', 3000)
+  smoke.check('第二次 Esc 关掉右侧预览', !!closed, '')
 
   // ── The same file in the content column: a second surface, a second host ────
   // The tree opens it in the file view, which is a top-level view — the conversation stays MOUNTED

@@ -37,7 +37,7 @@
   if (!(await smoke.waitFor('.composer-input', 'app 挂载（编辑器出现）'))) return smoke.finish()
   if (!(await smoke.waitForSession())) return smoke.finish()
 
-  // ── 宿主一：会话里附件卡片展开的预览 ───────────────────────────────────────
+  // ── 宿主一：附件卡片点开之后在右边打开的预览 ───────────────────────────────
   smoke.type('.composer-input', '把 NOTE.md 发给我')
   smoke.click('.send-btn')
   if (!(await smoke.waitText('.msg-assistant', '已经把', 30000))) return smoke.finish()
@@ -45,10 +45,10 @@
   const preview = await smoke.waitFor(() => cardButton('预览'), '卡片上有「预览」', 8000)
   if (!preview) return smoke.finish()
   preview.click()
-  if (!(await smoke.waitFor('.file-preview-doc', '卡片预览展开', 8000))) return smoke.finish()
+  if (!(await smoke.waitFor('.preview-panel .fileview-doc', '右侧预览打开', 8000))) return smoke.finish()
 
-  const probe = paraIn('.file-preview-doc p', LINE_A)
-  if (!probe) return smoke.fail('卡片预览里有第一段', '(找不到那一段)')
+  const probe = paraIn('.preview-panel .fileview-doc p', LINE_A)
+  if (!probe) return smoke.fail('右侧预览里有第一段', '(找不到那一段)')
   selectIn(probe)
   const menu = await smoke.waitFor('.sel-ask', '选中之后浮出菜单', 3000)
   smoke.check('选中一段文字就浮出菜单', !!menu, '')

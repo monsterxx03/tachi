@@ -69,7 +69,7 @@ function CronPill({ cron, next, t }: { cron: number; next?: string; t: ThemeToke
       style={[styles.sourcePill, styles.cronPill, { borderColor: t.border }]}
       accessibilityLabel={when ? `${jobs}，下次 ${when} 运行` : jobs}
     >
-      <Feather name="clock" size={9.5} color={t.faint} />
+      <Feather name="clock" size={11} color={t.faint} />
       {text ? <Text style={[styles.sourcePillText, { color: t.faint }]}>{text}</Text> : null}
     </View>
   );
@@ -476,21 +476,21 @@ export const SessionList = memo(function SessionList({
             { backgroundColor: searching ? t.accentSoft : pressed ? t.wash : 'transparent' },
           ]}
         >
-          <Feather name="search" size={16.5} color={searching ? t.accent2 : t.faint} />
+          <Feather name="search" size={20} color={searching ? t.accent2 : t.faint} />
         </Pressable>
         <Pressable
           onPress={onNew}
           accessibilityLabel="新建对话"
           style={({ pressed }) => [styles.gear, { backgroundColor: pressed ? t.wash : 'transparent' }]}
         >
-          <Feather name="plus" size={18} color={t.faint} />
+          <Feather name="plus" size={22} color={t.faint} />
         </Pressable>
         <Pressable
           onPress={onSettings}
           accessibilityLabel="电脑与设置"
           style={({ pressed }) => [styles.gear, { backgroundColor: pressed ? t.wash : 'transparent' }]}
         >
-          <Feather name="settings" size={17} color={t.faint} />
+          <Feather name="settings" size={20} color={t.faint} />
         </Pressable>
       </View>
 
@@ -747,32 +747,32 @@ const styles = StyleSheet.create({
   root: { flex: 1 },
   head: { flexDirection: 'row', alignItems: 'flex-start', gap: 6, paddingTop: 14, paddingHorizontal: 16, paddingBottom: 8 },
   headText: { flex: 1, minWidth: 0 },
-  brand: { fontSize: 20, fontWeight: '600', letterSpacing: -0.4 },
+  brand: { fontSize: 22, fontWeight: '700', letterSpacing: -0.4 },
   subRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4 },
   onlineDot: { width: 6, height: 6, borderRadius: 3 },
-  sub: { fontSize: 12, flexShrink: 1 },
+  sub: { fontSize: 13, flexShrink: 1 },
   errLine: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 8, marginTop: 6 },
-  gear: { width: 34, height: 34, borderRadius: 7, alignItems: 'center', justifyContent: 'center', marginTop: 2 },
+  gear: { width: 44, height: 44, borderRadius: 12, alignItems: 'center', justifyContent: 'center', marginTop: 0 },
 
   searchWrap: { paddingHorizontal: 16, paddingBottom: 8 },
   searchBox: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    height: 36,
-    borderRadius: 10,
+    height: 44,
+    borderRadius: 12,
     borderWidth: 1,
-    paddingHorizontal: 10,
+    paddingHorizontal: 12,
   },
-  searchInput: { flex: 1, fontSize: 13.5, padding: 0 },
+  searchInput: { flex: 1, fontSize: 15, padding: 0 },
 
   chipsRow: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingLeft: 16, paddingBottom: 8 },
   chips: { flexGrow: 0, flexShrink: 1 },
   chipsInner: { gap: 7, alignItems: 'center', paddingRight: 16 },
   chip: {
-    height: 30,
-    borderRadius: 15,
-    paddingHorizontal: 12,
+    height: 38,
+    borderRadius: 19,
+    paddingHorizontal: 14,
     borderWidth: 1,
     borderColor: 'transparent',
     flexDirection: 'row',
@@ -780,31 +780,31 @@ const styles = StyleSheet.create({
     gap: 5,
     maxWidth: 180,
   },
-  chipText: { fontSize: 12.5 },
-  chipCount: { fontSize: 11 },
+  chipText: { fontSize: 13.5 },
+  chipCount: { fontSize: 12 },
   needDot: { width: 6, height: 6, borderRadius: 3 },
 
   listContent: { paddingHorizontal: 8, paddingTop: 2, paddingBottom: 16 },
   empty: { alignItems: 'center', paddingTop: 48 },
-  sect: { flexDirection: 'row', alignItems: 'baseline', gap: 7, paddingTop: 12, paddingHorizontal: 10, paddingBottom: 4 },
-  sectText: { fontSize: 11.5, fontWeight: '600', letterSpacing: 0.4 },
-  sectCount: { fontSize: 11, opacity: 0.75 },
+  sect: { flexDirection: 'row', alignItems: 'baseline', gap: 7, paddingTop: 16, paddingHorizontal: 10, paddingBottom: 6 },
+  sectText: { fontSize: 12.5, fontWeight: '600', letterSpacing: 0.4 },
+  sectCount: { fontSize: 12, opacity: 0.75 },
 
   swipeWrap: { borderRadius: 10, overflow: 'hidden', marginVertical: 2 },
   actionLayer: { position: 'absolute', right: 0, top: 0, bottom: 0, flexDirection: 'row' },
   actionBtn: { width: ACTION_WIDTH, alignItems: 'center', justifyContent: 'center' },
-  row: { borderRadius: 10, borderWidth: 1, borderColor: 'transparent', paddingTop: 11, paddingHorizontal: 12, paddingBottom: 11 },
+  row: { borderRadius: 12, borderWidth: 1, borderColor: 'transparent', paddingTop: 14, paddingHorizontal: 12, paddingBottom: 14 },
   rowTop: { flexDirection: 'row', alignItems: 'center', gap: 7 },
-  rowTitle: { flex: 1, minWidth: 0, fontSize: 14.5, fontWeight: '600' },
-  rowSubRow: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 5 },
-  rowMachine: { fontSize: 12, fontWeight: '500', maxWidth: 110 },
-  rowSub: { fontSize: 12 },
+  rowTitle: { flex: 1, minWidth: 0, fontSize: 16, fontWeight: '600' },
+  rowSubRow: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 6 },
+  rowMachine: { fontSize: 13, fontWeight: '500', maxWidth: 120 },
+  rowSub: { fontSize: 13 },
   rowSubFlex: { flex: 1, minWidth: 0 },
   stale: { opacity: 0.5 },
-  sourcePill: { borderWidth: 1, borderRadius: 20, paddingHorizontal: 6, paddingVertical: 1, maxWidth: 78 },
+  sourcePill: { borderWidth: 1, borderRadius: 20, paddingHorizontal: 8, paddingVertical: 3, maxWidth: 90 },
   cronPill: { flexDirection: 'row', alignItems: 'center', gap: 3, paddingHorizontal: 5, maxWidth: undefined },
-  sourcePillText: { fontSize: 10 },
+  sourcePillText: { fontSize: 11.5 },
 
-  pill: { flexDirection: 'row', alignItems: 'center', gap: 5, borderWidth: 1, borderColor: 'transparent', borderRadius: 20, paddingHorizontal: 7, paddingVertical: 2 },
-  pillText: { fontSize: 10.5 },
+  pill: { flexDirection: 'row', alignItems: 'center', gap: 5, borderWidth: 1, borderColor: 'transparent', borderRadius: 20, paddingHorizontal: 9, paddingVertical: 4 },
+  pillText: { fontSize: 12 },
 });

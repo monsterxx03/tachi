@@ -177,7 +177,7 @@ function PermissionCard({
             { borderColor: t.redLine, backgroundColor: pressed ? t.redWash : 'transparent' },
           ]}
         >
-          <Text style={{ color: t.red, fontSize: 13, fontWeight: '600' }}>拒绝</Text>
+          <Text style={{ color: t.red, fontSize: 14.5, fontWeight: '600' }}>拒绝</Text>
         </Pressable>
         <Pressable
           onPress={() => {
@@ -189,7 +189,7 @@ function PermissionCard({
             { backgroundColor: pressed ? t.accentHover : t.accentStrong },
           ]}
         >
-          <Text style={{ color: t.onAccent, fontSize: 13, fontWeight: '600' }}>允许一次</Text>
+          <Text style={{ color: t.onAccent, fontSize: 14.5, fontWeight: '600' }}>允许一次</Text>
         </Pressable>
       </View>
     </View>
@@ -279,7 +279,7 @@ function QuestionCard({
                   >
                     {on ? <Feather name="check" size={10} color={t.onAccent} /> : null}
                   </View>
-                  <Text style={{ color: t.text, fontSize: 13.5, flex: 1 }}>{opt}</Text>
+                  <Text style={{ color: t.text, fontSize: 15, flex: 1 }}>{opt}</Text>
                 </Pressable>
               );
             })}
@@ -289,7 +289,7 @@ function QuestionCard({
                 onChangeText={(text) => setFree((f) => ({ ...f, [q.question]: text }))}
                 placeholder="或者自己写一句…"
                 placeholderTextColor={t.faint}
-                style={{ color: t.text, fontSize: 13, padding: 0 }}
+                style={{ color: t.text, fontSize: 15, padding: 0 }}
                 multiline
               />
             </View>
@@ -299,7 +299,7 @@ function QuestionCard({
       <View style={[styles.cardActions, { backgroundColor: t.wash, borderTopColor: t.border }]}>
         {/* 「跳过」在左、提交在右（桌面 `.ask-actions` 里 hint 用 margin-right: auto 顶到左边） */}
         <Pressable onPress={onDecline} style={styles.btnFlat}>
-          <Text style={{ color: t.faint, fontSize: 13 }}>跳过</Text>
+          <Text style={{ color: t.faint, fontSize: 14.5 }}>跳过</Text>
         </Pressable>
         <Pressable
           disabled={!complete}
@@ -315,7 +315,7 @@ function QuestionCard({
             },
           ]}
         >
-          <Text style={{ color: t.onAccent, fontSize: 13, fontWeight: '600' }}>回答</Text>
+          <Text style={{ color: t.onAccent, fontSize: 14.5, fontWeight: '600' }}>回答</Text>
         </Pressable>
       </View>
     </View>
@@ -420,10 +420,10 @@ export const Thinking = memo(function Thinking({ text }: { text: string }) {
     <View style={[styles.think, { borderLeftColor: t.borderStrong }]}>
       <Pressable onPress={() => setOpen((v) => !v)} style={styles.thinkHead}>
         <Feather name={open ? 'chevron-down' : 'chevron-right'} size={12} color={t.faint} />
-        <Text style={{ color: t.faint, fontSize: 12 }}>思考</Text>
+        <Text style={{ color: t.faint, fontSize: 12.5 }}>思考</Text>
       </Pressable>
       {open ? (
-        <Text style={{ color: t.faint, fontSize: 12.5, lineHeight: 19, marginTop: 4 }}>{text}</Text>
+        <Text style={{ color: t.faint, fontSize: 13.5, lineHeight: 21, marginTop: 4 }}>{text}</Text>
       ) : null}
     </View>
   );
@@ -568,19 +568,19 @@ export const MessageView = memo(function MessageView({
 
 const styles = StyleSheet.create({
   body: { paddingVertical: 4 },
-  assistantText: { fontSize: 15, lineHeight: 25 },
+  assistantText: { fontSize: 16, lineHeight: 26 },
   codeBlock: { borderRadius: 8, padding: 10, marginVertical: 8 },
   // 一条消息的时刻：小、灰、贴着它的气泡 —— 它是给「这是什么时候说的」这个问题的，
   // 不该跟正文抢注意力（手机上这一屏的字本来就密）。
-  msgTime: { fontSize: 10.5, marginTop: 4 },
+  msgTime: { fontSize: 11.5, marginTop: 5 },
   userBubble: {
     alignSelf: 'flex-end',
     maxWidth: '82%',
     borderRadius: 14,
     borderBottomRightRadius: 4,
     borderWidth: 1,
-    paddingHorizontal: 13,
-    paddingVertical: 9,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
     marginTop: 8,
     marginBottom: 10,
   },
@@ -592,12 +592,12 @@ const styles = StyleSheet.create({
 
   // 工具调用：一行安静的记录，没有边框也没有底色（桌面 `.tool-card`）
   tool: { marginVertical: 2 },
-  toolHead: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 6, paddingVertical: 6, borderRadius: 7 },
-  toolName: { fontSize: 12.5, fontWeight: '600' },
-  toolSum: { flex: 1, fontSize: 12, fontFamily: MONO_FONT },
+  toolHead: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 8, paddingVertical: 10, borderRadius: 10 },
+  toolName: { fontSize: 13.5, fontWeight: '600' },
+  toolSum: { flex: 1, fontSize: 13, fontFamily: MONO_FONT },
   toolBody: { paddingHorizontal: 6, paddingBottom: 6, gap: 6 },
   // 参数 / 结果：桌面的 `.tool-summary` —— 一块 wash 的底、7px 的圆角；失败时左边加一条红边
-  block: { fontFamily: MONO_FONT, fontSize: 12, lineHeight: 18, padding: 9, borderRadius: 7 },
+  block: { fontFamily: MONO_FONT, fontSize: 12.5, lineHeight: 19, padding: 10, borderRadius: 8 },
   blockErr: { borderLeftWidth: 2 },
 
   // 授权卡 / 提问卡共用一个壳（桌面 `.perm-form` / `.ask-form`：浮起的卡片，头 / 正文 / 动作条）
@@ -620,50 +620,50 @@ const styles = StyleSheet.create({
     paddingBottom: 8,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  cardHead: { fontSize: 12, fontWeight: '600' },
+  cardHead: { fontSize: 13, fontWeight: '600' },
   cardBody: { paddingHorizontal: 14, paddingVertical: 12, gap: 14 },
-  cardNote: { fontSize: 11.5, paddingHorizontal: 14, paddingBottom: 10 },
+  cardNote: { fontSize: 12.5, paddingHorizontal: 14, paddingBottom: 12 },
   // 命令摊在正文里：等宽、不换行、一行太长就横着滚（桌面 `.perm-preview` 的 white-space: pre）
   cmdScroll: { paddingHorizontal: 14, paddingVertical: 12 },
-  cmd: { fontFamily: MONO_FONT, fontSize: 12, lineHeight: 18 },
+  cmd: { fontFamily: MONO_FONT, fontSize: 12.5, lineHeight: 19 },
   cardActions: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'flex-end',
     gap: 8,
     paddingHorizontal: 14,
-    paddingVertical: 10,
+    paddingVertical: 12,
     borderTopWidth: StyleSheet.hairlineWidth,
   },
-  btnPrimary: { borderRadius: 7, paddingHorizontal: 14, paddingVertical: 8 },
-  btnGhost: { borderRadius: 7, borderWidth: 1, paddingHorizontal: 14, paddingVertical: 8 },
-  btnFlat: { marginRight: 'auto', paddingHorizontal: 8, paddingVertical: 8 },
+  btnPrimary: { borderRadius: 10, paddingHorizontal: 18, paddingVertical: 12 },
+  btnGhost: { borderRadius: 10, borderWidth: 1, paddingHorizontal: 18, paddingVertical: 12 },
+  btnFlat: { marginRight: 'auto', paddingHorizontal: 10, paddingVertical: 12 },
 
-  question: { fontSize: 14, lineHeight: 21, marginBottom: 4 },
+  question: { fontSize: 15, lineHeight: 22, marginBottom: 4 },
   option: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 9,
+    gap: 10,
     borderWidth: 1,
-    borderRadius: 7,
-    paddingHorizontal: 9,
-    paddingVertical: 8,
-    marginTop: 6,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 13,
+    marginTop: 8,
   },
-  radio: { width: 15, height: 15, borderRadius: 8, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center' },
-  freeInput: { borderWidth: 1, borderRadius: 7, paddingHorizontal: 9, paddingVertical: 9, marginTop: 6 },
+  radio: { width: 19, height: 19, borderRadius: 10, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center' },
+  freeInput: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 12, marginTop: 8 },
 
   fileCard: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 9,
     borderWidth: 1,
-    borderRadius: 7,
-    paddingHorizontal: 10,
-    paddingVertical: 9,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 12,
     marginVertical: 8,
   },
-  fileName: { fontFamily: MONO_FONT, fontSize: 12.5 },
+  fileName: { fontFamily: MONO_FONT, fontSize: 13 },
   fileMeta: { flex: 1, minWidth: 0 },
   imageMeta: { paddingHorizontal: 10, paddingVertical: 8 },
   imageCard: { borderWidth: 1, borderRadius: 10, overflow: 'hidden', marginVertical: 8, maxWidth: 320 },

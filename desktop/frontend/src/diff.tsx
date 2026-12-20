@@ -15,7 +15,7 @@ import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useSta
 import { ChevronDown, ChevronUp } from 'lucide-react'
 import { AgentService, type FileChangeVO, type FileDiffVO, type FindingVO, type TurnDiffVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import type { Hunk } from '../bindings/github.com/monsterxx03/tachi/pkg/linediff'
-import { FilePreviewOverlay } from './filepreview'
+import { openFilePreview } from './previewopen'
 import { Icon, ICON_XS, SeverityIcon } from './icons'
 import { CloseButton, ViewerOverlay } from './viewer'
 import { Caret } from './components'
@@ -1337,9 +1337,6 @@ function FileDiffGroup({ file, root, multiRoot, findings, picks, onPick, open, o
   // The reader's layout (see useDiffSplit): the FILE is where the toggle applies — a tool card's
   // fragment diff stays 上下, because it lives in a column a third of the window wide.
   const split = useDiffSplit()
-  // The file's own content, the way every other file in this app is shown — the same
-  // PreviewFile machinery behind the attachment cards.
-  const [peek, setPeek] = useState(false)
   return (
     <div className={`diff-file${open ? '' : ' is-folded'}`} data-file-key={fileKey(file)}>
       <div className="diff-file-head">
@@ -1374,11 +1371,11 @@ function FileDiffGroup({ file, root, multiRoot, findings, picks, onPick, open, o
           <button type="button" className="diff-open" title={REVEAL_LABEL}
             onClick={() => { AgentService.RevealPath(abs).catch(() => {}) }}>{REVEAL_LABEL}</button>
         ) : null}
-        <button type="button" className="diff-open" title="在这里预览" onClick={() => setPeek(true)}>预览</button>
+        <button type="button" className="diff-open" title="在右侧预览"
+          onClick={() => openFilePreview(abs, file.path.split('/').pop())}>预览</button>
         <button type="button" className="diff-open" title="用系统默认应用打开"
           onClick={() => { AgentService.OpenPath(abs).catch(() => {}) }}>打开</button>
       </div>
-      {peek ? <FilePreviewOverlay path={abs} name={file.path.split('/').pop()} onClose={() => setPeek(false)} /> : null}
       {/* A folded file keeps its header (path, badges, the finding count and the two ways
           into the file) and drops the hunks — including the findings that sit on them. */}
       {!open ? null : file.binary ? (

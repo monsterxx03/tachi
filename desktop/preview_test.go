@@ -353,3 +353,21 @@ func TestAssetHandlerServesLocalFiles(t *testing.T) {
 		t.Error("unknown asset served from the local file route")
 	}
 }
+
+func TestFilePreviewPanelWidthBounds(t *testing.T) {
+	svc := &AgentService{desk: newDesktopApp()}
+	svc.SetFilePreviewPanelWidth(filePreviewPanelMaxWidth + 200)
+	if got := svc.GetUIState().FilePreviewPanelWidth; got != 0 {
+		t.Fatalf("out-of-bounds width stored: %d", got)
+	}
+	svc.SetFilePreviewPanelWidth(480)
+	if got := svc.GetUIState().FilePreviewPanelWidth; got != 480 {
+		t.Fatalf("width inside the bounds = %d, want 480", got)
+	}
+	for _, bad := range []int{0, 120, filePreviewPanelMinWidth - 1, filePreviewPanelMaxWidth + 1} {
+		svc.SetFilePreviewPanelWidth(bad)
+		if got := svc.GetUIState().FilePreviewPanelWidth; got != 480 {
+			t.Fatalf("width %d was stored (%d)", bad, got)
+		}
+	}
+}

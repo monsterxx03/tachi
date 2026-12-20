@@ -469,7 +469,7 @@ export const TerminalView = memo(function TerminalView({
           accessibilityLabel="返回对话"
           style={({ pressed }) => [styles.iconBtn, pressed && { backgroundColor: t.wash }]}
         >
-          <Feather name="chevron-left" size={22} color={t.dim} />
+          <Feather name="chevron-left" size={24} color={t.dim} />
         </Pressable>
         <Text style={[styles.title, { color: t.title }]} numberOfLines={1}>
           终端
@@ -481,7 +481,7 @@ export const TerminalView = memo(function TerminalView({
               accessibilityLabel="复制终端内容"
               style={({ pressed }) => [styles.iconBtn, pressed && { backgroundColor: t.wash }]}
             >
-              <Feather name={copied ? 'check' : 'copy'} size={16} color={copied ? t.green : t.dim} />
+              <Feather name={copied ? 'check' : 'copy'} size={20} color={copied ? t.green : t.dim} />
             </Pressable>
           ) : null}
           {canQuote ? (
@@ -490,7 +490,7 @@ export const TerminalView = memo(function TerminalView({
               accessibilityLabel="发给 AI"
               style={({ pressed }) => [styles.iconBtn, pressed && { backgroundColor: t.accentSoft }]}
             >
-              <Feather name="message-square" size={16} color={t.accent2} />
+              <Feather name="message-square" size={20} color={t.accent2} />
             </Pressable>
           ) : null}
           {snapshot?.running && snapshot.interactive ? (
@@ -503,7 +503,7 @@ export const TerminalView = memo(function TerminalView({
                 pressed && { opacity: 0.7 },
               ]}
             >
-              <Feather name="shield" size={16} color={snapshot.privacy ? t.amber : t.dim} />
+              <Feather name="shield" size={20} color={snapshot.privacy ? t.amber : t.dim} />
             </Pressable>
           ) : null}
           {snapshot?.running && snapshot.kind !== 'shell' ? (
@@ -513,7 +513,7 @@ export const TerminalView = memo(function TerminalView({
               accessibilityLabel={`停止 ${snapshot.name}`}
               style={({ pressed }) => [styles.iconBtn, pressed && { backgroundColor: t.redWash }]}
             >
-              <Feather name="square" size={14} color={t.red} />
+              <Feather name="square" size={18} color={t.red} />
             </Pressable>
           ) : null}
           <Pressable
@@ -525,7 +525,7 @@ export const TerminalView = memo(function TerminalView({
             {startingShell ? (
               <ActivityIndicator size="small" color={t.dim} />
             ) : (
-              <Feather name="plus" size={18} color={t.dim} />
+              <Feather name="plus" size={22} color={t.dim} />
             )}
           </Pressable>
         </View>
@@ -818,17 +818,17 @@ const styles = StyleSheet.create({
   header: {
     flexDirection: 'row',
     alignItems: 'center',
-    height: 52,
-    paddingHorizontal: 8,
+    height: 58,
+    paddingHorizontal: 6,
     gap: 6,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  title: { fontSize: 15.5, fontWeight: '600', flex: 1 },
+  title: { fontSize: 17, fontWeight: '600', flex: 1 },
   headerActions: { flexDirection: 'row', alignItems: 'center', gap: 2 },
   iconBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 8,
+    width: 44,
+    height: 44,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -838,7 +838,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     paddingLeft: 10,
     paddingRight: 6,
-    height: 40,
+    height: 48,
   },
   tabContent: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingRight: 8 },
   tabWrap: {
@@ -846,31 +846,31 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     borderRadius: 999,
     borderWidth: StyleSheet.hairlineWidth,
-    maxWidth: 170,
+    maxWidth: 190,
   },
   tab: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
   },
   dot: { width: 6, height: 6, borderRadius: 3 },
-  tabText: { fontSize: 12, flexShrink: 1 },
-  tabClose: { paddingRight: 7, paddingLeft: 1, paddingVertical: 5 },
+  tabText: { fontSize: 13.5, flexShrink: 1 },
+  tabClose: { paddingRight: 9, paddingLeft: 2, paddingVertical: 9 },
   fontControls: { flexDirection: 'row', alignItems: 'center', gap: 2 },
-  fontBtn: { paddingHorizontal: 5, paddingVertical: 4 },
-  fontBtnText: { fontSize: 11, fontWeight: '600' },
+  fontBtn: { paddingHorizontal: 9, paddingVertical: 9 },
+  fontBtnText: { fontSize: 13, fontWeight: '600' },
   banner: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 7,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  bannerText: { fontSize: 12, flex: 1, lineHeight: 16 },
-  bannerBtn: { paddingHorizontal: 8, paddingVertical: 3 },
+  bannerText: { fontSize: 13, flex: 1, lineHeight: 18 },
+  bannerBtn: { paddingHorizontal: 10, paddingVertical: 8 },
   screenWrap: { flex: 1, backgroundColor: '#282c34', position: 'relative' },
   hiddenCapture: {
     position: 'absolute',
@@ -888,14 +888,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
     borderRadius: 999,
     backgroundColor: 'rgba(30, 34, 42, 0.9)',
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: 'rgba(255, 255, 255, 0.2)',
   },
-  scrollBottomText: { color: '#e5e7eb', fontSize: 11.5, fontWeight: '600' },
+  scrollBottomText: { color: '#e5e7eb', fontSize: 13, fontWeight: '600' },
   empty: {
     flex: 1,
     alignItems: 'center',
@@ -903,14 +903,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 32,
     gap: 10,
   },
-  emptyTitle: { fontSize: 15, fontWeight: '600', marginTop: 4 },
-  emptySub: { fontSize: 12.5, textAlign: 'center', lineHeight: 19 },
+  emptyTitle: { fontSize: 16.5, fontWeight: '600', marginTop: 4 },
+  emptySub: { fontSize: 13.5, textAlign: 'center', lineHeight: 21 },
   emptyBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingHorizontal: 16,
-    paddingVertical: 9,
+    paddingHorizontal: 20,
+    paddingVertical: 13,
     borderRadius: 999,
     marginTop: 6,
   },
@@ -920,7 +920,7 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
     paddingLeft: 10,
     paddingRight: 8,
-    paddingVertical: 7,
+    paddingVertical: 8,
     gap: 6,
   },
   quickScroll: { flex: 1 },
@@ -933,13 +933,13 @@ const styles = StyleSheet.create({
     borderLeftWidth: StyleSheet.hairlineWidth,
   },
   keyBtn: {
-    paddingHorizontal: 8,
-    paddingVertical: 7,
-    borderRadius: 7,
+    paddingHorizontal: 11,
+    paddingVertical: 11,
+    borderRadius: 9,
     borderWidth: StyleSheet.hairlineWidth,
-    minWidth: 32,
+    minWidth: 40,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  keyText: { fontSize: 11.5, fontWeight: '600' },
+  keyText: { fontSize: 13, fontWeight: '600' },
 });

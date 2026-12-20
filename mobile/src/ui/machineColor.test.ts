@@ -23,9 +23,15 @@ describe('machineHue', () => {
 });
 
 describe('machineColor', () => {
-  it('深浅两个主题各一套亮度，都带同一个色相', () => {
-    const hue = machineHue('mock-mac');
-    expect(machineColor('mock-mac', false)).toBe(`hsl(${hue}, 48%, 38%)`);
-    expect(machineColor('mock-mac', true)).toBe(`hsl(${hue}, 55%, 70%)`);
+  it('深浅两个主题各一份颜色，都是 #rrggbb', () => {
+    for (const key of ['mock-mac', 'nas', 'a', 'x'.repeat(100)]) {
+      expect(machineColor(key, false)).toMatch(/^#[0-9a-f]{6}$/);
+      expect(machineColor(key, true)).toMatch(/^#[0-9a-f]{6}$/);
+      expect(machineColor(key, false)).not.toBe(machineColor(key, true));
+    }
+  });
+
+  it('同一个键永远同一个颜色', () => {
+    expect(machineColor('mock-mac', false)).toBe(machineColor('mock-mac', false));
   });
 });

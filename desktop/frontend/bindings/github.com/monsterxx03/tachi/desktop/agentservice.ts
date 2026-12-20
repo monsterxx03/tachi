@@ -217,6 +217,10 @@ export function DeleteSession(id: string, alsoWorktree: boolean): $CancellablePr
 /**
  * DismissSessionTerminal removes a finished or stopped terminal tab from the
  * session's archive so it no longer appears in the right-side terminal panel.
+ * 
+ * Closing a tab is IDEMPOTENT: a name neither the user shells nor the process manager know is
+ * already closed (the same tap twice in quick succession, desktop and phone alike) and answers
+ * ok — the state the reader asked for is the state that holds.
  */
 export function DismissSessionTerminal(id: string, name: string): $CancellablePromise<string> {
     return $Call.ByID(3070948420, id, name);
@@ -1314,6 +1318,14 @@ export function SendMessage(sessionID: string, text: string, display: string): $
 
 export function SetCronJobPaused(id: string, paused: boolean): $CancellablePromise<string> {
     return $Call.ByID(881010093, id, paused);
+}
+
+/**
+ * SetFilePreviewPanelWidth remembers how wide the reader made the right-hand preview column,
+ * refusing out-of-bounds values (desktop_ui.json is editable by hand).
+ */
+export function SetFilePreviewPanelWidth(px: number): $CancellablePromise<void> {
+    return $Call.ByID(657194200, px);
 }
 
 /**

@@ -13,7 +13,7 @@ import { ImageOff } from 'lucide-react'
 import { Icon } from './icons'
 import { copyText, actOnKey, linkTargetPath, toLocalAsset } from './lib'
 import { revealFileInTree } from './filereveal'
-import { FilePreviewOverlay } from './filepreview'
+import { openFilePreview } from './previewopen'
 import { useThemeSnapshot } from './theme'
 import { CloseButton, ImageViewer, ViewerOverlay, ZoomControls, useViewerZoomKeys, useZoomPan } from './viewer'
 
@@ -61,7 +61,6 @@ function TableScroller(props: { children?: ReactNode }) {
 // that knows the session's working directory passes it (MarkdownBlock does); without one a
 // relative path cannot be resolved, so those links keep the browser-only behaviour.
 export function MdLink({ href, children, title, workDir }: ComponentPropsWithoutRef<'a'> & { workDir?: string }) {
-  const [preview, setPreview] = useState<string | null>(null)
   const url = typeof href === 'string' ? href.trim() : ''
   // A malformed link (no target at all) renders as its own label: a control that cannot go
   // anywhere is worse than plain text.
@@ -80,7 +79,9 @@ export function MdLink({ href, children, title, workDir }: ComponentPropsWithout
           if (!/^file:\/\//i.test(url)) asBrowser()
           return
         }
-        setPreview(local)
+        // A local file opens in the right-hand preview column (previewopen.ts) — the same
+        // column an attachment card uses. No overlay of its own.
+        openFilePreview(local)
         // …and if the reader has the file tree open, show them where this file lives (filereveal.ts).
         // It is the same sentence as the "open in the tree" gesture, asked from the other side.
         revealFileInTree(local)
@@ -90,17 +91,10 @@ export function MdLink({ href, children, title, workDir }: ComponentPropsWithout
       })
   }
   return (
-    <>
-      <a className="md-link" href={url} title={title || (local ? `${url}（点击预览）` : url)}
-        onClick={onClick}>
-        {children}
-      </a>
-      {/* The overlay is a portal (see viewer.tsx), so mounting it here does not escape the
-          paragraph the link sits in. The import is a cycle — filepreview renders markdown, and
-          markdown now opens a preview — but neither module reads the other while it is being
-          evaluated (both only inside a render), which is what keeps it benign. */}
-      {preview ? <FilePreviewOverlay path={preview} onClose={() => setPreview(null)} /> : null}
-    </>
+    <a className="md-link" href={url} title={title || (local ? `${url}（点击预览）` : url)}
+      onClick={onClick}>
+      {children}
+    </a>
   )
 }
 

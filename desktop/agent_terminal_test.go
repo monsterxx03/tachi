@@ -173,6 +173,10 @@ func TestTerminalBindings_UserShellLifecycleAndIsolation(t *testing.T) {
 	require.Equal(t, "ok", svc.DismissSessionTerminal("s-shell", "shell-1"))
 	require.Empty(t, svc.ListSessionTerminals("s-shell"))
 	require.Nil(t, svc.GetTerminalSnapshot("s-shell", "shell-1"))
+
+	// Closing is idempotent: a second close for the same (already gone) tab answers ok rather
+	// than an error — the phone's fast double tap lands here, and the tab is closed either way.
+	require.Equal(t, "ok", svc.DismissSessionTerminal("s-shell", "shell-1"))
 }
 
 func TestSetInputMethod_Safe(t *testing.T) {

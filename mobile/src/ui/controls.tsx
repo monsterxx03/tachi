@@ -154,17 +154,17 @@ export const ThinkingDots = memo(function ThinkingDots({
 
 const styles = StyleSheet.create({
   switch: {
-    width: 44,
-    height: 26,
-    borderRadius: 13,
+    width: 52,
+    height: 32,
+    borderRadius: 16,
     borderWidth: 1,
     justifyContent: 'center',
-    paddingHorizontal: 2,
+    paddingHorizontal: 3,
   },
   knob: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
+    width: 24,
+    height: 24,
+    borderRadius: 12,
     shadowOpacity: 0.22,
     shadowRadius: 3,
     shadowOffset: { width: 0, height: 1 },

@@ -342,9 +342,12 @@ func (d *desktopApp) stopUserShell(sessionID, name string) (string, bool) {
 		return "", false
 	}
 	ut.finalize("killed", -1)
-	_ = ut.sess.Close()
 	d.removeUserShell(sessionID, ut)
 	d.emitUserTermUpdateNow(sessionID, name)
+	// Closing the pty waits for the child to exit (up to termvt's 2s grace before SIGKILL), and
+	// the reader's click must not: the tab is gone from the list already, so the process goes
+	// down in the background.
+	go func() { _ = ut.sess.Close() }()
 	return "已停止 " + name, true
 }
 
@@ -368,7 +371,8 @@ func (d *desktopApp) dismissUserShell(sessionID, name string) (bool, bool) {
 
 	if ut.running.Load() {
 		ut.finalize("killed", -1)
-		_ = ut.sess.Close()
+		// Same reason as stopUserShell: the wait for the child belongs off the click's path.
+		go func() { _ = ut.sess.Close() }()
 	}
 	d.emitUserTermUpdateNow(sessionID, name)
 	return true, true

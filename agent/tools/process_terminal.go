@@ -556,6 +556,26 @@ func (pm *ProcessManager) SetTerminalPrivacy(name string, enabled bool) error {
 
 // DismissTerminal removes a finished terminal snapshot from the session archive.
 // Running terminals are left untouched and return false.
+// TerminalKnown reports whether a terminal name is still tracked at all — running in the live
+// table or kept in the archive. DismissTerminal folds "still running" and "never existed" into
+// one false; callers that need to tell a refusal from an already-closed name ask this second.
+func (pm *ProcessManager) TerminalKnown(name string) bool {
+	if pm == nil || name == "" {
+		return false
+	}
+	if _, running := pm.processes.Load(name); running {
+		return true
+	}
+	pm.termMu.Lock()
+	defer pm.termMu.Unlock()
+	for _, item := range pm.termArchive {
+		if item.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
 func (pm *ProcessManager) DismissTerminal(name string) bool {
 	if pm == nil || name == "" {
 		return false

@@ -66,6 +66,11 @@ type uiState struct {
 	FileTreeWidth int `json:"fileTreeWidth,omitempty"`
 	// TerminalPanelWidth is the right-side terminal panel width in CSS pixels (0 = default).
 	TerminalPanelWidth int `json:"terminalPanelWidth,omitempty"`
+	// FilePreviewPanelWidth is the right-hand file preview column's width in CSS pixels (0 =
+	// default). Same bargain as the other right-column widths: the reader's choice is stored, what
+	// can be shown is derived from the room there is, and the setter refuses a hand-edited value
+	// outside validFilePreviewPanelWidth (preview.go).
+	FilePreviewPanelWidth int `json:"filePreviewPanelWidth,omitempty"`
 	// FileTreeMemo is the remembered expansion state, keyed by WORKSPACE rather than by session —
 	// the tree's identity is the trees, not the conversation, so every session of one project sees
 	// the same expansion (filetree.go's fileTreeKey). It carries a write time so the table can drop

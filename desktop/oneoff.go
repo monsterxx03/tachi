@@ -424,18 +424,21 @@ type UIStateVO struct {
 	FileTreeOpen       bool `json:"fileTreeOpen"`
 	FileTreeWidth      int  `json:"fileTreeWidth,omitempty"`
 	TerminalPanelWidth int  `json:"terminalPanelWidth,omitempty"`
+	// FilePreviewPanelWidth is the right-hand file preview column's width; 0 means "never dragged".
+	FilePreviewPanelWidth int `json:"filePreviewPanelWidth,omitempty"`
 }
 
 func (s *AgentService) GetUIState() UIStateVO {
 	st := loadUIState()
 	return UIStateVO{
-		OneOffPanelOpen:    st.OneOffPanelOpen,
-		OneOffPanelWidth:   st.OneOffPanelWidth,
-		SidebarWidth:       st.SidebarWidth,
-		ReadingFontScale:   st.ReadingFontScale,
-		FileTreeOpen:       st.FileTreeOpen,
-		FileTreeWidth:      st.FileTreeWidth,
-		TerminalPanelWidth: st.TerminalPanelWidth,
+		OneOffPanelOpen:       st.OneOffPanelOpen,
+		OneOffPanelWidth:      st.OneOffPanelWidth,
+		SidebarWidth:          st.SidebarWidth,
+		ReadingFontScale:      st.ReadingFontScale,
+		FileTreeOpen:          st.FileTreeOpen,
+		FileTreeWidth:         st.FileTreeWidth,
+		TerminalPanelWidth:    st.TerminalPanelWidth,
+		FilePreviewPanelWidth: st.FilePreviewPanelWidth,
 	}
 }
 

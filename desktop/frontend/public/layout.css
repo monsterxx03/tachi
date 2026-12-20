@@ -131,12 +131,14 @@ body.is-resizing .chat-wrap,
 body.is-resizing .sidebar .session-list,
 body.is-resizing .filetree-list,
 body.is-resizing .terminal-screen,
-body.is-resizing .oneoff-body { pointer-events: none !important; }
+body.is-resizing .oneoff-body,
+body.is-resizing .preview-body { pointer-events: none !important; }
 body.is-resizing .main,
 body.is-resizing .sidebar,
 body.is-resizing .filetree-panel,
 body.is-resizing .terminal-panel,
-body.is-resizing .oneoff-panel { transition: none !important; }
+body.is-resizing .oneoff-panel,
+body.is-resizing .preview-panel { transition: none !important; }
 body.is-resizing .titlebar,
 body.is-resizing .find-bar,
 body.is-resizing .jump-latest,
@@ -146,6 +148,66 @@ body.is-resizing-y .jump-latest {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }
+
+/* ── File preview panel（右列：所有文件预览都落在这一格） ──────────────────────
+   附件卡片、回答里的文件链接、差异里的「预览」、计划预览，点下去都在这里打开。它和文件树、
+   终端、旁路面板占同一个位置：预览站着的时候那几位让开（不关闭），关掉预览它们回来。
+   正文借用文件视图的样式（.fileview-doc / .fileview-frame / .fileview-img / .fileview-empty），
+   因为两处画的是同一个 FileBody。 */
+.preview-panel {
+  width: 480px;      /* 默认值；读者拖过的宽度由 App 内联写在 style 上 */
+  min-width: 320px;  /* 与 PREVIEW_PANEL_MIN_WIDTH / Go 的 filePreviewPanelMinWidth 一致 */
+  flex: 0 0 auto;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  background: var(--app-bg);
+  margin: 6px 6px 6px 0;
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-canvas);
+  overflow: hidden;
+  animation: panel-slide-in 0.18s var(--ease) both;
+}
+.preview-resizer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  z-index: var(--z-above);
+  cursor: col-resize;
+  background: transparent;
+  transition: background 0.15s var(--ease);
+}
+.preview-resizer:hover,
+.preview-resizer:focus-visible,
+.preview-resizer.is-dragging { background: var(--accent-line-soft); }
+.preview-resizer:focus-visible { outline: none; }
+
+.preview-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  height: var(--titlebar-h);
+  padding: 0 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--titlebar-bg);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+.preview-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.preview-actions { margin-left: auto; display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.preview-body { position: relative; flex: 1 1 auto; min-height: 0; overflow: auto; }
 
 /* ── Terminal panel（右列：实时后台终端与历史快照） ──────────────────────────── */
 .terminal-toggle.has-live { color: var(--accent-2); }
@@ -845,6 +907,7 @@ body.is-resizing-y .jump-latest {
 /* 表格不是散文：阅读量度会把它压扁，所以它拿整列（与灯箱里的 .viewer-doc.is-table 同一条理由）。 */
 .fileview-doc.is-table { max-width: 100%; padding: 16px 20px 32px; }
 .fileview-frame { display: block; width: 100%; height: 100%; min-height: 70vh; border: 0; }
+.fileview-frame.is-pdf { height: 100%; min-height: 80vh; }
 .fileview-img { display: block; max-width: 100%; margin: 0 auto; padding: 14px 0; cursor: zoom-in; }
 
 /* ── 代码阅读器（codeview.tsx）────────────────────────────────────────────────
