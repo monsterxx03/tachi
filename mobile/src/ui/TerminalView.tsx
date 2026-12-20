@@ -7,6 +7,7 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
+  Platform,
   Text,
   TextInput,
   View,
@@ -235,6 +236,17 @@ export const TerminalView = memo(function TerminalView({
     if (!webLoaded || !webRef.current) return;
     webRef.current.injectJavaScript(`window.__tachiFocus && window.__tachiFocus(${termFocused ? 'true' : 'false'});true;`);
   }, [webLoaded, termFocused]);
+
+  // 键盘弹起后终端可视区变矮：等布局落定再把画面推回最下面，提示符不被键盘挡住。
+  useEffect(() => {
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const sub = Keyboard.addListener(showEvent, () => {
+      setTimeout(() => {
+        webRef.current?.injectJavaScript('window.__tachiScrollBottom && window.__tachiScrollBottom();true;');
+      }, Platform.OS === 'ios' ? 260 : 80);
+    });
+    return () => sub.remove();
+  }, []);
 
   const hasSnapshot = Boolean(snapshot);
   useEffect(() => {
@@ -480,9 +492,79 @@ export const TerminalView = memo(function TerminalView({
         >
           <Feather name="chevron-left" size={24} color={t.dim} />
         </Pressable>
-        <Text style={[styles.title, { color: t.title }]} numberOfLines={1}>
-          终端
-        </Text>
+        {entries.length > 0 ? (
+          <ScrollView
+            ref={tabScrollRef}
+            style={styles.headTabs}
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.tabContent}
+            keyboardShouldPersistTaps="handled"
+          >
+          {entries.map((e) => {
+            const active = e.name === selected;
+            const closable = !e.running || e.kind === 'shell';
+            return (
+              <View
+                key={e.name}
+                onLayout={(ev) => {
+                  tabLayoutsRef.current[e.name] = {
+                    x: ev.nativeEvent.layout.x,
+                    width: ev.nativeEvent.layout.width,
+                  };
+                  if (e.name === selected && tabScrollRef.current) {
+                    tabScrollRef.current.scrollTo({
+                      x: Math.max(0, ev.nativeEvent.layout.x - 24),
+                      animated: false,
+                    });
+                  }
+                }}
+                style={[
+                  styles.tabWrap,
+                  {
+                    borderColor: active ? t.borderStrong : 'transparent',
+                    backgroundColor: active ? t.activeRow : 'transparent',
+                  },
+                ]}
+              >
+                <Pressable
+                  onPress={() => {
+                    hapticSelect();
+                    setSelected(e.name);
+                    setErrMsg('');
+                  }}
+                  style={styles.tab}
+                >
+                  <View style={[styles.dot, { backgroundColor: dotColorFor(e, t) }]} />
+                  <Text
+                    style={[
+                      styles.tabText,
+                      { color: active ? t.text : t.dim, fontWeight: active ? '600' : '400' },
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {terminalTabLabel(e)}
+                  </Text>
+                </Pressable>
+                {closable ? (
+                  <Pressable
+                    onPress={() => void handleDismiss(e.name)}
+                    hitSlop={6}
+                    accessibilityLabel={`关闭 ${e.name}`}
+                    style={styles.tabClose}
+                  >
+                    <Feather name="x" size={12} color={t.faint} />
+                  </Pressable>
+                ) : null}
+              </View>
+            );
+          })}
+        </ScrollView>
+        ) : (
+          <Text style={[styles.title, { color: t.title }]} numberOfLines={1}>
+            终端
+          </Text>
+        )}
         <View style={styles.headerActions}>
           {snapshot && snapshot.plain ? (
             <Pressable
@@ -537,77 +619,6 @@ export const TerminalView = memo(function TerminalView({
               <Feather name="plus" size={22} color={t.dim} />
             )}
           </Pressable>
-        </View>
-      </View>
-
-      {entries.length > 0 ? (
-        <View style={[styles.tabBar, { borderBottomColor: t.border, backgroundColor: t.sid }]}>
-          <ScrollView
-            ref={tabScrollRef}
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.tabContent}
-            keyboardShouldPersistTaps="handled"
-          >
-            {entries.map((e) => {
-              const active = e.name === selected;
-              const closable = !e.running || e.kind === 'shell';
-              return (
-                <View
-                  key={e.name}
-                  onLayout={(ev) => {
-                    tabLayoutsRef.current[e.name] = {
-                      x: ev.nativeEvent.layout.x,
-                      width: ev.nativeEvent.layout.width,
-                    };
-                    if (e.name === selected && tabScrollRef.current) {
-                      tabScrollRef.current.scrollTo({
-                        x: Math.max(0, ev.nativeEvent.layout.x - 24),
-                        animated: false,
-                      });
-                    }
-                  }}
-                  style={[
-                    styles.tabWrap,
-                    {
-                      borderColor: active ? t.borderStrong : 'transparent',
-                      backgroundColor: active ? t.activeRow : 'transparent',
-                    },
-                  ]}
-                >
-                  <Pressable
-                    onPress={() => {
-                      hapticSelect();
-                      setSelected(e.name);
-                      setErrMsg('');
-                    }}
-                    style={styles.tab}
-                  >
-                    <View style={[styles.dot, { backgroundColor: dotColorFor(e, t) }]} />
-                    <Text
-                      style={[
-                        styles.tabText,
-                        { color: active ? t.text : t.dim, fontWeight: active ? '600' : '400' },
-                      ]}
-                      numberOfLines={1}
-                    >
-                      {terminalTabLabel(e)}
-                    </Text>
-                  </Pressable>
-                  {closable ? (
-                    <Pressable
-                      onPress={() => void handleDismiss(e.name)}
-                      hitSlop={6}
-                      accessibilityLabel={`关闭 ${e.name}`}
-                      style={styles.tabClose}
-                    >
-                      <Feather name="x" size={12} color={t.faint} />
-                    </Pressable>
-                  ) : null}
-                </View>
-              );
-            })}
-          </ScrollView>
           <View style={styles.fontControls}>
             <Pressable
               onPress={() => adjustFontSize(-1)}
@@ -633,7 +644,7 @@ export const TerminalView = memo(function TerminalView({
             </Pressable>
           </View>
         </View>
-      ) : null}
+      </View>
 
       {snapshot?.running && (snapshot.echoOff || snapshot.privacy) ? (
         <View style={[styles.banner, { backgroundColor: t.amberWash, borderBottomColor: t.amberLine }]}>
@@ -841,14 +852,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  tabBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    paddingLeft: 10,
-    paddingRight: 6,
-    height: 48,
-  },
+  headTabs: { flex: 1, minWidth: 0 },
   tabContent: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingRight: 8 },
   tabWrap: {
     flexDirection: 'row',

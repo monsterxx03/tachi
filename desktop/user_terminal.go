@@ -118,9 +118,6 @@ func (d *desktopApp) emitUserTermUpdateNow(sessionID, name string) {
 }
 
 func (d *desktopApp) startUserShell(sessionID string) (string, string) {
-	if !d.terminalCapable() {
-		return "", "无头模式不支持交互终端"
-	}
 	if sessionID == "" {
 		return "", "请先打开一个会话"
 	}

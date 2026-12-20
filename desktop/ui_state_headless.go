@@ -17,10 +17,6 @@ func newWindowHost() windowHost { return windowHost{} }
 // fed through its own projector (mobile events), not through this gate.
 func (d *desktopApp) hasUI() bool { return false }
 
-// terminalCapable is false in headless mode: nobody sits at a desktop window to
-// answer interactive terminal prompts, so commands stay detached (Setsid).
-func (d *desktopApp) terminalCapable() bool { return false }
-
 // emit drops the event. Every runtime push goes through here, so one empty body is what keeps the
 // headless process from needing a window at all.
 func (d *desktopApp) emit(name string, data any) {}

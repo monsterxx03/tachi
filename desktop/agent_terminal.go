@@ -397,7 +397,7 @@ func (s *AgentService) ResolveTerminalPath(sessionID, termDir, rawPath string) R
 // "zh" for Chinese) when the desktop window is active. No-op in headless mode
 // or on platforms without native IME switching.
 func (s *AgentService) SetInputMethod(mode string) {
-	if s.desk == nil || !s.desk.terminalCapable() {
+	if s.desk == nil || !s.desk.hasUI() {
 		return
 	}
 	platformSetInputMethod(mode)
@@ -423,7 +423,7 @@ func (s *AgentService) SetTerminalPanelWidth(px int) {
 }
 
 func (d *desktopApp) bindTerminalUpdates(a *agent.AIAgent, sm *session.Manager, fallbackID string) {
-	if !d.terminalCapable() || a == nil || a.Config.ProcessManager == nil {
+	if a == nil || a.Config.ProcessManager == nil {
 		return
 	}
 	pm := a.Config.ProcessManager
