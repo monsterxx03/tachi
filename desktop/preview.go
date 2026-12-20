@@ -16,10 +16,13 @@ package main
 // user expands the preview: nothing reads a file the user did not ask to see.
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/csv"
 	"errors"
 	"io"
 	"io/fs"
+	"mime"
 	"os"
 	"path/filepath"
 	"strings"
@@ -232,22 +235,8 @@ func needsContent(kind string) bool {
 // extension: an extension alone cannot tell a README named "NOTES" from a
 // machine dump named "notes".
 func previewKind(path string) (kind, language string, err error) {
-	name := filepath.Base(path)
-	ext := strings.ToLower(filepath.Ext(name))
-
-	switch {
-	case imageExts[ext]:
-		return kindImage, "", nil
-	case ext == ".md" || ext == ".markdown":
-		return kindMarkdown, "", nil
-	case ext == ".html" || ext == ".htm" || ext == ".xhtml":
-		return kindHTML, "", nil
-	case ext == ".pdf":
-		return kindPDF, "", nil
-	case ext == ".csv" || ext == ".tsv":
-		return kindCSV, "", nil
-	case binaryExts[ext]:
-		return kindBinary, "", nil
+	if kind, language, ok := previewKindByExt(path); ok {
+		return kind, language, nil
 	}
 
 	text, err := fileutil.LooksLikeText(path)
@@ -261,10 +250,96 @@ func previewKind(path string) (kind, language string, err error) {
 	case !text:
 		return kindBinary, "", nil
 	}
-	if lang, ok := langByBase[name]; ok {
-		return kindText, lang, nil
+	return kindText, textLanguage(path), nil // "" = no grammar; the preview stays plain text
+}
+
+// previewKindByExt answers the kinds the extension alone decides; handled=false means "ask the
+// CONTENT". Shared by previewKind (disk) and previewFromBytes (bytes from another machine), so a
+// file is classified by one table wherever it is read.
+func previewKindByExt(path string) (kind, language string, handled bool) {
+	ext := strings.ToLower(filepath.Ext(path))
+	switch {
+	case imageExts[ext]:
+		return kindImage, "", true
+	case ext == ".md" || ext == ".markdown":
+		return kindMarkdown, "", true
+	case ext == ".html" || ext == ".htm" || ext == ".xhtml":
+		return kindHTML, "", true
+	case ext == ".pdf":
+		return kindPDF, "", true
+	case ext == ".csv" || ext == ".tsv":
+		return kindCSV, "", true
+	case binaryExts[ext]:
+		return kindBinary, "", true
 	}
-	return kindText, langByExt[ext], nil // "" = no grammar; the preview stays plain text
+	return "", "", false
+}
+
+// textLanguage is the highlighter language for a file the content probe called text. "" means no
+// grammar — the preview stays plain text.
+func textLanguage(path string) string {
+	if lang, ok := langByBase[filepath.Base(path)]; ok {
+		return lang
+	}
+	return langByExt[strings.ToLower(filepath.Ext(path))]
+}
+
+// textProbeBytes mirrors fileutil's probe window (unexported there): how many leading bytes are
+// scanned for a NUL to call a file binary.
+const textProbeBytes = 8 * 1024
+
+// previewFromBytes describes a file by its name and the bytes another machine answered with —
+// the remote page's counterpart of PreviewFile. It shares preview.go's kind table, so a README is
+// a rendered markdown file on both sides; only the probe runs on the bytes instead of disk. Images
+// travel as a data URL (the webview has no /local route for the other machine's tree); HTML rides
+// as text (the page draws it sandboxed via srcDoc); a PDF has no renderer here and says so.
+func previewFromBytes(path string, data []byte) RemoteFilePreviewVO {
+	vo := RemoteFilePreviewVO{Path: path, Name: filepath.Base(path), Size: int64(len(data))}
+	kind, language, handled := previewKindByExt(path)
+	if !handled {
+		probe := data
+		if len(probe) > textProbeBytes {
+			probe = probe[:textProbeBytes]
+		}
+		if bytes.Contains(probe, []byte{0}) {
+			kind = kindBinary
+		} else {
+			kind, language = kindText, textLanguage(path)
+		}
+	}
+	vo.Kind, vo.Language = kind, language
+	vo.Previewable = kind != kindBinary
+	switch kind {
+	case kindImage:
+		mimeType := mime.TypeByExtension(strings.ToLower(filepath.Ext(path)))
+		if mimeType == "" {
+			mimeType = "application/octet-stream"
+		}
+		vo.DataURL = "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(data)
+	case kindPDF:
+		// No PDF viewer for bytes from another machine (the local one is the webview's own viewer
+		// over a path on disk). The page says so instead of drawing an empty frame.
+		vo.Previewable = false
+	case kindMarkdown, kindText, kindHTML, kindCSV:
+		text, truncated := previewTextBytes(data)
+		vo.Truncated = truncated
+		if kind == kindCSV {
+			rows, more := parseCSVPreview(text, strings.EqualFold(filepath.Ext(path), ".tsv"))
+			vo.Rows, vo.Truncated = rows, vo.Truncated || more
+		} else {
+			vo.Text = text
+		}
+	}
+	return vo
+}
+
+// previewTextBytes trims the same way readPreviewText does: at most maxPreviewBytes and never
+// ending on half a UTF-8 rune.
+func previewTextBytes(data []byte) (string, bool) {
+	if len(data) > maxPreviewBytes {
+		return string(trimPartialRune(data[:maxPreviewBytes])), true
+	}
+	return string(data), false
 }
 
 // readPreviewText reads at most maxPreviewBytes of the file at path. A file that

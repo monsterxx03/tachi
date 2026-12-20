@@ -70,6 +70,7 @@ export type {
     RemoteContextPartVO,
     RemoteContextVO,
     RemoteCronRowVO,
+    RemoteFilePreviewVO,
     RemoteHostVO,
     RemoteMCPRowVO,
     RemoteMessageVO,

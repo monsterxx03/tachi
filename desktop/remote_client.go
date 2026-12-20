@@ -161,8 +161,22 @@ type remoteEndpoint struct {
 	client *http.Client
 }
 
+// remoteHTTPClient is the client every remote call goes through. DisableCompression is the point:
+// it stops Go from adding `Accept-Encoding: gzip`, so the host answers uncompressed. A host built
+// with the older gzip wrapper declared the UNCOMPRESSED Content-Length on a compressed preview
+// body, which leaves this client reading past the bytes that arrived — `unexpected EOF` on every
+// file preview. Remote answers are small JSON or one file; the compression never bought much.
+var remoteHTTPClient = &http.Client{
+	Timeout: remoteRequestTimeout,
+	Transport: func() http.RoundTripper {
+		t := http.DefaultTransport.(*http.Transport).Clone()
+		t.DisableCompression = true
+		return t
+	}(),
+}
+
 func remoteEndpointFor(h remoteHost) *remoteEndpoint {
-	return &remoteEndpoint{urls: h.URLs, token: h.Token, client: &http.Client{Timeout: remoteRequestTimeout}}
+	return &remoteEndpoint{urls: h.URLs, token: h.Token, client: remoteHTTPClient}
 }
 
 // call 按机器记住的顺序试地址：局域网那条在外面常常先超时，后面还有 Tailscale 的。

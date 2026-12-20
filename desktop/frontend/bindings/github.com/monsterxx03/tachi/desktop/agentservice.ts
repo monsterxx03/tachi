@@ -903,6 +903,15 @@ export function RemoteDownloadFile(hostID: string, sessionID: string, attachment
 }
 
 /**
+ * RemoteListDir lists ONE directory of the other machine's session workspace (GET /tree). The
+ * endpoint answers the same DirListingVO shape the local tree uses (same containment rule, same
+ * sort, same ignored marks), so the frontend rows are the same rows.
+ */
+export function RemoteListDir(hostID: string, sessionID: string, path: string): $CancellablePromise<[$models.DirListingVO, string]> {
+    return $Call.ByID(37768957, hostID, sessionID, path);
+}
+
+/**
  * RemoteListTerminals lists what the right-side terminal panel would show on that machine:
  * running AI commands (including ones waiting for input) then the user's auxiliary shells.
  */
@@ -941,6 +950,15 @@ export function RemotePauseCronJob(hostID: string, jobID: string, paused: boolea
     return $Call.ByID(774230459, hostID, jobID, paused);
 }
 
+/**
+ * RemotePreviewFile reads one file from the other machine (GET /preview returns its bytes) and
+ * describes it in the same kind table the local preview uses. `path` is that machine's absolute
+ * path (relative ones resolve against its primary root on the server side).
+ */
+export function RemotePreviewFile(hostID: string, sessionID: string, path: string): $CancellablePromise<[$models.RemoteFilePreviewVO, string]> {
+    return $Call.ByID(4250647712, hostID, sessionID, path);
+}
+
 export function RemoteProviders(hostID: string): $CancellablePromise<[$models.RemoteProviderVO[] | null, string]> {
     return $Call.ByID(2908662108, hostID);
 }
@@ -959,6 +977,14 @@ export function RemoteRenameSession(hostID: string, sessionID: string, title: st
  */
 export function RemoteResizeTerminal(hostID: string, sessionID: string, name: string, cols: number, rows: number): $CancellablePromise<string> {
     return $Call.ByID(2017403886, hostID, sessionID, name, cols, rows);
+}
+
+/**
+ * RemoteRoots reads the other machine's workspace roots for one session (GET /roots) and answers
+ * them in the desktop tree's own shape, so the remote page can mount the same tree column.
+ */
+export function RemoteRoots(hostID: string, sessionID: string): $CancellablePromise<[$models.SessionRootsVO, string]> {
+    return $Call.ByID(1309380503, hostID, sessionID);
 }
 
 /**

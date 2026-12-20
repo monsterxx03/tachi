@@ -1359,6 +1359,27 @@ export interface RemoteCronRowVO {
 }
 
 /**
+ * RemoteFilePreviewVO is PreviewFile's answer about a file on ANOTHER machine: the same fields a
+ * local FilePreviewVO has (the preview column's FileBody renders the text kinds of both), plus
+ * DataURL — an image's bytes inline, because the webview has no /local route for the other
+ * machine's tree. HTML rides in Text and is drawn sandboxed via srcDoc; a PDF is not previewable
+ * here and the page says so.
+ */
+export interface RemoteFilePreviewVO {
+    "path": string;
+    "name": string;
+    "kind": string;
+    "size": number;
+    "language": string;
+    "previewable": boolean;
+    "text": string;
+    "rows": (string[] | null)[] | null;
+    "truncated": boolean;
+    "error": string;
+    "dataUrl"?: string;
+}
+
+/**
  * RemoteHostVO 是机器表给界面看的那一份。**没有 token**：界面不需要它，而一个进过
  * webview 的凭据就多了一处要擦的地方。
  */

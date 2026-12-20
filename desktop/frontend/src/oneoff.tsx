@@ -83,6 +83,13 @@ export function oneOffDoneLabel(run: OneOffRun): string {
 // commitDoneLabel is a /commit run's result as one line: what it did to git, as far as the
 // backend could read it. It says nothing about the panel — that is the line's own action.
 function commitDoneLabel(run: OneOffRun): string {
+  return commitOutcomeLine(run)
+}
+
+// commitOutcomeLine is the sentence above without the run around it: shared with the remote page,
+// whose `oneoff` event carries the same facts (phase / commit / error / interrupted) and no panel
+// to point at.
+export function commitOutcomeLine(run: { phase: string; error?: string; interrupted?: boolean; commit?: OneOffRun['commit'] }): string {
   if (run.interrupted) return '⏹ 提交已停止'
   if (run.phase === 'error') return `⚠ 提交失败：${run.error || '见日志'}`
   const c = run.commit

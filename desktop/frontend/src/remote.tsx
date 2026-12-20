@@ -3,11 +3,11 @@
 // 一件事先定下来：**一次只看一台机器**。切到哪台，左列就只列那台的会话 —— 两边的会话
 // id 不一样、同名标题也会撞，混在一个列表里「我这一点按在哪台机器上」会一直含糊。
 //
-// 能力是收窄的，而且收窄的方式是**不画**：文件树、diff/评审、rewind/分支、设置写入、
-// MCP 编辑、@ 引用、一次性命令 —— 这些在远端都不出现，而不是留一个灰色按钮让人反复点。
-// 右侧终端面板是一个例外：它复用本地同一个组件（terminal.tsx），只是数据源换成那台机器
-// 的终端接口（terminalapi.ts）——能做的事和本地一致，只有「点文件路径」在远端不生效。
-// 第一次连上一台机器时说一次它不能做什么，之后可以在页面头部回看。
+// 能力是收窄的，而且收窄的方式是**不画**：diff/评审、rewind/分支、设置写入、MCP 编辑、
+// @ 引用、侧面板里的一次性命令、git 状态与只看改动 —— 这些在远端都不出现，而不是留一个
+// 灰色按钮让人反复点。右侧是同一个槽位上的三样：终端（terminal.tsx 换数据源，terminalapi.ts）
+// 与文件树 / 预览（remotefiles.tsx，走手机协议的 /roots /tree /preview）。第一次连上一台
+// 机器时说一次它不能做什么，之后可以在页面头部回看。
 //
 // 数据全程走手机那套接口（见 desktop/remote_*.go）：一条 WebSocket 订阅一段会话，
 // 记录是权威的，实时流只延长尾巴 —— 所以一轮结束时重读一次快照，而不是自己拼历史。
@@ -36,11 +36,17 @@ import { Icon, ICON_MD, ICON_SM, ICON_XS } from './icons'
 import { TerminalPanel, TERMINAL_PANEL_DEFAULT_WIDTH, TERMINAL_PANEL_MIN_WIDTH } from './terminal'
 import { remoteTerminalBackend } from './terminalapi'
 import { buildDraftModelText } from './drafteditor'
-import { ArrowLeft, Clock, Paperclip, PenLine, Plus, Terminal, Trash2, X } from 'lucide-react'
+import { MarkdownBlock } from './markdown'
+import { commitOutcomeLine } from './oneoff'
+import { RemoteFileTree, RemoteFileView, REMOTE_FILE_TREE_DEFAULT_WIDTH, REMOTE_FILE_TREE_MIN_WIDTH } from './remotefiles'
+import { ArrowLeft, Clock, FolderTree, Paperclip, PenLine, Plus, Terminal, Trash2, X } from 'lucide-react'
 
 // The machine this window was last looking at. It is a UI preference, not state: it only has
 // to survive a restart, and localStorage is the place for "only the page reads it".
 const LAST_HOST_KEY = 'tachi.remoteHost'
+// The right-column file tree's width on this page: a local UI preference, like the terminal's
+// width right below.
+const REMOTE_TREE_WIDTH_KEY = 'tachi.remoteFileTreeWidth'
 // The terminal column's width on this page is a local UI preference, like LAST_HOST_KEY.
 const TERMINAL_WIDTH_KEY = 'tachi.remoteTerminalWidth'
 
@@ -66,6 +72,9 @@ const REMOTE_ERRORS: Record<string, string> = {
   command_desktop_only: '这类命令要在那台机器的桌面窗口里运行',
   command_refused: '这条命令没能执行',
   unknown_command: '那台机器不认识这个命令——按 / 看看它能执行哪些',
+  forbidden: '这个文件不在这台机器的工作目录里',
+  no_such_file: '那台机器上已经没有这个文件了',
+  file_too_large: '文件太大，没法预览',
   send_refused: '这句话没能发出去',
   steer_failed: '插话没成功，等这一轮结束再发',
   agent_unavailable: '那台机器还没配好模型',
@@ -95,11 +104,6 @@ function isBusyStatus(status: string): boolean {
 // a hard answer: putting it back in 待发送 leaves it there forever, because no turn end will ever
 // come to flush a turn that never started. Those hand the text back to the input box instead.
 const QUEUEABLE_REFUSALS = new Set(['turn_running'])
-
-// Commands that machine allows over the protocol but this page has nowhere to show: /btw streams
-// into a side-note card and /commit ends in a one-off notice — neither exists on the remote page,
-// so offering them in the palette would look like a silent no-op. Leave them out until they do.
-const REMOTE_HIDDEN_COMMANDS = new Set(['btw', 'commit'])
 
 // hostAddr is the line under a machine's name: the address it will dial FIRST, without the
 // scheme. The version beside it used to be what stood there, and it is a constant ("0.1") in
@@ -150,6 +154,11 @@ type RemoteLive = { msg: Message; state: string; error: string }
 // QueuedMsg is one message waiting for a steer point. The attachments travel WITH the text they
 // were attached to — a queue item is one message, and the files it names belong to it.
 type QueuedMsg = { text: string; attachments: string[] }
+
+// BtwNote is one /btw side question in flight (the protocol's `btw` event stream, keyed by btwId).
+// It is not part of the conversation — the other machine writes nothing for it — so it lives here
+// until the reader leaves the session.
+type BtwNote = { id: number; question: string; text: string; tools: string[]; running: boolean; error: string }
 
 // queueText / queueFiles: what «立即发送» and the idle flush hand over is ONE message made of the
 // queue. Text is joined the way the native composer joins it; attachments are the union (each name
@@ -510,6 +519,21 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
   })
   const [waitingTerminal, setWaitingTerminal] = useState<{ name: string; reason: string } | null>(null)
   const [hasLiveTerminal, setHasLiveTerminal] = useState(false)
+  // 右列的文件树与终端占同一条边、同一个槽位（文件树盖住终端，与本地一样）。点树里的文件在
+  // 中间列打开文件视图（盖住对话、对话留在底下 inert），树仍留在右边 —— 这是本地 FileTreePanel +
+  // FileView 的布局。文件树按会话记开关（与终端同一条规则），文件视图只有屏上这一个。
+  const [treeOpenBySession, setTreeOpenBySession] = useState<Record<string, boolean>>({})
+  const [treeWidth, setTreeWidth] = useState(() => {
+    try {
+      const saved = Number(localStorage.getItem(REMOTE_TREE_WIDTH_KEY))
+      if (saved >= REMOTE_FILE_TREE_MIN_WIDTH) return saved
+    } catch { /* private mode: default width */ }
+    return REMOTE_FILE_TREE_DEFAULT_WIDTH
+  })
+  const [fileView, setFileView] = useState<{ path: string; name: string } | null>(null)
+  // /btw 旁注与 /commit 的结果：协议里各有自己的一路事件（btw / oneoff），都不写进对话记录。
+  const [btwNotes, setBtwNotes] = useState<BtwNote[]>([])
+  const [commitNotices, setCommitNotices] = useState<{ id: number; text: string }[]>([])
 
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
@@ -571,6 +595,9 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
   const terminalOpenRef = useRef(false)
   const terminalOpen = !!(openID && terminalOpenBySession[openID])
   terminalOpenRef.current = terminalOpen
+  const treeOpenRef = useRef(false)
+  const treeOpen = !!(openID && treeOpenBySession[openID])
+  treeOpenRef.current = treeOpen
   const autoOpenedWaitRef = useRef('')
   const waitingTimerRef = useRef(0)
   const terminalBackend = useMemo(() => remoteTerminalBackend(hostID), [hostID])
@@ -590,6 +617,14 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
   const commitTerminalWidth = useCallback((px: number) => {
     setTerminalWidth(px)
     try { localStorage.setItem(TERMINAL_WIDTH_KEY, String(px)) } catch { /* ignore */ }
+  }, [])
+  const setTreeVisible = useCallback((open: boolean) => {
+    const id = openRef.current
+    if (id) setTreeOpenBySession((prev) => (!!prev[id] === open ? prev : { ...prev, [id]: open }))
+  }, [])
+  const commitTreeWidth = useCallback((px: number) => {
+    setTreeWidth(px)
+    try { localStorage.setItem(REMOTE_TREE_WIDTH_KEY, String(px)) } catch { /* ignore */ }
   }, [])
   // Terminal list read for the badge and the 「等输入就自动展开」 behaviour, the same rule the
   // native window has: a command waiting for a password/confirmation opens its tab once; closing
@@ -632,6 +667,7 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
   }, [confirmDel])
 
   const scrollerRef = useRef<HTMLDivElement>(null)
+  const chatCoveredRef = useRef<HTMLDivElement>(null)
   const chatContentRef = useRef<HTMLDivElement>(null)
   const stickRef = useRef(true)
   // Where the last app-initiated scroll landed, plus the content height it saw. A scroll event
@@ -718,6 +754,12 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
     if (openID) void refreshTerminalWaiting()
   }, [openID, refreshTerminalWaiting])
 
+  // 被文件视图盖住的对话整块 inert（与 App 里 view === 'file' 同一条规则）：键盘、指针都到不了
+  // 底下那份对话，但它仍然挂着 —— 滚动位置、输入框草稿、正在跑的一轮都留着。
+  useEffect(() => {
+    chatCoveredRef.current?.toggleAttribute('inert', !!fileView)
+  }, [fileView])
+
   // Switching machines closes the old subscription and drops everything that belonged to it:
   // a session id only means something on the machine it came from.
   const selectHost = useCallback((id: string) => {
@@ -757,6 +799,10 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
     setSelectedTerminals({})
     setWaitingTerminal(null)
     setHasLiveTerminal(false)
+    setTreeOpenBySession({})
+    setFileView(null)
+    setBtwNotes([])
+    setCommitNotices([])
     autoOpenedWaitRef.current = ''
     setSending(false)
     setUploading(false)
@@ -793,7 +839,7 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
       .catch(() => [null, null, ''] as [null, null, string])
       .then(([commands, skills]) => {
         if (!alive) return
-        setCmdList((commands || []).filter((c) => !REMOTE_HIDDEN_COMMANDS.has(c.name)))
+        setCmdList(commands || [])
         setSkillCmdList(skills || [])
       })
     return () => { alive = false }
@@ -845,6 +891,9 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
     setUsage({ cost: 0, credit: 0, cacheHitRate: 0 })
     setCtx({ estimate: 0, window: 0, parts: [] })
     setPanelNotice('')
+    setFileView(null)
+    setBtwNotes([])
+    setCommitNotices([])
     prependHeightRef.current = 0
     stickRef.current = true
     openRef.current = id
@@ -1194,6 +1243,40 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
         case 'compact_done': {
           const label = ev.error ? '压缩失败：' + String(ev.error) : '上下文已压缩'
           setLive((l) => l ? ({ ...l, msg: finishNotice(l.msg, label) }) : l)
+          return
+        }
+        case 'btw': {
+          // /btw 是一条自己的流：一个 btwId 串起 start / text / tool / done / error，不进对话记录。
+          const id = Number(ev.btwId || 0)
+          const kind = String(ev.kind || '')
+          setBtwNotes((prev) => {
+            if (kind === 'start') {
+              const note: BtwNote = { id, question: String(ev.question || ''), text: '', tools: [], running: true, error: '' }
+              return [...prev.filter((n) => n.id !== id), note]
+            }
+            return prev.map((n) => {
+              if (n.id !== id) return n
+              switch (kind) {
+                case 'text': return { ...n, text: n.text + String(ev.text || '') }
+                case 'tool': return { ...n, tools: [...n.tools, String(ev.line || '')] }
+                case 'done': return { ...n, running: false }
+                case 'error': return { ...n, running: false, error: String(ev.error || '回答失败') }
+                default: return n
+              }
+            })
+          })
+          return
+        }
+        case 'oneoff': {
+          // 一次性运行（今天只有 /commit）：这页没有侧面板，结果就是这一行 —— 与手机同一种卡片。
+          if (ev.kind !== 'commit' || ev.phase === 'start') return
+          const text = commitOutcomeLine({
+            phase: String(ev.phase || ''),
+            error: ev.error ? String(ev.error) : undefined,
+            interrupted: !!ev.interrupted,
+            commit: ev.commit,
+          })
+          setCommitNotices((prev) => [...prev, { id: Date.now() + prev.length, text }])
           return
         }
         case 'turn': {
@@ -1717,6 +1800,12 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
         setOpenPanel('')
         return
       }
+      // 文件视图自己吃 Esc（和本地 FileView 一样：关掉它，回到被它盖住的对话）。
+      if (fileView) {
+        e.preventDefault()
+        setFileView(null)
+        return
+      }
       if (terminalOpenRef.current) {
         e.preventDefault()
         setTerminalVisible(false)
@@ -1732,7 +1821,7 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [addOpen, closeAdd, confirmDel, editingId, menu, onBack, openPanel, renamingHost, setTerminalVisible, shortcutsOpen])
+  }, [addOpen, closeAdd, confirmDel, editingId, fileView, menu, onBack, openPanel, renamingHost, setTerminalVisible, shortcutsOpen])
 
   // The two read-only panels dismiss on a press outside, the same contract the native popovers
   // have. CronPanel registers its own (it also has a two-step delete to unwind first).
@@ -1773,6 +1862,12 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
       }
       if (!isMod(e) || e.shiftKey || e.altKey) return
       const key = e.key.toLowerCase()
+      if (key === 'e') {
+        if (!openRef.current) return
+        e.preventDefault()
+        setTreeVisible(!treeOpenRef.current)
+        return
+      }
       if (key === 'j') {
         if (!openRef.current) return
         e.preventDefault()
@@ -1785,7 +1880,7 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [askDeleteCurrent, newSession, setTerminalVisible])
+  }, [askDeleteCurrent, newSession, setTerminalVisible, setTreeVisible])
 
   // ── What the transcript shows ─────────────────────────────────────────────
   const turns = useMemo(() => buildTurns(messages as unknown as SessionMessage[]), [messages])
@@ -1955,6 +2050,16 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
           <div className="remote-head-actions">
             {openID ? (
               <button
+                className={`remote-term-toggle ${treeOpen ? '' : 'is-collapsed'}`}
+                onClick={() => setTreeVisible(!treeOpen)}
+                title={treeOpen ? `收起文件树（${MOD_KEY}E）` : `展开文件树（${MOD_KEY}E）`}
+                aria-label="文件树"
+              >
+                <Icon as={FolderTree} size={ICON_SM} />
+              </button>
+            ) : null}
+            {openID ? (
+              <button
                 className={`remote-term-toggle ${terminalOpen ? '' : 'is-collapsed'} ${waitingTerminal ? 'is-waiting' : (hasLiveTerminal ? 'has-live' : '')}`}
                 onClick={() => setTerminalVisible(!terminalOpen)}
                 title={waitingTerminal
@@ -1990,6 +2095,10 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
         {openError ? <div className="remote-open-error">{openError}</div> : null}
         {notice ? <div className="remote-notice" onClick={() => flashNotice('')}>{notice}</div> : null}
 
+        {/* 对话所在的那一列：点右侧文件树里的文件时，文件视图盖在它上面 —— 与本地 FileView 同一个
+            布局（chat-column 做定位上下文，chat-covered 是 inert 与 is-covered 的落点）。 */}
+        <div className="chat-column">
+        <div className={`chat-covered${fileView ? ' is-covered' : ''}`} ref={chatCoveredRef}>
         <div className="chat-wrap remote-chat-wrap">
           <div className="chat" ref={scrollerRef} onScroll={onScroll} tabIndex={0} onKeyDown={onChatKey}>
           <div className="chat-content" ref={chatContentRef}>
@@ -1999,8 +2108,8 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
               <div className="remote-welcome">
                 <div className="remote-welcome-title">选一段对话</div>
                 <div className="remote-welcome-sub">
-                  这是一个收窄的客户端：会话、对话、审批、模型和终端都能用；
-                  文件树、diff 与评审、回退和分支、设置只在那台机器的桌面窗口里。
+                  这是一个收窄的客户端：会话、对话、文件树与预览、审批、模型和终端都能用；
+                  diff 与评审、回退和分支、设置只在那台机器的桌面窗口里。
                 </div>
               </div>
             ) : null}
@@ -2017,6 +2126,28 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
                 onAskAnswer={(answers) => void answerQuestion(answers)}
                 onAskDecline={() => void declineQuestion()}
                 onFold={scrollIfPinned} />)}
+            {commitNotices.map((n) => (
+              <div className="msg msg-btw" key={`note-${n.id}`}>
+                <div className="btw-head"><span className="btw-label">/commit</span></div>
+                <div className="btw-body">{n.text}</div>
+              </div>
+            ))}
+            {btwNotes.map((n) => (
+              <div className="msg msg-btw" key={`btw-${n.id}`}>
+                <div className="btw-head">
+                  <span className="btw-label">旁注</span>
+                  <span className="btw-question">{n.question}</span>
+                  {n.running ? <span className="btw-live">回答中…</span> : null}
+                </div>
+                {(n.tools || []).length > 0 ? (
+                  <div className="btw-tools">
+                    {n.tools.map((line, i) => <div className="btw-tool" key={i}>· {line}</div>)}
+                  </div>
+                ) : null}
+                {n.text ? <div className="btw-body"><MarkdownBlock text={n.text} workDir={workDir} /></div> : null}
+                {n.error ? <div className="btw-error">✗ {n.error}</div> : null}
+              </div>
+            ))}
             {live || busy ? (
               <RemoteTurn m={live?.msg || emptyLiveMessage()} running={busy} workDir={workDir}
                 perm={perm} questions={questions}
@@ -2175,8 +2306,25 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
             </div>
           </div>
         ) : null}
+        </div>
+        {fileView && openID ? (
+          <RemoteFileView hostID={hostID} sessionID={openID} path={fileView.path} name={fileView.name}
+            onBack={() => setFileView(null)} />
+        ) : null}
+        </div>
       </main>
-      {terminalOpen && openID ? (
+      {treeOpen && openID ? (
+        <RemoteFileTree
+          hostID={hostID}
+          sessionID={openID}
+          width={treeWidth}
+          selectedPath={fileView?.path}
+          onResizeCommit={commitTreeWidth}
+          onOpenFile={(path, name) => setFileView({ path, name })}
+          onClose={() => setTreeVisible(false)}
+        />
+      ) : null}
+      {!treeOpen && terminalOpen && openID ? (
         <TerminalPanel
           sessionId={openID}
           backend={terminalBackend}
@@ -2317,6 +2465,7 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
               <div className="shortcut-section">远端机器页</div>
               <div className="shortcut-row"><kbd>{MOD_KEY} N</kbd><span>在那台机器上新建会话</span></div>
               <div className="shortcut-row"><kbd>{MOD_KEY} ⇧ ⌫</kbd><span>删除当前会话（先弹确认框，按 Enter 确认）</span></div>
+              <div className="shortcut-row"><kbd>{MOD_KEY} E</kbd><span>文件树（那台机器的工作目录）</span></div>
               <div className="shortcut-row"><kbd>{MOD_KEY} J</kbd><span>终端面板（那台机器的终端）</span></div>
               <div className="shortcut-row"><kbd>{MOD_KEY} /</kbd><span>聚焦输入框</span></div>
               <div className="shortcut-row"><kbd>{MOD_KEY} = / {MOD_KEY} -</kbd><span>放大 / 缩小阅读字号（{MOD_KEY} 0 复位）</span></div>
