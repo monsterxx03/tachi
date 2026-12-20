@@ -492,6 +492,33 @@ func (s *AgentService) RemoteProviders(hostID string) ([]RemoteProviderVO, strin
 	return out.Providers, ""
 }
 
+// RemoteSetProvider switches the model of one conversation on the other machine.
+// RemoteCommands fetches the slash commands THAT MACHINE supports for this session — built-ins
+// plus the session's enabled skills — from the protocol's GET /v1/sessions/{id}/commands. The
+// remote page completes its "/" palette from this list, so it can never offer a command the
+// other machine would refuse (the phone completes from the same endpoint).
+func (s *AgentService) RemoteCommands(hostID, sessionID string) ([]CommandVO, []CommandVO, string) {
+	e, _, why := s.remoteEndpoint(hostID)
+	if why != "" {
+		return nil, nil, why
+	}
+	var out struct {
+		Commands []CommandVO `json:"commands"`
+		Skills   []CommandVO `json:"skills"`
+	}
+	if err := e.call(context.Background(), http.MethodGet, sessionPath(sessionID, "/commands"), nil, &out); err != nil {
+		return nil, nil, remoteReason(err)
+	}
+	if out.Commands == nil {
+		out.Commands = []CommandVO{}
+	}
+	if out.Skills == nil {
+		out.Skills = []CommandVO{}
+	}
+	return out.Commands, out.Skills, ""
+}
+
+// RemoteSetProvider switches the model of one conversation on the other machine.
 func (s *AgentService) RemoteSetProvider(hostID, sessionID, name string) string {
 	e, _, why := s.remoteEndpoint(hostID)
 	if why != "" {

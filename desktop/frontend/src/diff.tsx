@@ -1088,7 +1088,7 @@ export function DiffFindingsPane({ diff, loading, findings, note, report, hasPat
       {!loading && !diffError && hasPaths && !diff?.note && (diff?.files || []).length === 0 ? (
         <div className="diff-panel-empty">没有未提交的改动（可能已经提交）——「完整 diff」只能看工作树里未提交的差异</div>
       ) : null}
-      {(diff?.files || []).length > 0 ? (
+      {((diff?.files || []).length > 0 || (!loading && !diffError && outsideItems.length > 0)) ? (
         <div className="diff-split">
           {/* The index: one row per changed file — grouped by working directory when the diff
               spans more than one — pinned while the diff scrolls (see the CSS — it is

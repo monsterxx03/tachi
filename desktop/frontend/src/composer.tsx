@@ -96,7 +96,7 @@ const COMPOSER_INPUT_KEY_STEP = 24
 const BTW_COMMAND = 'btw'
 const MODEL_COMMAND = 'model'
 
-const SKILL_SUBCOMMANDS: CommandVO[] = [
+export const SKILL_SUBCOMMANDS: CommandVO[] = [
   { name: 'skill list', description: '列出当前会话可用的技能' },
   { name: 'skill reload', description: '重新扫描技能目录' },
 ]
@@ -198,7 +198,7 @@ function commitChoiceForToken(choices: CommitChoice[], tok: string): CommitChoic
 // matchSlashCommands filters commands case-insensitively: prefix matches first, then substring
 // matches, preserving order within each tier. `keyOf` extracts the portion matched against `query`
 // (full command name for top-level "/", subcommand/skill name for "/skill ").
-function matchSlashCommands(list: CommandVO[], query: string, keyOf: (c: CommandVO) => string = (c) => c.name): CommandVO[] {
+export function matchSlashCommands(list: CommandVO[], query: string, keyOf: (c: CommandVO) => string = (c) => c.name): CommandVO[] {
   const q = query.trim().toLowerCase()
   if (!q) return list
   const prefix: CommandVO[] = []
@@ -220,7 +220,7 @@ function isBtwCommand(text: string): boolean {
 
 // parseModelCommand reports whether a committed text is `/model` (with optional search text) and
 // returns the trimmed query, or null for any other input.
-function parseModelCommand(text: string): string | null {
+export function parseModelCommand(text: string): string | null {
   const trimmed = text.trim()
   if (trimmed === `/${MODEL_COMMAND}`) return ''
   if (trimmed.startsWith(`/${MODEL_COMMAND} `)) return trimmed.slice(MODEL_COMMAND.length + 2).trim()
@@ -1914,7 +1914,7 @@ function voiceButtonLabel(state: VoiceUiState): string {
 
 // readAsDataURL reads a clipboard File — a pasted image exists only as bytes, so this is the only
 // way to reach them from the page.
-function readAsDataURL(f: File): Promise<string> {
+export function readAsDataURL(f: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const r = new FileReader()
     r.onload = () => resolve(String(r.result || ''))

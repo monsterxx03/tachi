@@ -133,6 +133,12 @@ function reportMissNote(vo: FilePreviewVO | null | undefined, file: string): str
   return `报告是空的：${file}`
 }
 
+// OneOffFocus asks the panel to show a particular run: the footer chip's 查看 sends the review
+// that belongs to its turn (reviewedMsg + which of the two entries), while a command anchor's
+// 查看过程 sends no reviewedMsg and means "the run that just happened" (the newest). `at` makes
+// two requests for the same run two requests, so the second click still acts.
+export type OneOffFocus = { at: number; reviewedMsg?: string; whole?: boolean }
+
 // OneOffTab is which pane the panel is showing. The findings/diff pane and the report pane
 // exist for the runs that have them; a run that only produced prose shows 过程 alone.
 export type OneOffTab = 'flow' | 'findings' | 'report'
@@ -142,15 +148,15 @@ export type OneOffTab = 'flow' | 'findings' | 'report'
 // finished while it was closed); switching runs loads a replay without touching the list,
 // so the reader's place in the menu survives.
 //
-// newestRequest is a counter the caller bumps when it wants the NEWEST run shown (the review
-// chip's 查看, a command anchor's 查看过程): those entries are about a particular run — the one
-// that just happened — while the panel deliberately keeps the reader's selection across a
-// close and a reopen.
+// focus asks the caller wants a run shown (see OneOffFocus): the newest when it names no review,
+// else the newest run that records THAT review (a historical turn's chip must not open a later
+// review of another turn). The panel deliberately keeps the reader's selection across a close
+// and a reopen otherwise.
 //
 // A LIVE run is followed by polling its record rather than by consuming the run's events:
 // the record is written as the run goes, it is the only source of content (the backend sends
 // lifecycle facts only — see agentEvents.ts), and one reader cannot disagree with itself.
-export function useOneOffs(sessionId: string, open: boolean, live: OneOffRun | null, newestRequest = 0) {
+export function useOneOffs(sessionId: string, open: boolean, live: OneOffRun | null, focus: OneOffFocus | null = null) {
   const [items, setItems] = useState<OneOffVO[]>([])
   const [note, setNote] = useState('')
   const [selected, setSelected] = useState('')
@@ -236,14 +242,25 @@ export function useOneOffs(sessionId: string, open: boolean, live: OneOffRun | n
     void refresh(sessionId)
   }, [open, sessionId, refresh])
 
-  // "Show me the run that just happened": dropping the selection makes the refresh below pick
-  // the newest. Mount has no request yet (the counter starts at 0), so a panel restored from
-  // the preference keeps whatever it was showing.
+  // "Show me this run": a review chip names the turn's review, a command anchor names nothing
+  // and gets the newest run. Mount has no request yet, so a panel restored from the preference
+  // keeps whatever it was showing.
   useEffect(() => {
-    if (!newestRequest) return
-    setSelected('')
-    void refresh(sessionId)
-  }, [newestRequest, sessionId, refresh])
+    if (!focus) return
+    if (!focus.reviewedMsg) {
+      setSelected('')
+      void refresh(sessionId)
+      return
+    }
+    let alive = true
+    void (async () => {
+      const list = await refresh(sessionId, true)
+      if (!alive) return
+      const match = list.find((it) => it.reviewedMsg === focus.reviewedMsg && !!it.wholeTree === !!focus.whole)
+      setSelected(match ? match.name : (list[0]?.name || ''))
+    })()
+    return () => { alive = false }
+  }, [focus, sessionId, refresh])
 
   useEffect(() => {
     if (!open || !sessionId || !selected) {
@@ -317,7 +334,14 @@ export function useOneOffs(sessionId: string, open: boolean, live: OneOffRun | n
   // same rule points at the other diff: the tree against HEAD, which is what that reviewer read.
   // The two are asked through different entries on purpose — GetTurnChanges answers about a TURN
   // and will not widen to the whole tree under a turn's heading (see its comment).
-  const wholeTree = !!detail?.header.wholeTree
+  // A review with NO recorded scope at all is a typed /review: its prompt told the reviewer to run
+  // `git diff HEAD`, so its subject IS the whole working tree — the same thing 评审所有改动 records.
+  // Older records predate the whole_tree marker (and typed runs never wrote one), so the fallback
+  // is decided here; without it the findings pane had no diff to anchor findings under and showed
+  // an empty column.
+  const isReview = !!detail && detail.header.kind.startsWith('review')
+  const recordedWholeTree = !!detail?.header.wholeTree
+  const wholeTree = recordedWholeTree || (isReview && runTurn === 0 && pathsKey === '')
   const diffRunRef = useRef('')
   const [diffNonce, setDiffNonce] = useState(0)
   useEffect(() => {
@@ -481,10 +505,10 @@ export function OneOffPanel({ api, workDir, busy, width, onResizeCommit, onSend,
     const t = window.setTimeout(() => setCopiedReport(false), 1200)
     return () => window.clearTimeout(t)
   }, [copiedReport])
-  // Whether this run recorded a scope at all: a typed /review covers the whole tree and has
-  // nothing to name, which is a different thing from "the scope could not be read". A TURN is a
-  // scope too — a turn whose changes came from a shell command declared no paths, and saying "no
-  // file list was recorded" about it would deny the review that just read it.
+  // Whether this run recorded a scope at all: a TURN is a scope too — a turn whose changes came
+  // from a shell command declared no paths, and saying "no file list was recorded" about it would
+  // deny the review that just read it. A typed /review is the whole working tree, which the
+  // fallback above in useOneOffs marks as wholeTree for both old and new records.
   const hasScope = pathsKey.length > 0 || runTurn > 0 || wholeTree
   // The pane's scroller doubles as the find root: the bar sticks to its top, and a jump scrolls
   // it rather than the window.
@@ -506,7 +530,7 @@ export function OneOffPanel({ api, workDir, busy, width, onResizeCommit, onSend,
   const header = detail?.header
   const headerPaths = header?.paths
   const headerReviewedMsg = header?.reviewedMsg
-  const headerWholeTree = !!header?.wholeTree
+  const headerWholeTree = wholeTree
   const onRerunCurrent = useMemo(() => (
     hasScope && onRerun && header
       ? () => onRerun(runTurn, headerPaths || [], headerReviewedMsg || '', headerWholeTree)

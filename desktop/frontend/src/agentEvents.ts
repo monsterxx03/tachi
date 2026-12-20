@@ -647,29 +647,43 @@ export function oneOffRunFrom(data: unknown): OneOffRun | null {
 
 // useOneOffStream follows the side-channel runs of the session ON SCREEN: `live` while one
 // is running (the panel polls its record), `result` once it ended.
+//
+// Runs are kept PER SESSION, not as one "current" pair: a review can finish in a conversation
+// the reader has left, and its completion is what clears that conversation's 评审中… chip and
+// sets 已评审. Storing only the displayed session's events dropped that end event on the floor
+// (the old session stayed 评审中… forever), and switching sessions kept the old session's live
+// run on screen — a panel that said ● 运行中 and polled the wrong conversation's record.
 export function useOneOffStream(currentId: string) {
-  const [live, setLive] = useState<OneOffRun | null>(null)
-  const [result, setResult] = useState<OneOffRun | null>(null)
+  const [liveById, setLiveById] = useState<Record<string, OneOffRun>>({})
+  const [resultById, setResultById] = useState<Record<string, OneOffRun>>({})
 
   useEffect(() => {
     const off = Events.On('agent:oneoff', (event) => {
       const run = oneOffRunFrom(event.data)
-      // Only the displayed session's runs: the anchor is a line in THIS conversation, and a
-      // run in a background session has no line here to fill in (its placeholder is closed by
-      // the composer's own subscription).
-      if (!run || run.sessionId !== currentId) return
+      if (!run) return
+      const sid = run.sessionId
       if (run.phase === 'start') {
-        setLive(run)
-        setResult(null)
+        setLiveById((prev) => ({ ...prev, [sid]: run }))
+        setResultById((prev) => {
+          if (!(sid in prev)) return prev
+          const next = { ...prev }
+          delete next[sid]
+          return next
+        })
         return
       }
-      setLive(null)
-      setResult(run)
+      setLiveById((prev) => {
+        if (!(sid in prev)) return prev
+        const next = { ...prev }
+        delete next[sid]
+        return next
+      })
+      setResultById((prev) => ({ ...prev, [sid]: run }))
     })
     return () => off?.()
-  }, [currentId])
+  }, [])
 
-  return { live, result }
+  return { live: liveById[currentId] || null, result: resultById[currentId] || null }
 }
 
 // ── Workspace changes ───────────────────────────────────────────────────────

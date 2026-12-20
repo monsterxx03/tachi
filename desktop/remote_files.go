@@ -13,6 +13,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -22,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 const (
@@ -107,9 +109,17 @@ func (s *AgentService) RemoteUploadFile(hostID, sessionID, path string) (RemoteU
 	if err != nil {
 		return empty, "这个文件读不了"
 	}
+	return uploadRemoteBytes(e, sessionID, filepath.Base(abs), data)
+}
+
+// uploadRemoteBytes posts one file's bytes to the other machine's session and answers the name it
+// stored the file under — the single upload path a picked file and a pasted screenshot both take
+// (the protocol's POST /files multipart endpoint).
+func uploadRemoteBytes(e *remoteEndpoint, sessionID, name string, data []byte) (RemoteUploadVO, string) {
+	var empty RemoteUploadVO
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
-	part, err := mw.CreateFormFile("file", filepath.Base(abs))
+	part, err := mw.CreateFormFile("file", name)
 	if err != nil {
 		return empty, "这个文件读不了"
 	}
@@ -131,6 +141,35 @@ func (s *AgentService) RemoteUploadFile(hostID, sessionID, path string) (RemoteU
 		return empty, "上传没成功"
 	}
 	return env.File, ""
+}
+
+// RemoteUploadImage sends a PASTED screenshot to the other machine's session. A pasted image
+// exists only as bytes on this machine — there is no path to hand RemoteUploadFile — so the page
+// reads it as a data URL and this decodes the base64 half and takes the same upload path.
+func (s *AgentService) RemoteUploadImage(hostID, sessionID, mediaType, dataBase64 string) (RemoteUploadVO, string) {
+	var empty RemoteUploadVO
+	e, _, why := s.remoteEndpoint(hostID)
+	if why != "" {
+		return empty, why
+	}
+	data, err := base64.StdEncoding.DecodeString(dataBase64)
+	if err != nil || len(data) == 0 {
+		return empty, "粘贴的图片读不了"
+	}
+	if len(data) > remoteFileMaxBytes {
+		return empty, fmt.Sprintf("图片太大（%d MB，上限 %d MB）", len(data)>>20, remoteFileMaxBytes>>20)
+	}
+	ext := ".png"
+	switch mediaType {
+	case "image/jpeg":
+		ext = ".jpg"
+	case "image/gif":
+		ext = ".gif"
+	case "image/webp":
+		ext = ".webp"
+	}
+	name := fmt.Sprintf("paste-%d%s", time.Now().UnixMilli(), ext)
+	return uploadRemoteBytes(e, sessionID, name, data)
 }
 
 // RemoteDownloadFile fetches one attachment the other machine's agent delivered (a SendFile call)

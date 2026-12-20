@@ -58,6 +58,7 @@
 | POST | `/v1/sessions/{id}/title` | `{title}` | `{accepted: true}` |
 | POST | `/v1/sessions/{id}/provider` | `{name}` | `{accepted: true}` |
 | POST | `/v1/sessions/{id}/skip-approval` | `{skip}` | `{accepted: true}` |
+| GET | `/v1/sessions/{id}/commands` | — | `{commands: [CommandDef], skills: [CommandDef]}`，这段会话能跑的斜杠命令（内置 + 启用的技能），手机与桌面远端页的补全都读它 |
 | POST | `/v1/sessions/{id}/notify` | `{off}` | `{accepted: true}`，这一段对话的手机推送开关 |
 | POST | `/v1/sessions/{id}/permissions/{toolId}` | `{decision}` | `{accepted: true}` |
 | POST | `/v1/sessions/{id}/questions` | `{answers}` 或 `{decline: true}` | `{accepted: true}` |
@@ -76,9 +77,10 @@
 
 **以 `/` 开头的 `text` 是一条命令，不是要说给模型听的话**（桌面 composer 的 `route` 是同一条规则）：
 服务器按命令表分派，`mode` 只能是 `send`（命令没有可插话的回合），带 `attachments` 直接 `bad_request`
-（命令不吃引用，静默丢掉附件比拒绝更糟）。只放行「输出就是这段对话」的命令 —— 今天就是 `/sh` 与
-`/compact`；一次性命令（`/review`、`/commit`、`/dream`）的输出在桌面那块侧面板里，手机没地方显示，
-按名字拒绝（`command_desktop_only`）。
+（命令不吃引用，静默丢掉附件比拒绝更糟）。只放行「输出就是这段对话」的命令 —— 今天就是 `/sh`、
+`/compact`、`/trim`、`/skill`，再加上各自有事件流的 `/btw`（旁注）、`/commit`（一次性运行）与
+`/stopall`（停后台任务，跑着也能用）；`/model` 由客户端自己接住开模型选择器（发到服务端会回
+`command_desktop_only`）；侧面板才有的（`/review`、`/dream`）按名字拒绝（`command_desktop_only`）。
 
 - `/sh` 的输出以一**张工具卡**回来：`tool_start` 带 `autoExpand`，手机把卡片直接摊开；不走模型，也没有
   `user_message` 回声。

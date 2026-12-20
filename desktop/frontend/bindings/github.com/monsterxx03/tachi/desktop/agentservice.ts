@@ -849,6 +849,17 @@ export function RemoteAnswerQuestion(hostID: string, sessionID: string, answers:
     return $Call.ByID(937522480, hostID, sessionID, answers);
 }
 
+/**
+ * RemoteSetProvider switches the model of one conversation on the other machine.
+ * RemoteCommands fetches the slash commands THAT MACHINE supports for this session — built-ins
+ * plus the session's enabled skills — from the protocol's GET /v1/sessions/{id}/commands. The
+ * remote page completes its "/" palette from this list, so it can never offer a command the
+ * other machine would refuse (the phone completes from the same endpoint).
+ */
+export function RemoteCommands(hostID: string, sessionID: string): $CancellablePromise<[$models.CommandVO[] | null, $models.CommandVO[] | null, string]> {
+    return $Call.ByID(1102175064, hostID, sessionID);
+}
+
 export function RemoteDeclineQuestion(hostID: string, sessionID: string): $CancellablePromise<string> {
     return $Call.ByID(2911935172, hostID, sessionID);
 }
@@ -981,6 +992,9 @@ export function RemoteSessions(hostID: string): $CancellablePromise<[$models.Rem
     return $Call.ByID(2704863047, hostID);
 }
 
+/**
+ * RemoteSetProvider switches the model of one conversation on the other machine.
+ */
 export function RemoteSetProvider(hostID: string, sessionID: string, name: string): $CancellablePromise<string> {
     return $Call.ByID(2209365159, hostID, sessionID, name);
 }
@@ -1047,6 +1061,15 @@ export function RemoteTerminalSnapshot(hostID: string, sessionID: string, name: 
  */
 export function RemoteUploadFile(hostID: string, sessionID: string, path: string): $CancellablePromise<[$models.RemoteUploadVO, string]> {
     return $Call.ByID(400732433, hostID, sessionID, path);
+}
+
+/**
+ * RemoteUploadImage sends a PASTED screenshot to the other machine's session. A pasted image
+ * exists only as bytes on this machine — there is no path to hand RemoteUploadFile — so the page
+ * reads it as a data URL and this decodes the base64 half and takes the same upload path.
+ */
+export function RemoteUploadImage(hostID: string, sessionID: string, mediaType: string, dataBase64: string): $CancellablePromise<[$models.RemoteUploadVO, string]> {
+    return $Call.ByID(3210539236, hostID, sessionID, mediaType, dataBase64);
 }
 
 /**

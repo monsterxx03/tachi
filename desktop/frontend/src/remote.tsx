@@ -16,16 +16,18 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { Dialogs, Events } from '@wailsio/runtime'
 import { AgentService } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import type {
-  CronJobVO, RemoteAgentsVO, RemoteAskVO, RemoteAttachmentVO, RemoteContextPartVO, RemoteCronRowVO, RemoteHostVO, RemoteMCPRowVO, RemoteMessageVO, RemotePanelsVO, RemoteProviderVO, RemoteSessionVO, RemoteSnapshotVO, RemoteUploadVO,
+  CommandVO, CronJobVO, RemoteAgentsVO, RemoteAskVO, RemoteAttachmentVO, RemoteContextPartVO, RemoteCronRowVO, RemoteHostVO, RemoteMCPRowVO, RemoteMessageVO, RemotePanelsVO, RemoteProviderVO, RemoteSessionVO, RemoteSnapshotVO, RemoteUploadVO,
 } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import type { Question } from '../bindings/github.com/monsterxx03/tachi/agent/tools'
 import { actOnKey, buildTurns, copyText, fmtCredit, fmtDur, fmtShare, fmtTime, humanize, imeActive, parsePlanArgs, tpsTier } from './lib'
 import { IS_MAC, MOD_KEY, isMod } from './platform'
 import type { Message, PermissionDecision, PermissionRequest } from './types'
 import type { SessionMessage } from './types'
-import { AgentsIcon, ApprovalSelect, AskForm, CacheRing, Caret, ContextRing, MCPIcon, PermissionForm, PinIcon, ProcessStrip, ProviderPicker, ToolCard, UserBubble } from './components'
+import { AgentsIcon, ApprovalSelect, AskForm, CacheRing, Caret, CommandPicker, ContextRing, MCPIcon, PermissionForm, PinIcon, ProcessStrip, ProviderPicker, ToolCard, UserBubble } from './components'
 import { PlanInlineCard } from './plan'
 import { ComposerControls, ComposerStatus, PendingBar } from './composer'
+import { SKILL_SUBCOMMANDS, matchSlashCommands, parseModelCommand, readAsDataURL } from './composer'
+import { bumpFontScale, resetFontScale } from './fontsize'
 import { CronPanel } from './cron'
 import { clampMenu, usePopoverPosition } from './popover'
 import { TurnPart } from './parts'
@@ -63,6 +65,9 @@ const REMOTE_ERRORS: Record<string, string> = {
   channel_command: '这类命令要在原来的渠道里发',
   command_desktop_only: '这类命令要在那台机器的桌面窗口里运行',
   command_refused: '这条命令没能执行',
+  unknown_command: '那台机器不认识这个命令——按 / 看看它能执行哪些',
+  send_refused: '这句话没能发出去',
+  steer_failed: '插话没成功，等这一轮结束再发',
   agent_unavailable: '那台机器还没配好模型',
   no_project: '项目已经不在了（或目录不可用）',
   bad_working_dir: '那个目录用不了',
@@ -84,6 +89,17 @@ const BUSY_STATUSES = new Set(['thinking', 'tool_running', 'busy'])
 function isBusyStatus(status: string): boolean {
   return BUSY_STATUSES.has(status)
 }
+
+// Codes that mean "the message is fine, the moment is not" — the only refusals that belong in the
+// pending queue. Anything else (unknown_command, command_desktop_only, read_only, bad_request…) is
+// a hard answer: putting it back in 待发送 leaves it there forever, because no turn end will ever
+// come to flush a turn that never started. Those hand the text back to the input box instead.
+const QUEUEABLE_REFUSALS = new Set(['turn_running'])
+
+// Commands that machine allows over the protocol but this page has nowhere to show: /btw streams
+// into a side-note card and /commit ends in a one-off notice — neither exists on the remote page,
+// so offering them in the palette would look like a silent no-op. Leave them out until they do.
+const REMOTE_HIDDEN_COMMANDS = new Set(['btw', 'commit'])
 
 // hostAddr is the line under a machine's name: the address it will dial FIRST, without the
 // scheme. The version beside it used to be what stood there, and it is a constant ("0.1") in
@@ -497,6 +513,13 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
 
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
+  // 那台机器为这段会话允许的斜杠命令（内置 + 本会话启用的技能），来自 `/commands` 接口：
+  // 补全能补出来的就是它会执行的。模型选择器由输入框自己接住 /model 打开（见 send）。
+  const [cmdList, setCmdList] = useState<CommandVO[]>([])
+  const [skillCmdList, setSkillCmdList] = useState<CommandVO[]>([])
+  const [cmdIdx, setCmdIdx] = useState(0)
+  const [cmdDismissed, setCmdDismissed] = useState<string | null>(null)
+  const [modelPickerOpen, setModelPickerOpen] = useState(false)
   // 已经传到那台机器、还没随消息发出去的文件。名字才是发送时要递的东西（协议如此）。
   const [files, setFiles] = useState<RemoteUploadVO[]>([])
   const [uploading, setUploading] = useState(false)
@@ -517,6 +540,7 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
   busyRef.current = busy
 
   const [addOpen, setAddOpen] = useState(false)
+  const [shortcutsOpen, setShortcutsOpen] = useState(false)
   // 配对只需要两样东西，所以是两行、不是一个粘贴框：地址和令牌是那两个问题的答案，读者
   // 照着无头宿主打印的那两行抄，不用先弄清楚「整段要粘多少」。
   const [pairAddr, setPairAddr] = useState('')
@@ -755,6 +779,25 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
       setProviders(list || [])
     })()
   }, [hostID, refreshSessions])
+
+  // The open session's slash commands ON THAT MACHINE (the protocol's /commands endpoint — the
+  // same list the phone completes from). Switching sessions re-reads it: skills are per session.
+  useEffect(() => {
+    if (!hostID || !openID) {
+      setCmdList([])
+      setSkillCmdList([])
+      return
+    }
+    let alive = true
+    void AgentService.RemoteCommands(hostID, openID)
+      .catch(() => [null, null, ''] as [null, null, string])
+      .then(([commands, skills]) => {
+        if (!alive) return
+        setCmdList((commands || []).filter((c) => !REMOTE_HIDDEN_COMMANDS.has(c.name)))
+        setSkillCmdList(skills || [])
+      })
+    return () => { alive = false }
+  }, [hostID, openID])
 
   useEffect(() => () => {
     const id = hostRef.current
@@ -1266,11 +1309,117 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
     return () => ro.disconnect()
   }, [pinBottom])
 
+  // ── Transcript keys ────────────────────────────────────────────────────────
+  // The same vocabulary the native transcript has (App.tsx's onChatKey): Ctrl+U / Ctrl+D page
+  // half a screen, G jumps to the newest message and re-arms following, gg goes back to the top.
+  // Keys typed into the composer or a form field never reach here.
+  const scrollByHalfPage = useCallback((delta: number) => {
+    const el = scrollerRef.current
+    if (!el) return
+    el.scrollTop += delta * el.clientHeight * 0.5
+  }, [])
+  const ggPendingRef = useRef(false)
+  const onChatKey = useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null
+    if (target?.closest('input, textarea, [contenteditable="true"]')) return
+    const el = scrollerRef.current
+    if (!el || e.metaKey || e.altKey) return
+    if (e.ctrlKey && (e.key === 'u' || e.key === 'd')) {
+      e.preventDefault()
+      scrollByHalfPage(e.key === 'd' ? 1 : -1)
+      return
+    }
+    if (e.ctrlKey) return
+    if (e.key === 'G') {
+      e.preventDefault()
+      stickRef.current = true
+      pinBottom()
+      return
+    }
+    if (e.key === 'g') {
+      e.preventDefault()
+      if (ggPendingRef.current) {
+        ggPendingRef.current = false
+        el.scrollTop = 0
+      } else {
+        ggPendingRef.current = true
+        window.setTimeout(() => { ggPendingRef.current = false }, 600)
+      }
+    }
+  }, [pinBottom, scrollByHalfPage])
+
+  // ── Slash command completion ──────────────────────────────────────────────
+  // Same rule as the native composer's palette (composer.tsx): a leading "/" completes from the
+  // commands the other machine allows in this session, and "/skill " completes subcommands and
+  // skill names. The list came from GET /v1/sessions/{id}/commands — nothing offered here can be
+  // a command that machine would refuse.
+  const allCmdList = useMemo(() => {
+    if (skillCmdList.length === 0) return cmdList
+    const seen = new Set(cmdList.map((c) => c.name.toLowerCase()))
+    return [...cmdList, ...skillCmdList.filter((s) => !seen.has(s.name.toLowerCase()))]
+  }, [cmdList, skillCmdList])
+  const skillSubQuery = draft.startsWith('/skill ') && !/\s/.test(draft.slice('/skill '.length))
+    ? draft.slice('/skill '.length)
+    : null
+  const topCmdQuery = draft.startsWith('/') && !/\s/.test(draft.slice(1)) ? draft.slice(1) : null
+  const cmdQuery = skillSubQuery !== null ? `skill ${skillSubQuery}` : topCmdQuery
+  const skillSubList = useMemo<CommandVO[]>(() => [
+    ...SKILL_SUBCOMMANDS,
+    ...skillCmdList.map((s) => ({ name: `skill ${s.name}`, description: s.description, kind: 'skill' })),
+  ], [skillCmdList])
+  const cmdMatches = useMemo(() => {
+    if (skillSubQuery !== null) return matchSlashCommands(skillSubList, skillSubQuery, (c) => c.name.slice('skill '.length))
+    if (topCmdQuery !== null) return matchSlashCommands(allCmdList, topCmdQuery)
+    return []
+  }, [skillSubQuery, skillSubList, topCmdQuery, allCmdList])
+  const cmdExact = cmdQuery !== null && (
+    skillSubQuery !== null
+      ? skillSubList.some((c) => c.name.toLowerCase() === cmdQuery.toLowerCase())
+      : allCmdList.some((c) => c.name.toLowerCase() === cmdQuery.toLowerCase())
+  )
+  const cmdOpen = cmdQuery !== null && cmdDismissed !== cmdQuery && !cmdExact
+  // Completing, not sending, is deliberate (the native composer's rule): "/comp" + Enter must not
+  // run the wrong command. /model is the exception — it opens the model picker on Enter or click.
+  const acceptRemoteCommand = useCallback((cmd?: CommandVO, immediate = false) => {
+    if (!cmd) return
+    setCmdIdx(0)
+    setCmdDismissed(null)
+    if (immediate && cmd.name === 'model') {
+      setDraft('')
+      setModelPickerOpen(true)
+      return
+    }
+    setDraft('/' + cmd.name + ' ')
+    window.setTimeout(() => inputRef.current?.focus(), 20)
+  }, [])
+
+  const pickProvider = useCallback(async (name: string) => {
+    const hostNow = hostRef.current
+    const id = openRef.current
+    if (!hostNow || !id) return
+    const why = await AgentService.RemoteSetProvider(hostNow, id, name).catch((e) => String(e))
+    if (why && why !== 'ok') flashNotice(remoteErrorText(why))
+    else setModel(name)
+  }, [flashNotice])
+
   // ── Sending ───────────────────────────────────────────────────────────────
   const send = useCallback(async () => {
     const text = draft.trim()
     const uploaded = files
     if ((!text && uploaded.length === 0) || !hostRef.current || !openRef.current) return
+    // `/model [关键词]` opens the model picker HERE, the way the phone client does: the other
+    // machine refuses a sent /model (command_desktop_only), and the picker already lives on this
+    // row. An exact name is switched to right away.
+    const modelQuery = parseModelCommand(text)
+    if (modelQuery !== null) {
+      setDraft('')
+      setFiles([])
+      flashNotice('')
+      const exact = modelQuery ? providers.find((p) => p.name.toLowerCase() === modelQuery.toLowerCase()) : undefined
+      if (exact) void pickProvider(exact.name)
+      else setModelPickerOpen(true)
+      return
+    }
     const msg: QueuedMsg = { text, attachments: uploaded.map((f) => f.name) }
     setDraft('')
     setFiles([])
@@ -1286,13 +1435,21 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
     const why = await AgentService.RemoteSend(hostRef.current, openRef.current, msg.text, 'send', msg.attachments).catch((e) => String(e))
     setSending(false)
     if (why && why !== 'ok') {
-      setQueue([...pendingRef.current, msg])
+      if (QUEUEABLE_REFUSALS.has(why)) {
+        // The moment is wrong (a turn just started), not the message: queue it for the next idle.
+        setQueue([...pendingRef.current, msg])
+      } else {
+        // A hard refusal: hand the text and files back to the reader. Re-queueing it would show
+        // 待发送 forever, since no turn end will ever come to flush it.
+        setDraft((prev) => (prev.trim() ? prev : text))
+        setFiles((prev) => (prev.length > 0 ? prev : uploaded))
+      }
       flashNotice(remoteErrorText(why))
       return
     }
     stickRef.current = true
     inputRef.current?.focus()
-  }, [draft, files, setQueue])
+  }, [draft, files, providers, setQueue, pickProvider, flashNotice])
 
   // attachFiles uploads local files to the session on the other machine. The bytes are read HERE
   // (the picker names paths on this machine) and land in that session's own uploads directory;
@@ -1322,6 +1479,45 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
     setUploading(false)
     if (added.length > 0) setFiles((prev) => [...prev, ...added])
   }, [uploading])
+
+  // A screenshot pasted into the box travels the same road as a picked file: its bytes go to the
+  // other machine's session through POST /files and a name appears in the row above the input.
+  // The native composer's paste does the same for its own session (SavePastedImage); here the
+  // image exists only as bytes on this machine, so Go takes base64 and posts it to that session.
+  const onPasteImage = useCallback(async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = e.clipboardData?.items
+    if (!items) return
+    const images: File[] = []
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i]
+      if (it.kind !== 'file' || !it.type.startsWith('image/')) continue
+      const f = it.getAsFile()
+      if (f) images.push(f)
+    }
+    if (images.length === 0) return
+    e.preventDefault()
+    const hostNow = hostRef.current
+    const id = openRef.current
+    if (!hostNow || !id) return
+    setUploading(true)
+    const added: RemoteUploadVO[] = []
+    for (const f of images) {
+      try {
+        const url = await readAsDataURL(f)
+        const [vo, why] = await AgentService.RemoteUploadImage(hostNow, id, f.type, url.slice(url.indexOf(',') + 1))
+          .catch(() => [null, '上传失败'] as [null, string])
+        if (why || !vo) {
+          flashNotice(remoteErrorText(why || '上传失败'))
+          break
+        }
+        added.push(vo)
+      } catch {
+        flashNotice('粘贴的图片没有传上去')
+      }
+    }
+    setUploading(false)
+    if (added.length > 0) setFiles((prev) => [...prev, ...added])
+  }, [flashNotice])
 
   // downloadAttachment takes a file the other machine's agent handed over and saves it under this
   // machine's Downloads — then shows it, because "download" is a deliberate click whose result
@@ -1420,15 +1616,6 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
     if (why && why !== 'ok') flashNotice(remoteErrorText(why))
   }, [])
 
-  const pickProvider = useCallback(async (name: string) => {
-    const hostNow = hostRef.current
-    const id = openRef.current
-    if (!hostNow || !id) return
-    const why = await AgentService.RemoteSetProvider(hostNow, id, name).catch((e) => String(e))
-    if (why && why !== 'ok') flashNotice(remoteErrorText(why))
-    else setModel(name)
-  }, [])
-
   const setRemoteSkipApproval = useCallback(async (next: boolean) => {
     const hostNow = hostRef.current
     const id = openRef.current
@@ -1515,6 +1702,7 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
       if (e.key !== 'Escape' || e.defaultPrevented) return
       // 先关这一页自己打开的东西（菜单、确认框、改名框），都没有才回对话 —— 和原生窗口里
       // 「Esc 先收掉浮层」同一条规矩。
+      if (shortcutsOpen) { e.preventDefault(); setShortcutsOpen(false); return }
       if (menu) { e.preventDefault(); setMenu(null); return }
       if (confirmDel) { e.preventDefault(); setConfirmDel(null); return }
       // 配对弹窗盖在页面上：Esc 先收它，而不是连它带页面一起退掉。
@@ -1544,7 +1732,7 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [addOpen, closeAdd, confirmDel, editingId, menu, onBack, openPanel, renamingHost, setTerminalVisible])
+  }, [addOpen, closeAdd, confirmDel, editingId, menu, onBack, openPanel, renamingHost, setTerminalVisible, shortcutsOpen])
 
   // The two read-only panels dismiss on a press outside, the same contract the native popovers
   // have. CronPanel registers its own (it also has a two-step delete to unwind first).
@@ -1566,6 +1754,16 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (imeActive(e)) return
+      // 阅读字号 / 聚焦输入框 / 快捷键表 —— 和原生会话同几个键（App.tsx 的全局 handler 在远端
+      // 页面不生效，所以这里自己接住）。字号是整窗的一个偏好，不随页面切。
+      if (isMod(e) && !e.altKey) {
+        const k = e.key
+        if (k === '=' || k === '+') { e.preventDefault(); bumpFontScale(1); return }
+        if (k === '-' || k === '_') { e.preventDefault(); bumpFontScale(-1); return }
+        if (k === '0') { e.preventDefault(); resetFontScale(); return }
+        if (k === '/') { e.preventDefault(); inputRef.current?.focus(); return }
+        if (k === '?' || (e.shiftKey && e.code === 'Slash')) { e.preventDefault(); setShortcutsOpen((v) => !v); return }
+      }
       // ⌘⇧⌫ opens the delete confirmation for the conversation on screen — the same key and the
       // same box the window uses for its own.
       if (isMod(e) && e.shiftKey && (e.key === 'Backspace' || e.key === 'Delete')) {
@@ -1793,7 +1991,7 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
         {notice ? <div className="remote-notice" onClick={() => flashNotice('')}>{notice}</div> : null}
 
         <div className="chat-wrap remote-chat-wrap">
-          <div className="chat" ref={scrollerRef} onScroll={onScroll}>
+          <div className="chat" ref={scrollerRef} onScroll={onScroll} tabIndex={0} onKeyDown={onChatKey}>
           <div className="chat-content" ref={chatContentRef}>
             {loadingMore ? <div className="remote-empty">正在读更早的记录…</div> : null}
             {!hasMore && messages.length > 0 ? <div className="remote-empty">已经到最早了</div> : null}
@@ -1861,16 +2059,53 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
               </div>
             ) : null}
             <div className="composer-box">
+              {cmdOpen && (
+                <CommandPicker
+                  items={cmdMatches}
+                  selected={Math.min(cmdIdx, Math.max(0, cmdMatches.length - 1))}
+                  onPick={(i) => acceptRemoteCommand(cmdMatches[i], true)}
+                  onHover={(i) => setCmdIdx(i)}
+                />
+              )}
               <div className="composer-row">
                 <div className="composer-input-wrap">
                   <textarea
                     ref={inputRef}
                     className="composer-input"
                     rows={1}
-                    placeholder={busy ? '正在运行…Enter 加入待发送' : '发给这台机器上的对话（Enter 发送，Shift+Enter 换行）'}
+                    placeholder={busy ? '正在运行…Enter 加入待发送（/ 命令补全）' : '发给这台机器上的对话（Enter 发送，Shift+Enter 换行；/ 命令补全）'}
                     value={draft}
                     onChange={(e) => setDraft(e.target.value)}
+                    onPaste={(e) => void onPasteImage(e)}
                     onKeyDown={(e) => {
+                      if (!imeActive(e) && e.ctrlKey && (e.key === 'u' || e.key === 'd')) {
+                        e.preventDefault()
+                        scrollByHalfPage(e.key === 'd' ? 1 : -1)
+                        return
+                      }
+                      if (cmdOpen) {
+                        if (e.key === 'Escape') { e.preventDefault(); setCmdDismissed(cmdQuery); return }
+                        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                          e.preventDefault()
+                          const delta = e.key === 'ArrowDown' ? 1 : -1
+                          setCmdIdx((i) => {
+                            const n = Math.max(0, Math.min(cmdMatches.length - 1, i + delta))
+                            return Number.isNaN(n) ? 0 : n
+                          })
+                          return
+                        }
+                        if (e.key === 'Tab') {
+                          e.preventDefault()
+                          acceptRemoteCommand(cmdMatches[Math.min(cmdIdx, cmdMatches.length - 1)])
+                          return
+                        }
+                        if (e.key === 'Enter' && !e.shiftKey) {
+                          if (imeActive(e)) return
+                          e.preventDefault()
+                          acceptRemoteCommand(cmdMatches[Math.min(cmdIdx, cmdMatches.length - 1)], true)
+                          return
+                        }
+                      }
                       if (e.key === 'Enter' && !e.shiftKey) {
                         if (imeActive(e)) return
                         e.preventDefault()
@@ -1889,7 +2124,8 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
               </div>
               <ComposerStatus>
                 <div className="provider-picker">
-                  <ProviderPicker providers={providers} value={model} onPick={(name) => void pickProvider(name)} />
+                  <ProviderPicker providers={providers} value={model} onPick={(name) => void pickProvider(name)}
+                    open={modelPickerOpen} onOpenChange={setModelPickerOpen} />
                   <ApprovalSelect skip={skipApproval} disabled={!openID || !!current?.readOnly}
                     onChange={(skip) => void setRemoteSkipApproval(skip)} />
                   <span className="status-sep" aria-hidden="true" />
@@ -2069,6 +2305,31 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
             <div className="confirm-actions">
               <button className="btn ghost" onClick={() => setConfirmDel(null)}>取消</button>
               <button className="btn danger" onClick={() => void deleteSession(confirmDel.sid)}>删除</button>
+            </div>
+          </div>
+        </div>
+      )}
+      {shortcutsOpen && (
+        <div className="confirm-overlay" onClick={() => setShortcutsOpen(false)}>
+          <div className="confirm-box shortcuts-box" onClick={(e) => e.stopPropagation()}>
+            <div className="confirm-msg">快捷键</div>
+            <div className="shortcut-body">
+              <div className="shortcut-section">远端机器页</div>
+              <div className="shortcut-row"><kbd>{MOD_KEY} N</kbd><span>在那台机器上新建会话</span></div>
+              <div className="shortcut-row"><kbd>{MOD_KEY} ⇧ ⌫</kbd><span>删除当前会话（先弹确认框，按 Enter 确认）</span></div>
+              <div className="shortcut-row"><kbd>{MOD_KEY} J</kbd><span>终端面板（那台机器的终端）</span></div>
+              <div className="shortcut-row"><kbd>{MOD_KEY} /</kbd><span>聚焦输入框</span></div>
+              <div className="shortcut-row"><kbd>{MOD_KEY} = / {MOD_KEY} -</kbd><span>放大 / 缩小阅读字号（{MOD_KEY} 0 复位）</span></div>
+              <div className="shortcut-row"><kbd>{MOD_KEY} ?</kbd><span>显示本快捷键列表</span></div>
+              <div className="shortcut-section">消息区（聚焦时）</div>
+              <div className="shortcut-row"><kbd>G</kbd><span>跳到最新消息</span></div>
+              <div className="shortcut-row"><kbd>gg</kbd><span>回到顶部</span></div>
+              <div className="shortcut-row"><kbd>Ctrl U / D</kbd><span>上 / 下翻半页（焦点在消息区或输入框时都生效）</span></div>
+              <div className="shortcut-row"><kbd>Y / A / N</kbd><span>审批等待中的权限卡片（允许一次 / 本会话都允许 / 拒绝）</span></div>
+              <div className="shortcut-row"><kbd>Esc</kbd><span>先收浮层，没有就返回对话</span></div>
+            </div>
+            <div className="confirm-actions">
+              <button className="btn ghost" onClick={() => setShortcutsOpen(false)}>关闭（Esc）</button>
             </div>
           </div>
         </div>

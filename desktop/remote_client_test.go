@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -163,6 +165,83 @@ func TestRemoteSendReportsTheProtocolCode(t *testing.T) {
 	// An unknown machine is a sentence, not an empty string: the page shows it verbatim.
 	if got := s.RemoteSend("nope", "s1", "hello", "send", nil); !strings.Contains(got, "没有这台远端机器") {
 		t.Fatalf("RemoteSend(unknown host) = %q", got)
+	}
+}
+
+// RemoteCommands reads the other machine's command list for one session — the endpoint the
+// remote page's "/" palette completes from. Both halves (built-ins and skills) come back as
+// lists; a refusal keeps the protocol code.
+func TestRemoteCommandsReadsTheSessionsCommands(t *testing.T) {
+	tempBaseDir(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/sessions/s1/commands" || r.Method != http.MethodGet {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"commands": []map[string]any{{"name": "sh", "description": "run a shell command"}},
+			"skills":   []map[string]any{{"name": "sf", "description": "skill", "kind": "skill"}},
+		})
+	}))
+	defer srv.Close()
+
+	d := &desktopApp{}
+	if err := d.saveRemoteHosts([]remoteHost{{ID: "h1", Name: "nas", URLs: []string{srv.URL}, Token: "t"}}); err != nil {
+		t.Fatal(err)
+	}
+	s := &AgentService{desk: d}
+	builtins, skills, why := s.RemoteCommands("h1", "s1")
+	if why != "" {
+		t.Fatalf("RemoteCommands = %q", why)
+	}
+	if len(builtins) != 1 || builtins[0].Name != "sh" || len(skills) != 1 || skills[0].Name != "sf" {
+		t.Fatalf("RemoteCommands = %+v / %+v", builtins, skills)
+	}
+	if _, _, why := s.RemoteCommands("nope", "s1"); !strings.Contains(why, "没有这台远端机器") {
+		t.Fatalf("RemoteCommands(unknown host) = %q", why)
+	}
+}
+
+// A pasted screenshot has no path to hand RemoteUploadFile — the page sends it as base64, and
+// this must land on the other machine's POST /files as a normal multipart upload with an image
+// filename (the name is what the server keeps and what the send request will cite).
+func TestRemoteUploadImagePostsMultipart(t *testing.T) {
+	tempBaseDir(t)
+	var gotName string
+	var gotBody []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/sessions/s1/files" || r.Method != http.MethodPost {
+			http.NotFound(w, r)
+			return
+		}
+		f, h, err := r.FormFile("file")
+		if err != nil {
+			t.Errorf("FormFile: %v", err)
+			http.Error(w, "bad_request", http.StatusBadRequest)
+			return
+		}
+		defer f.Close()
+		gotName = h.Filename
+		gotBody, _ = io.ReadAll(f)
+		_ = json.NewEncoder(w).Encode(map[string]any{"file": map[string]any{"name": h.Filename, "size": len(gotBody), "kind": "image"}})
+	}))
+	defer srv.Close()
+
+	d := &desktopApp{}
+	if err := d.saveRemoteHosts([]remoteHost{{ID: "h1", Name: "nas", URLs: []string{srv.URL}, Token: "t"}}); err != nil {
+		t.Fatal(err)
+	}
+	s := &AgentService{desk: d}
+	data := []byte{0x89, 'P', 'N', 'G', 1, 2, 3}
+	vo, why := s.RemoteUploadImage("h1", "s1", "image/png", base64.StdEncoding.EncodeToString(data))
+	if why != "" || vo.Name == "" {
+		t.Fatalf("RemoteUploadImage = %+v, %q", vo, why)
+	}
+	if !strings.HasSuffix(gotName, ".png") || len(gotBody) != len(data) {
+		t.Fatalf("server got name=%q body=%d", gotName, len(gotBody))
+	}
+	if _, why := s.RemoteUploadImage("h1", "s1", "image/png", "!!!notbase64"); why == "" {
+		t.Fatal("bad base64 was accepted")
 	}
 }
 

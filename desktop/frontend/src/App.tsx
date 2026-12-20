@@ -28,7 +28,7 @@ import { CronPage, CronPanel } from './cron'
 import { TasksPanel, taskKey } from './tasks'
 import { TerminalPanel, TERMINAL_PANEL_DEFAULT_WIDTH } from './terminal'
 import { BrowserPanel } from './browserpanel'
-import { OneOffPanel, useOneOffs, oneOffRunLabel, oneOffRunningLabel, ONE_OFF_PANEL_DEFAULT_WIDTH } from './oneoff'
+import { OneOffPanel, useOneOffs, oneOffRunLabel, oneOffRunningLabel, ONE_OFF_PANEL_DEFAULT_WIDTH, type OneOffFocus } from './oneoff'
 import { FileTreePanel, FILE_TREE_DEFAULT_WIDTH } from './filetree'
 import { PreviewPanel, PREVIEW_PANEL_DEFAULT_WIDTH } from './filepreviewpanel'
 import { onOpenPreview, type PreviewTarget } from './previewopen'
@@ -156,7 +156,9 @@ const AssistantBubble = memo(function AssistantBubble({ m, sessionId, workDir, o
   allReviewDone?: string
   allReviewNotice?: string
   // Opens the side-channel panel — where a review's process, findings and report live.
-  onOpenOneOff?: () => void
+  // With a review argument it asks for THAT review's run (the chip on a historical turn must
+  // open the run that reviewed that turn, not whichever run happened last).
+  onOpenOneOff?: (review?: { reviewedMsg: string; whole: boolean }) => void
   // Forks the conversation right AFTER this reply into a new session (leaves the source untouched).
   onFork?: (recordIndex?: number) => void
   reviewPending?: boolean
@@ -275,7 +277,7 @@ const AssistantBubble = memo(function AssistantBubble({ m, sessionId, workDir, o
       title: reviewPending ? '评审进行中（过程在右侧面板）'
         : reviewDone ? '看这次评审的过程、意见与报告（右侧面板）'
           : sessionBusy ? '等这一轮跑完' : '评审本轮改动的文件',
-      onClick: () => (reviewPending || reviewDone ? onOpenOneOff?.() : onReviewChanges?.(m.turn ?? 0, diffStat.paths, m.id)),
+      onClick: () => (reviewPending || reviewDone ? onOpenOneOff?.({ reviewedMsg: m.id, whole: false }) : onReviewChanges?.(m.turn ?? 0, diffStat.paths, m.id)),
     })
   }
   if (showAllReview) {
@@ -286,7 +288,7 @@ const AssistantBubble = memo(function AssistantBubble({ m, sessionId, workDir, o
       title: allReviewPending ? '评审进行中（过程在右侧面板）'
         : allReviewDone ? '看这次评审的过程、意见与报告（右侧面板）'
           : sessionBusy ? '等这一轮跑完' : '评审未提交的改动（对照 git HEAD）',
-      onClick: () => (allReviewPending || allReviewDone ? onOpenOneOff?.() : onReviewAll?.(m.id)),
+      onClick: () => (allReviewPending || allReviewDone ? onOpenOneOff?.({ reviewedMsg: m.id, whole: true }) : onReviewAll?.(m.id)),
     })
   }
   // The turn's own numbers are a STAT row, not an entry: they are read once, in passing — which is
@@ -610,7 +612,7 @@ const TranscriptList = memo(function TranscriptList({
   onOpenDiffPanel: (turn: number, paths: string[]) => void
   onReviewChanges: (turn: number, paths: string[], msgId?: string) => void
   onReviewAll: (msgId: string) => void
-  onOpenOneOff: () => void
+  onOpenOneOff: (review?: { reviewedMsg: string; whole: boolean }) => void
   onFork: (recordIndex?: number) => void
   onRewind: (e: React.MouseEvent, m: Message, sid: string) => Promise<void>
   onShowReminder: (text: string) => void
@@ -1131,7 +1133,10 @@ function App() {
   // pending state (which the session going idle clears) so the chip can say 已评审 N 条.
   const [reviewResult, setReviewResult] = useState<(ReviewSlot & { run: OneOffRun }) | null>(null)
   // Which slot the run in flight belongs to, held across the result event (see startReview).
-  const reviewForRef = useRef<ReviewSlot | null>(null)
+  // Which slot each session's run in flight belongs to, held across the result event (see
+  // startReview). Keyed by session: a review in another conversation can finish (and pair
+  // with its own chip) while the reader is looking at a different one.
+  const reviewForRef = useRef<Record<string, ReviewSlot>>({})
   const [reviewNotice, setReviewNotice] = useState<(ReviewSlot & { text: string }) | null>(null)
   // The chip's "+N" badge: the chip itself shows the primary path, so this is what
   // says the workspace extends beyond it.
@@ -1235,11 +1240,10 @@ function App() {
   // running, `result` once it ended (see agentEvents.ts). The panel needs the first, the
   // conversation's one-line anchor the second.
   const oneoffRun = useOneOffStream(currentId)
-  // A request to show the NEWEST run (a counter, so two clicks are two requests). It is what
-  // the conversation's entries mean: the review chip's 查看 and a command anchor's 查看过程 are
-  // both "the run that just happened" — not whatever the panel was left on.
-  const [oneOffNewest, setOneOffNewest] = useState(0)
-  const oneoff = useOneOffs(currentId, oneoffOpen, oneoffRun.live, oneOffNewest)
+  // A request to show the NEWEST run (a command anchor's 查看过程), or a NAMED review (a turn's
+  // footer chip: that turn's review, not whatever ran last).
+  const [oneOffFocus, setOneOffFocus] = useState<OneOffFocus | null>(null)
+  const oneoff = useOneOffs(currentId, oneoffOpen, oneoffRun.live, oneOffFocus)
 
   // The panel's open/closed state is a desktop preference (desktop_ui.json): "I keep it open"
   // has to survive a restart like every other layout choice. Read once at mount — the render is
@@ -1542,13 +1546,12 @@ function App() {
   const toggleTurnAllDiffs = useCallback((msgId: string, value: boolean) => {
     patchMessage(msgId, (msg) => setPartDiffs(msg, value))
   }, [patchMessage])
-  // Every entry in the conversation that opens this panel means the run that just happened
-  // (the review chip's 查看, a command anchor's 查看过程), so the click also asks for the newest
-  // run: the panel keeps its selection across a close and a reopen, and without this it would
-  // show whichever run it was last left on.
-  const openOneOffPanel = useCallback(() => {
+  // The conversation's entries that open this panel: a review chip names the review its turn
+  // ran; a command anchor names nothing and asks for the newest run. The panel keeps its
+  // selection across a close and a reopen, so without a request it would show an older run.
+  const openOneOffPanel = useCallback((review?: { reviewedMsg: string; whole: boolean }) => {
     setOneOffOpen(true)
-    setOneOffNewest((n) => n + 1)
+    setOneOffFocus({ at: Date.now(), ...(review || {}) })
   }, [setOneOffOpen])
 
   // The model picker's options, and the active provider's own facts. `providers` is a config LIST, and
@@ -2026,12 +2029,15 @@ function App() {
   const runReview = useCallback(async (slot: ReviewSlot | null, start: (sid: string) => Promise<string>) => {
     const sid = currentId
     setReviewNotice(null)
+    const clearPendingIf = (s: ReviewSlot) => setReviewPending((prev) =>
+      prev && prev.msgId === s.msgId && prev.whole === s.whole ? null : prev)
     if (slot) {
       setReviewPending(slot)
       // Remember which slot this is for. The run's result arrives as an event, and by then this
       // state may already be cleared (the session going idle does that), so the pairing cannot
-      // lean on reviewPending still being set.
-      reviewForRef.current = slot
+      // lean on reviewPending still being set. Keyed by session so a review finishing in one
+      // conversation pairs with ITS chip even while another conversation is on screen.
+      reviewForRef.current[sid] = slot
     }
     try {
       const res = await start(sid)
@@ -2042,16 +2048,20 @@ function App() {
       // still going. Measured report: 「点击评审按钮后，立刻会变成已评审查看，但没法点击」 —
       // and it WAS unclickable, because the session is busy running the review.
       if (res) {
-        setReviewPending(null)
-        reviewForRef.current = null
-        // The refusal belongs to the chip that asked (if one did); a re-run from the panel has
-        // nowhere to show it, and its own pane says what happened to the run.
-        if (slot) setReviewNotice({ ...slot, text: res })
+        delete reviewForRef.current[sid]
+        if (slot) {
+          clearPendingIf(slot)
+          // The refusal belongs to the chip that asked (if one did); a re-run from the panel has
+          // nowhere to show it, and its own pane says what happened to the run.
+          setReviewNotice({ ...slot, text: res })
+        }
       }
     } catch (e) {
-      setReviewPending(null)
-      reviewForRef.current = null
-      if (slot) setReviewNotice({ ...slot, text: String(e) })
+      delete reviewForRef.current[sid]
+      if (slot) {
+        clearPendingIf(slot)
+        setReviewNotice({ ...slot, text: String(e) })
+      }
     }
   }, [currentId])
 
@@ -2101,13 +2111,14 @@ function App() {
   useEffect(() => {
     const run = oneoffRun.result
     if (!run || run.kind !== 'review') return
-    const slot = reviewForRef.current
+    const slot = reviewForRef.current[run.sessionId]
     if (!slot) return // started from the composer: the notice path owns it
-    reviewForRef.current = null
+    delete reviewForRef.current[run.sessionId]
     setReviewResult({ ...slot, run })
     // The run is over, so the chip leaves 评审中… — the end EVENT is what says so (see the note
     // above about the idle-flag rule that used to clear it too early).
-    setReviewPending(null)
+    setReviewPending((prev) =>
+      prev && prev.msgId === slot.msgId && prev.whole === slot.whole ? null : prev)
   }, [oneoffRun.result])
 
   // A run started → show it. The reader just launched it, and this is where its output goes;
@@ -2122,9 +2133,17 @@ function App() {
   // if `live` already opened the panel and the user dismissed it with Esc while the run was
   // still in flight, finishing must not pop it back open in their face.
   const autoOpenedLiveRef = useRef(0)
+  const autoOpenSidRef = useRef(currentId)
   useEffect(() => { autoOpenedLiveRef.current = 0 }, [currentId])
   useEffect(() => {
     const opensByItself = (kind: string) => kind !== 'commit'
+    // Switching conversations brings the new conversation's stored run state into view; that is
+    // not a new event and must not pop the panel open by itself.
+    if (autoOpenSidRef.current !== currentId) {
+      autoOpenSidRef.current = currentId
+      autoOpenedLiveRef.current = oneoffRun.live ? oneoffRun.live.at : 0
+      return
+    }
     if (oneoffRun.live) {
       autoOpenedLiveRef.current = oneoffRun.live.at
       if (opensByItself(oneoffRun.live.kind)) setOneOffOpen(true)
@@ -2134,7 +2153,7 @@ function App() {
       if (autoOpenedLiveRef.current === 0 && opensByItself(oneoffRun.result.kind)) setOneOffOpen(true)
       autoOpenedLiveRef.current = 0
     }
-  }, [oneoffRun.live?.at, oneoffRun.result?.at, setOneOffOpen])
+  }, [currentId, oneoffRun.live?.at, oneoffRun.result?.at, setOneOffOpen])
 
   // openDiffPanel is the turn's 「完整 diff」 entry: what THIS turn changed, in a lightbox over the
   // conversation, with real file line numbers. The baseline is the backend's choice, stated on the

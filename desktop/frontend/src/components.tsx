@@ -212,15 +212,24 @@ function ContextPanel({ info, loading }: { info: ContextInfoVO | null; loading: 
 // is what the toolbar shows (`goat-claude-sonnet-5-5`) while the model is what goes to the API
 // (`anthropic/claude-sonnet-5-5`) — so "anthropic" or "stealth/" is only findable through the
 // second one.
-function ProviderPicker({ providers, value, model, onPick }: {
+function ProviderPicker({ providers, value, model, onPick, open: openProp, onOpenChange }: {
   providers: ProviderChoice[] | undefined
   /** The active provider's config name — the row that is marked 当前. */
   value: string
   /** Its model string, for the button's tooltip (the old <select>'s title). */
   model?: string
   onPick: (name: string) => void
+  /** Controlled mode, for a caller that opens the menu itself (the remote page's typed /model);
+   *  omitted means the button toggles it. */
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
 }) {
-  const [open, setOpen] = useState(false)
+  const [innerOpen, setInnerOpen] = useState(false)
+  const open = openProp ?? innerOpen
+  const setOpen = (next: boolean) => {
+    if (openProp === undefined) setInnerOpen(next)
+    onOpenChange?.(next)
+  }
   const pos = usePopoverPosition(open)
 
   // Same dismissal contract as the context meter and the MCP panel: click outside, or Esc. It is
@@ -245,7 +254,7 @@ function ProviderPicker({ providers, value, model, onPick }: {
       ) : null}
       <button type="button" className="provider-select" aria-haspopup="listbox" aria-expanded={open}
         title={model ? `模型：${model}` : undefined}
-        onClick={() => setOpen((v) => !v)}>
+        onClick={() => setOpen(!open)}>
         {value || '模型'}
       </button>
     </span>

@@ -251,6 +251,13 @@ func (s *AgentService) RunCommand(text string) string {
 		}
 	}
 	// A typed command has no turn behind it: the review it starts covers the whole tree.
+	// A desktop-typed /review is recorded as a whole-tree run (the reviewer runs `git diff HEAD`),
+	// which is what lets its findings pane read the same working-tree diff instead of showing an
+	// empty column — the same subject 评审所有改动 records.
+	scope := reviewScope{}
+	if name == commandReview {
+		scope.WholeTree = true
+	}
 	if name == commandCommit {
 		// A multi-root session must say which roots to commit — refuse here so the
 		// reason shows as a notice instead of starting a run that does nothing.
@@ -258,7 +265,7 @@ func (s *AgentService) RunCommand(text string) string {
 			return refusal
 		}
 	}
-	return s.desk.startCommand(id, name, args, reviewScope{}, "", laneFor(name), desktopCommandHandlers[name])
+	return s.desk.startCommand(id, name, args, scope, "", laneFor(name), desktopCommandHandlers[name])
 }
 
 // parseCommand splits "/sh ls -l" into the registry's command name and its args, or answers why it
@@ -829,10 +836,26 @@ func runReviewCommand(c *commandRun) error {
 			agent.WithOneOffMeta(agent.OneOffMetaForReview(spec.Kind, c.id, spec.OutPath,
 				agent.ReviewOrigin{ReviewedMsg: c.reviewedMsg, Paths: c.scope.Paths, Turn: c.scope.Turn,
 					WholeTree: c.scope.WholeTree})))
+		// A failed (or stopped) round must END the chain, the way it does in the TUI, ACP
+		// and channel frontends: returning nil here let the orchestrator start the next
+		// round against a dead run (or a cancelled context), leaving empty records behind.
+		var roundErr error
 		for ev := range stream {
+			if ev.Type == agent.AgentEventError {
+				if ev.Result != nil && (ev.Result.ExitReason == agent.ExitReasonInterrupted || ev.Result.ExitReason == agent.ExitReasonCancelled) {
+					roundErr = cmds.ErrStopReview
+				} else if ev.Result != nil && ev.Result.Error != nil {
+					roundErr = ev.Result.Error
+				} else if roundErr == nil {
+					roundErr = errors.New("评审运行失败")
+				}
+			}
 			c.ech <- ev
 		}
-		return nil
+		if c.ctx.Err() != nil {
+			return cmds.ErrStopReview
+		}
+		return roundErr
 	})
 }
 
