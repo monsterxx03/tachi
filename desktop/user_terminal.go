@@ -134,12 +134,15 @@ func (d *desktopApp) startUserShell(sessionID string) (string, string) {
 	d.userTerms.mu.Unlock()
 
 	sess, err := termvt.Start(context.Background(), termvt.StartOptions{
-		Command:      shell,
-		Dir:          dir,
-		Env:          os.Environ(),
-		Cols:         defaultDesktopTermCols,
-		Rows:         defaultDesktopTermRows,
-		DisablePager: true,
+		Command: shell,
+		Dir:     dir,
+		Env:     os.Environ(),
+		Cols:    defaultDesktopTermCols,
+		Rows:    defaultDesktopTermRows,
+		// Keep the user's real pager: an auxiliary shell is an interactive
+		// terminal a person is looking at (less/q work), unlike the commands
+		// the AI runs, which must never block on one.
+		DisablePager: false,
 		OnUpdate: func() {
 			d.scheduleUserTermUpdate(sessionID, name)
 		},

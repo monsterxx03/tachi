@@ -9,6 +9,7 @@ import (
 	"os"
 
 	"github.com/monsterxx03/tachi/config"
+	"github.com/monsterxx03/tachi/pkg/httpx"
 	"github.com/monsterxx03/tachi/pkg/logger"
 )
 
@@ -33,6 +34,10 @@ func Bootstrap(ctx context.Context) (*BootstrapResult, error) {
 	if err := logger.Init(config.LogsDir(), cfg.Logs); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: failed to init logger: %v\n", err)
 	}
+	// Pick up the OS system proxy (macOS Clash etc.) before any client makes its
+	// first request: http.ProxyFromEnvironment reads these variables once.
+	// Subsystems with an explicit proxy in config bypass the environment.
+	httpx.ApplySystemProxy(cfg.IgnoreSystemProxy)
 	cfg.Debug.PPROF.Port = startPprof(cfg.Debug.PPROF)
 	if err := cfg.LoadMCPServers(); err != nil {
 		return nil, fmt.Errorf("failed to load MCP servers: %w", err)

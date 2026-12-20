@@ -95,11 +95,13 @@ func StartOrAttachNode(ctx context.Context, cfg *config.Config, tn Tailnet) (*Ha
 //
 // Disabled skills are left out: `enabled: false` means "not loaded, not activatable" everywhere
 // else, and a Card that advertised one would be claiming something this machine will refuse to do.
+// Built-in skills are left out too: they ship in every binary, so they say nothing about THIS
+// machine (and the Card has no room for entries every node would repeat).
 func MachineSkills() []a2a.AgentSkill {
 	metas := skill.NewStore("").List()
 	out := make([]a2a.AgentSkill, 0, len(metas))
 	for _, m := range metas {
-		if !m.Enabled {
+		if !m.Enabled || m.Source == skill.SourceBuiltin {
 			continue
 		}
 		out = append(out, a2a.AgentSkill{

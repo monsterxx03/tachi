@@ -1406,7 +1406,12 @@ type Config struct {
 	// MCPServers is loaded from mcp.json (LoadMCPServers), not from config.yaml. Providers stay
 	// addressable as yaml paths — the settings page edits them leaf by leaf — but their FILE is
 	// provider.*.json: Marshal writes them nowhere, and LoadFrom fills them from that directory.
-	Providers         []ProviderConfig     `yaml:"providers,omitempty"`
+	Providers []ProviderConfig `yaml:"providers,omitempty"`
+	// IgnoreSystemProxy stops the process from picking up the OS system proxy
+	// (macOS Clash/etc "set as system proxy") for HTTP clients that have no
+	// proxy of their own. A provider, web_search, web_fetch or MCP server with
+	// an explicit `proxy` ignores the system proxy either way — its own wins.
+	IgnoreSystemProxy bool                 `yaml:"ignore_system_proxy,omitempty"`
 	WebSearch         WebSearchConfig      `yaml:"web_search"`
 	WebFetch          WebFetchConfig       `yaml:"web_fetch"`
 	MCPServers        []MCPServerConfig    `yaml:"-"`                  // Loaded from JSON files via LoadMCPServers(); not in YAML
