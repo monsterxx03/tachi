@@ -47,12 +47,13 @@ const (
 )
 
 type browserStreamServer struct {
-	mgr    *browser.Manager
-	ln     net.Listener
-	token  string
-	url    string
-	srv    *http.Server
-	nextID atomic.Int64
+	mgr          *browser.Manager
+	resolveScope func(string) string
+	ln           net.Listener
+	token        string
+	url          string
+	srv          *http.Server
+	nextID       atomic.Int64
 
 	mu    sync.Mutex
 	conns map[*browserWSConn]struct{}
@@ -64,6 +65,21 @@ type browserWSConn struct {
 	stateCh chan browser.State // size 1, latest state wins
 	msgCh   chan []byte        // small JSON control messages (status/loading/error/clipboard/pong)
 	ackCh   chan struct{}      // frame ack notifications from the panel
+
+	scopeMu sync.RWMutex
+	scope   string
+}
+
+func (c *browserWSConn) getScope() string {
+	c.scopeMu.RLock()
+	defer c.scopeMu.RUnlock()
+	return c.scope
+}
+
+func (c *browserWSConn) setScope(s string) {
+	c.scopeMu.Lock()
+	c.scope = strings.TrimSpace(s)
+	c.scopeMu.Unlock()
 }
 
 func (c *browserWSConn) pushState(st browser.State) {
@@ -108,6 +124,10 @@ func randomToken() (string, error) {
 }
 
 func newBrowserStreamServer(mgr *browser.Manager) (*browserStreamServer, error) {
+	return newBrowserStreamServerWithResolver(mgr, nil)
+}
+
+func newBrowserStreamServerWithResolver(mgr *browser.Manager, resolveScope func(string) string) (*browserStreamServer, error) {
 	if mgr == nil {
 		mgr = browser.Default()
 	}
@@ -121,26 +141,41 @@ func newBrowserStreamServer(mgr *browser.Manager) (*browserStreamServer, error) 
 		return nil, err
 	}
 	s := &browserStreamServer{
-		mgr:   mgr,
-		ln:    ln,
-		token: token,
-		url:   "ws://" + ln.Addr().String() + "/ws?token=" + token,
-		conns: map[*browserWSConn]struct{}{},
+		mgr:          mgr,
+		resolveScope: resolveScope,
+		ln:           ln,
+		token:        token,
+		url:          "ws://" + ln.Addr().String() + "/ws?token=" + token,
+		conns:        map[*browserWSConn]struct{}{},
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", s.handleWS)
 	s.srv = &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	go func() { _ = s.srv.Serve(ln) }()
-	// Every state change (navigation, title, tabs) is pushed to connected panels. The
-	// listener lives as long as the process, like the server itself.
+	// Every state change (navigation, title, tabs) is pushed to connected panels,
+	// filtered to each panel's active conversation scope. The listener lives as
+	// long as the process, like the server itself.
 	mgr.AddStateListener(func(st browser.State) {
 		s.broadcastState(st)
 	})
 	return s, nil
 }
 
-// broadcastState pushes the state to every connected panel.
-func (s *browserStreamServer) broadcastState(st browser.State) {
+func (s *browserStreamServer) resolve(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if s.resolveScope != nil {
+		if resolved := strings.TrimSpace(s.resolveScope(raw)); resolved != "" {
+			return resolved
+		}
+	}
+	return raw
+}
+
+// broadcastState pushes each connected panel's scoped view of the browser state.
+func (s *browserStreamServer) broadcastState(_ browser.State) {
 	s.mu.Lock()
 	conns := make([]*browserWSConn, 0, len(s.conns))
 	for c := range s.conns {
@@ -148,7 +183,7 @@ func (s *browserStreamServer) broadcastState(st browser.State) {
 	}
 	s.mu.Unlock()
 	for _, c := range conns {
-		c.pushState(st)
+		c.pushState(s.mgr.StateForScope(c.getScope()))
 	}
 }
 
@@ -243,6 +278,9 @@ func (q *browserInputQueue) run(ctx context.Context) {
 func (q *browserInputQueue) apply(msg browserInputMsg) {
 	m := q.mgr
 	switch msg.Type {
+	case "scope":
+		m.SetViewScope(msg.Scope)
+		q.conn.pushState(m.StateForScope(q.conn.getScope()))
 	case "resize":
 		m.SetViewport(msg.Width, msg.Height, msg.DPR)
 	case "mouse":
@@ -295,12 +333,14 @@ func (s *browserStreamServer) handleWS(w http.ResponseWriter, r *http.Request) {
 	log := logger.New("desktop")
 	connID := s.nextID.Add(1)
 	startedAt := time.Now()
+	initScope := s.resolve(r.URL.Query().Get("scope"))
 	conn := &browserWSConn{
 		id:      connID,
 		ws:      ws,
 		stateCh: make(chan browser.State, 1),
 		msgCh:   make(chan []byte, 32),
 		ackCh:   make(chan struct{}, 8),
+		scope:   initScope,
 	}
 	activeConns := s.register(conn)
 	log.Info(ctx, "browser ws: connected", "conn_id", connID, "conns", activeConns)
@@ -445,12 +485,15 @@ func (s *browserStreamServer) handleWS(w http.ResponseWriter, r *http.Request) {
 	inputQ := newBrowserInputQueue(s.mgr, conn)
 	go inputQ.run(ctx)
 
-	initial := s.mgr.State()
+	initial := s.mgr.StateForScope(initScope)
 	conn.pushState(initial)
 	if !initial.Running {
 		conn.sendJSON(map[string]any{"type": "status", "starting": true})
 	}
 	go func() {
+		if sc := conn.getScope(); sc != "" {
+			s.mgr.SetViewScope(sc)
+		}
 		err := s.mgr.EnsureStarted()
 		if ctx.Err() != nil {
 			return
@@ -503,14 +546,15 @@ func (s *browserStreamServer) handleWS(w http.ResponseWriter, r *http.Request) {
 		if typ != websocket.MessageText {
 			continue
 		}
-		handleBrowserPanelInput(ctx, s.mgr, conn, inputQ, runNav, log, data)
+		handleBrowserPanelInput(ctx, s.mgr, s.resolve, conn, inputQ, runNav, log, data)
 	}
 }
 
 // browserInputMsg is one JSON message from the browser panel.
 type browserInputMsg struct {
-	Type       string   `json:"type"`   // ping | ack | resize | mouse | key | text | copy | cut | nav | back | forward | reload | tab | handoff | dialog | download
+	Type       string   `json:"type"`   // ping | ack | scope | resize | mouse | key | text | copy | cut | nav | back | forward | reload | tab | handoff | dialog | download
 	Action     string   `json:"action"` // mouse: move/down/up/wheel; tab: new/select/close; handoff: done/cancel; dialog: accept/dismiss; download: dismiss
+	Scope      string   `json:"scope"`
 	X          float64  `json:"x"`
 	Y          float64  `json:"y"`
 	DeltaX     float64  `json:"deltaX"`
@@ -531,6 +575,7 @@ type browserInputMsg struct {
 func handleBrowserPanelInput(
 	parent context.Context,
 	m *browser.Manager,
+	resolveScope func(string) string,
 	conn *browserWSConn,
 	inputQ *browserInputQueue,
 	runNav func(string, func(context.Context) error),
@@ -546,12 +591,21 @@ func handleBrowserPanelInput(
 		conn.sendJSON(map[string]any{"type": "pong"})
 	case "ack":
 		conn.notifyAck()
+	case "scope":
+		resolved := strings.TrimSpace(msg.Scope)
+		if resolveScope != nil {
+			resolved = resolveScope(resolved)
+		}
+		conn.setScope(resolved)
+		conn.pushState(m.StateForScope(resolved))
+		msg.Scope = resolved
+		inputQ.enqueue(msg)
 	case "handoff":
-		m.ResolveHandoff(msg.Action == "done")
+		m.ResolveHandoffForScope(conn.getScope(), msg.Action == "done")
 	case "dialog":
-		accept, text := msg.Action == "accept", msg.Text
+		accept, text, scope := msg.Action == "accept", msg.Text, conn.getScope()
 		go func() {
-			dctx, dcancel := context.WithTimeout(parent, browserInputTimeout)
+			dctx, dcancel := context.WithTimeout(browser.WithScope(parent, scope), browserInputTimeout)
 			defer dcancel()
 			if err := m.HandleDialog(dctx, accept, text); err != nil && parent.Err() == nil {
 				log.Warn(parent, "browser ws: dialog action failed", "conn_id", conn.id, "accept", accept, "err", err)
@@ -565,28 +619,31 @@ func handleBrowserPanelInput(
 	case "resize", "mouse", "key", "text", "copy", "cut":
 		inputQ.enqueue(msg)
 	case "nav":
-		url := msg.URL
+		url, scope := msg.URL, conn.getScope()
 		runNav("nav", func(ctx context.Context) error {
-			_, err := m.Open(ctx, url, false)
+			_, err := m.Open(browser.WithScope(ctx, scope), url, false)
 			return err
 		})
 	case "back":
+		scope := conn.getScope()
 		runNav("back", func(ctx context.Context) error {
-			return m.Back(ctx)
+			return m.Back(browser.WithScope(ctx, scope))
 		})
 	case "forward":
+		scope := conn.getScope()
 		runNav("forward", func(ctx context.Context) error {
-			return m.Forward(ctx)
+			return m.Forward(browser.WithScope(ctx, scope))
 		})
 	case "reload":
+		scope := conn.getScope()
 		runNav("reload", func(ctx context.Context) error {
-			return m.Reload(ctx)
+			return m.Reload(browser.WithScope(ctx, scope))
 		})
 	case "tab":
-		action, id := msg.Action, msg.ID
+		action, id, scope := msg.Action, msg.ID, conn.getScope()
 		go func() {
 			t0 := time.Now()
-			tctx, tcancel := context.WithTimeout(parent, browserInputTimeout)
+			tctx, tcancel := context.WithTimeout(browser.WithScope(parent, scope), browserInputTimeout)
 			defer tcancel()
 			var err error
 			switch action {
@@ -628,13 +685,60 @@ func (d *desktopApp) closeBrowserServer() {
 	srv.close()
 }
 
+type desktopBrowserWait struct {
+	Scope        string `json:"scope"`
+	SessionID    string `json:"sessionId,omitempty"`
+	SessionTitle string `json:"sessionTitle,omitempty"`
+	Kind         string `json:"kind"`
+	Prompt       string `json:"prompt"`
+}
+
+type desktopBrowserState struct {
+	browser.State
+	WaitingSessions []desktopBrowserWait `json:"waitingSessions,omitempty"`
+}
+
+// resolveBrowserScope maps a desktop session ID to its logical conversation ID
+// (which survives local compaction) so tabs follow the conversation across
+// compactions and match what agent browser tools pass via LogicalConversation.
+func (d *desktopApp) resolveBrowserScope(sessionID string) string {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return ""
+	}
+	if sess := d.sessionRecord(sessionID); sess != nil {
+		if id := sess.LogicalConversationID(); id != "" {
+			return id
+		}
+	}
+	return sessionID
+}
+
 // initBrowser registers the desktop as a state listener so any navigation or
 // tab change is pushed to the window (which opens/updates the browser panel).
 // Panels connected over the loopback WS are served by the listener registered
 // in newBrowserStreamServer; broadcasting here too would send every state twice.
 func (d *desktopApp) initBrowser() {
 	browser.Default().AddStateListener(func(st browser.State) {
-		d.emit(browserStateEventName, st)
+		payload := desktopBrowserState{State: st}
+		if len(st.Waiting) > 0 {
+			leaves := d.leafSessionsByLogical()
+			for _, w := range st.Waiting {
+				item := desktopBrowserWait{
+					Scope:  w.Scope,
+					Kind:   w.Kind,
+					Prompt: w.Prompt,
+				}
+				if sess := leaves[w.Scope]; sess != nil {
+					item.SessionID = sess.ID
+					item.SessionTitle = strings.TrimSpace(sess.Title)
+				} else if w.Scope != "" {
+					item.SessionID = w.Scope
+				}
+				payload.WaitingSessions = append(payload.WaitingSessions, item)
+			}
+		}
+		d.emit(browserStateEventName, payload)
 	})
 }
 
@@ -644,7 +748,7 @@ func (d *desktopApp) browserStreamURL() (string, error) {
 	d.browserSrvMu.Lock()
 	defer d.browserSrvMu.Unlock()
 	if d.browserSrv == nil {
-		srv, err := newBrowserStreamServer(browser.Default())
+		srv, err := newBrowserStreamServerWithResolver(browser.Default(), d.resolveBrowserScope)
 		if err != nil {
 			return "", err
 		}

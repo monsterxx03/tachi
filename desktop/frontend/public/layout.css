@@ -497,6 +497,7 @@ body.is-resizing-y .jump-latest {
   position: absolute;
   top: 0;
   left: 0;
+  display: inline-block;
   visibility: hidden;
   pointer-events: none;
   user-select: none;
@@ -1973,6 +1974,10 @@ body.is-resizing-y .jump-latest {
   color: var(--danger, #d9534f);
   line-height: 1.5;
   word-break: break-word;
+}
+.browser-placeholder-hint {
+  font-size: var(--fs-xs, 12px);
+  color: var(--text-muted, var(--text-dim));
 }
 .browser-error-bar {
   position: absolute;

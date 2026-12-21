@@ -648,7 +648,12 @@ html[data-platform='darwin'] .app {
   * {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    /* Use `transition: none`, NOT `transition-duration: 0.01ms`: because
+       transition-property defaults to `all`, a non-zero duration on `*` starts
+       a transition on every property of every element (including font-size on
+       .terminal-ruler), causing synchronous DOM measurements after ⌘=/⌘- to
+       read the previous font size and permanently misalign the cursor. */
+    transition: none !important;
   }
   .spin-dot {                                     /* sidebar: session is running */
     animation-duration: 0.8s !important;

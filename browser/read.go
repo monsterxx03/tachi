@@ -16,9 +16,10 @@ func (m *Manager) ReadElement(ctx context.Context, ref string) (string, error) {
 	if ref == "" {
 		return "", fmt.Errorf("ref is required (e.g. e12 from the last BrowserSnapshot)")
 	}
+	scope := ScopeFromContext(ctx)
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
-	page, err := m.ensurePageLocked()
+	page, err := m.ensurePageForScopeLocked(scope)
 	if err != nil {
 		return "", err
 	}
@@ -112,9 +113,10 @@ func formatElementInfo(ref string, info elementInfo) string {
 // filtered by query. It is the cheap way to answer "what can I click through
 // to" without reading the whole tree.
 func (m *Manager) Links(ctx context.Context, detail, query string) (string, error) {
+	scope := ScopeFromContext(ctx)
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
-	page, err := m.ensurePageLocked()
+	page, err := m.ensurePageForScopeLocked(scope)
 	if err != nil {
 		return "", err
 	}
@@ -184,9 +186,10 @@ const linksFn = `function() {
 // current values and state, so the model can see what a form already holds
 // before acting on it. Refs come from BrowserSnapshot.
 func (m *Manager) FormFields(ctx context.Context, detail string) (string, error) {
+	scope := ScopeFromContext(ctx)
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
-	page, err := m.ensurePageLocked()
+	page, err := m.ensurePageForScopeLocked(scope)
 	if err != nil {
 		return "", err
 	}

@@ -41,11 +41,12 @@ func (m *Manager) Wait(ctx context.Context, opts WaitOptions) (string, error) {
 	}
 	deadline := time.Now().Add(timeout)
 
+	scope := ScopeFromContext(ctx)
 	var lastErr error
 	for {
-		ok, err := m.waitCheck(opts)
+		ok, err := m.waitCheck(scope, opts)
 		if err == nil && ok {
-			return m.waitSatisfied(opts), nil
+			return m.waitSatisfied(scope, opts), nil
 		}
 		if err != nil {
 			lastErr = err
@@ -58,7 +59,7 @@ func (m *Manager) Wait(ctx context.Context, opts WaitOptions) (string, error) {
 			if lastErr != nil {
 				msg += " (" + lastErr.Error() + ")"
 			}
-			if st := m.State(); st.URL != "" {
+			if st := m.StateForScope(scope); st.URL != "" {
 				msg += fmt.Sprintf("; current page: %s %s", st.Title, st.URL)
 			}
 			return "", fmt.Errorf("%s", msg)
@@ -67,10 +68,10 @@ func (m *Manager) Wait(ctx context.Context, opts WaitOptions) (string, error) {
 	}
 }
 
-func (m *Manager) waitCheck(opts WaitOptions) (bool, error) {
+func (m *Manager) waitCheck(scope string, opts WaitOptions) (bool, error) {
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
-	page, err := m.ensurePageLocked()
+	page, err := m.ensurePageForScopeLocked(scope)
 	if err != nil {
 		return false, err
 	}
@@ -97,12 +98,12 @@ func (m *Manager) waitCheck(opts WaitOptions) (bool, error) {
 	return true, nil
 }
 
-func (m *Manager) waitSatisfied(opts WaitOptions) string {
+func (m *Manager) waitSatisfied(scope string, opts WaitOptions) string {
 	m.opMu.Lock()
-	if page := m.activePageLocked(); page != nil {
+	if page := m.activePageForScopeLocked(scope); page != nil {
 		page.refreshInfo()
 	}
-	st := m.State()
+	st := m.StateForScope(scope)
 	m.opMu.Unlock()
 	m.notifyState()
 	title := st.Title

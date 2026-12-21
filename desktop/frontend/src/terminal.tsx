@@ -677,10 +677,12 @@ export const TerminalPanel = memo(function TerminalPanel({
   const hasSnapshot = Boolean(snapshot)
   useEffect(() => {
     const screen = screenRef.current
+    const ruler = rulerRef.current
     if (!screen) return
     measureGrid()
     const ro = new ResizeObserver(() => measureGrid())
     ro.observe(screen)
+    if (ruler) ro.observe(ruler)
     // Font scale adjustments mutate attributes on <html>; re-measure when they change.
     const mo = new MutationObserver(() => measureGrid())
     mo.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class', 'data-font-scale'] })

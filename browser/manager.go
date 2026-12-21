@@ -25,18 +25,21 @@ type Tab struct {
 	Title  string `json:"title"`
 	URL    string `json:"url"`
 	Active bool   `json:"active"`
+	Owner  string `json:"owner,omitempty"`
 }
 
 // State is the snapshot of the browser the desktop panel and frontend render.
 type State struct {
-	Running   bool           `json:"running"`
-	URL       string         `json:"url"`
-	Title     string         `json:"title"`
-	Active    string         `json:"active"`
-	Tabs      []Tab          `json:"tabs"`
-	Handoff   *HandoffState  `json:"handoff,omitempty"`
-	Dialog    *DialogInfo    `json:"dialog,omitempty"`
-	Downloads []DownloadInfo `json:"downloads,omitempty"`
+	Running   bool            `json:"running"`
+	Scope     string          `json:"scope,omitempty"`
+	URL       string          `json:"url"`
+	Title     string          `json:"title"`
+	Active    string          `json:"active"`
+	Tabs      []Tab           `json:"tabs"`
+	Handoff   *HandoffState   `json:"handoff,omitempty"`
+	Dialog    *DialogInfo     `json:"dialog,omitempty"`
+	Downloads []DownloadInfo  `json:"downloads,omitempty"`
+	Waiting   []WaitingNotice `json:"waiting,omitempty"`
 }
 
 // Page is one attached page target.
@@ -44,6 +47,7 @@ type Page struct {
 	m         *Manager
 	TargetID  string
 	SessionID string
+	Owner     string
 
 	mu            sync.Mutex
 	url           string
@@ -69,10 +73,12 @@ type Manager struct {
 	exitCh <-chan error
 
 	pagesMu       sync.RWMutex
-	pages         map[string]*Page // targetId -> page
-	order         []string         // targetIds in tab order
-	active        string
-	pageBySession sync.Map // sessionId -> *Page
+	pages         map[string]*Page  // targetId -> page
+	order         []string          // targetIds in tab order
+	active        string            // targetId currently displayed/screencast in the panel
+	scopeActive   map[string]string // owner scope -> that conversation's active targetId
+	viewScope     string            // owner scope currently displayed in the panel ("" = all/unscoped)
+	pageBySession sync.Map          // sessionId -> *Page
 
 	// initialTargets are the page targets that existed when Chrome started; they
 	// are never adopted as user tabs (guarded by opMu).
@@ -95,7 +101,7 @@ type Manager struct {
 	stateSubs   []func(State)
 
 	handoffMu sync.Mutex
-	handoff   *handoffWaiter
+	handoffs  map[string]*handoffWaiter
 
 	dlMu      sync.Mutex
 	downloads []*DownloadInfo
@@ -105,8 +111,9 @@ type Manager struct {
 }
 
 type pendingTarget struct {
-	id  string
-	url string
+	id       string
+	url      string
+	openerID string
 }
 
 // Viewport is the CSS size and device pixel ratio the panel wants the page
@@ -134,9 +141,11 @@ func Default() *Manager {
 // New creates a manager storing its Chrome profile under dir.
 func New(dir string) *Manager {
 	return &Manager{
-		dir:       dir,
-		pages:     map[string]*Page{},
-		frameSubs: map[int]chan []byte{},
+		dir:         dir,
+		pages:       map[string]*Page{},
+		scopeActive: map[string]string{},
+		frameSubs:   map[int]chan []byte{},
+		handoffs:    map[string]*handoffWaiter{},
 	}
 }
 
@@ -246,6 +255,7 @@ func (m *Manager) resetPagesLocked() {
 	m.pages = map[string]*Page{}
 	m.order = nil
 	m.active = ""
+	m.scopeActive = map[string]string{}
 	m.pagesMu.Unlock()
 	m.pageBySession.Range(func(k, _ any) bool { m.pageBySession.Delete(k); return true })
 	m.subMu.Lock()
@@ -291,7 +301,7 @@ func (m *Manager) Close() {
 		}
 	}
 	m.resetPagesLocked()
-	m.ResolveHandoff(false)
+	m.resolveAllHandoffs(false)
 }
 
 // --- event handling (read goroutine; never takes opMu) ---
@@ -408,13 +418,18 @@ func (m *Manager) handleEvent(sessionID, method string, params json.RawMessage) 
 				TargetID string `json:"targetId"`
 				Type     string `json:"type"`
 				URL      string `json:"url"`
+				OpenerID string `json:"openerId"`
 			} `json:"targetInfo"`
 		}
 		if json.Unmarshal(params, &p) == nil && p.TargetInfo.Type == "page" && p.TargetInfo.TargetID != "" {
 			m.pendingMu.Lock()
-			m.pendingTargets = append(m.pendingTargets, pendingTarget{id: p.TargetInfo.TargetID, url: p.TargetInfo.URL})
+			m.pendingTargets = append(m.pendingTargets, pendingTarget{
+				id:       p.TargetInfo.TargetID,
+				url:      p.TargetInfo.URL,
+				openerID: p.TargetInfo.OpenerID,
+			})
 			m.pendingMu.Unlock()
-			go m.adoptTarget(p.TargetInfo.TargetID, p.TargetInfo.URL)
+			go m.adoptTarget(p.TargetInfo.TargetID, p.TargetInfo.URL, p.TargetInfo.OpenerID)
 		}
 	case "Page.javascriptDialogOpening":
 		var p struct {
@@ -520,9 +535,10 @@ func (m *Manager) refreshPageInfo(sessionID string) {
 	}()
 }
 
-// removeTarget forgets a tab target in the maps and, when it was the active
-// one, points active at the first remaining tab. Returns whether it existed.
-func (m *Manager) removeTarget(targetID string) bool {
+// removeTarget forgets a tab target in the maps and updates both its owner's
+// active tab and the panel's displayed active tab. Returns whether the target
+// existed and whether it was the panel's displayed active tab.
+func (m *Manager) removeTarget(targetID string) (existed bool, wasActive bool) {
 	m.pagesMu.Lock()
 	page, ok := m.pages[targetID]
 	if ok {
@@ -530,9 +546,39 @@ func (m *Manager) removeTarget(targetID string) bool {
 		if i := indexOf(m.order, targetID); i >= 0 {
 			m.order = append(m.order[:i], m.order[i+1:]...)
 		}
+		if page.Owner != "" && m.scopeActive[page.Owner] == targetID {
+			nextOwned := ""
+			for _, id := range m.order {
+				if p := m.pages[id]; p != nil && p.Owner == page.Owner {
+					nextOwned = id
+					break
+				}
+			}
+			if nextOwned != "" {
+				m.scopeActive[page.Owner] = nextOwned
+			} else {
+				delete(m.scopeActive, page.Owner)
+			}
+		}
 		if m.active == targetID {
+			wasActive = true
 			m.active = ""
-			if len(m.order) > 0 {
+			if m.viewScope != "" {
+				if id := m.scopeActive[m.viewScope]; id != "" {
+					if p := m.pages[id]; p != nil && p.Owner == m.viewScope {
+						m.active = id
+					}
+				}
+				if m.active == "" {
+					for _, id := range m.order {
+						if p := m.pages[id]; p != nil && p.Owner == m.viewScope {
+							m.active = id
+							m.scopeActive[m.viewScope] = id
+							break
+						}
+					}
+				}
+			} else if len(m.order) > 0 {
 				m.active = m.order[0]
 			}
 		}
@@ -541,7 +587,7 @@ func (m *Manager) removeTarget(targetID string) bool {
 	if ok {
 		m.pageBySession.Delete(page.SessionID)
 	}
-	return ok
+	return ok, wasActive
 }
 
 // refitActiveTabLocked makes the active tab actually visible again after the
@@ -562,6 +608,7 @@ func (m *Manager) refitActiveTabLocked() {
 		// is already running.
 		m.subMu.Lock()
 		m.screencast = false
+		m.lastFrame = nil
 		m.subMu.Unlock()
 		return
 	}
@@ -579,10 +626,14 @@ func (m *Manager) refitActiveTabLocked() {
 // window.close(), crashed, ...). It runs on the CDP read goroutine, so the
 // refit that talks to CDP happens in a goroutine that takes opMu.
 func (m *Manager) dropTarget(targetID string) {
-	if !m.removeTarget(targetID) {
+	existed, wasActive := m.removeTarget(targetID)
+	if !existed {
 		return
 	}
 	m.notifyState()
+	if !wasActive {
+		return
+	}
 	go func() {
 		m.opMu.Lock()
 		defer m.opMu.Unlock()
@@ -593,20 +644,22 @@ func (m *Manager) dropTarget(targetID string) {
 }
 
 // adoptTarget attaches a page target created by the page itself (target=_blank)
-// and makes it the active tab.
-func (m *Manager) adoptTarget(targetID, url string) {
+// and assigns it to its opener's conversation scope.
+func (m *Manager) adoptTarget(targetID, url, openerID string) {
 	m.opMu.Lock()
-	page := m.adoptTargetLocked(targetID, url)
+	page := m.adoptTargetLocked(targetID, url, openerID, "")
 	m.opMu.Unlock()
 	if page != nil {
 		m.notifyState()
 	}
 }
 
-// adoptTargetLocked attaches targetID if it is a new user page target and makes
-// it active. Returns the newly attached page, or nil if skipped/already known.
+// adoptTargetLocked attaches targetID if it is a new user page target and
+// assigns it to its opener's owner scope (or fallbackOwner / current view scope
+// when Chrome does not report an openerId). It only switches the panel's
+// displayed tab and screencast when the panel is viewing that scope.
 // opMu held.
-func (m *Manager) adoptTargetLocked(targetID, url string) *Page {
+func (m *Manager) adoptTargetLocked(targetID, url, openerID, fallbackOwner string) *Page {
 	if !m.alive() {
 		return nil
 	}
@@ -615,39 +668,78 @@ func (m *Manager) adoptTargetLocked(targetID, url string) *Page {
 	}
 	m.pagesMu.RLock()
 	_, exists := m.pages[targetID]
+	var openerOwner string
+	if openerID != "" {
+		if opener := m.pages[openerID]; opener != nil {
+			openerOwner = opener.Owner
+		}
+	}
+	viewScope := m.viewScope
 	m.pagesMu.RUnlock()
 	if exists {
 		return nil
 	}
-	page, err := m.attachLocked(targetID, url)
+	owner := openerOwner
+	if owner == "" && openerID == "" {
+		if fallbackOwner != "" {
+			owner = fallbackOwner
+		} else {
+			owner = viewScope
+		}
+	}
+	page, err := m.attachLocked(targetID, url, owner)
 	if err != nil {
 		return nil
 	}
+	display := m.shouldDisplayScopeLocked(owner)
+	var old *Page
 	m.pagesMu.Lock()
-	old := m.pages[m.active]
-	m.active = targetID
+	if owner != "" {
+		m.scopeActive[owner] = targetID
+	}
+	if display {
+		old = m.pages[m.active]
+		m.active = targetID
+	}
 	m.pagesMu.Unlock()
-	// Stop the previous tab's stream: with two screencasts running, the old tab's
-	// frames would keep overwriting the canvas with the wrong page.
-	m.restartScreencastLocked(old, page)
+	if display {
+		// Stop the previous tab's stream: with two screencasts running, the old tab's
+		// frames would keep overwriting the canvas with the wrong page.
+		m.restartScreencastLocked(old, page)
+	}
 	return page
 }
 
 // adoptPendingTargetsLocked drains any Target.targetCreated notifications that
 // arrived while opMu was held and adopts them. Returns the last newly adopted
-// page (if any). opMu held.
-func (m *Manager) adoptPendingTargetsLocked() *Page {
+// page belonging to scope (or any scope when scope == ""). opMu held.
+func (m *Manager) adoptPendingTargetsLocked(scope string) *Page {
 	m.pendingMu.Lock()
 	pending := m.pendingTargets
 	m.pendingTargets = nil
 	m.pendingMu.Unlock()
 	var adopted *Page
 	for _, pt := range pending {
-		if p := m.adoptTargetLocked(pt.id, pt.url); p != nil {
-			adopted = p
+		if p := m.adoptTargetLocked(pt.id, pt.url, pt.openerID, scope); p != nil {
+			if scope == "" || p.Owner == scope {
+				adopted = p
+			}
 		}
 	}
 	return adopted
+}
+
+func (m *Manager) currentViewScope() string {
+	m.pagesMu.RLock()
+	defer m.pagesMu.RUnlock()
+	return m.viewScope
+}
+
+func (m *Manager) shouldDisplayScopeLocked(scope string) bool {
+	m.pagesMu.RLock()
+	view := m.viewScope
+	m.pagesMu.RUnlock()
+	return view == "" || view == scope
 }
 
 func (m *Manager) isActiveSession(sessionID string) bool {
@@ -666,7 +758,7 @@ func (m *Manager) hasPage(targetID string) bool {
 
 // --- page/frame plumbing (opMu held) ---
 
-func (m *Manager) attachLocked(targetID, url string) (*Page, error) {
+func (m *Manager) attachLocked(targetID, url, owner string) (*Page, error) {
 	c := m.conn.Load()
 	var res struct {
 		SessionID string `json:"sessionId"`
@@ -674,7 +766,7 @@ func (m *Manager) attachLocked(targetID, url string) (*Page, error) {
 	if err := c.call("", "Target.attachToTarget", map[string]any{"targetId": targetID, "flatten": true}, &res); err != nil {
 		return nil, err
 	}
-	page := &Page{m: m, TargetID: targetID, SessionID: res.SessionID, url: url, refs: map[string]int{}}
+	page := &Page{m: m, TargetID: targetID, SessionID: res.SessionID, Owner: owner, url: url, refs: map[string]int{}}
 	for _, method := range []string{"Page.enable", "DOM.enable", "Accessibility.enable"} {
 		if err := c.call(page.SessionID, method, nil, nil); err != nil {
 			return nil, err
@@ -693,40 +785,47 @@ func (m *Manager) attachLocked(targetID, url string) (*Page, error) {
 	return page, nil
 }
 
-// ensurePageLocked returns the active page, creating one if none exists.
-func (m *Manager) ensurePageLocked() (*Page, error) {
+// ensurePageForScopeLocked returns scope's active page, creating a new tab
+// owned by scope if it does not have one yet. Never reuses or overwrites tabs
+// belonging to another scope.
+func (m *Manager) ensurePageForScopeLocked(scope string) (*Page, error) {
 	if err := m.ensureLocked(); err != nil {
 		return nil, err
 	}
-	m.pagesMu.RLock()
-	if p := m.pages[m.active]; p != nil {
-		m.pagesMu.RUnlock()
+	if p := m.activePageForScopeLocked(scope); p != nil {
 		return p, nil
 	}
-	m.pagesMu.RUnlock()
-
-	c := m.conn.Load()
-	var res struct {
-		TargetID string `json:"targetId"`
-	}
-	if err := c.call("", "Target.createTarget", map[string]any{"url": "about:blank"}, &res); err != nil {
-		return nil, err
-	}
-	page, err := m.attachLocked(res.TargetID, "about:blank")
-	if err != nil {
-		return nil, err
-	}
-	m.pagesMu.Lock()
-	m.active = res.TargetID
-	m.pagesMu.Unlock()
-	m.syncScreencastLocked(page)
-	return page, nil
+	return m.newTabForScopeLocked(scope, "about:blank")
 }
 
 func (m *Manager) activePageLocked() *Page {
 	m.pagesMu.RLock()
 	defer m.pagesMu.RUnlock()
 	return m.pages[m.active]
+}
+
+// activePageForScopeLocked returns the active page for scope (or the panel's
+// displayed active page when scope == ""). When scope's recorded active tab is
+// gone, it falls back to the first remaining tab owned by scope.
+func (m *Manager) activePageForScopeLocked(scope string) *Page {
+	if scope == "" {
+		return m.activePageLocked()
+	}
+	m.pagesMu.Lock()
+	defer m.pagesMu.Unlock()
+	if id := m.scopeActive[scope]; id != "" {
+		if p := m.pages[id]; p != nil && p.Owner == scope {
+			return p
+		}
+	}
+	for _, id := range m.order {
+		if p := m.pages[id]; p != nil && p.Owner == scope {
+			m.scopeActive[scope] = id
+			return p
+		}
+	}
+	delete(m.scopeActive, scope)
+	return nil
 }
 
 func indexOf(list []string, v string) int {
@@ -738,20 +837,40 @@ func indexOf(list []string, v string) int {
 	return -1
 }
 
-// State returns the current browser state without touching CDP.
+// State returns the global browser state without touching CDP.
 func (m *Manager) State() State {
+	return m.StateForScope("")
+}
+
+// StateForScope returns a snapshot of the browser state filtered to scope's
+// tabs (or all tabs when scope == ""), without touching CDP.
+func (m *Manager) StateForScope(scope string) State {
+	scope = strings.TrimSpace(scope)
 	st := State{
 		Running:   m.alive(),
-		Handoff:   m.handoffState(),
+		Scope:     scope,
 		Downloads: m.visibleDownloads(),
+		Waiting:   m.waitingNotices(),
 	}
 	m.pagesMu.RLock()
-	st.Active = m.active
+	activeID := m.active
+	if scope != "" {
+		activeID = m.scopeActive[scope]
+		if p := m.pages[activeID]; p == nil || p.Owner != scope {
+			activeID = ""
+		}
+	}
 	var activePage *Page
 	for _, id := range m.order {
 		p := m.pages[id]
 		if p == nil {
 			continue
+		}
+		if scope != "" && p.Owner != scope {
+			continue
+		}
+		if activeID == "" && scope != "" {
+			activeID = id
 		}
 		p.mu.Lock()
 		url, title := p.url, p.title
@@ -759,17 +878,82 @@ func (m *Manager) State() State {
 		if title == "" {
 			title = url
 		}
-		st.Tabs = append(st.Tabs, Tab{ID: id, Title: title, URL: url, Active: id == m.active})
-		if id == m.active {
+		st.Tabs = append(st.Tabs, Tab{ID: id, Title: title, URL: url, Active: id == activeID, Owner: p.Owner})
+		if id == activeID {
 			st.URL, st.Title = url, title
 			activePage = p
 		}
 	}
 	m.pagesMu.RUnlock()
+	st.Active = activeID
+	if scope != "" {
+		st.Handoff = m.handoffStateForScope(scope)
+	} else if activePage != nil {
+		if h := m.handoffStateForScope(activePage.Owner); h != nil {
+			st.Handoff = h
+		} else {
+			st.Handoff = m.handoffStateForScope("")
+		}
+	} else {
+		st.Handoff = m.handoffStateForScope("")
+	}
 	if activePage != nil {
 		st.Dialog = activePage.getPendingDialog()
 	}
 	return st
+}
+
+func (m *Manager) waitingNotices() []WaitingNotice {
+	seen := map[string]bool{}
+	var out []WaitingNotice
+
+	m.handoffMu.Lock()
+	var hScopes []string
+	for sc := range m.handoffs {
+		hScopes = append(hScopes, sc)
+	}
+	sort.Strings(hScopes)
+	for _, sc := range hScopes {
+		w := m.handoffs[sc]
+		if w == nil {
+			continue
+		}
+		seen[sc] = true
+		out = append(out, WaitingNotice{
+			Scope:  sc,
+			Kind:   "handoff",
+			Prompt: w.prompt,
+		})
+	}
+	m.handoffMu.Unlock()
+
+	m.pagesMu.RLock()
+	pages := make([]*Page, 0, len(m.order))
+	for _, id := range m.order {
+		if p := m.pages[id]; p != nil {
+			pages = append(pages, p)
+		}
+	}
+	m.pagesMu.RUnlock()
+
+	for _, p := range pages {
+		if seen[p.Owner] {
+			continue
+		}
+		if dlg := p.getPendingDialog(); dlg != nil {
+			seen[p.Owner] = true
+			msg := dlg.Message
+			if msg == "" {
+				msg = dlg.Type
+			}
+			out = append(out, WaitingNotice{
+				Scope:  p.Owner,
+				Kind:   "dialog",
+				Prompt: msg,
+			})
+		}
+	}
+	return out
 }
 
 // AddStateListener registers fn to be called whenever the browser state
@@ -836,13 +1020,35 @@ func (m *Manager) SubscribeFramesOnly() (<-chan []byte, func()) {
 	return ch, unsub
 }
 
-// EnsureStarted launches Chrome if it is not running, ensures an active tab
-// exists, and starts screencasting if any frame subscriber is attached.
+// EnsureStarted launches Chrome if it is not running and starts screencasting
+// the viewed scope's active tab (creating an initial blank tab only in unscoped
+// mode so a freshly opened conversation panel does not create a stray unscoped
+// tab).
 func (m *Manager) EnsureStarted() error {
 	m.opMu.Lock()
-	page, err := m.ensurePageLocked()
+	err := m.ensureLocked()
 	if err == nil {
-		m.syncScreencastLocked(page)
+		view := m.currentViewScope()
+		if view == "" {
+			if page, perr := m.ensurePageForScopeLocked(""); perr == nil {
+				m.syncScreencastLocked(page)
+			} else {
+				err = perr
+			}
+		} else if page := m.activePageForScopeLocked(view); page != nil {
+			m.pagesMu.Lock()
+			old := m.pages[m.active]
+			m.active = page.TargetID
+			m.pagesMu.Unlock()
+			if old != page {
+				if c := m.conn.Load(); c != nil {
+					_ = c.call("", "Target.activateTarget", map[string]any{"targetId": page.TargetID}, nil)
+				}
+				m.restartScreencastLocked(old, page)
+			} else {
+				m.syncScreencastLocked(page)
+			}
+		}
 	}
 	m.opMu.Unlock()
 	if err != nil {
@@ -850,6 +1056,112 @@ func (m *Manager) EnsureStarted() error {
 	}
 	m.notifyState()
 	return nil
+}
+
+// SetViewScope switches which conversation scope the desktop browser panel is
+// currently viewing and streaming. Passing "" returns to the unscoped view.
+func (m *Manager) SetViewScope(scope string) {
+	scope = strings.TrimSpace(scope)
+	m.opMu.Lock()
+	m.pagesMu.Lock()
+	old := m.pages[m.active]
+	m.viewScope = scope
+	var next *Page
+	if scope != "" {
+		if id := m.scopeActive[scope]; id != "" {
+			if p := m.pages[id]; p != nil && p.Owner == scope {
+				next = p
+			}
+		}
+		if next == nil {
+			for _, id := range m.order {
+				if p := m.pages[id]; p != nil && p.Owner == scope {
+					next = p
+					m.scopeActive[scope] = id
+					break
+				}
+			}
+		}
+	} else {
+		next = old
+		if next == nil && len(m.order) > 0 {
+			next = m.pages[m.order[0]]
+		}
+	}
+	if next != nil {
+		m.active = next.TargetID
+	} else {
+		m.active = ""
+	}
+	m.pagesMu.Unlock()
+
+	if m.alive() {
+		if next != nil {
+			if next != old {
+				if c := m.conn.Load(); c != nil {
+					_ = c.call("", "Target.activateTarget", map[string]any{"targetId": next.TargetID}, nil)
+				}
+				m.restartScreencastLocked(old, next)
+			} else {
+				m.syncScreencastLocked(next)
+			}
+		} else if old != nil {
+			m.restartScreencastLocked(old, nil)
+		}
+	} else {
+		m.subMu.Lock()
+		m.lastFrame = nil
+		m.screencast = false
+		m.subMu.Unlock()
+	}
+	m.opMu.Unlock()
+	m.notifyState()
+}
+
+// CloseScope closes every tab owned by scope and cancels any pending handoff
+// for it. Does nothing (and never launches Chrome) when the browser is not
+// running or scope is empty.
+func (m *Manager) CloseScope(ctx context.Context, scope string) {
+	scope = strings.TrimSpace(scope)
+	if scope == "" {
+		return
+	}
+	m.ResolveHandoffForScope(scope, false)
+
+	m.opMu.Lock()
+	if !m.alive() {
+		m.opMu.Unlock()
+		return
+	}
+	m.pagesMu.RLock()
+	var targets []*Page
+	for _, id := range m.order {
+		if p := m.pages[id]; p != nil && p.Owner == scope {
+			targets = append(targets, p)
+		}
+	}
+	m.pagesMu.RUnlock()
+	if len(targets) == 0 {
+		m.opMu.Unlock()
+		return
+	}
+	c := m.conn.Load()
+	wasActive := false
+	for _, p := range targets {
+		p.dismissBlockingDialog(ctx)
+		if c != nil {
+			_ = c.callContext(ctx, "", "Target.closeTarget", map[string]any{"targetId": p.TargetID}, nil)
+		}
+		_, wa := m.removeTarget(p.TargetID)
+		if wa {
+			wasActive = true
+		}
+	}
+	if wasActive {
+		m.refitActiveTabLocked()
+	}
+	m.opMu.Unlock()
+	m.notifyState()
 }
 
 // SubscribeFrames returns a channel of JPEG frames (latest-wins: a slow reader
@@ -971,25 +1283,27 @@ func (m *Manager) restartScreencastLocked(oldPage, newPage *Page) {
 
 // --- high-level operations used by tools and the panel ---
 
-// Open navigates the active page (or a new tab) to rawURL. opMu is only held
-// while creating/attaching the tab and dispatching Page.navigate; waiting for
-// load completion runs unlocked so panel input and tab switching stay responsive.
+// Open navigates the scope's active page (or a new tab owned by scope) to
+// rawURL. opMu is only held while creating/attaching the tab and dispatching
+// Page.navigate; waiting for load completion runs unlocked so panel input and
+// tab switching stay responsive.
 func (m *Manager) Open(ctx context.Context, rawURL string, newTab bool) (State, error) {
 	url, err := normalizeURL(rawURL)
 	if err != nil {
 		return State{}, err
 	}
+	scope := ScopeFromContext(ctx)
 	m.opMu.Lock()
 	var page *Page
 	if newTab {
-		// ensurePageLocked would create an about:blank tab first, which
-		// newTabLocked would then leave behind as a stray tab.
+		// ensurePageForScopeLocked would create an about:blank tab first, which
+		// newTabForScopeLocked would then leave behind as a stray tab.
 		err = m.ensureLocked()
 		if err == nil {
-			page, err = m.newTabLocked("about:blank")
+			page, err = m.newTabForScopeLocked(scope, "about:blank")
 		}
 	} else {
-		page, err = m.ensurePageLocked()
+		page, err = m.ensurePageForScopeLocked(scope)
 	}
 	var ferr error
 	if err == nil {
@@ -1006,7 +1320,7 @@ func (m *Manager) Open(ctx context.Context, rawURL string, newTab bool) (State, 
 	page.waitReady(ctx, 15*time.Second)
 	page.refreshInfo()
 	m.notifyState()
-	return m.State(), nil
+	return m.StateForScope(scope), nil
 }
 
 // normalizeURL adds a scheme when missing and only allows http/https (plus
@@ -1062,11 +1376,12 @@ func isLocalDevHost(lower string) bool {
 	return host == "localhost" || strings.HasSuffix(host, ".localhost") || host == "127.0.0.1"
 }
 
-// Back goes back in the active page's history without holding opMu across the
-// page load wait.
+// Back goes back in the scope's active page history without holding opMu across
+// the page load wait.
 func (m *Manager) Back(ctx context.Context) error {
+	scope := ScopeFromContext(ctx)
 	m.opMu.Lock()
-	page, err := m.ensurePageLocked()
+	page, err := m.ensurePageForScopeLocked(scope)
 	if err == nil {
 		page.dismissBlockingDialog(ctx)
 		err = page.historyDeltaStart(ctx, -1)
@@ -1083,8 +1398,9 @@ func (m *Manager) Back(ctx context.Context) error {
 
 // Forward goes forward in history without holding opMu across the page load wait.
 func (m *Manager) Forward(ctx context.Context) error {
+	scope := ScopeFromContext(ctx)
 	m.opMu.Lock()
-	page, err := m.ensurePageLocked()
+	page, err := m.ensurePageForScopeLocked(scope)
 	if err == nil {
 		page.dismissBlockingDialog(ctx)
 		err = page.historyDeltaStart(ctx, 1)
@@ -1099,10 +1415,12 @@ func (m *Manager) Forward(ctx context.Context) error {
 	return nil
 }
 
-// Reload reloads the active page without holding opMu across the page load wait.
+// Reload reloads the scope's active page without holding opMu across the page
+// load wait.
 func (m *Manager) Reload(ctx context.Context) error {
+	scope := ScopeFromContext(ctx)
 	m.opMu.Lock()
-	page, err := m.ensurePageLocked()
+	page, err := m.ensurePageForScopeLocked(scope)
 	if err == nil {
 		page.dismissBlockingDialog(ctx)
 		err = page.reloadStart(ctx)
@@ -1123,9 +1441,10 @@ func (m *Manager) Snapshot(ctx context.Context, detail, mode, query string) (str
 	if detail == "" {
 		detail = detailStandard
 	}
+	scope := ScopeFromContext(ctx)
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
-	page, err := m.ensurePageLocked()
+	page, err := m.ensurePageForScopeLocked(scope)
 	if err != nil {
 		return "", err
 	}
@@ -1174,14 +1493,15 @@ func (m *Manager) Snapshot(ctx context.Context, detail, mode, query string) (str
 	return text, nil
 }
 
-// Act executes a sequence of actions against the active page and returns a
-// diff of the page structure before and after.
+// Act executes a sequence of actions against the scope's active page and
+// returns a diff of the page structure before and after.
 func (m *Manager) Act(ctx context.Context, actions []Action) (string, error) {
 	if len(actions) == 0 {
 		return "", fmt.Errorf("actions is required")
 	}
+	scope := ScopeFromContext(ctx)
 	m.opMu.Lock()
-	page, err := m.ensurePageLocked()
+	page, err := m.ensurePageForScopeLocked(scope)
 	if err != nil {
 		m.opMu.Unlock()
 		return "", err
@@ -1228,9 +1548,9 @@ func (m *Manager) Act(ctx context.Context, actions []Action) (string, error) {
 			problems = append(problems, fmt.Sprintf("action %d (%s): %v", i+1, a.Type, err))
 			break
 		}
-		adopted := m.adoptPendingTargetsLocked()
+		adopted := m.adoptPendingTargetsLocked(scope)
 		if adopted == nil {
-			if cur := m.activePageLocked(); cur != nil && !knownTabs[cur.TargetID] {
+			if cur := m.activePageForScopeLocked(scope); cur != nil && !knownTabs[cur.TargetID] {
 				adopted = cur
 			}
 		}
@@ -1321,48 +1641,71 @@ func (m *Manager) Act(ctx context.Context, actions []Action) (string, error) {
 	return body, nil
 }
 
-// ListTabs returns the tabs in order.
+// ListTabs returns the tabs belonging to ctx's scope (or all tabs when
+// unscoped) in order.
 func (m *Manager) ListTabs(ctx context.Context) ([]Tab, error) {
-	return m.State().Tabs, nil
+	return m.StateForScope(ScopeFromContext(ctx)).Tabs, nil
 }
 
-// NewTab opens a blank tab and makes it active.
+// NewTab opens a blank tab owned by ctx's scope and makes it active for that
+// scope.
 func (m *Manager) NewTab(ctx context.Context) (State, error) {
+	scope := ScopeFromContext(ctx)
 	m.opMu.Lock()
 	err := m.ensureLocked()
 	if err == nil {
-		_, err = m.newTabLocked("about:blank")
+		_, err = m.newTabForScopeLocked(scope, "about:blank")
 	}
 	m.opMu.Unlock()
 	if err != nil {
 		return State{}, err
 	}
 	m.notifyState()
-	return m.State(), nil
+	return m.StateForScope(scope), nil
 }
 
-func (m *Manager) newTabLocked(url string) (*Page, error) {
+func (m *Manager) newTabForScopeLocked(scope, url string) (*Page, error) {
 	c := m.conn.Load()
+	display := m.shouldDisplayScopeLocked(scope)
+	params := map[string]any{"url": url}
+	if scope != "" {
+		// In --headless=new, multiple tabs inside the same BrowserWindow mark
+		// inactive tabs as occluded, stalling Input.* dispatches for ~5s per
+		// action. Giving each scoped tab its own headless window keeps every
+		// conversation's active tab unoccluded even while the user views a
+		// different conversation in the panel.
+		params["newWindow"] = true
+	}
 	var res struct {
 		TargetID string `json:"targetId"`
 	}
-	if err := c.call("", "Target.createTarget", map[string]any{"url": url}, &res); err != nil {
+	if err := c.call("", "Target.createTarget", params, &res); err != nil {
 		return nil, err
 	}
 	old := m.activePageLocked()
-	page, err := m.attachLocked(res.TargetID, url)
+	page, err := m.attachLocked(res.TargetID, url, scope)
 	if err != nil {
 		return nil, err
 	}
 	m.pagesMu.Lock()
-	m.active = res.TargetID
+	if scope != "" {
+		m.scopeActive[scope] = res.TargetID
+	}
+	if display {
+		m.active = res.TargetID
+	}
 	m.pagesMu.Unlock()
-	m.restartScreencastLocked(old, page)
+	if display {
+		m.restartScreencastLocked(old, page)
+	}
 	return page, nil
 }
 
-// SelectTab makes the given target the active tab.
+// SelectTab makes the given target the active tab for ctx's scope (and updates
+// the panel view if the panel is viewing that scope). Tabs owned by another
+// scope are rejected.
 func (m *Manager) SelectTab(ctx context.Context, id string) error {
+	scope := ScopeFromContext(ctx)
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
 	if err := m.ensureLocked(); err != nil {
@@ -1372,22 +1715,32 @@ func (m *Manager) SelectTab(ctx context.Context, id string) error {
 	page := m.pages[id]
 	old := m.pages[m.active]
 	m.pagesMu.RUnlock()
-	if page == nil {
+	if page == nil || (scope != "" && page.Owner != scope) {
 		return fmt.Errorf("no such tab: %s", id)
 	}
+	display := m.shouldDisplayScopeLocked(page.Owner)
 	m.pagesMu.Lock()
-	m.active = id
+	if page.Owner != "" {
+		m.scopeActive[page.Owner] = id
+	}
+	if display {
+		m.active = id
+	}
 	m.pagesMu.Unlock()
-	c := m.conn.Load()
-	_ = c.call("", "Target.activateTarget", map[string]any{"targetId": id}, nil)
-	m.restartScreencastLocked(old, page)
+	if display {
+		c := m.conn.Load()
+		_ = c.call("", "Target.activateTarget", map[string]any{"targetId": id}, nil)
+		m.restartScreencastLocked(old, page)
+	}
 	m.notifyState()
 	return nil
 }
 
-// CloseTab closes the given tab. Closing the last tab leaves the browser
-// running with no tabs; the next tool call opens a fresh one.
+// CloseTab closes the given tab. When ctx carries a scope, tabs owned by other
+// scopes cannot be closed. Closing a scope's last tab leaves the browser
+// running without switching into another scope's tab.
 func (m *Manager) CloseTab(ctx context.Context, id string) error {
+	scope := ScopeFromContext(ctx)
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
 	if err := m.ensureLocked(); err != nil {
@@ -1396,7 +1749,7 @@ func (m *Manager) CloseTab(ctx context.Context, id string) error {
 	m.pagesMu.RLock()
 	page, ok := m.pages[id]
 	m.pagesMu.RUnlock()
-	if !ok {
+	if !ok || (scope != "" && page.Owner != scope) {
 		return fmt.Errorf("no such tab: %s", id)
 	}
 	page.dismissBlockingDialog(ctx)
@@ -1404,8 +1757,11 @@ func (m *Manager) CloseTab(ctx context.Context, id string) error {
 	if err := c.call("", "Target.closeTarget", map[string]any{"targetId": id}, nil); err != nil {
 		return err
 	}
-	if m.removeTarget(id) {
-		m.refitActiveTabLocked()
+	existed, wasActive := m.removeTarget(id)
+	if existed {
+		if wasActive {
+			m.refitActiveTabLocked()
+		}
 		m.notifyState()
 	}
 	return nil

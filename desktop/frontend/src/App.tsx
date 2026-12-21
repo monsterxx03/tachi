@@ -27,7 +27,7 @@ import { TurnDiffOverlay } from './diff'
 import { CronPage, CronPanel } from './cron'
 import { TasksPanel, taskKey } from './tasks'
 import { TerminalPanel, TERMINAL_PANEL_DEFAULT_WIDTH } from './terminal'
-import { BrowserPanel } from './browserpanel'
+import { BrowserPanel, type BrowserWaitingItem } from './browserpanel'
 import { OneOffPanel, useOneOffs, oneOffRunLabel, oneOffRunningLabel, ONE_OFF_PANEL_DEFAULT_WIDTH, type OneOffFocus } from './oneoff'
 import { FileTreePanel, FILE_TREE_DEFAULT_WIDTH } from './filetree'
 import { PreviewPanel, PREVIEW_PANEL_DEFAULT_WIDTH } from './filepreviewpanel'
@@ -1231,10 +1231,10 @@ function App() {
   // automatically when the agent launches/opens a page in the browser.
   const [browserOpen, setBrowserOpen] = useState(false)
   const [browserRunning, setBrowserRunning] = useState(false)
-  const [browserWaiting, setBrowserWaiting] = useState('')
+  const [browserWaitingList, setBrowserWaitingList] = useState<BrowserWaitingItem[]>([])
   const browserOpenRef = useRef(false)
   const browserRunningRef = useRef(false)
-  const browserWaitingRef = useRef(false)
+  const browserCurrentWaitingRef = useRef(false)
   const setSelectedTerminal = useCallback((name: string) => {
     const sid = currentIdRef.current
     if (!sid) return
@@ -1353,10 +1353,10 @@ function App() {
       AgentService.SetOneOffPanelOpen(false).catch(() => {})
     }
   }, [])
-  // Track managed browser liveness and waiting states (human handoff / JS dialogs)
-  // for the titlebar indicator. Auto-open on first launch, when the current session
-  // calls BrowserOpen, or when the browser needs user attention (handoff / dialog)
-  // — never on routine background title/URL updates after the user closed the panel.
+  // Track managed browser liveness and per-conversation waiting states (human
+  // handoff / JS dialogs) for the titlebar indicator. Auto-open when the current
+  // conversation calls BrowserOpen or starts waiting — never hijack the panel
+  // when a different background conversation opens a tab or waits.
   useEffect(() => {
     const canAutoOpen = () => viewRef.current === 'chat' || viewRef.current === 'file'
     const offState = Events.On('agent:browser_state', (ev: {
@@ -1364,25 +1364,29 @@ function App() {
         running?: boolean
         handoff?: { active?: boolean; prompt?: string } | null
         dialog?: { type?: string; message?: string } | null
+        waitingSessions?: BrowserWaitingItem[] | null
       }
     }) => {
       const data = ev?.data
       const running = !!data?.running
-      const wasRunning = browserRunningRef.current
       browserRunningRef.current = running
       setBrowserRunning(running)
 
-      const waitingLabel = data?.handoff?.active
-        ? `等待你接管：${data.handoff.prompt || '请在浏览器面板完成操作'}`
-        : data?.dialog
-          ? `等待处理弹窗：${data.dialog.message || data.dialog.type || ''}`
-          : ''
-      const isWaiting = waitingLabel !== ''
-      const wasWaiting = browserWaitingRef.current
-      browserWaitingRef.current = isWaiting
-      setBrowserWaiting(waitingLabel)
+      const list: BrowserWaitingItem[] = Array.isArray(data?.waitingSessions)
+        ? data.waitingSessions
+        : data?.handoff?.active
+          ? [{ scope: '', kind: 'handoff', prompt: data.handoff.prompt || '请在浏览器面板完成操作' }]
+          : data?.dialog
+            ? [{ scope: '', kind: 'dialog', prompt: data.dialog.message || data.dialog.type || '' }]
+            : []
+      setBrowserWaitingList(list)
 
-      if (((running && !wasRunning) || (isWaiting && !wasWaiting)) && !browserOpenRef.current && canAutoOpen()) {
+      const curId = currentIdRef.current
+      const curWait = list.some((w) => !w.sessionId || w.sessionId === curId)
+      const wasCurWait = browserCurrentWaitingRef.current
+      browserCurrentWaitingRef.current = curWait
+
+      if (curWait && !wasCurWait && !browserOpenRef.current && canAutoOpen()) {
         setBrowserVisible(true)
       }
     })
@@ -1395,6 +1399,19 @@ function App() {
     })
     return () => { offState?.(); offEvent?.() }
   }, [setBrowserVisible])
+
+  const currentBrowserWaiting = browserWaitingList.find((w) => !w.sessionId || w.sessionId === currentId) || null
+  const otherBrowserWaiting = browserWaitingList.find((w) => w.sessionId && w.sessionId !== currentId) || null
+  const formatBrowserWaiting = (w: BrowserWaitingItem | null): string => {
+    if (!w) return ''
+    const who = w.sessionId && w.sessionId !== currentId && w.sessionTitle ? `「${w.sessionTitle}」` : ''
+    if (w.kind === 'dialog') return `${who}等待处理弹窗：${w.prompt || ''}`
+    return `${who}等待你接管：${w.prompt || '请在浏览器面板完成操作'}`
+  }
+  const browserWaiting = formatBrowserWaiting(currentBrowserWaiting || otherBrowserWaiting)
+  useEffect(() => {
+    browserCurrentWaitingRef.current = !!currentBrowserWaiting
+  }, [currentBrowserWaiting])
   // A preview belongs to the conversation it was opened in (relative links resolve against that
   // session's workspace); switching conversations closes it.
   useEffect(() => { setPreview(null) }, [currentId])
@@ -4438,7 +4455,12 @@ function App() {
             onResizeCommit={commitPreviewWidth} onClose={() => setPreview(null)} />
         ) : null}
         {!preview && browserOpen ? (
-          <BrowserPanel onClose={() => setBrowserVisible(false)} />
+          <BrowserPanel
+            sessionId={currentId}
+            otherWaiting={otherBrowserWaiting}
+            onSelectSession={(sid) => { void clickSession(sid) }}
+            onClose={() => setBrowserVisible(false)}
+          />
         ) : null}
         {!preview && !browserOpen && fileTreeOpen ? (
           <FileTreePanel api={tree} roots={treeRoots} width={fileTreeWidth}

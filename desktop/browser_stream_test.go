@@ -88,3 +88,57 @@ func TestBrowserStreamServerAuthAndErrorFeedback(t *testing.T) {
 		}
 	}
 }
+
+func TestBrowserStreamServerScopeSwitching(t *testing.T) {
+	mgr := browser.New(t.TempDir())
+	mgr.SetChromePath("/nonexistent-tachi-chrome-binary")
+	defer mgr.Close()
+
+	// Simulate compaction: session "leaf-a" resolves to logical conversation "conv-a".
+	resolve := func(id string) string {
+		if id == "leaf-a" {
+			return "conv-a"
+		}
+		return id
+	}
+	srv, err := newBrowserStreamServerWithResolver(mgr, resolve)
+	if err != nil {
+		t.Fatalf("newBrowserStreamServerWithResolver: %v", err)
+	}
+	defer srv.close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	ws, _, err := websocket.Dial(ctx, srv.url+"&scope=leaf-a", nil)
+	if err != nil {
+		t.Fatalf("websocket.Dial: %v", err)
+	}
+	defer ws.Close(websocket.StatusNormalClosure, "")
+
+	readScope := func(want string) {
+		t.Helper()
+		for {
+			typ, data, err := ws.Read(ctx)
+			if err != nil {
+				t.Fatalf("ws.Read waiting for scope %q: %v", want, err)
+			}
+			if typ != websocket.MessageText {
+				continue
+			}
+			var msg struct {
+				Type  string        `json:"type"`
+				State browser.State `json:"state"`
+			}
+			if json.Unmarshal(data, &msg) == nil && msg.Type == "state" && msg.State.Scope == want {
+				return
+			}
+		}
+	}
+
+	readScope("conv-a")
+
+	if err := ws.Write(ctx, websocket.MessageText, []byte(`{"type":"scope","scope":"conv-b"}`)); err != nil {
+		t.Fatalf("ws.Write scope: %v", err)
+	}
+	readScope("conv-b")
+}

@@ -38,9 +38,16 @@ function storeWidth(px: number) {
   try { localStorage.setItem(BROWSER_WIDTH_STORAGE_KEY, String(px)) } catch { /* best effort */ }
 }
 
-type TabInfo = { id: string; title: string; url: string; active: boolean }
+type TabInfo = { id: string; title: string; url: string; active: boolean; owner?: string }
 type HandoffState = { active: boolean; prompt: string }
 type DialogInfo = { type: string; message: string; defaultPrompt?: string; url?: string }
+export type BrowserWaitingItem = {
+  scope: string
+  sessionId?: string
+  sessionTitle?: string
+  kind: string
+  prompt: string
+}
 type DownloadInfo = {
   id: string
   filename: string
@@ -52,6 +59,7 @@ type DownloadInfo = {
 }
 type BrowserState = {
   running: boolean
+  scope?: string
   url: string
   title: string
   active: string
@@ -99,7 +107,17 @@ function isHttpURL(u: string): boolean {
   return /^https?:\/\//i.test(u)
 }
 
-export function BrowserPanel({ onClose }: { onClose: () => void }) {
+export function BrowserPanel({
+  sessionId,
+  otherWaiting,
+  onSelectSession,
+  onClose,
+}: {
+  sessionId: string
+  otherWaiting?: BrowserWaitingItem | null
+  onSelectSession?: (sessionId: string) => void
+  onClose: () => void
+}) {
   const [state, setState] = useState<BrowserState>({ running: false, url: '', title: '', active: '', tabs: [] })
   const [connected, setConnected] = useState(false)
   const [reconnecting, setReconnecting] = useState(false)
@@ -114,6 +132,8 @@ export function BrowserPanel({ onClose }: { onClose: () => void }) {
   const shownWidth = clampPanelWidth(width, room)
   const panelRef = useRef<HTMLElement | null>(null)
   const draggingRef = useRef(false)
+  const sessionIdRef = useRef(sessionId)
+  sessionIdRef.current = sessionId
 
   useEffect(() => {
     const onWinResize = () => setRoom(panelRoom())
@@ -153,6 +173,29 @@ export function BrowserPanel({ onClose }: { onClose: () => void }) {
     const ws = wsRef.current
     if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg))
   }, [])
+
+  const clearCanvas = useCallback(() => {
+    pendingFrame.current = null
+    frameSeqRef.current++
+    const cv = canvasRef.current
+    if (!cv) return
+    const ctx = cv.getContext('2d')
+    if (ctx) ctx.clearRect(0, 0, cv.width, cv.height)
+  }, [])
+
+  // Follow the active conversation without reconnecting the websocket: each
+  // conversation owns its own tabs, so switching conversations switches the
+  // panel's tab strip and live screencast to that conversation's active tab.
+  const prevSessionRef = useRef(sessionId)
+  useEffect(() => {
+    if (prevSessionRef.current === sessionId) return
+    prevSessionRef.current = sessionId
+    clearCanvas()
+    setErrorMsg('')
+    setLoading(false)
+    if (!addressFocused.current) setAddress('')
+    send({ type: 'scope', scope: sessionId })
+  }, [clearCanvas, send, sessionId])
 
   const flushViewport = useCallback(() => {
     const vp = viewportRef.current
@@ -304,7 +347,10 @@ export function BrowserPanel({ onClose }: { onClose: () => void }) {
             wsRef.current = null
           }
           clearHeartbeat()
-          const ws = new WebSocket(url)
+          const scopedURL = sessionIdRef.current
+            ? `${url}&scope=${encodeURIComponent(sessionIdRef.current)}`
+            : url
+          const ws = new WebSocket(scopedURL)
           ws.binaryType = 'arraybuffer'
           wsRef.current = ws
           ws.onopen = () => {
@@ -362,8 +408,10 @@ export function BrowserPanel({ onClose }: { onClose: () => void }) {
                 }
                 if (msg.type === 'state' && msg.state) {
                   const st = msg.state
-                  setState({ ...st, tabs: st.tabs || [] })
+                  const nextTabs = st.tabs || []
+                  setState({ ...st, tabs: nextTabs })
                   if (st.running) setStarting(false)
+                  if (nextTabs.length === 0) clearCanvas()
                   lastUrlRef.current = st.url || ''
                   if (!addressFocused.current) setAddress(st.url || '')
                 } else if (msg.type === 'status') {
@@ -400,7 +448,7 @@ export function BrowserPanel({ onClose }: { onClose: () => void }) {
       closeSocket(wsRef.current)
       wsRef.current = null
     }
-  }, [flushViewport, paint, send])
+  }, [clearCanvas, flushViewport, paint, send])
 
   // Keep Chrome's viewport in step with the panel size (debounced during resize
   // so dragging the panel does not flood CDP with setDeviceMetricsOverride calls).
@@ -729,6 +777,23 @@ export function BrowserPanel({ onClose }: { onClose: () => void }) {
         </div>
       ) : null}
 
+      {otherWaiting ? (
+        <div className="browser-banner browser-other-waiting" role="status">
+          <div className="browser-banner-body">
+            <span className="browser-banner-tag">其他对话等待</span>
+            <span className="browser-banner-text">
+              {otherWaiting.sessionTitle ? `「${otherWaiting.sessionTitle}」` : ''}
+              {otherWaiting.prompt || '等待浏览器操作'}
+            </span>
+          </div>
+          {otherWaiting.sessionId && onSelectSession ? (
+            <div className="browser-banner-actions">
+              <button className="btn" onClick={() => onSelectSession(otherWaiting.sessionId!)}>切换处理</button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
       {state.handoff?.active ? (
         <div className="browser-banner browser-handoff" role="status">
           <div className="browser-banner-body">
@@ -815,6 +880,11 @@ export function BrowserPanel({ onClose }: { onClose: () => void }) {
               <div>内置浏览器已停止</div>
             )}
             <button className="btn ghost" onClick={restartBrowser}>重新启动</button>
+          </div>
+        ) : tabs.length === 0 ? (
+          <div className="browser-placeholder">
+            <div>当前对话还没有打开网页</div>
+            <div className="browser-placeholder-hint">在上方输入网址，或等 AI 打开页面</div>
           </div>
         ) : null}
       </div>

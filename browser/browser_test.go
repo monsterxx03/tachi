@@ -1279,6 +1279,249 @@ func TestDownloadsTrackedToDir(t *testing.T) {
 	}
 }
 
+// TestScopedTabsIsolation verifies per-conversation tab ownership:
+//   - Conversation A and B each get their own tabs and never overwrite or see
+//     each other's tabs.
+//   - B operating in the background (Open, Snapshot, Act, target=_blank,
+//     Screenshot, CloseTab) does not hijack A's active tab or panel screencast.
+//   - Cross-scope SelectTab / CloseTab are refused.
+//   - SetViewScope switches the panel view cleanly (including to an empty scope
+//     with 0 tabs) and closing a scope's last tab never jumps into another
+//     scope's tab.
+//   - Per-scope Handoff resolves independently per conversation.
+//   - CloseScope removes only that conversation's tabs.
+func TestScopedTabsIsolation(t *testing.T) {
+	if _, err := findChrome(); err != nil {
+		t.Skip("no Chrome found:", err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		switch r.URL.Path {
+		case "/a":
+			_, _ = w.Write([]byte(`<html><head><title>ConvA</title></head><body><h1>Alpha Page</h1><button onclick="document.getElementById('o').textContent='alpha-clicked'">ClickA</button><div id="o"></div></body></html>`))
+		case "/b":
+			_, _ = w.Write([]byte(`<html><head><title>ConvB</title></head><body><h1>Beta Page</h1><button onclick="document.getElementById('o').textContent='beta-clicked'">ClickB</button><a href="/b2" target="_blank">OpenB2</a><div id="o"></div></body></html>`))
+		case "/b2":
+			_, _ = w.Write([]byte(`<html><head><title>ConvB2</title></head><body><h1>Beta Popup</h1></body></html>`))
+		default:
+			_, _ = w.Write([]byte(`<html><head><title>Default</title></head><body><h1>Default</h1></body></html>`))
+		}
+	}))
+	defer srv.Close()
+
+	m := New(t.TempDir())
+	defer m.Close()
+
+	baseCtx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	ctxA := WithScope(baseCtx, "conv-a")
+	ctxB := WithScope(baseCtx, "conv-b")
+
+	// Panel is viewing conv-a while conv-a and conv-b both work.
+	m.SetViewScope("conv-a")
+	frames, unsub := m.SubscribeFramesOnly()
+	defer unsub()
+
+	stA, err := m.Open(ctxA, srv.URL+"/a", false)
+	if err != nil {
+		t.Fatalf("Open A: %v", err)
+	}
+	if len(stA.Tabs) != 1 || stA.Tabs[0].Owner != "conv-a" {
+		t.Fatalf("unexpected A tabs: %+v", stA.Tabs)
+	}
+	tabA := stA.Active
+
+	// Conv B opens in the background: must get its own tab and NOT steal conv-a's
+	// displayed tab or overwrite tabA.
+	stB, err := m.Open(ctxB, srv.URL+"/b", false)
+	if err != nil {
+		t.Fatalf("Open B: %v", err)
+	}
+	if len(stB.Tabs) != 1 || stB.Tabs[0].Owner != "conv-b" || stB.Active == tabA {
+		t.Fatalf("unexpected B tabs: %+v (tabA=%s)", stB.Tabs, tabA)
+	}
+	tabB := stB.Active
+
+	// Panel must still be viewing tabA.
+	if st := m.StateForScope("conv-a"); st.Active != tabA || len(st.Tabs) != 1 {
+		t.Fatalf("conv-a state polluted: %+v", st)
+	}
+	if g := m.State(); g.Active != tabA || len(g.Tabs) != 2 {
+		t.Fatalf("global active should remain tabA (%s) with 2 total tabs, got active=%s tabs=%d", tabA, g.Active, len(g.Tabs))
+	}
+
+	// Cross-scope SelectTab and CloseTab must be rejected.
+	if err := m.SelectTab(ctxB, tabA); err == nil {
+		t.Errorf("conv-b must not be allowed to SelectTab(tabA)")
+	}
+	if err := m.CloseTab(ctxB, tabA); err == nil {
+		t.Errorf("conv-b must not be allowed to CloseTab(tabA)")
+	}
+	if err := m.CloseTab(ctxA, tabB); err == nil {
+		t.Errorf("conv-a must not be allowed to CloseTab(tabB)")
+	}
+
+	// Background conv-b can Snapshot, Act (click), Screenshot, and spawn a
+	// target=_blank tab — all without affecting conv-a.
+	snapB, err := m.Snapshot(ctxB, detailStandard, "", "")
+	if err != nil {
+		t.Fatalf("Snapshot B: %v", err)
+	}
+	if !strings.Contains(snapB, "Beta Page") {
+		t.Fatalf("Snapshot B missing Beta Page:\n%s", snapB)
+	}
+	diffB, err := m.Act(ctxB, []Action{{Type: "click", Ref: refOf(t, snapB, `button "ClickB"`)}})
+	if err != nil {
+		t.Fatalf("Act B click: %v", err)
+	}
+	if !strings.Contains(diffB, "beta-clicked") {
+		t.Errorf("Act B click diff missing beta-clicked:\n%s", diffB)
+	}
+	shotB, err := m.Screenshot(ctxB, ScreenshotOptions{})
+	if err != nil {
+		t.Fatalf("Screenshot B in background: %v", err)
+	}
+	if len(shotB.Data) < 100 || shotB.Data[0] != 0xFF || shotB.Data[1] != 0xD8 {
+		t.Errorf("Screenshot B invalid JPEG (len=%d)", len(shotB.Data))
+	}
+	snapB2, err := m.Snapshot(ctxB, detailStandard, "", "")
+	if err != nil {
+		t.Fatalf("Snapshot B2: %v", err)
+	}
+	popupOut, err := m.Act(ctxB, []Action{{Type: "click", Ref: refOf(t, snapB2, `link "OpenB2"`)}})
+	if err != nil {
+		t.Fatalf("Act B target=_blank: %v", err)
+	}
+	if !strings.Contains(popupOut, "Beta Popup") {
+		t.Errorf("expected conv-b to adopt target=_blank tab with Beta Popup, got:\n%s", popupOut)
+	}
+	tabsB, _ := m.ListTabs(ctxB)
+	if len(tabsB) != 2 {
+		t.Fatalf("conv-b should have 2 tabs after target=_blank, got %+v", tabsB)
+	}
+	tabsA, _ := m.ListTabs(ctxA)
+	if len(tabsA) != 1 || tabsA[0].ID != tabA {
+		t.Fatalf("conv-a should still have only tabA, got %+v", tabsA)
+	}
+	if g := m.State(); g.Active != tabA {
+		t.Fatalf("panel active tab was hijacked by background conv-b popup: got %s, want %s", g.Active, tabA)
+	}
+
+	// Conv A's snapshot and actions still hit Alpha Page.
+	snapA, err := m.Snapshot(ctxA, detailStandard, "", "")
+	if err != nil {
+		t.Fatalf("Snapshot A: %v", err)
+	}
+	if !strings.Contains(snapA, "Alpha Page") {
+		t.Fatalf("Snapshot A missing Alpha Page:\n%s", snapA)
+	}
+
+	// Switching panel view to conv-b streams conv-b's active tab.
+	drain := func() {
+		for {
+			select {
+			case <-frames:
+			default:
+				return
+			}
+		}
+	}
+	drain()
+	m.SetViewScope("conv-b")
+	select {
+	case frame := <-frames:
+		if len(frame) < 100 || frame[0] != 0xFF || frame[1] != 0xD8 {
+			t.Errorf("conv-b frame is not JPEG (len=%d)", len(frame))
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("no screencast frame after SetViewScope(conv-b)")
+	}
+
+	// Switching panel view to an empty scope leaves active empty and shows 0 tabs.
+	m.SetViewScope("conv-empty")
+	if stEmpty := m.StateForScope("conv-empty"); len(stEmpty.Tabs) != 0 || stEmpty.Active != "" {
+		t.Errorf("empty scope should have 0 tabs and empty active, got %+v", stEmpty)
+	}
+	if g := m.State(); g.Active != "" {
+		t.Errorf("global displayed active should be empty when viewing empty scope, got %q", g.Active)
+	}
+
+	// Per-scope Handoff: conv-a and conv-b wait independently; resolving conv-a
+	// must NOT resolve conv-b.
+	handoffA := make(chan string, 1)
+	handoffB := make(chan string, 1)
+	go func() {
+		out, err := m.Handoff(ctxA, "login A", 10*time.Second)
+		if err != nil {
+			handoffA <- "ERR:" + err.Error()
+			return
+		}
+		handoffA <- out
+	}()
+	go func() {
+		out, err := m.Handoff(ctxB, "login B", 10*time.Second)
+		if err != nil {
+			handoffB <- "ERR:" + err.Error()
+			return
+		}
+		handoffB <- out
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if m.StateForScope("conv-a").Handoff != nil && m.StateForScope("conv-b").Handoff != nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if st := m.StateForScope("conv-a"); st.Handoff == nil || st.Handoff.Prompt != "login A" {
+		t.Fatalf("expected conv-a handoff 'login A', got %+v", st.Handoff)
+	}
+	if st := m.StateForScope("conv-b"); st.Handoff == nil || st.Handoff.Prompt != "login B" {
+		t.Fatalf("expected conv-b handoff 'login B', got %+v", st.Handoff)
+	}
+	m.ResolveHandoffForScope("conv-a", true)
+	select {
+	case out := <-handoffA:
+		if !strings.Contains(out, "Alpha Page") {
+			t.Errorf("conv-a handoff output missing Alpha Page: %s", out)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("conv-a handoff did not resolve")
+	}
+	select {
+	case out := <-handoffB:
+		t.Fatalf("conv-b handoff should still be waiting, got early result: %s", out)
+	case <-time.After(150 * time.Millisecond):
+	}
+	m.ResolveHandoffForScope("conv-b", true)
+	select {
+	case out := <-handoffB:
+		if !strings.Contains(out, "Beta Popup") {
+			t.Errorf("conv-b handoff output missing Beta Popup: %s", out)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("conv-b handoff did not resolve")
+	}
+
+	// Closing conv-a's last tab while viewing conv-a must NOT jump into conv-b.
+	m.SetViewScope("conv-a")
+	if err := m.CloseTab(ctxA, tabA); err != nil {
+		t.Fatalf("CloseTab(tabA): %v", err)
+	}
+	if st := m.StateForScope("conv-a"); len(st.Tabs) != 0 || st.Active != "" {
+		t.Errorf("after closing conv-a's last tab, conv-a should be empty, got %+v", st)
+	}
+	if g := m.State(); g.Active != "" {
+		t.Errorf("closing conv-a's last tab must not jump panel view to conv-b, got active=%q", g.Active)
+	}
+
+	// CloseScope("conv-b") closes all of conv-b's remaining tabs cleanly.
+	m.CloseScope(baseCtx, "conv-b")
+	if tabs, _ := m.ListTabs(ctxB); len(tabs) != 0 {
+		t.Errorf("CloseScope(conv-b) left tabs behind: %+v", tabs)
+	}
+}
+
 func refOf(t *testing.T, snap, linePrefix string) string {
 	t.Helper()
 	for _, line := range strings.Split(snap, "\n") {

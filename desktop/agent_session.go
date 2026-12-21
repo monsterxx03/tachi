@@ -13,6 +13,7 @@ import (
 
 	"github.com/monsterxx03/tachi/agent"
 	"github.com/monsterxx03/tachi/agent/tools"
+	"github.com/monsterxx03/tachi/browser"
 	"github.com/monsterxx03/tachi/config"
 	"github.com/monsterxx03/tachi/llm"
 	"github.com/monsterxx03/tachi/node"
@@ -296,6 +297,15 @@ func (s *AgentService) DeleteSession(id string, alsoWorktree bool) string {
 	// runs BEFORE the list event: a reader that reloads the sidebar on agent:sessions_changed
 	// also re-reads the per-row cron counts, and those must already exclude the retired jobs.
 	d.purgeOrphanCronJobs()
+	// Close any managed-browser tabs owned by this conversation once no other
+	// session in its compaction chain remains.
+	if sess != nil {
+		if logicalID := sess.LogicalConversationID(); logicalID != "" {
+			if _, stillExists := d.leafSessionsByLogical()[logicalID]; !stillExists {
+				browser.Default().CloseScope(context.Background(), logicalID)
+			}
+		}
+	}
 	// The record is gone; the checkout it described is not, unless the user asked for that and the
 	// removal passes its own checks (which were run above, so this cannot refuse).
 	if alsoWorktree {

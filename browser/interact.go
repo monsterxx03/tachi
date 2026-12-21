@@ -88,9 +88,11 @@ func (m *Manager) Handoff(ctx context.Context, prompt string, timeout time.Durat
 		timeout = handoffMaxTimeout
 	}
 
-	// Ensure Chrome and a tab exist so the panel has something to show.
+	scope := ScopeFromContext(ctx)
+
+	// Ensure Chrome and a tab for this scope exist so the panel has something to show.
 	m.opMu.Lock()
-	_, err := m.ensurePageLocked()
+	_, err := m.ensurePageForScopeLocked(scope)
 	m.opMu.Unlock()
 	if err != nil {
 		return "", err
@@ -101,21 +103,24 @@ func (m *Manager) Handoff(ctx context.Context, prompt string, timeout time.Durat
 		ch:     make(chan handoffResolution, 1),
 	}
 	m.handoffMu.Lock()
-	if m.handoff != nil {
-		// Unblock any stale waiter before replacing it.
+	if m.handoffs == nil {
+		m.handoffs = map[string]*handoffWaiter{}
+	}
+	if prev := m.handoffs[scope]; prev != nil {
+		// Unblock any stale waiter for this scope before replacing it.
 		select {
-		case m.handoff.ch <- handoffResolution{done: false}:
+		case prev.ch <- handoffResolution{done: false}:
 		default:
 		}
 	}
-	m.handoff = waiter
+	m.handoffs[scope] = waiter
 	m.handoffMu.Unlock()
 	m.notifyState()
 
 	defer func() {
 		m.handoffMu.Lock()
-		if m.handoff == waiter {
-			m.handoff = nil
+		if m.handoffs[scope] == waiter {
+			delete(m.handoffs, scope)
 		}
 		m.handoffMu.Unlock()
 		m.notifyState()
@@ -138,7 +143,7 @@ func (m *Manager) Handoff(ctx context.Context, prompt string, timeout time.Durat
 	// User finished — capture fresh page state and compact refs so the agent can
 	// continue immediately in one turn.
 	m.opMu.Lock()
-	page := m.activePageLocked()
+	page := m.activePageForScopeLocked(scope)
 	var title, url, outline string
 	if page != nil {
 		if dlg := page.getPendingDialog(); dlg != nil {
@@ -169,14 +174,20 @@ func (m *Manager) Handoff(ctx context.Context, prompt string, timeout time.Durat
 	return fmt.Sprintf("User completed browser handoff.\nPage: %s\nURL: %s", title, url), nil
 }
 
-// ResolveHandoff finishes an active browser handoff (done=true for Continue,
-// done=false for Cancel). Safe to call from the WS panel even when no handoff
-// is active.
+// ResolveHandoff finishes the active browser handoff for the currently viewed
+// scope (done=true for Continue, done=false for Cancel). Safe to call from the
+// WS panel even when no handoff is active.
 func (m *Manager) ResolveHandoff(done bool) {
+	m.ResolveHandoffForScope(m.currentViewScope(), done)
+}
+
+// ResolveHandoffForScope finishes the active browser handoff for scope.
+func (m *Manager) ResolveHandoffForScope(scope string, done bool) {
+	scope = strings.TrimSpace(scope)
 	m.handoffMu.Lock()
-	w := m.handoff
+	w := m.handoffs[scope]
 	if w != nil {
-		m.handoff = nil
+		delete(m.handoffs, scope)
 	}
 	m.handoffMu.Unlock()
 	if w != nil {
@@ -188,13 +199,33 @@ func (m *Manager) ResolveHandoff(done bool) {
 	}
 }
 
-func (m *Manager) handoffState() *HandoffState {
+func (m *Manager) resolveAllHandoffs(done bool) {
+	m.handoffMu.Lock()
+	waiters := make([]*handoffWaiter, 0, len(m.handoffs))
+	for sc, w := range m.handoffs {
+		waiters = append(waiters, w)
+		delete(m.handoffs, sc)
+	}
+	m.handoffMu.Unlock()
+	for _, w := range waiters {
+		select {
+		case w.ch <- handoffResolution{done: done}:
+		default:
+		}
+	}
+	if len(waiters) > 0 {
+		m.notifyState()
+	}
+}
+
+func (m *Manager) handoffStateForScope(scope string) *HandoffState {
 	m.handoffMu.Lock()
 	defer m.handoffMu.Unlock()
-	if m.handoff == nil {
+	w := m.handoffs[scope]
+	if w == nil {
 		return nil
 	}
-	return &HandoffState{Active: true, Prompt: m.handoff.prompt}
+	return &HandoffState{Active: true, Prompt: w.prompt}
 }
 
 // --- JavaScript Dialogs ---
@@ -293,15 +324,15 @@ func formatPendingDialog(d *DialogInfo) string {
 	return b.String()
 }
 
-// HandleDialog accepts or dismisses the active page's open JavaScript dialog.
-// It deliberately does NOT acquire opMu so clicking Accept/Cancel in the panel
-// always unblocks Chrome immediately.
+// HandleDialog accepts or dismisses the scope's active page's open JavaScript
+// dialog. It deliberately does NOT acquire opMu so clicking Accept/Cancel in
+// the panel always unblocks Chrome immediately.
 func (m *Manager) HandleDialog(ctx context.Context, accept bool, promptText string) error {
 	c := m.conn.Load()
 	if c == nil {
 		return fmt.Errorf("browser is not running")
 	}
-	page := m.activePageLocked()
+	page := m.activePageForScopeLocked(ScopeFromContext(ctx))
 	if page == nil {
 		return fmt.Errorf("no active page")
 	}

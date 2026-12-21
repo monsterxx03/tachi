@@ -33,9 +33,10 @@ type ScreenshotResult struct {
 // when FullPage is true).
 func (m *Manager) Screenshot(ctx context.Context, opts ScreenshotOptions) (*ScreenshotResult, error) {
 	opts.Ref = strings.TrimSpace(opts.Ref)
+	scope := ScopeFromContext(ctx)
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
-	page, err := m.ensurePageLocked()
+	page, err := m.ensurePageForScopeLocked(scope)
 	if err != nil {
 		return nil, err
 	}
