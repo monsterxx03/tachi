@@ -160,6 +160,9 @@ func newBrowserStreamServerWithResolver(mgr *browser.Manager, resolveScope func(
 	mgr.AddStateListener(func(st browser.State) {
 		s.broadcastState(st)
 	})
+	mgr.AddActionListener(func(cue browser.ActionCue) {
+		s.broadcastActionCue(cue)
+	})
 	return s, nil
 }
 
@@ -186,6 +189,23 @@ func (s *browserStreamServer) broadcastState(_ browser.State) {
 	s.mu.Unlock()
 	for _, c := range conns {
 		c.pushState(s.mgr.StateForScope(c.getScope()))
+	}
+}
+
+func (s *browserStreamServer) broadcastActionCue(cue browser.ActionCue) {
+	s.mu.Lock()
+	conns := make([]*browserWSConn, 0, len(s.conns))
+	for c := range s.conns {
+		conns = append(conns, c)
+	}
+	s.mu.Unlock()
+	payload := map[string]any{"type": "cue", "cue": cue}
+	for _, c := range conns {
+		cs := c.getScope()
+		if cs != "" && cue.Scope != "" && cs != cue.Scope {
+			continue
+		}
+		c.sendJSON(payload)
 	}
 }
 
@@ -575,11 +595,12 @@ func (s *browserStreamServer) handleWS(w http.ResponseWriter, r *http.Request) {
 
 // browserInputMsg is one JSON message from the browser panel.
 type browserInputMsg struct {
-	Type       string   `json:"type"`   // ping | ack | scope | mode | mute | reconnect | external_tabs | resize | mouse | key | text | copy | cut | nav | back | forward | reload | tab | handoff | dialog | download
+	Type       string   `json:"type"`   // ping | ack | scope | mode | mute | takeover | reconnect | external_tabs | resize | mouse | key | text | copy | cut | nav | back | forward | reload | tab | handoff | dialog | download
 	Action     string   `json:"action"` // mouse: move/down/up/wheel; tab: new/select/close/claim; handoff: done/cancel; dialog: accept/dismiss; download: dismiss
 	Scope      string   `json:"scope"`
 	Mode       string   `json:"mode"`
 	Muted      bool     `json:"muted"`
+	Active     bool     `json:"active"`
 	X          float64  `json:"x"`
 	Y          float64  `json:"y"`
 	DeltaX     float64  `json:"deltaX"`
@@ -667,6 +688,8 @@ func handleBrowserPanelInput(
 		}()
 	case "handoff":
 		m.ResolveHandoffForScope(conn.getScope(), msg.Action == "done")
+	case "takeover":
+		m.SetTakeoverForScope(conn.getScope(), msg.Active)
 	case "dialog":
 		accept, text, scope := msg.Action == "accept", msg.Text, conn.getScope()
 		go func() {

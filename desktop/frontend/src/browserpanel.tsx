@@ -6,7 +6,7 @@
 // the page out at the panel's CSS size. State messages carry url/title/tabs.
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ArrowLeft, ArrowRight, Download, ExternalLink, FolderOpen, Link2, RotateCw, Volume2, VolumeX, X, Plus } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Download, ExternalLink, FolderOpen, Hand, Link2, RotateCw, Volume2, VolumeX, X, Plus } from 'lucide-react'
 import { AgentService } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import { Icon, ICON_SM, ICON_XS } from './icons'
 import { clampPanelWidth as clampSharedWidth, copyText, imeActive } from './lib'
@@ -73,6 +73,7 @@ type BrowserState = {
   running: boolean
   mode?: BrowserMode
   muted?: boolean
+  userTakeover?: boolean
   scope?: string
   url: string
   title: string
@@ -83,6 +84,26 @@ type BrowserState = {
   handoff?: HandoffState | null
   dialog?: DialogInfo | null
   downloads?: DownloadInfo[] | null
+}
+type ActionCue = {
+  scope?: string
+  kind: string
+  x: number
+  y: number
+  toX?: number
+  toY?: number
+  pageW?: number
+  pageH?: number
+  label?: string
+  seq: number
+}
+type RenderedCue = {
+  id: number
+  cue: ActionCue
+  px: number
+  py: number
+  toPx?: number
+  toPy?: number
 }
 
 function formatBytes(n: number): string {
@@ -147,6 +168,7 @@ export function BrowserPanel({
   const [externalTabs, setExternalTabs] = useState<TabInfo[]>([])
   const [address, setAddress] = useState('')
   const [dialogInput, setDialogInput] = useState('')
+  const [cues, setCues] = useState<RenderedCue[]>([])
   const [width, setWidth] = useState(loadStoredWidth)
   const [room, setRoom] = useState(panelRoom)
   const [dragging, setDragging] = useState(false)
@@ -232,6 +254,7 @@ export function BrowserPanel({
     if (prevSessionRef.current === sessionId) return
     prevSessionRef.current = sessionId
     clearCanvas()
+    setCues([])
     setErrorMsg('')
     setLoading(false)
     if (!addressFocused.current) setAddress('')
@@ -332,6 +355,63 @@ export function BrowserPanel({
     const sy = vp.h > 0 ? vp.h / rect.height : 1
     return { x: (e.clientX - rect.left) * sx, y: (e.clientY - rect.top) * sy }
   }, [])
+
+  // Inverse of coords(): maps CSS page coordinates from an AI ActionCue into
+  // pixel offsets inside .browser-view so the highlight ring lands exactly
+  // where the AI clicked or dragged.
+  const pageToOverlay = useCallback((x: number, y: number, pageW?: number, pageH?: number) => {
+    const cv = canvasRef.current
+    const view = viewRef.current
+    if (!cv || !view) return null
+    const rect = cv.getBoundingClientRect()
+    const vrect = view.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) return null
+    const baseLeft = rect.left - vrect.left
+    const baseTop = rect.top - vrect.top
+    if (modeRef.current === 'attach' && cv.width > 0 && cv.height > 0) {
+      const scale = Math.min(rect.width / cv.width, rect.height / cv.height)
+      const drawW = cv.width * scale
+      const drawH = cv.height * scale
+      const offX = (rect.width - drawW) / 2
+      const offY = (rect.height - drawH) / 2
+      const pw = pageW || pageSizeRef.current.w || cv.width
+      const ph = pageH || pageSizeRef.current.h || cv.height
+      if (pw <= 0 || ph <= 0) return null
+      return {
+        px: baseLeft + offX + (x / pw) * drawW,
+        py: baseTop + offY + (y / ph) * drawH,
+      }
+    }
+    const pw = pageW || viewportRef.current.w || rect.width
+    const ph = pageH || viewportRef.current.h || rect.height
+    if (pw <= 0 || ph <= 0) return null
+    return {
+      px: baseLeft + (x / pw) * rect.width,
+      py: baseTop + (y / ph) * rect.height,
+    }
+  }, [])
+
+  const pushCue = useCallback((cue: ActionCue) => {
+    const start = pageToOverlay(cue.x, cue.y, cue.pageW, cue.pageH)
+    if (!start) return
+    let toPx: number | undefined
+    let toPy: number | undefined
+    if (cue.kind === 'drag' && typeof cue.toX === 'number' && typeof cue.toY === 'number') {
+      const end = pageToOverlay(cue.toX, cue.toY, cue.pageW, cue.pageH)
+      if (end) {
+        toPx = end.px
+        toPy = end.py
+      }
+    }
+    const id = cue.seq || Date.now()
+    const item: RenderedCue = { id, cue, px: start.px, py: start.py, toPx, toPy }
+    setCues((prev) => [...prev.slice(-3), item])
+    const ttl = cue.kind === 'drag' ? 1400 : 1000
+    setTimeout(() => {
+      if (!mountedRef.current) return
+      setCues((prev) => prev.filter((c) => c.id !== id))
+    }, ttl)
+  }, [pageToOverlay])
 
   // Paint the latest received frame on the canvas (one draw per animation frame).
   // Resizing the canvas backing store right before drawImage avoids the white
@@ -468,6 +548,7 @@ export function BrowserPanel({
                 const msg = JSON.parse(ev.data) as {
                   type?: string
                   state?: BrowserState
+                  cue?: ActionCue
                   starting?: boolean
                   loading?: boolean
                   message?: string
@@ -486,6 +567,8 @@ export function BrowserPanel({
                   if (nextTabs.length === 0) clearCanvas()
                   lastUrlRef.current = st.url || ''
                   if (!addressFocused.current) setAddress(st.url || '')
+                } else if (msg.type === 'cue' && msg.cue) {
+                  pushCue(msg.cue)
                 } else if (msg.type === 'status') {
                   setStarting(!!msg.starting)
                   if (msg.starting) {
@@ -528,7 +611,7 @@ export function BrowserPanel({
       closeSocket(wsRef.current)
       wsRef.current = null
     }
-  }, [clearCanvas, flushViewport, paint, send])
+  }, [clearCanvas, flushViewport, paint, pushCue, send])
 
   // Keep Chrome's viewport in step with the panel size (debounced during resize
   // so dragging the panel does not flood CDP with setDeviceMetricsOverride calls).
@@ -790,6 +873,7 @@ export function BrowserPanel({
     setImportOpen(false)
     setErrorMsg('')
     setAttachNotReady(false)
+    setCues([])
     clearCanvas()
     setState((prev) => ({ ...prev, mode: nextMode, running: false, tabs: [], url: '', title: '' }))
     setStarting(true)
@@ -843,6 +927,7 @@ export function BrowserPanel({
   const canOpenExternal = isHttpURL(state.url)
   const isAttach = state.mode === 'attach'
   const isMuted = state.muted !== false
+  const isTakenOver = !!(state.userTakeover || state.handoff?.active)
 
   return (
     <aside ref={panelRef} className={`terminal-panel browser-panel${dragging ? ' is-dragging' : ''}`}
@@ -886,6 +971,18 @@ export function BrowserPanel({
             onChange={(e) => setAddress(e.target.value)}
           />
         </form>
+        {state.running ? (
+          <button
+            type="button"
+            className={`browser-takeover-btn${isTakenOver ? ' is-on' : ''}`}
+            title={isTakenOver ? '你正在接管浏览器，点击交还给 AI 继续' : '随时暂停 AI 并由你手动操作浏览器'}
+            aria-pressed={isTakenOver}
+            onClick={() => send({ type: 'takeover', active: !isTakenOver })}
+          >
+            <Icon as={Hand} size={ICON_XS} />
+            <span>{isTakenOver ? '交还 AI' : '接管'}</span>
+          </button>
+        ) : null}
         <button
           type="button"
           role="switch"
@@ -1013,6 +1110,16 @@ export function BrowserPanel({
             <button className="btn ghost" onClick={() => send({ type: 'handoff', action: 'cancel' })}>取消</button>
           </div>
         </div>
+      ) : state.userTakeover ? (
+        <div className="browser-banner browser-handoff" role="status">
+          <div className="browser-banner-body">
+            <span className="browser-banner-tag">你已接管</span>
+            <span className="browser-banner-text">AI 已暂停操作浏览器，你可以手动操作，完成后交还继续</span>
+          </div>
+          <div className="browser-banner-actions">
+            <button className="btn" onClick={() => send({ type: 'takeover', active: false })}>交还给 AI</button>
+          </div>
+        </div>
       ) : null}
 
       {state.dialog ? (
@@ -1049,6 +1156,42 @@ export function BrowserPanel({
           onMouseDown={onMouseDown}
           onContextMenu={(e) => e.preventDefault()}
         />
+        {cues.length > 0 ? (
+          <div className="browser-cue-layer" aria-hidden="true">
+            {cues.map((item) => (
+              item.cue.kind === 'drag' && item.toPx !== undefined && item.toPy !== undefined ? (
+                <div key={item.id} className="browser-cue-drag">
+                  <svg className="browser-cue-drag-svg">
+                    <line
+                      x1={item.px}
+                      y1={item.py}
+                      x2={item.toPx}
+                      y2={item.toPy}
+                      className="browser-cue-drag-line"
+                    />
+                    <circle cx={item.px} cy={item.py} r={4} className="browser-cue-drag-start" />
+                    <circle cx={item.toPx} cy={item.toPy} r={5} className="browser-cue-drag-end" />
+                  </svg>
+                  <div className="browser-cue-point is-drag-end" style={{ left: `${item.toPx}px`, top: `${item.toPy}px` }}>
+                    <span className="browser-cue-ring" />
+                    {item.cue.label ? <span className="browser-cue-tag">{item.cue.label}</span> : null}
+                  </div>
+                </div>
+              ) : (
+                <div
+                  key={item.id}
+                  className={`browser-cue-point is-${item.cue.kind}`}
+                  style={{ left: `${item.px}px`, top: `${item.py}px` }}
+                >
+                  <span className="browser-cue-ring" />
+                  {item.cue.kind === 'dblclick' ? <span className="browser-cue-ring is-second" /> : null}
+                  <span className="browser-cue-dot" />
+                  {item.cue.label ? <span className="browser-cue-tag">{item.cue.label}</span> : null}
+                </div>
+              )
+            ))}
+          </div>
+        ) : null}
         <textarea
           ref={imeRef}
           className="browser-ime"

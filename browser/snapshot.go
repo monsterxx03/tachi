@@ -83,99 +83,184 @@ var stateProps = map[string]bool{
 // assigned ref back to the element's backend DOM node id, which is what the
 // click/type actions resolve coordinates from.
 func formatAX(nodes []axNode, detail, query string) (string, map[string]int) {
-	byID := make(map[string]*axNode, len(nodes))
-	childOf := make(map[string]bool, len(nodes))
-	for i := range nodes {
-		n := &nodes[i]
-		byID[n.NodeID] = n
-		for _, c := range n.ChildIDs {
-			childOf[c] = true
-		}
+	text, targets := formatMultiFrameAX(nodes, "", "", nil, nil, detail, query)
+	refs := make(map[string]int, len(targets))
+	for k, v := range targets {
+		refs[k] = v.BackendDOMNodeID
 	}
-	if len(nodes) == 0 {
-		return "(empty page)", map[string]int{}
-	}
-	root := &nodes[0]
-	for i := range nodes {
-		if !childOf[nodes[i].NodeID] {
-			root = &nodes[i]
-			break
-		}
+	return text, refs
+}
+
+type frameOwnerKey struct {
+	sessionID string
+	backendID int
+}
+
+type childFrameAX struct {
+	meta  frameMeta
+	nodes []axNode
+}
+
+// formatMultiFrameAX renders the main frame's AX tree and splices any child
+// iframes (both same-origin and cross-origin OOPIFs) inline under their owning
+// iframe element, assigning unified [eN] refs across all frames.
+func formatMultiFrameAX(
+	mainNodes []axNode,
+	mainSessionID, mainFrameID string,
+	children []childFrameAX,
+	byOwner map[frameOwnerKey]*childFrameAX,
+	detail, query string,
+) (string, map[string]refTarget) {
+	if len(mainNodes) == 0 && len(children) == 0 {
+		return "(empty page)", map[string]refTarget{}
 	}
 
 	limit := detailCharLimit(detail)
-	refs := map[string]int{}
+	refs := map[string]refTarget{}
+	visitedFrames := map[string]bool{}
 	var sb strings.Builder
-	var walk func(n *axNode, depth int, parentName string)
-	walk = func(n *axNode, depth int, parentName string) {
-		if n == nil || sb.Len() > limit {
+
+	var walkFrame func(nodes []axNode, sessionID, frameID string, baseDepth int, isChildFrame bool)
+	walkFrame = func(nodes []axNode, sessionID, frameID string, baseDepth int, isChildFrame bool) {
+		if len(nodes) == 0 || sb.Len() > limit {
 			return
 		}
-		role := n.Role.Value
-		line := ""
-		showChildrenAt := depth
-		childParentName := parentName
-		switch {
-		case n.Ignored || rolesSkipped[role]:
-			// structural: skip the line, flatten children one level
-			showChildrenAt = max(depth-1, 0)
-		case role == "RootWebArea":
-			name := cleanAXText(n.Name.Value)
-			line = fmt.Sprintf("page %q", truncRunes(name, maxNameRunes))
-			childParentName = ""
-		case role == "StaticText":
-			txt := cleanAXText(n.Name.Value)
-			// Skip StaticText that simply repeats its emitted parent's label
-			// (e.g. `- link "News" [e1]` followed by `text: News`).
-			if txt != "" && txt != parentName {
-				line = "text: " + truncRunes(txt, maxTextRunes)
+		byID := make(map[string]*axNode, len(nodes))
+		childOf := make(map[string]bool, len(nodes))
+		for i := range nodes {
+			n := &nodes[i]
+			byID[n.NodeID] = n
+			for _, c := range n.ChildIDs {
+				childOf[c] = true
 			}
-		default:
-			name := cleanAXText(n.Name.Value)
-			var b strings.Builder
-			b.WriteString("- ")
-			b.WriteString(role)
-			if name != "" {
-				fmt.Fprintf(&b, " %q", truncRunes(name, maxNameRunes))
+		}
+		root := &nodes[0]
+		for i := range nodes {
+			if !childOf[nodes[i].NodeID] {
+				root = &nodes[i]
+				break
 			}
-			if n.Value.Value != "" {
-				fmt.Fprintf(&b, " value=%q", truncRunes(n.Value.Value, maxValueRune))
-			}
-			for _, p := range n.Properties {
-				if !stateProps[p.Name] || p.Value.Value == nil {
-					continue
-				}
-				flag := fmt.Sprintf("%v", p.Value.Value)
-				if flag == "false" || flag == "" {
-					continue
-				}
-				if flag == "true" {
-					b.WriteString(" [" + p.Name + "]")
-				} else {
-					b.WriteString(" [" + p.Name + "=" + flag + "]")
-				}
-			}
-			if n.BackendDOMNodeID > 0 {
-				ref := fmt.Sprintf("e%d", len(refs)+1)
-				refs[ref] = n.BackendDOMNodeID
-				b.WriteString(" [" + ref + "]")
-			}
-			line = b.String()
-			childParentName = name
 		}
 
-		if line != "" && (query == "" || strings.Contains(strings.ToLower(line), strings.ToLower(query))) {
-			indent := strings.Repeat("  ", min(max(showChildrenAt, 0), maxDepth))
-			sb.WriteString(indent)
-			sb.WriteString(line)
-			sb.WriteByte('\n')
+		var walk func(n *axNode, depth int, parentName string)
+		walk = func(n *axNode, depth int, parentName string) {
+			if n == nil || sb.Len() > limit {
+				return
+			}
+			role := n.Role.Value
+			line := ""
+			showChildrenAt := depth
+			childParentName := parentName
+			switch {
+			case isChildFrame && role == "RootWebArea":
+				// Flatten child frame's root directly under the parent's `- iframe` line.
+				showChildrenAt = max(depth-1, baseDepth-1)
+				childParentName = ""
+			case n.Ignored || rolesSkipped[role]:
+				// structural: skip the line, flatten children one level
+				showChildrenAt = max(depth-1, 0)
+			case role == "RootWebArea":
+				name := cleanAXText(n.Name.Value)
+				line = fmt.Sprintf("page %q", truncRunes(name, maxNameRunes))
+				childParentName = ""
+			case role == "StaticText":
+				txt := cleanAXText(n.Name.Value)
+				// Skip StaticText that simply repeats its emitted parent's label
+				// (e.g. `- link "News" [e1]` followed by `text: News`).
+				if txt != "" && txt != parentName {
+					line = "text: " + truncRunes(txt, maxTextRunes)
+				}
+			default:
+				name := cleanAXText(n.Name.Value)
+				var b strings.Builder
+				b.WriteString("- ")
+				b.WriteString(role)
+				if name != "" {
+					fmt.Fprintf(&b, " %q", truncRunes(name, maxNameRunes))
+				}
+				if n.Value.Value != "" {
+					fmt.Fprintf(&b, " value=%q", truncRunes(n.Value.Value, maxValueRune))
+				}
+				for _, p := range n.Properties {
+					if !stateProps[p.Name] || p.Value.Value == nil {
+						continue
+					}
+					flag := fmt.Sprintf("%v", p.Value.Value)
+					if flag == "false" || flag == "" {
+						continue
+					}
+					if flag == "true" {
+						b.WriteString(" [" + p.Name + "]")
+					} else {
+						b.WriteString(" [" + p.Name + "=" + flag + "]")
+					}
+				}
+				if n.BackendDOMNodeID > 0 {
+					ref := fmt.Sprintf("e%d", len(refs)+1)
+					refs[ref] = refTarget{
+						SessionID:        sessionID,
+						FrameID:          frameID,
+						BackendDOMNodeID: n.BackendDOMNodeID,
+					}
+					b.WriteString(" [" + ref + "]")
+				}
+				line = b.String()
+				childParentName = name
+			}
+
+			if line != "" && (query == "" || strings.Contains(strings.ToLower(line), strings.ToLower(query))) {
+				indent := strings.Repeat("  ", min(max(showChildrenAt, 0), maxDepth))
+				sb.WriteString(indent)
+				sb.WriteString(line)
+				sb.WriteByte('\n')
+			}
+
+			nextDepth := showChildrenAt + 1
+			// If this node owns a child iframe (same-origin or OOPIF), splice the
+			// child frame's accessibility tree right underneath it.
+			if len(byOwner) > 0 && n.BackendDOMNodeID > 0 {
+				if cf := byOwner[frameOwnerKey{sessionID: sessionID, backendID: n.BackendDOMNodeID}]; cf != nil && !visitedFrames[cf.meta.ID] {
+					visitedFrames[cf.meta.ID] = true
+					// If the owning iframe node itself was skipped/ignored, emit a clear header line.
+					if line == "" {
+						hdr := fmt.Sprintf("- iframe %q", frameLabel(cf.meta))
+						if query == "" || strings.Contains(strings.ToLower(hdr), strings.ToLower(query)) {
+							indent := strings.Repeat("  ", min(max(nextDepth, 0), maxDepth))
+							sb.WriteString(indent)
+							sb.WriteString(hdr)
+							sb.WriteByte('\n')
+						}
+						walkFrame(cf.nodes, cf.meta.SessionID, cf.meta.ID, nextDepth+1, true)
+					} else {
+						walkFrame(cf.nodes, cf.meta.SessionID, cf.meta.ID, nextDepth, true)
+					}
+					return
+				}
+			}
+
+			for _, cid := range n.ChildIDs {
+				walk(byID[cid], nextDepth, childParentName)
+			}
 		}
-		nextDepth := showChildrenAt + 1
-		for _, cid := range n.ChildIDs {
-			walk(byID[cid], nextDepth, childParentName)
-		}
+		walk(root, baseDepth, "")
 	}
-	walk(root, 0, "")
+
+	walkFrame(mainNodes, mainSessionID, mainFrameID, 0, false)
+
+	// Any visible child frame whose <iframe> owner wasn't present in the parent's
+	// AX tree is appended cleanly so embedded controls are never silently missed.
+	for i := range children {
+		cf := &children[i]
+		if visitedFrames[cf.meta.ID] || len(cf.nodes) == 0 || sb.Len() > limit {
+			continue
+		}
+		visitedFrames[cf.meta.ID] = true
+		hdr := fmt.Sprintf("  - iframe %q\n", frameLabel(cf.meta))
+		if query == "" || strings.Contains(strings.ToLower(hdr), strings.ToLower(query)) {
+			sb.WriteString(hdr)
+		}
+		walkFrame(cf.nodes, cf.meta.SessionID, cf.meta.ID, 2, true)
+	}
 
 	out := sb.String()
 	if strings.TrimSpace(out) == "" {

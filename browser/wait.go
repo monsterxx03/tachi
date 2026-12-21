@@ -44,6 +44,13 @@ func (m *Manager) Wait(ctx context.Context, opts WaitOptions) (string, error) {
 	scope := ScopeFromContext(ctx)
 	var lastErr error
 	for {
+		tPause := time.Now()
+		if waited, err := m.waitIfTakenOver(ctx); err != nil {
+			return "", err
+		} else if waited {
+			// Do not count time the user spent in manual takeover against the wait timeout.
+			deadline = deadline.Add(time.Since(tPause))
+		}
 		ok, err := m.waitCheck(scope, opts)
 		if err == nil && ok {
 			return m.waitSatisfied(scope, opts), nil
@@ -76,7 +83,7 @@ func (m *Manager) waitCheck(scope string, opts WaitOptions) (bool, error) {
 		return false, err
 	}
 	if opts.Text != "" {
-		text, err := page.evaluate("document.body ? document.body.innerText : ''")
+		text, err := page.allVisibleText()
 		if err != nil {
 			return false, err
 		}

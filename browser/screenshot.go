@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 )
 
@@ -25,6 +26,8 @@ type ScreenshotResult struct {
 	MediaType string
 	Title     string
 	URL       string
+	Width     int  // CSS viewport/capture width (matches BrowserAct x coordinate space)
+	Height    int  // CSS viewport/capture height (matches BrowserAct y coordinate space)
 	Clamped   bool // true if a full-page capture was capped at screenshotMaxFullHeight
 }
 
@@ -33,6 +36,9 @@ type ScreenshotResult struct {
 // when FullPage is true).
 func (m *Manager) Screenshot(ctx context.Context, opts ScreenshotOptions) (*ScreenshotResult, error) {
 	opts.Ref = strings.TrimSpace(opts.Ref)
+	if _, err := m.waitIfTakenOver(ctx); err != nil {
+		return nil, err
+	}
 	scope := ScopeFromContext(ctx)
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
@@ -50,12 +56,17 @@ func (m *Manager) Screenshot(ctx context.Context, opts ScreenshotOptions) (*Scre
 		"quality": screenshotQuality,
 	}
 	clamped := false
+	var capW, capH int
 
 	switch {
 	case opts.Ref != "":
-		// Scroll the element into view so lazy content/styles render, then read
-		// its document-relative box for CDP's clip rectangle.
+		// Scroll the element (and any ancestor iframes) into view so lazy content/styles
+		// render, then read its top-level document-relative box for CDP's clip rectangle.
 		if _, _, err := page.centerOfRef(opts.Ref); err != nil {
+			return nil, err
+		}
+		target, err := page.lookupRef(opts.Ref)
+		if err != nil {
 			return nil, err
 		}
 		raw, err := page.callOnRef(opts.Ref, elementClipFn)
@@ -63,22 +74,30 @@ func (m *Manager) Screenshot(ctx context.Context, opts ScreenshotOptions) (*Scre
 			return nil, err
 		}
 		var box struct {
-			X float64 `json:"x"`
-			Y float64 `json:"y"`
-			W float64 `json:"w"`
-			H float64 `json:"h"`
+			Left float64 `json:"left"`
+			Top  float64 `json:"top"`
+			W    float64 `json:"w"`
+			H    float64 `json:"h"`
 		}
 		if err := json.Unmarshal([]byte(raw), &box); err != nil || box.W <= 0 || box.H <= 0 {
 			return nil, fmt.Errorf("element %s has no visible area to screenshot", opts.Ref)
 		}
+		offX, offY := page.frameViewportOffset(c, target.FrameID, false)
+		var scrollXY [2]float64
+		if sraw, serr := page.evaluate("JSON.stringify([window.scrollX || 0, window.scrollY || 0])"); serr == nil {
+			_ = json.Unmarshal([]byte(sraw), &scrollXY)
+		}
+		clipX := math.Max(0, box.Left+offX+scrollXY[0])
+		clipY := math.Max(0, box.Top+offY+scrollXY[1])
 		if box.H > screenshotMaxFullHeight {
 			box.H = screenshotMaxFullHeight
 			clamped = true
 		}
+		capW, capH = int(math.Round(box.W)), int(math.Round(box.H))
 		params["captureBeyondViewport"] = true
 		params["clip"] = map[string]any{
-			"x":      box.X,
-			"y":      box.Y,
+			"x":      clipX,
+			"y":      clipY,
 			"width":  box.W,
 			"height": box.H,
 			"scale":  1,
@@ -108,6 +127,7 @@ func (m *Manager) Screenshot(ctx context.Context, opts ScreenshotOptions) (*Scre
 			h = screenshotMaxFullHeight
 			clamped = true
 		}
+		capW, capH = int(math.Round(w)), int(math.Round(h))
 		params["captureBeyondViewport"] = true
 		params["clip"] = map[string]any{
 			"x":      0,
@@ -115,6 +135,40 @@ func (m *Manager) Screenshot(ctx context.Context, opts ScreenshotOptions) (*Scre
 			"width":  w,
 			"height": h,
 			"scale":  1,
+		}
+	default:
+		// Capture the visible viewport at scale=1 so screenshot pixel coordinates
+		// align 1:1 with CSS viewport coordinates used by BrowserAct(x, y), even
+		// on Retina/HiDPI displays.
+		var metrics struct {
+			CSSVisualViewport struct {
+				PageX        float64 `json:"pageX"`
+				PageY        float64 `json:"pageY"`
+				ClientWidth  float64 `json:"clientWidth"`
+				ClientHeight float64 `json:"clientHeight"`
+			} `json:"cssVisualViewport"`
+			VisualViewport struct {
+				PageX        float64 `json:"pageX"`
+				PageY        float64 `json:"pageY"`
+				ClientWidth  float64 `json:"clientWidth"`
+				ClientHeight float64 `json:"clientHeight"`
+			} `json:"visualViewport"`
+		}
+		if err := c.callContext(ctx, page.SessionID, "Page.getLayoutMetrics", nil, &metrics); err == nil {
+			vp := metrics.CSSVisualViewport
+			if vp.ClientWidth <= 0 || vp.ClientHeight <= 0 {
+				vp = metrics.VisualViewport
+			}
+			if vp.ClientWidth > 0 && vp.ClientHeight > 0 {
+				capW, capH = int(math.Round(vp.ClientWidth)), int(math.Round(vp.ClientHeight))
+				params["clip"] = map[string]any{
+					"x":      vp.PageX,
+					"y":      vp.PageY,
+					"width":  vp.ClientWidth,
+					"height": vp.ClientHeight,
+					"scale":  1,
+				}
+			}
 		}
 	}
 
@@ -137,6 +191,8 @@ func (m *Manager) Screenshot(ctx context.Context, opts ScreenshotOptions) (*Scre
 		MediaType: "image/jpeg",
 		Title:     title,
 		URL:       url,
+		Width:     capW,
+		Height:    capH,
 		Clamped:   clamped,
 	}, nil
 }
@@ -146,8 +202,8 @@ const elementClipFn = `function() {
   if (!el || !el.getBoundingClientRect) return '{}';
   const r = el.getBoundingClientRect();
   return JSON.stringify({
-    x: Math.max(0, r.left + (window.scrollX || 0)),
-    y: Math.max(0, r.top + (window.scrollY || 0)),
+    left: r.left,
+    top: r.top,
     w: r.width,
     h: r.height
   });

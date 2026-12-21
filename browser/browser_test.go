@@ -3,6 +3,7 @@ package browser
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"image/jpeg"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -1747,6 +1749,338 @@ func TestAudioMuteToggle(t *testing.T) {
 	m.SetMuted(ctx, true)
 	if got := readVideoMuted(); got != "true" {
 		t.Fatalf("video.muted after SetMuted(true) = %q, want true", got)
+	}
+}
+
+// TestIframeSnapshotAndInteract verifies that Snapshot, Act (click/type/select),
+// ReadElement, and Wait work seamlessly across BOTH same-origin iframes and
+// cross-origin out-of-process iframes (OOPIFs).
+func TestIframeSnapshotAndInteract(t *testing.T) {
+	if _, err := findChrome(); err != nil {
+		t.Skip("no Chrome found:", err)
+	}
+
+	// Second server on a distinct origin (different loopback port) -> forces Chrome OOPIF.
+	crossSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<html><head><title>CrossFrame</title></head>
+<body style="margin:0;padding:12px;">
+  <input id="x-in" aria-label="Cross Input" />
+  <select id="x-sel" aria-label="Cross Plan">
+    <option value="free">Free</option>
+    <option value="pro">Pro</option>
+  </select>
+  <button id="x-btn" onclick="document.getElementById('x-out').textContent='CROSS_OK:' + document.getElementById('x-in').value + ':' + document.getElementById('x-sel').value">Cross Submit</button>
+  <p id="x-out">cross-idle</p>
+</body></html>`))
+	}))
+	defer crossSrv.Close()
+
+	// Use 127.0.0.1 vs localhost so Chrome treats the two servers as genuinely
+	// cross-site (triggering real OOPIF site isolation).
+	crossURL := strings.Replace(crossSrv.URL, "127.0.0.1", "localhost", 1)
+
+	var mainSrv *httptest.Server
+	mainSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if r.URL.Path == "/same" {
+			_, _ = w.Write([]byte(`<html><head><title>SameFrame</title></head>
+<body style="margin:0;padding:12px;">
+  <input id="s-in" aria-label="Same Input" />
+  <button id="s-btn" onclick="document.getElementById('s-out').textContent='SAME_OK:' + document.getElementById('s-in').value">Same Submit</button>
+  <p id="s-out">same-idle</p>
+</body></html>`))
+			return
+		}
+		_, _ = fmt.Fprintf(w, `<html><head><title>HostPage</title></head>
+<body style="margin:0;padding:24px;">
+  <h1>Host Header</h1>
+  <iframe name="SameBox" src="/same" style="display:block;width:420px;height:120px;border:6px solid #ccc;padding:8px;margin-bottom:16px;"></iframe>
+  <iframe name="CrossBox" src="%s" style="display:block;width:420px;height:140px;border:6px solid #ccc;padding:8px;"></iframe>
+</body></html>`, crossURL)
+	}))
+	defer mainSrv.Close()
+
+	m := New(t.TempDir())
+	defer m.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	actx := WithAgent(WithScope(ctx, "iframe-conv"))
+
+	m.SetViewport(700, 600, 1)
+	if _, err := m.Open(actx, mainSrv.URL, false); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	// Give child frames a brief moment to finish loading.
+	time.Sleep(400 * time.Millisecond)
+
+	snap, err := m.Snapshot(actx, detailStandard, "", "")
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	for _, want := range []string{"Host Header", "Same Submit", "Cross Submit", "Same Input", "Cross Input"} {
+		if !strings.Contains(snap, want) {
+			t.Fatalf("snapshot missing %q:\n%s", want, snap)
+		}
+	}
+
+	// Interact inside same-origin iframe.
+	sameInRef := refOf(t, snap, `Same Input`)
+	sameBtnRef := refOf(t, snap, `Same Submit`)
+	if _, err := m.Act(actx, []Action{
+		{Type: "type", Ref: sameInRef, Text: "hello"},
+		{Type: "click", Ref: sameBtnRef},
+	}); err != nil {
+		t.Fatalf("Act in same-origin iframe: %v", err)
+	}
+	if _, err := m.Wait(actx, WaitOptions{Text: "SAME_OK:hello", Timeout: 5 * time.Second}); err != nil {
+		t.Fatalf("Wait for same-origin iframe text: %v", err)
+	}
+
+	// Refresh snapshot and interact inside cross-origin OOPIF iframe.
+	snap, err = m.Snapshot(actx, detailStandard, "", "")
+	if err != nil {
+		t.Fatalf("Snapshot 2: %v", err)
+	}
+	crossInRef := refOf(t, snap, `Cross Input`)
+	crossSelRef := refOf(t, snap, `Cross Plan`)
+	crossBtnRef := refOf(t, snap, `Cross Submit`)
+
+	if info, err := m.ReadElement(actx, crossBtnRef); err != nil || !strings.Contains(info, "Cross Submit") {
+		t.Fatalf("ReadElement in OOPIF = (%q, %v), want Cross Submit", info, err)
+	}
+
+	if _, err := m.Act(actx, []Action{
+		{Type: "type", Ref: crossInRef, Text: "world"},
+		{Type: "select", Ref: crossSelRef, Label: "Pro"},
+		{Type: "click", Ref: crossBtnRef},
+	}); err != nil {
+		t.Fatalf("Act in cross-origin OOPIF iframe: %v", err)
+	}
+	if _, err := m.Wait(actx, WaitOptions{Text: "CROSS_OK:world:pro", Timeout: 5 * time.Second}); err != nil {
+		t.Fatalf("Wait for cross-origin OOPIF text: %v", err)
+	}
+
+	// Mode=text must include text from both child frames.
+	txt, err := m.Snapshot(actx, detailStandard, "text", "")
+	if err != nil {
+		t.Fatalf("Snapshot text: %v", err)
+	}
+	if !strings.Contains(txt, "SAME_OK:hello") || !strings.Contains(txt, "CROSS_OK:world:pro") {
+		t.Fatalf("text snapshot missing iframe content:\n%s", txt)
+	}
+}
+
+// TestCoordinateClickRightClickDragAndActionCues verifies coordinate-based
+// click, rightclick, dblclick, drag, HiDPI 1:1 screenshot CSS coordinates, and
+// ActionCue notifications for agent actions.
+func TestCoordinateClickRightClickDragAndActionCues(t *testing.T) {
+	if _, err := findChrome(); err != nil {
+		t.Skip("no Chrome found:", err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<html><head><title>CanvasCoords</title></head>
+<body style="margin:0;padding:0;">
+  <div id="pad" style="position:fixed;left:40px;top:40px;width:480px;height:280px;background:#eef;"></div>
+  <div id="log" style="position:fixed;left:0;top:330px;"></div>
+  <script>
+    const pad = document.getElementById('pad');
+    const log = document.getElementById('log');
+    const events = [];
+    const flush = () => { log.textContent = events.join(' | '); };
+    pad.addEventListener('click', (e) => { events.push('click:' + Math.round(e.clientX) + ',' + Math.round(e.clientY)); flush(); });
+    pad.addEventListener('dblclick', (e) => { events.push('dbl:' + Math.round(e.clientX) + ',' + Math.round(e.clientY)); flush(); });
+    pad.addEventListener('contextmenu', (e) => { e.preventDefault(); events.push('ctx:' + Math.round(e.clientX) + ',' + Math.round(e.clientY)); flush(); });
+    let dragging = false, startX = 0, startY = 0, moves = 0;
+    pad.addEventListener('mousedown', (e) => {
+      if (e.button === 0) { dragging = true; startX = e.clientX; startY = e.clientY; moves = 0; }
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (dragging) moves++;
+    });
+    window.addEventListener('mouseup', (e) => {
+      if (!dragging) return;
+      dragging = false;
+      const dx = Math.round(e.clientX - startX);
+      const dy = Math.round(e.clientY - startY);
+      if (Math.abs(dx) > 20 || Math.abs(dy) > 20) {
+        events.push('drag:' + dx + ',' + dy + ':m' + moves);
+        flush();
+      }
+    });
+  </script>
+</body></html>`))
+	}))
+	defer srv.Close()
+
+	m := New(t.TempDir())
+	defer m.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	actx := WithAgent(WithScope(ctx, "coord-conv"))
+
+	var cueMu sync.Mutex
+	var cues []ActionCue
+	m.AddActionListener(func(c ActionCue) {
+		cueMu.Lock()
+		cues = append(cues, c)
+		cueMu.Unlock()
+	})
+
+	// Use DPR=2 to verify screenshots report 1:1 CSS viewport dimensions.
+	m.SetViewport(600, 400, 2)
+	if _, err := m.Open(actx, srv.URL, false); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	shot, err := m.Screenshot(actx, ScreenshotOptions{})
+	if err != nil {
+		t.Fatalf("Screenshot: %v", err)
+	}
+	if shot.Width != 600 || shot.Height != 400 {
+		t.Fatalf("Screenshot CSS size = %dx%d, want 600x400", shot.Width, shot.Height)
+	}
+
+	f := func(v float64) *float64 { return &v }
+	if _, err := m.Act(actx, []Action{
+		{Type: "click", X: f(120), Y: f(110)},
+		{Type: "rightclick", X: f(200), Y: f(130)},
+		{Type: "dblclick", X: f(260), Y: f(150)},
+		{Type: "drag", X: f(100), Y: f(200), ToX: f(340), ToY: f(240), Steps: 8},
+	}); err != nil {
+		t.Fatalf("Act coords: %v", err)
+	}
+
+	txt, err := m.Snapshot(actx, detailStandard, "text", "")
+	if err != nil {
+		t.Fatalf("Snapshot text: %v", err)
+	}
+	for _, want := range []string{"click:120,110", "ctx:200,130", "dbl:260,150", "drag:240,40:"} {
+		if !strings.Contains(txt, want) {
+			t.Fatalf("missing %q in page log: %q", want, txt)
+		}
+	}
+
+	cueMu.Lock()
+	gotCues := append([]ActionCue(nil), cues...)
+	cueMu.Unlock()
+	if len(gotCues) < 4 {
+		t.Fatalf("got %d action cues, want >= 4: %+v", len(gotCues), gotCues)
+	}
+	wantKinds := []string{"click", "rightclick", "dblclick", "drag"}
+	for i, wk := range wantKinds {
+		if gotCues[i].Kind != wk {
+			t.Errorf("cue[%d].Kind = %q, want %q", i, gotCues[i].Kind, wk)
+		}
+	}
+	if gotCues[3].ToX != 340 || gotCues[3].ToY != 240 {
+		t.Errorf("drag cue end = (%.0f, %.0f), want (340, 240)", gotCues[3].ToX, gotCues[3].ToY)
+	}
+}
+
+// TestUserTakeoverPausesAgentAllowsUser verifies that clicking manual takeover
+// pauses AI tool calls immediately, leaves user panel operations completely
+// responsive, surfaces a waiting notice once AI pauses, and resumes cleanly
+// with fresh page state when the user hands control back.
+func TestUserTakeoverPausesAgentAllowsUser(t *testing.T) {
+	if _, err := findChrome(); err != nil {
+		t.Skip("no Chrome found:", err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if r.URL.Path == "/user-page" {
+			_, _ = w.Write([]byte(`<html><head><title>UserPage</title></head><body><p>User took over and navigated here</p></body></html>`))
+			return
+		}
+		_, _ = w.Write([]byte(`<html><head><title>StartPage</title></head><body><button id="b" onclick="document.body.dataset.clicked='yes'">Run</button></body></html>`))
+	}))
+	defer srv.Close()
+
+	m := New(t.TempDir())
+	defer m.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	scope := "takeover-conv"
+	userCtx := WithScope(ctx, scope)
+	agentCtx := WithAgent(WithScope(ctx, scope))
+
+	if _, err := m.Open(agentCtx, srv.URL, false); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	snap, err := m.Snapshot(agentCtx, detailCompact, "", "")
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	btnRef := refOf(t, snap, `Run`)
+
+	// User clicks "Takeover".
+	m.SetTakeoverForScope(scope, true)
+	if !m.StateForScope(scope).UserTakeover {
+		t.Fatalf("StateForScope.UserTakeover = false, want true")
+	}
+
+	// Start an AI Act call; it must pause instead of clicking the button.
+	actDone := make(chan struct {
+		out string
+		err error
+	}, 1)
+	go func() {
+		out, err := m.Act(agentCtx, []Action{{Type: "click", Ref: btnRef}})
+		actDone <- struct {
+			out string
+			err error
+		}{out, err}
+	}()
+
+	// Wait briefly for the AI goroutine to enter takeover wait.
+	deadline := time.Now().Add(3 * time.Second)
+	sawWaiting := false
+	for time.Now().Before(deadline) {
+		for _, w := range m.State().Waiting {
+			if w.Scope == scope && w.Kind == "takeover" {
+				sawWaiting = true
+				break
+			}
+		}
+		if sawWaiting {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !sawWaiting {
+		t.Fatalf("expected waiting notice kind=takeover while AI is paused")
+	}
+
+	// Verify Act is still paused.
+	select {
+	case res := <-actDone:
+		t.Fatalf("Act returned prematurely while taken over: out=%q err=%v", res.out, res.err)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	// User panel navigation (no WithAgent) must NOT block during takeover.
+	if _, err := m.Open(userCtx, srv.URL+"/user-page", false); err != nil {
+		t.Fatalf("user Open during takeover failed: %v", err)
+	}
+
+	// User hands control back to AI.
+	m.SetTakeoverForScope(scope, false)
+	if m.StateForScope(scope).UserTakeover {
+		t.Fatalf("StateForScope.UserTakeover = true after resume, want false")
+	}
+
+	select {
+	case res := <-actDone:
+		if res.err != nil {
+			t.Fatalf("Act after resume returned error: %v", res.err)
+		}
+		if !strings.Contains(res.out, "User took over") || !strings.Contains(res.out, "UserPage") {
+			t.Fatalf("unexpected resume report: %q", res.out)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Act did not resume after user handed control back")
 	}
 }
 

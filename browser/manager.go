@@ -31,20 +31,21 @@ type Tab struct {
 
 // State is the snapshot of the browser the desktop panel and frontend render.
 type State struct {
-	Running    bool            `json:"running"`
-	Mode       Mode            `json:"mode"`
-	Muted      bool            `json:"muted"`
-	Scope      string          `json:"scope,omitempty"`
-	URL        string          `json:"url"`
-	Title      string          `json:"title"`
-	Active     string          `json:"active"`
-	PageWidth  int             `json:"pageWidth,omitempty"`
-	PageHeight int             `json:"pageHeight,omitempty"`
-	Tabs       []Tab           `json:"tabs"`
-	Handoff    *HandoffState   `json:"handoff,omitempty"`
-	Dialog     *DialogInfo     `json:"dialog,omitempty"`
-	Downloads  []DownloadInfo  `json:"downloads,omitempty"`
-	Waiting    []WaitingNotice `json:"waiting,omitempty"`
+	Running      bool            `json:"running"`
+	Mode         Mode            `json:"mode"`
+	Muted        bool            `json:"muted"`
+	UserTakeover bool            `json:"userTakeover,omitempty"`
+	Scope        string          `json:"scope,omitempty"`
+	URL          string          `json:"url"`
+	Title        string          `json:"title"`
+	Active       string          `json:"active"`
+	PageWidth    int             `json:"pageWidth,omitempty"`
+	PageHeight   int             `json:"pageHeight,omitempty"`
+	Tabs         []Tab           `json:"tabs"`
+	Handoff      *HandoffState   `json:"handoff,omitempty"`
+	Dialog       *DialogInfo     `json:"dialog,omitempty"`
+	Downloads    []DownloadInfo  `json:"downloads,omitempty"`
+	Waiting      []WaitingNotice `json:"waiting,omitempty"`
 }
 
 // Page is one attached page target.
@@ -55,18 +56,22 @@ type Page struct {
 	Owner     string
 	Claimed   bool // true when imported from the user's daily Chrome (detach instead of closing)
 
-	mu            sync.Mutex
-	url           string
-	title         string
-	deviceWidth   int
-	deviceHeight  int
-	audioScriptID string
-	mainWorldCtxs map[int]bool
-	refs          map[string]int // ref -> backendDOMNodeId (from the last snapshot)
-	lastSnapshot  string
-	pendingDialog *DialogInfo
-	dialogOpened  chan struct{}
-	recentDialogs []string
+	mu                sync.Mutex
+	url               string
+	title             string
+	deviceWidth       int
+	deviceHeight      int
+	audioScriptID     string
+	mainWorldCtxs     map[int]bool
+	mainFrameID       string
+	frames            map[string]frameMeta
+	frameSessions     map[string]string // targetId/frameId -> child OOPIF sessionId
+	frameTargetBySess map[string]string // child OOPIF sessionId -> targetId/frameId
+	refs              map[string]refTarget
+	lastSnapshot      string
+	pendingDialog     *DialogInfo
+	dialogOpened      chan struct{}
+	recentDialogs     []string
 }
 
 // Manager owns the single managed Chrome process and its pages. Public methods
@@ -91,13 +96,14 @@ type Manager struct {
 	cmd      *exec.Cmd
 	exitCh   <-chan error
 
-	pagesMu       sync.RWMutex
-	pages         map[string]*Page  // targetId -> page
-	order         []string          // targetIds in tab order
-	active        string            // targetId currently displayed/screencast in the panel
-	scopeActive   map[string]string // owner scope -> that conversation's active targetId
-	viewScope     string            // owner scope currently displayed in the panel ("" = all/unscoped)
-	pageBySession sync.Map          // sessionId -> *Page
+	pagesMu             sync.RWMutex
+	pages               map[string]*Page  // targetId -> page
+	order               []string          // targetIds in tab order
+	active              string            // targetId currently displayed/screencast in the panel
+	scopeActive         map[string]string // owner scope -> that conversation's active targetId
+	viewScope           string            // owner scope currently displayed in the panel ("" = all/unscoped)
+	pageBySession       sync.Map          // page sessionId -> *Page
+	ownerByFrameSession sync.Map          // child OOPIF sessionId -> owning *Page
 
 	// initialTargets are the page targets that existed when Chrome started; they
 	// are never adopted as user tabs (guarded by opMu).
@@ -119,8 +125,15 @@ type Manager struct {
 	stateSubsMu sync.RWMutex
 	stateSubs   []func(State)
 
+	actionSubsMu sync.RWMutex
+	actionSubs   []func(ActionCue)
+	actionSeq    atomic.Int64
+
 	handoffMu sync.Mutex
 	handoffs  map[string]*handoffWaiter
+
+	takeoverMu sync.Mutex
+	takeovers  map[string]*takeoverState
 
 	dlMu      sync.Mutex
 	downloads []*DownloadInfo
@@ -428,6 +441,7 @@ func (m *Manager) resetPagesLocked() {
 	m.scopeActive = map[string]string{}
 	m.pagesMu.Unlock()
 	m.pageBySession.Range(func(k, _ any) bool { m.pageBySession.Delete(k); return true })
+	m.ownerByFrameSession.Range(func(k, _ any) bool { m.ownerByFrameSession.Delete(k); return true })
 	m.subMu.Lock()
 	m.screencast = false
 	m.subMu.Unlock()
@@ -496,6 +510,7 @@ func (m *Manager) closeLocked() {
 	m.lastFrame = nil
 	m.subMu.Unlock()
 	m.resolveAllHandoffs(false)
+	m.releaseAllTakeovers()
 }
 
 // --- event handling (read goroutine; never takes opMu) ---
@@ -617,6 +632,45 @@ func (m *Manager) handleEvent(sessionID, method string, params json.RawMessage) 
 				if changed {
 					m.notifyState()
 				}
+			}
+		}
+	case "Target.attachedToTarget":
+		var p struct {
+			SessionID  string `json:"sessionId"`
+			TargetInfo struct {
+				TargetID string `json:"targetId"`
+				Type     string `json:"type"`
+			} `json:"targetInfo"`
+		}
+		if json.Unmarshal(params, &p) == nil && p.TargetInfo.Type == "iframe" && p.TargetInfo.TargetID != "" && p.SessionID != "" {
+			var owner *Page
+			if v, ok := m.pageBySession.Load(sessionID); ok {
+				owner = v.(*Page)
+			} else if v, ok := m.ownerByFrameSession.Load(sessionID); ok {
+				owner = v.(*Page)
+			}
+			if owner != nil {
+				owner.registerFrameSession(p.TargetInfo.TargetID, p.SessionID)
+				childSess := p.SessionID
+				go func() {
+					c := m.conn.Load()
+					if c == nil {
+						return
+					}
+					_ = c.call(childSess, "DOM.enable", nil, nil)
+					_ = c.call(childSess, "Accessibility.enable", nil, nil)
+					_ = c.call(childSess, "Runtime.enable", nil, nil)
+					m.enableFrameAutoAttach(c, childSess)
+				}()
+			}
+		}
+	case "Target.detachedFromTarget":
+		var p struct {
+			SessionID string `json:"sessionId"`
+		}
+		if json.Unmarshal(params, &p) == nil && p.SessionID != "" {
+			if v, ok := m.ownerByFrameSession.Load(p.SessionID); ok {
+				v.(*Page).unregisterFrameSession(p.SessionID)
 			}
 		}
 	case "Target.targetDestroyed":
@@ -839,6 +893,7 @@ func (m *Manager) removeTarget(targetID string) (existed bool, wasActive bool) {
 	m.pagesMu.Unlock()
 	if ok {
 		m.pageBySession.Delete(page.SessionID)
+		page.clearFrameSessions()
 	}
 	return ok, wasActive
 }
@@ -1028,13 +1083,15 @@ func (m *Manager) attachLocked(targetID, url, owner string) (*Page, error) {
 		return nil, err
 	}
 	page := &Page{
-		m:             m,
-		TargetID:      targetID,
-		SessionID:     res.SessionID,
-		Owner:         owner,
-		url:           url,
-		mainWorldCtxs: map[int]bool{},
-		refs:          map[string]int{},
+		m:                 m,
+		TargetID:          targetID,
+		SessionID:         res.SessionID,
+		Owner:             owner,
+		url:               url,
+		mainWorldCtxs:     map[int]bool{},
+		frameSessions:     map[string]string{},
+		frameTargetBySess: map[string]string{},
+		refs:              map[string]refTarget{},
 	}
 	m.pageBySession.Store(page.SessionID, page)
 	for _, method := range []string{"Page.enable", "DOM.enable", "Accessibility.enable", "Runtime.enable"} {
@@ -1043,6 +1100,7 @@ func (m *Manager) attachLocked(targetID, url, owner string) (*Page, error) {
 			return nil, err
 		}
 	}
+	m.enableFrameAutoAttach(c, page.SessionID)
 	m.pagesMu.Lock()
 	m.pages[targetID] = page
 	if indexOf(m.order, targetID) < 0 {
@@ -1162,14 +1220,17 @@ func (m *Manager) StateForScope(scope string) State {
 	st.Active = activeID
 	if scope != "" {
 		st.Handoff = m.handoffStateForScope(scope)
+		st.UserTakeover = m.IsTakenOver(scope)
 	} else if activePage != nil {
 		if h := m.handoffStateForScope(activePage.Owner); h != nil {
 			st.Handoff = h
 		} else {
 			st.Handoff = m.handoffStateForScope("")
 		}
+		st.UserTakeover = m.IsTakenOver(activePage.Owner)
 	} else {
 		st.Handoff = m.handoffStateForScope("")
+		st.UserTakeover = m.IsTakenOver("")
 	}
 	if activePage != nil {
 		st.Dialog = activePage.getPendingDialog()
@@ -1200,6 +1261,24 @@ func (m *Manager) waitingNotices() []WaitingNotice {
 		})
 	}
 	m.handoffMu.Unlock()
+
+	m.takeoverMu.Lock()
+	var tScopes []string
+	for sc, ts := range m.takeovers {
+		if ts != nil && ts.waiting && !seen[sc] {
+			tScopes = append(tScopes, sc)
+		}
+	}
+	sort.Strings(tScopes)
+	for _, sc := range tScopes {
+		seen[sc] = true
+		out = append(out, WaitingNotice{
+			Scope:  sc,
+			Kind:   "takeover",
+			Prompt: "已接管浏览器，操作完成后点击「交还 AI」继续",
+		})
+	}
+	m.takeoverMu.Unlock()
 
 	m.pagesMu.RLock()
 	pages := make([]*Page, 0, len(m.order))
@@ -1404,6 +1483,7 @@ func (m *Manager) CloseScope(ctx context.Context, scope string) {
 		return
 	}
 	m.ResolveHandoffForScope(scope, false)
+	m.SetTakeoverForScope(scope, false)
 
 	m.opMu.Lock()
 	if !m.alive() {
@@ -1736,6 +1816,9 @@ func (m *Manager) Open(ctx context.Context, rawURL string, newTab bool) (State, 
 	if err != nil {
 		return State{}, err
 	}
+	if _, err := m.waitIfTakenOver(ctx); err != nil {
+		return State{}, err
+	}
 	scope := ScopeFromContext(ctx)
 	m.opMu.Lock()
 	var page *Page
@@ -1823,6 +1906,9 @@ func isLocalDevHost(lower string) bool {
 // Back goes back in the scope's active page history without holding opMu across
 // the page load wait.
 func (m *Manager) Back(ctx context.Context) error {
+	if _, err := m.waitIfTakenOver(ctx); err != nil {
+		return err
+	}
 	scope := ScopeFromContext(ctx)
 	m.opMu.Lock()
 	page, err := m.ensurePageForScopeLocked(scope)
@@ -1842,6 +1928,9 @@ func (m *Manager) Back(ctx context.Context) error {
 
 // Forward goes forward in history without holding opMu across the page load wait.
 func (m *Manager) Forward(ctx context.Context) error {
+	if _, err := m.waitIfTakenOver(ctx); err != nil {
+		return err
+	}
 	scope := ScopeFromContext(ctx)
 	m.opMu.Lock()
 	page, err := m.ensurePageForScopeLocked(scope)
@@ -1862,6 +1951,9 @@ func (m *Manager) Forward(ctx context.Context) error {
 // Reload reloads the scope's active page without holding opMu across the page
 // load wait.
 func (m *Manager) Reload(ctx context.Context) error {
+	if _, err := m.waitIfTakenOver(ctx); err != nil {
+		return err
+	}
 	scope := ScopeFromContext(ctx)
 	m.opMu.Lock()
 	page, err := m.ensurePageForScopeLocked(scope)
@@ -1884,6 +1976,9 @@ func (m *Manager) Reload(ctx context.Context) error {
 func (m *Manager) Snapshot(ctx context.Context, detail, mode, query string) (string, error) {
 	if detail == "" {
 		detail = detailStandard
+	}
+	if _, err := m.waitIfTakenOver(ctx); err != nil {
+		return "", err
 	}
 	scope := ScopeFromContext(ctx)
 	m.opMu.Lock()
@@ -1944,6 +2039,11 @@ func (m *Manager) Act(ctx context.Context, actions []Action) (string, error) {
 		return "", fmt.Errorf("actions is required")
 	}
 	scope := ScopeFromContext(ctx)
+	if waited, err := m.waitIfTakenOver(ctx); err != nil {
+		return "", err
+	} else if waited {
+		return m.takeoverResumeReport(scope, 0, len(actions)), nil
+	}
 	m.opMu.Lock()
 	page, err := m.ensurePageForScopeLocked(scope)
 	if err != nil {
@@ -1985,6 +2085,13 @@ func (m *Manager) Act(ctx context.Context, actions []Action) (string, error) {
 	}
 	m.pagesMu.RUnlock()
 	for i, a := range actions {
+		if i > 0 && IsAgentContext(ctx) && m.IsTakenOver(scope) {
+			m.opMu.Unlock()
+			if _, err := m.waitIfTakenOver(ctx); err != nil {
+				return "", err
+			}
+			return m.takeoverResumeReport(scope, i, len(actions)), nil
+		}
 		if i > 0 && page.hasPendingDialog() && !strings.EqualFold(a.Type, "dialog") {
 			break
 		}
@@ -2085,6 +2192,43 @@ func (m *Manager) Act(ctx context.Context, actions []Action) (string, error) {
 	return body, nil
 }
 
+// takeoverResumeReport captures the refreshed page state after the user took
+// over the browser and handed control back, so the AI re-evaluates the updated
+// page instead of blindly clicking stale refs.
+func (m *Manager) takeoverResumeReport(scope string, completed, total int) string {
+	m.opMu.Lock()
+	page := m.activePageForScopeLocked(scope)
+	var title, url, outline string
+	if page != nil {
+		if dlg := page.getPendingDialog(); dlg != nil {
+			outline = formatPendingDialog(dlg)
+		} else {
+			page.refreshInfo()
+			if text, refs, err := page.snapshot(detailCompact, ""); err == nil {
+				page.mu.Lock()
+				page.refs = refs
+				page.lastSnapshot = text
+				page.mu.Unlock()
+				outline = text
+			}
+		}
+		page.mu.Lock()
+		title, url = page.title, page.url
+		page.mu.Unlock()
+	}
+	m.opMu.Unlock()
+	m.notifyState()
+
+	if title == "" {
+		title = url
+	}
+	header := fmt.Sprintf("User took over the browser and handed control back (%d/%d queued actions completed; remaining actions were skipped so you can inspect the updated page before acting).", completed, total)
+	if outline != "" {
+		return fmt.Sprintf("%s\nPage: %s\nURL: %s\n\n%s", header, title, url, outline)
+	}
+	return fmt.Sprintf("%s\nPage: %s\nURL: %s", header, title, url)
+}
+
 // ListTabs returns the tabs belonging to ctx's scope (or all tabs when
 // unscoped) in order.
 func (m *Manager) ListTabs(ctx context.Context) ([]Tab, error) {
@@ -2094,6 +2238,9 @@ func (m *Manager) ListTabs(ctx context.Context) ([]Tab, error) {
 // NewTab opens a blank tab owned by ctx's scope and makes it active for that
 // scope.
 func (m *Manager) NewTab(ctx context.Context) (State, error) {
+	if _, err := m.waitIfTakenOver(ctx); err != nil {
+		return State{}, err
+	}
 	scope := ScopeFromContext(ctx)
 	m.opMu.Lock()
 	err := m.ensureLocked()
@@ -2169,6 +2316,9 @@ func (m *Manager) newTabForScopeLocked(scope, url string) (*Page, error) {
 // the panel view if the panel is viewing that scope). Tabs owned by another
 // scope are rejected.
 func (m *Manager) SelectTab(ctx context.Context, id string) error {
+	if _, err := m.waitIfTakenOver(ctx); err != nil {
+		return err
+	}
 	scope := ScopeFromContext(ctx)
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
@@ -2204,6 +2354,9 @@ func (m *Manager) SelectTab(ctx context.Context, id string) error {
 // scopes cannot be closed. Closing a scope's last tab leaves the browser
 // running without switching into another scope's tab.
 func (m *Manager) CloseTab(ctx context.Context, id string) error {
+	if _, err := m.waitIfTakenOver(ctx); err != nil {
+		return err
+	}
 	scope := ScopeFromContext(ctx)
 	m.opMu.Lock()
 	defer m.opMu.Unlock()

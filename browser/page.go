@@ -11,8 +11,15 @@ import (
 
 // Action is one step of BrowserAct.
 type Action struct {
-	Type      string   `json:"type"` // click | dblclick | hover | type | press | scroll | select | check | uncheck | upload | dialog | back | forward | reload
+	Type      string   `json:"type"` // click | dblclick | rightclick | hover | drag | type | press | scroll | select | check | uncheck | upload | dialog | back | forward | reload
 	Ref       string   `json:"ref,omitempty"`
+	ToRef     string   `json:"to_ref,omitempty"`    // drag destination element ref
+	X         *float64 `json:"x,omitempty"`         // CSS viewport X coordinate (alternative to ref; drag start X)
+	Y         *float64 `json:"y,omitempty"`         // CSS viewport Y coordinate (alternative to ref; drag start Y)
+	ToX       *float64 `json:"to_x,omitempty"`      // drag destination CSS viewport X
+	ToY       *float64 `json:"to_y,omitempty"`      // drag destination CSS viewport Y
+	Button    string   `json:"button,omitempty"`    // click: left (default) | right | middle
+	Steps     int      `json:"steps,omitempty"`     // drag: interpolation steps (default 12)
 	Text      string   `json:"text,omitempty"`
 	Key       string   `json:"key,omitempty"`
 	Modifiers []string `json:"modifiers,omitempty"` // press only: cmd/ctrl/shift/alt
@@ -202,7 +209,7 @@ func (p *Page) refreshInfo() {
 }
 
 func (p *Page) innerText() (string, error) {
-	return p.evaluate("document.body ? document.body.innerText : ''")
+	return p.allVisibleText()
 }
 
 func (p *Page) axNodes() ([]axNode, error) {
@@ -219,38 +226,85 @@ func (p *Page) axNodes() ([]axNode, error) {
 	return res.Nodes, nil
 }
 
-func (p *Page) snapshot(detail, query string) (string, map[string]int, error) {
-	nodes, err := p.axNodes()
+func (p *Page) snapshot(detail, query string) (string, map[string]refTarget, error) {
+	c := p.conn()
+	if c == nil {
+		return "", nil, fmt.Errorf("browser is not running")
+	}
+	mainID, _, childMetas := p.collectFrames()
+	mainNodes, err := p.axNodesForFrame(c, p.SessionID, mainID, false)
 	if err != nil {
 		return "", nil, err
 	}
-	text, refs := formatAX(nodes, detail, query)
+	var children []childFrameAX
+	byOwner := map[frameOwnerKey]*childFrameAX{}
+	if len(childMetas) > 0 {
+		children = make([]childFrameAX, 0, len(childMetas))
+		for _, meta := range childMetas {
+			isOOPIF := meta.SessionID != p.SessionID
+			cnodes, cerr := p.axNodesForFrame(c, meta.SessionID, meta.ID, isOOPIF)
+			if cerr != nil || len(cnodes) == 0 {
+				continue
+			}
+			children = append(children, childFrameAX{meta: meta, nodes: cnodes})
+		}
+		for i := range children {
+			cf := &children[i]
+			if cf.meta.OwnerBackendID > 0 && cf.meta.ParentSession != "" {
+				byOwner[frameOwnerKey{sessionID: cf.meta.ParentSession, backendID: cf.meta.OwnerBackendID}] = cf
+			}
+		}
+	}
+	text, refs := formatMultiFrameAX(mainNodes, p.SessionID, mainID, children, byOwner, detail, query)
 	return text, refs, nil
 }
 
-func (p *Page) lookupRef(ref string) (int, error) {
+func (p *Page) lookupRef(ref string) (refTarget, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if id, ok := p.refs[ref]; ok {
-		return id, nil
+	if target, ok := p.refs[ref]; ok {
+		if target.SessionID == "" {
+			target.SessionID = p.SessionID
+		}
+		return target, nil
 	}
-	return 0, fmt.Errorf("unknown element ref %q — take a fresh BrowserSnapshot first", ref)
+	return refTarget{}, fmt.Errorf("unknown element ref %q — take a fresh BrowserSnapshot first", ref)
+}
+
+func (p *Page) resolvePoint(ref string, x, y *float64) (float64, float64, error) {
+	if strings.TrimSpace(ref) != "" {
+		return p.centerOfRef(strings.TrimSpace(ref))
+	}
+	if x != nil && y != nil {
+		return *x, *y, nil
+	}
+	return 0, 0, fmt.Errorf("requires ref or both x and y coordinates")
 }
 
 // doAction executes one BrowserAct step.
 func (p *Page) doAction(ctx context.Context, a Action) error {
 	switch strings.ToLower(a.Type) {
 	case "click":
-		return p.clickRef(ctx, a.Ref)
+		return p.clickTarget(ctx, a.Ref, a.X, a.Y, a.Button)
+	case "rightclick":
+		return p.clickTarget(ctx, a.Ref, a.X, a.Y, "right")
 	case "dblclick":
-		return p.doubleClickRef(ctx, a.Ref)
+		return p.doubleClickTarget(ctx, a.Ref, a.X, a.Y)
 	case "hover":
-		return p.hoverRef(ctx, a.Ref)
+		return p.hoverTarget(ctx, a.Ref, a.X, a.Y)
+	case "drag":
+		return p.dragTarget(ctx, a)
 	case "type":
-		if a.Ref != "" {
-			if err := p.clickRef(ctx, a.Ref); err != nil {
+		if strings.TrimSpace(a.Ref) != "" || (a.X != nil && a.Y != nil) {
+			x, y, err := p.resolvePoint(a.Ref, a.X, a.Y)
+			if err != nil {
 				return err
 			}
+			p.emitCue(ctx, "type", "输入", x, y, 0, 0)
+			p.mouseMove(x, y)
+			p.mouseButton("mousePressed", x, y, "left")
+			p.mouseButton("mouseReleased", x, y, "left")
+			p.sleepUnlocked(ctx, 80*time.Millisecond)
 		}
 		p.insertText(a.Text)
 		p.settle(ctx)
@@ -260,11 +314,14 @@ func (p *Page) doAction(ctx context.Context, a Action) error {
 		p.settle(ctx)
 		return nil
 	case "scroll":
-		if a.Ref != "" {
-			_, _, err := p.centerOfRef(a.Ref)
+		if strings.TrimSpace(a.Ref) != "" && strings.TrimSpace(a.Direction) == "" {
+			x, y, err := p.centerOfRef(strings.TrimSpace(a.Ref))
+			if err == nil {
+				p.emitCue(ctx, "scroll", "滚动", x, y, 0, 0)
+			}
 			return err
 		}
-		return p.scroll(ctx, a.Direction, a.Amount)
+		return p.scrollAt(ctx, a.Ref, a.X, a.Y, a.Direction, a.Amount)
 	case "select":
 		return p.selectRef(ctx, a.Ref, a.Value, a.Label)
 	case "check":
@@ -287,7 +344,7 @@ func (p *Page) doAction(ctx context.Context, a Action) error {
 	case "reload":
 		return p.reload(ctx)
 	default:
-		return fmt.Errorf("unknown action type %q (want click, dblclick, hover, type, press, scroll, select, check, uncheck, upload, dialog, back, forward or reload)", a.Type)
+		return fmt.Errorf("unknown action type %q (want click, dblclick, rightclick, hover, drag, type, press, scroll, select, check, uncheck, upload, dialog, back, forward or reload)", a.Type)
 	}
 }
 
@@ -298,15 +355,16 @@ func (p *Page) settle(ctx context.Context) {
 	p.waitReadyUnlocked(ctx, 5*time.Second)
 }
 
-// centerOfRef scrolls the element to the viewport center and returns its center
-// point in CSS pixels. Center, not top edge: scrollIntoViewIfNeeded aligns the
-// element to the top, where a fixed site header (bilibili's nav, most sticky
-// toolbars) covers it and the click lands on the header instead of the element.
+// centerOfRef scrolls the element (and any ancestor iframes) to the viewport
+// center and returns its center point in top-level CSS viewport pixels.
+// Center, not top edge: scrollIntoViewIfNeeded aligns the element to the top,
+// where a fixed site header covers it and the click lands on the header instead
+// of the element.
 func (p *Page) centerOfRef(ref string) (float64, float64, error) {
 	if ref == "" {
 		return 0, 0, fmt.Errorf("ref is required (take a fresh BrowserSnapshot first)")
 	}
-	backendID, err := p.lookupRef(ref)
+	target, err := p.lookupRef(ref)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -314,57 +372,72 @@ func (p *Page) centerOfRef(ref string) (float64, float64, error) {
 	if c == nil {
 		return 0, 0, fmt.Errorf("browser is not running")
 	}
+
+	// Scroll ancestor iframes into view first and compute their cumulative
+	// top-level viewport offset.
+	offX, offY := p.frameViewportOffset(c, target.FrameID, true)
+	inChildFrame := len(p.ancestorFrames(target.FrameID)) > 0
+
 	var resolved struct {
 		Object struct {
 			ObjectID string `json:"objectId"`
 		} `json:"object"`
 	}
-	if c.call(p.SessionID, "DOM.resolveNode", map[string]any{"backendNodeId": backendID}, &resolved) == nil && resolved.Object.ObjectID != "" {
+	if c.call(target.SessionID, "DOM.resolveNode", map[string]any{"backendNodeId": target.BackendDOMNodeID}, &resolved) == nil && resolved.Object.ObjectID != "" {
 		defer func() {
-			_ = c.call(p.SessionID, "Runtime.releaseObject", map[string]any{"objectId": resolved.Object.ObjectID}, nil)
+			_ = c.call(target.SessionID, "Runtime.releaseObject", map[string]any{"objectId": resolved.Object.ObjectID}, nil)
 		}()
-		_ = c.call(p.SessionID, "Runtime.callFunctionOn", map[string]any{
+		_ = c.call(target.SessionID, "Runtime.callFunctionOn", map[string]any{
 			"objectId":            resolved.Object.ObjectID,
 			"functionDeclaration": "function(){ const el = this.scrollIntoView ? this : this.parentElement; if (el && el.scrollIntoView) el.scrollIntoView({block:'center', inline:'center', behavior:'instant'}); }",
 			"returnByValue":       true,
 		}, nil)
-	} else {
-		_ = c.call(p.SessionID, "DOM.scrollIntoViewIfNeeded", map[string]any{"backendNodeId": backendID}, nil)
-	}
-	var box struct {
-		Model struct {
-			Border []float64 `json:"border"`
-		} `json:"model"`
-	}
-	if err := c.call(p.SessionID, "DOM.getBoxModel", map[string]any{"backendNodeId": backendID}, &box); err == nil && len(box.Model.Border) >= 8 {
-		q := box.Model.Border
-		return (q[0] + q[2] + q[4] + q[6]) / 4, (q[1] + q[3] + q[5] + q[7]) / 4, nil
-	}
-	// Fallback to getBoundingClientRect for SVG/inline nodes where getBoxModel fails.
-	if resolved.Object.ObjectID != "" {
+		// Recompute ancestor offset in case scrolling the inner element also scrolled the outer page.
+		if inChildFrame {
+			offX, offY = p.frameViewportOffset(c, target.FrameID, false)
+		}
+		// getBoundingClientRect is always relative to the element's own frame
+		// viewport (whether main frame, same-origin iframe, or OOPIF), so adding
+		// offX/offY consistently produces exact top-level viewport coordinates.
 		var rectRes struct {
 			Result struct {
 				Value string `json:"value"`
 			} `json:"result"`
 		}
-		if c.call(p.SessionID, "Runtime.callFunctionOn", map[string]any{
+		if c.call(target.SessionID, "Runtime.callFunctionOn", map[string]any{
 			"objectId":            resolved.Object.ObjectID,
 			"functionDeclaration": "function(){ const el = this.getBoundingClientRect ? this : this.parentElement; if (!el || !el.getBoundingClientRect) return ''; const r = el.getBoundingClientRect(); if (r.width <= 0 || r.height <= 0) return ''; return JSON.stringify([r.left + r.width/2, r.top + r.height/2]); }",
 			"returnByValue":       true,
 		}, &rectRes) == nil && rectRes.Result.Value != "" {
 			var pt [2]float64
 			if json.Unmarshal([]byte(rectRes.Result.Value), &pt) == nil {
-				return pt[0], pt[1], nil
+				return pt[0] + offX, pt[1] + offY, nil
 			}
 		}
+	} else {
+		_ = c.call(target.SessionID, "DOM.scrollIntoViewIfNeeded", map[string]any{"backendNodeId": target.BackendDOMNodeID}, nil)
+	}
+	var box struct {
+		Model struct {
+			Border []float64 `json:"border"`
+		} `json:"model"`
+	}
+	if err := c.call(target.SessionID, "DOM.getBoxModel", map[string]any{"backendNodeId": target.BackendDOMNodeID}, &box); err == nil && len(box.Model.Border) >= 8 {
+		q := box.Model.Border
+		cx, cy := (q[0]+q[2]+q[4]+q[6])/4, (q[1]+q[3]+q[5]+q[7])/4
+		if target.SessionID != p.SessionID {
+			cx += offX
+			cy += offY
+		}
+		return cx, cy, nil
 	}
 	return 0, 0, fmt.Errorf("element %s has no clickable box (hidden or detached?)", ref)
 }
 
-// callOnRef resolves an element ref to a remote object and runs fnDecl with
-// `this` bound to it, returning the function's value as JSON text.
+// callOnRef resolves an element ref to a remote object in its owning CDP
+// session (main page or OOPIF) and runs fnDecl with `this` bound to it.
 func (p *Page) callOnRef(ref, fnDecl string, args ...any) (string, error) {
-	backendID, err := p.lookupRef(ref)
+	target, err := p.lookupRef(ref)
 	if err != nil {
 		return "", err
 	}
@@ -377,14 +450,14 @@ func (p *Page) callOnRef(ref, fnDecl string, args ...any) (string, error) {
 			ObjectID string `json:"objectId"`
 		} `json:"object"`
 	}
-	if err := c.call(p.SessionID, "DOM.resolveNode", map[string]any{"backendNodeId": backendID}, &resolved); err != nil {
+	if err := c.call(target.SessionID, "DOM.resolveNode", map[string]any{"backendNodeId": target.BackendDOMNodeID}, &resolved); err != nil {
 		return "", fmt.Errorf("element %s is gone (take a fresh BrowserSnapshot): %w", ref, err)
 	}
 	if resolved.Object.ObjectID == "" {
 		return "", fmt.Errorf("element %s is gone (take a fresh BrowserSnapshot)", ref)
 	}
 	defer func() {
-		_ = c.call(p.SessionID, "Runtime.releaseObject", map[string]any{"objectId": resolved.Object.ObjectID}, nil)
+		_ = c.call(target.SessionID, "Runtime.releaseObject", map[string]any{"objectId": resolved.Object.ObjectID}, nil)
 	}()
 	arguments := make([]map[string]any, 0, len(args))
 	for _, a := range args {
@@ -406,7 +479,7 @@ func (p *Page) callOnRef(ref, fnDecl string, args ...any) (string, error) {
 	if len(arguments) > 0 {
 		params["arguments"] = arguments
 	}
-	if err := c.call(p.SessionID, "Runtime.callFunctionOn", params, &res); err != nil {
+	if err := c.call(target.SessionID, "Runtime.callFunctionOn", params, &res); err != nil {
 		return "", err
 	}
 	if res.ExceptionDetails != nil {
@@ -415,23 +488,38 @@ func (p *Page) callOnRef(ref, fnDecl string, args ...any) (string, error) {
 	return res.Result.Value, nil
 }
 
-func (p *Page) clickRef(ctx context.Context, ref string) error {
-	x, y, err := p.centerOfRef(ref)
+func (p *Page) clickTarget(ctx context.Context, ref string, xPtr, yPtr *float64, button string) error {
+	x, y, err := p.resolvePoint(ref, xPtr, yPtr)
 	if err != nil {
 		return err
 	}
+	btn := strings.ToLower(strings.TrimSpace(button))
+	if btn == "" {
+		btn = "left"
+	}
+	switch btn {
+	case "left", "right", "middle":
+	default:
+		return fmt.Errorf("unknown mouse button %q (want left, right or middle)", button)
+	}
+	cueKind, cueLabel := "click", "点击"
+	if btn == "right" {
+		cueKind, cueLabel = "rightclick", "右键"
+	}
+	p.emitCue(ctx, cueKind, cueLabel, x, y, 0, 0)
 	p.mouseMove(x, y)
-	p.mouseButton("mousePressed", x, y, "left")
-	p.mouseButton("mouseReleased", x, y, "left")
+	p.mouseButton("mousePressed", x, y, btn)
+	p.mouseButton("mouseReleased", x, y, btn)
 	p.settle(ctx)
 	return nil
 }
 
-func (p *Page) doubleClickRef(ctx context.Context, ref string) error {
-	x, y, err := p.centerOfRef(ref)
+func (p *Page) doubleClickTarget(ctx context.Context, ref string, xPtr, yPtr *float64) error {
+	x, y, err := p.resolvePoint(ref, xPtr, yPtr)
 	if err != nil {
 		return err
 	}
+	p.emitCue(ctx, "dblclick", "双击", x, y, 0, 0)
 	p.mouseMove(x, y)
 	p.mouseButtonAt("mousePressed", x, y, "left", 1)
 	p.mouseButtonAt("mouseReleased", x, y, "left", 1)
@@ -441,14 +529,53 @@ func (p *Page) doubleClickRef(ctx context.Context, ref string) error {
 	return nil
 }
 
-func (p *Page) hoverRef(ctx context.Context, ref string) error {
-	x, y, err := p.centerOfRef(ref)
+func (p *Page) hoverTarget(ctx context.Context, ref string, xPtr, yPtr *float64) error {
+	x, y, err := p.resolvePoint(ref, xPtr, yPtr)
 	if err != nil {
 		return err
 	}
+	p.emitCue(ctx, "hover", "悬停", x, y, 0, 0)
 	p.mouseMove(x, y)
 	// Hover menus usually open on the next animation frame.
 	p.sleepUnlocked(ctx, 150*time.Millisecond)
+	return nil
+}
+
+func (p *Page) dragTarget(ctx context.Context, a Action) error {
+	x1, y1, err := p.resolvePoint(a.Ref, a.X, a.Y)
+	if err != nil {
+		return fmt.Errorf("drag start: %w", err)
+	}
+	x2, y2, err := p.resolvePoint(a.ToRef, a.ToX, a.ToY)
+	if err != nil {
+		return fmt.Errorf("drag destination (to_ref or to_x/to_y): %w", err)
+	}
+	steps := a.Steps
+	if steps <= 0 {
+		steps = 12
+	}
+	if steps < 2 {
+		steps = 2
+	}
+	if steps > 40 {
+		steps = 40
+	}
+	p.emitCue(ctx, "drag", "拖拽", x1, y1, x2, y2)
+	p.mouseMove(x1, y1)
+	p.mouseButtonFull("mousePressed", x1, y1, "left", 1, 1)
+	for i := 1; i <= steps; i++ {
+		if ctx.Err() != nil {
+			p.mouseButtonFull("mouseReleased", x1+(x2-x1)*float64(i-1)/float64(steps), y1+(y2-y1)*float64(i-1)/float64(steps), "left", 1, 0)
+			return ctx.Err()
+		}
+		t := float64(i) / float64(steps)
+		ix := x1 + (x2-x1)*t
+		iy := y1 + (y2-y1)*t
+		p.mouseMoveButtons(ix, iy, 1)
+		sleepCtx(ctx, 12*time.Millisecond)
+	}
+	p.mouseButtonFull("mouseReleased", x2, y2, "left", 1, 0)
+	p.settle(ctx)
 	return nil
 }
 
@@ -526,6 +653,7 @@ func (p *Page) checkRef(ctx context.Context, ref string, want bool) error {
 	if err != nil {
 		return err
 	}
+	p.emitCue(ctx, "click", "勾选", x, y, 0, 0)
 	p.mouseMove(x, y)
 	p.mouseButton("mousePressed", x, y, "left")
 	p.mouseButton("mouseReleased", x, y, "left")
@@ -557,7 +685,7 @@ func (p *Page) uploadRef(ctx context.Context, ref string, files []string) error 
 	if err := json.Unmarshal([]byte(out), &st); err != nil || st.Tag != "input" || st.Type != "file" {
 		return fmt.Errorf("element %s is not a file upload input", ref)
 	}
-	backendID, err := p.lookupRef(ref)
+	target, err := p.lookupRef(ref)
 	if err != nil {
 		return err
 	}
@@ -565,8 +693,8 @@ func (p *Page) uploadRef(ctx context.Context, ref string, files []string) error 
 	if c == nil {
 		return fmt.Errorf("browser is not running")
 	}
-	if err := c.call(p.SessionID, "DOM.setFileInputFiles", map[string]any{
-		"files": files, "backendNodeId": backendID,
+	if err := c.call(target.SessionID, "DOM.setFileInputFiles", map[string]any{
+		"files": files, "backendNodeId": target.BackendDOMNodeID,
 	}, nil); err != nil {
 		return fmt.Errorf("upload %s: %w", ref, err)
 	}
@@ -574,7 +702,7 @@ func (p *Page) uploadRef(ctx context.Context, ref string, files []string) error 
 	return nil
 }
 
-func (p *Page) scroll(ctx context.Context, direction string, amount float64) error {
+func (p *Page) scrollAt(ctx context.Context, ref string, xPtr, yPtr *float64, direction string, amount float64) error {
 	if amount <= 0 {
 		amount = 400
 	}
@@ -591,19 +719,32 @@ func (p *Page) scroll(ctx context.Context, direction string, amount float64) err
 	default:
 		return fmt.Errorf("unknown scroll direction %q", direction)
 	}
-	raw, err := p.evaluate("JSON.stringify({w: innerWidth, h: innerHeight})")
-	if err != nil {
-		return err
+	var sx, sy float64
+	if xPtr != nil && yPtr != nil {
+		sx, sy = *xPtr, *yPtr
+	} else if strings.TrimSpace(ref) != "" {
+		cx, cy, err := p.centerOfRef(strings.TrimSpace(ref))
+		if err != nil {
+			return err
+		}
+		sx, sy = cx, cy
+	} else {
+		raw, err := p.evaluate("JSON.stringify({w: innerWidth, h: innerHeight})")
+		if err != nil {
+			return err
+		}
+		var sz struct {
+			W float64 `json:"w"`
+			H float64 `json:"h"`
+		}
+		_ = json.Unmarshal([]byte(raw), &sz)
+		if sz.W == 0 || sz.H == 0 {
+			sz.W, sz.H = 800, 600
+		}
+		sx, sy = sz.W/2, sz.H/2
 	}
-	var sz struct {
-		W float64 `json:"w"`
-		H float64 `json:"h"`
-	}
-	_ = json.Unmarshal([]byte(raw), &sz)
-	if sz.W == 0 || sz.H == 0 {
-		sz.W, sz.H = 800, 600
-	}
-	p.wheel(sz.W/2, sz.H/2, dx, dy)
+	p.emitCue(ctx, "scroll", "滚动", sx, sy, 0, 0)
+	p.wheel(sx, sy, dx, dy)
 	p.settle(ctx)
 	return nil
 }

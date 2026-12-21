@@ -23,6 +23,27 @@ type HandoffState struct {
 	Prompt string `json:"prompt"`
 }
 
+// ActionCue describes an agent-driven spatial action (click, drag, hover, etc.)
+// so the desktop browser panel can render a short-lived visual highlight where
+// the AI acted.
+type ActionCue struct {
+	Scope string  `json:"scope,omitempty"`
+	Kind  string  `json:"kind"` // click | dblclick | rightclick | hover | drag | type | scroll
+	X     float64 `json:"x"`
+	Y     float64 `json:"y"`
+	ToX   float64 `json:"toX,omitempty"`
+	ToY   float64 `json:"toY,omitempty"`
+	PageW float64 `json:"pageW,omitempty"`
+	PageH float64 `json:"pageH,omitempty"`
+	Label string  `json:"label,omitempty"`
+	Seq   int64   `json:"seq"`
+}
+
+type takeoverState struct {
+	ch      chan struct{}
+	waiting bool // true once an AI tool call is blocked waiting for user handback
+}
+
 // DialogInfo describes an open JavaScript dialog (confirm, prompt, beforeunload)
 // that is waiting for a user or agent decision.
 type DialogInfo struct {
@@ -235,6 +256,163 @@ func (m *Manager) handoffStateForScope(scope string) *HandoffState {
 		return nil
 	}
 	return &HandoffState{Active: true, Prompt: w.prompt}
+}
+
+// --- User-initiated takeover (pause AI anytime, hand back when ready) ---
+
+// SetTakeoverForScope toggles user-initiated manual control for scope.
+// When active=true, AI tool calls targeting scope pause cleanly before acting
+// while direct user interactions in the browser panel continue unhindered.
+// When active=false, paused AI calls resume (and any AI-initiated handoff for
+// scope is also completed so a single "交还 AI" control works in both cases).
+func (m *Manager) SetTakeoverForScope(scope string, active bool) {
+	scope = strings.TrimSpace(scope)
+	changed := false
+	if active {
+		m.takeoverMu.Lock()
+		if m.takeovers == nil {
+			m.takeovers = map[string]*takeoverState{}
+		}
+		if m.takeovers[scope] == nil {
+			m.takeovers[scope] = &takeoverState{ch: make(chan struct{})}
+			changed = true
+		}
+		m.takeoverMu.Unlock()
+		if changed {
+			m.notifyState()
+		}
+		return
+	}
+
+	m.takeoverMu.Lock()
+	ts := m.takeovers[scope]
+	if ts != nil {
+		delete(m.takeovers, scope)
+		close(ts.ch)
+		changed = true
+	}
+	m.takeoverMu.Unlock()
+	// If the AI itself was paused in Handoff, clicking "交还 AI" finishes that too.
+	m.ResolveHandoffForScope(scope, true)
+	if changed {
+		m.notifyState()
+	}
+}
+
+// IsTakenOver reports whether the user currently holds manual takeover for scope.
+func (m *Manager) IsTakenOver(scope string) bool {
+	scope = strings.TrimSpace(scope)
+	m.takeoverMu.Lock()
+	defer m.takeoverMu.Unlock()
+	if m.takeovers[scope] != nil {
+		return true
+	}
+	if scope != "" && m.takeovers[""] != nil {
+		return true
+	}
+	return false
+}
+
+func (m *Manager) releaseAllTakeovers() {
+	m.takeoverMu.Lock()
+	list := make([]*takeoverState, 0, len(m.takeovers))
+	for sc, ts := range m.takeovers {
+		delete(m.takeovers, sc)
+		if ts != nil {
+			list = append(list, ts)
+		}
+	}
+	m.takeoverMu.Unlock()
+	for _, ts := range list {
+		close(ts.ch)
+	}
+	if len(list) > 0 {
+		m.notifyState()
+	}
+}
+
+// waitIfTakenOver pauses an agent-driven browser call while the user holds
+// manual takeover for ctx's scope. Returns waited=true if the call actually
+// paused and waited for the user to hand control back. Must NOT be called with
+// opMu held so the user retains instant interactive control.
+func (m *Manager) waitIfTakenOver(ctx context.Context) (bool, error) {
+	if !IsAgentContext(ctx) {
+		return false, nil
+	}
+	scope := ScopeFromContext(ctx)
+	waited := false
+	for {
+		m.takeoverMu.Lock()
+		ts := m.takeovers[scope]
+		if ts == nil && scope != "" {
+			ts = m.takeovers[""]
+		}
+		if ts == nil {
+			m.takeoverMu.Unlock()
+			return waited, nil
+		}
+		ch := ts.ch
+		notify := !ts.waiting
+		ts.waiting = true
+		m.takeoverMu.Unlock()
+		if notify {
+			m.notifyState()
+		}
+		waited = true
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return true, ctx.Err()
+		}
+	}
+}
+
+// --- Visual action cues (highlight where AI clicked/dragged in the panel) ---
+
+// AddActionListener registers fn to be called whenever an AI tool performs a
+// spatial action on a page (click, dblclick, rightclick, hover, drag, type, scroll).
+func (m *Manager) AddActionListener(fn func(ActionCue)) {
+	m.actionSubsMu.Lock()
+	m.actionSubs = append(m.actionSubs, fn)
+	m.actionSubsMu.Unlock()
+}
+
+func (m *Manager) emitActionCue(cue ActionCue) {
+	m.actionSubsMu.RLock()
+	subs := append([]func(ActionCue){}, m.actionSubs...)
+	m.actionSubsMu.RUnlock()
+	if len(subs) == 0 {
+		return
+	}
+	cue.Seq = m.actionSeq.Add(1)
+	for _, fn := range subs {
+		fn(cue)
+	}
+}
+
+func (p *Page) emitCue(ctx context.Context, kind, label string, x, y, toX, toY float64) {
+	if p == nil || p.m == nil || !IsAgentContext(ctx) {
+		return
+	}
+	p.mu.Lock()
+	pw, ph := float64(p.deviceWidth), float64(p.deviceHeight)
+	p.mu.Unlock()
+	if pw <= 0 || ph <= 0 {
+		if p.m.viewportSet {
+			pw, ph = float64(p.m.viewport.Width), float64(p.m.viewport.Height)
+		}
+	}
+	p.m.emitActionCue(ActionCue{
+		Scope: p.Owner,
+		Kind:  kind,
+		X:     x,
+		Y:     y,
+		ToX:   toX,
+		ToY:   toY,
+		PageW: pw,
+		PageH: ph,
+		Label: label,
+	})
 }
 
 // --- JavaScript Dialogs ---

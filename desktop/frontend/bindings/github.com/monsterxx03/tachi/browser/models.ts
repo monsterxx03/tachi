@@ -70,6 +70,7 @@ export interface State {
     "running": boolean;
     "mode": Mode;
     "muted": boolean;
+    "userTakeover"?: boolean;
     "scope"?: string;
     "url": string;
     "title": string;
@@ -97,13 +98,13 @@ export interface Tab {
 
 /**
  * WaitingNotice summarizes one conversation scope that currently needs user
- * attention in the browser (human handoff or a blocking JS dialog).
+ * attention in the browser (human handoff, user takeover, or a blocking JS dialog).
  */
 export interface WaitingNotice {
     "scope": string;
 
     /**
-     * handoff | dialog
+     * handoff | takeover | dialog
      */
     "kind": string;
     "prompt": string;

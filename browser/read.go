@@ -16,6 +16,9 @@ func (m *Manager) ReadElement(ctx context.Context, ref string) (string, error) {
 	if ref == "" {
 		return "", fmt.Errorf("ref is required (e.g. e12 from the last BrowserSnapshot)")
 	}
+	if _, err := m.waitIfTakenOver(ctx); err != nil {
+		return "", err
+	}
 	scope := ScopeFromContext(ctx)
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
@@ -113,6 +116,9 @@ func formatElementInfo(ref string, info elementInfo) string {
 // filtered by query. It is the cheap way to answer "what can I click through
 // to" without reading the whole tree.
 func (m *Manager) Links(ctx context.Context, detail, query string) (string, error) {
+	if _, err := m.waitIfTakenOver(ctx); err != nil {
+		return "", err
+	}
 	scope := ScopeFromContext(ctx)
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
@@ -127,6 +133,39 @@ func (m *Manager) Links(ctx context.Context, detail, query string) (string, erro
 	var links [][2]string
 	if err := json.Unmarshal([]byte(raw), &links); err != nil {
 		return "", fmt.Errorf("links: unexpected result %q", truncRunes(raw, 200))
+	}
+	// Also collect links inside cross-origin OOPIFs.
+	if _, _, children := page.collectFrames(); len(children) > 0 {
+		seenSess := map[string]bool{page.SessionID: true}
+		seenPair := make(map[string]bool, len(links))
+		for _, l := range links {
+			seenPair[l[0]+"\t"+l[1]] = true
+		}
+		for _, cf := range children {
+			if cf.SessionID == "" || seenSess[cf.SessionID] || len(links) >= 400 {
+				continue
+			}
+			seenSess[cf.SessionID] = true
+			subRaw, serr := page.evaluateInSession(cf.SessionID, "("+linksFn+")()")
+			if serr != nil {
+				continue
+			}
+			var sub [][2]string
+			if json.Unmarshal([]byte(subRaw), &sub) != nil {
+				continue
+			}
+			for _, l := range sub {
+				key := l[0] + "\t" + l[1]
+				if seenPair[key] {
+					continue
+				}
+				seenPair[key] = true
+				links = append(links, l)
+				if len(links) >= 400 {
+					break
+				}
+			}
+		}
 	}
 	q := strings.ToLower(strings.TrimSpace(query))
 	limit := detailCharLimit(detail)
@@ -159,26 +198,38 @@ func (m *Manager) Links(ctx context.Context, detail, query string) (string, erro
 }
 
 const linksFn = `function() {
-  const isVisible = (el) => {
-    if (el.hidden) return false;
-    const cs = getComputedStyle(el);
-    if (cs.display === 'none' || cs.visibility === 'hidden') return false;
-    const r = el.getBoundingClientRect();
-    return r.width > 0 || r.height > 0;
-  };
   const out = [];
   const seen = new Set();
-  for (const a of document.querySelectorAll('a[href]')) {
-    if (!isVisible(a)) continue;
-    const href = a.href || '';
-    if (!href || href.indexOf('javascript:') === 0) continue;
-    const text = (a.innerText || a.getAttribute('aria-label') || a.title || '').trim().replace(/\s+/g, ' ');
-    const line = text + '\t' + href;
-    if (seen.has(line)) continue;
-    seen.add(line);
-    out.push([text.slice(0, 120), href]);
-    if (out.length >= 400) break;
-  }
+  const walk = (doc, depth) => {
+    if (!doc || depth > 4 || out.length >= 400) return;
+    const win = doc.defaultView || window;
+    const isVisible = (el) => {
+      if (el.hidden) return false;
+      const cs = win.getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 || r.height > 0;
+    };
+    for (const a of doc.querySelectorAll('a[href]')) {
+      if (!isVisible(a)) continue;
+      const href = a.href || '';
+      if (!href || href.indexOf('javascript:') === 0) continue;
+      const text = (a.innerText || a.getAttribute('aria-label') || a.title || '').trim().replace(/\s+/g, ' ');
+      const line = text + '\t' + href;
+      if (seen.has(line)) continue;
+      seen.add(line);
+      out.push([text.slice(0, 120), href]);
+      if (out.length >= 400) return;
+    }
+    for (const f of doc.querySelectorAll('iframe')) {
+      try {
+        const r = f.getBoundingClientRect();
+        if (r.width < 2 || r.height < 2) continue;
+        if (f.contentDocument) walk(f.contentDocument, depth + 1);
+      } catch (e) {}
+    }
+  };
+  walk(document, 0);
   return JSON.stringify(out);
 }`
 
@@ -186,6 +237,9 @@ const linksFn = `function() {
 // current values and state, so the model can see what a form already holds
 // before acting on it. Refs come from BrowserSnapshot.
 func (m *Manager) FormFields(ctx context.Context, detail string) (string, error) {
+	if _, err := m.waitIfTakenOver(ctx); err != nil {
+		return "", err
+	}
 	scope := ScopeFromContext(ctx)
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
@@ -200,6 +254,28 @@ func (m *Manager) FormFields(ctx context.Context, detail string) (string, error)
 	var fields []formField
 	if err := json.Unmarshal([]byte(raw), &fields); err != nil {
 		return "", fmt.Errorf("forms: unexpected result %q", truncRunes(raw, 200))
+	}
+	// Also collect form fields inside cross-origin OOPIFs.
+	if _, _, children := page.collectFrames(); len(children) > 0 {
+		seenSess := map[string]bool{page.SessionID: true}
+		for _, cf := range children {
+			if cf.SessionID == "" || seenSess[cf.SessionID] || len(fields) >= 120 {
+				continue
+			}
+			seenSess[cf.SessionID] = true
+			subRaw, serr := page.evaluateInSession(cf.SessionID, "("+formFieldsFn+")()")
+			if serr != nil {
+				continue
+			}
+			var sub []formField
+			if json.Unmarshal([]byte(subRaw), &sub) != nil {
+				continue
+			}
+			fields = append(fields, sub...)
+			if len(fields) > 120 {
+				fields = fields[:120]
+			}
+		}
 	}
 	if len(fields) == 0 {
 		return "(no form fields on this page)", nil
@@ -219,47 +295,59 @@ func (m *Manager) FormFields(ctx context.Context, detail string) (string, error)
 }
 
 const formFieldsFn = `function() {
-  const isVisible = (el) => {
-    if (el.hidden) return false;
-    const cs = getComputedStyle(el);
-    if (cs.display === 'none' || cs.visibility === 'hidden') return false;
-    const r = el.getBoundingClientRect();
-    return r.width > 0 || r.height > 0;
-  };
-  const labelFor = (el) => {
-    let l = el.getAttribute('aria-label') || el.getAttribute('placeholder') || '';
-    if (!l && el.id) {
+  const out = [];
+  const walk = (doc, depth) => {
+    if (!doc || depth > 4 || out.length >= 120) return;
+    const win = doc.defaultView || window;
+    const isVisible = (el) => {
+      if (el.hidden) return false;
+      const cs = win.getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 || r.height > 0;
+    };
+    const labelFor = (el) => {
+      let l = el.getAttribute('aria-label') || el.getAttribute('placeholder') || '';
+      if (!l && el.id) {
+        try {
+          const lab = doc.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+          if (lab) l = lab.innerText;
+        } catch (e) {}
+      }
+      if (!l && el.closest) {
+        const wrap = el.closest('label');
+        if (wrap) l = wrap.innerText;
+      }
+      if (!l) l = el.getAttribute('name') || '';
+      return (l || '').trim().replace(/\s+/g, ' ').slice(0, 100);
+    };
+    for (const el of doc.querySelectorAll('input, textarea, select')) {
+      const tag = el.tagName.toLowerCase();
+      const type = (el.type || '').toLowerCase();
+      if (tag === 'input' && type === 'hidden') continue;
+      if (!isVisible(el)) continue;
+      const f = {tag: tag, type: tag === 'select' ? '' : type, label: labelFor(el)};
+      if (tag === 'select') {
+        f.value = Array.from(el.selectedOptions).map(o => o.text.trim()).join(', ');
+        f.options = Array.from(el.options).slice(0, 40).map(o => o.text.trim());
+      } else if (type === 'checkbox' || type === 'radio') {
+        f.checked = el.checked;
+      } else {
+        f.value = type === 'password' ? (el.value ? '(filled)' : '') : (el.value || '').slice(0, 100);
+      }
+      if (el.disabled) f.disabled = true;
+      out.push(f);
+      if (out.length >= 120) return;
+    }
+    for (const f of doc.querySelectorAll('iframe')) {
       try {
-        const lab = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
-        if (lab) l = lab.innerText;
+        const r = f.getBoundingClientRect();
+        if (r.width < 2 || r.height < 2) continue;
+        if (f.contentDocument) walk(f.contentDocument, depth + 1);
       } catch (e) {}
     }
-    if (!l && el.closest) {
-      const wrap = el.closest('label');
-      if (wrap) l = wrap.innerText;
-    }
-    if (!l) l = el.getAttribute('name') || '';
-    return (l || '').trim().replace(/\s+/g, ' ').slice(0, 100);
   };
-  const out = [];
-  for (const el of document.querySelectorAll('input, textarea, select')) {
-    const tag = el.tagName.toLowerCase();
-    const type = (el.type || '').toLowerCase();
-    if (tag === 'input' && type === 'hidden') continue;
-    if (!isVisible(el)) continue;
-    const f = {tag: tag, type: tag === 'select' ? '' : type, label: labelFor(el)};
-    if (tag === 'select') {
-      f.value = Array.from(el.selectedOptions).map(o => o.text.trim()).join(', ');
-      f.options = Array.from(el.options).slice(0, 40).map(o => o.text.trim());
-    } else if (type === 'checkbox' || type === 'radio') {
-      f.checked = el.checked;
-    } else {
-      f.value = type === 'password' ? (el.value ? '(filled)' : '') : (el.value || '').slice(0, 100);
-    }
-    if (el.disabled) f.disabled = true;
-    out.push(f);
-    if (out.length >= 120) break;
-  }
+  walk(document, 0);
   return JSON.stringify(out);
 }`
 

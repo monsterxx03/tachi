@@ -200,3 +200,53 @@ func TestBrowserStreamServerModeSwitchToAttach(t *testing.T) {
 		t.Errorf("persisted modes = %v, want [attach]", persisted)
 	}
 }
+
+func TestBrowserStreamServerTakeoverToggle(t *testing.T) {
+	mgr := browser.New(t.TempDir())
+	mgr.SetChromePath("/nonexistent-tachi-chrome-binary")
+	defer mgr.Close()
+
+	srv, err := newBrowserStreamServer(mgr)
+	if err != nil {
+		t.Fatalf("newBrowserStreamServer: %v", err)
+	}
+	defer srv.close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	ws, _, err := websocket.Dial(ctx, srv.url+"&scope=conv-a", nil)
+	if err != nil {
+		t.Fatalf("websocket.Dial: %v", err)
+	}
+	defer ws.Close(websocket.StatusNormalClosure, "")
+
+	waitTakeover := func(want bool) {
+		t.Helper()
+		for {
+			typ, data, err := ws.Read(ctx)
+			if err != nil {
+				t.Fatalf("ws.Read waiting for userTakeover=%v: %v", want, err)
+			}
+			if typ != websocket.MessageText {
+				continue
+			}
+			var msg struct {
+				Type  string        `json:"type"`
+				State browser.State `json:"state"`
+			}
+			if json.Unmarshal(data, &msg) == nil && msg.Type == "state" && msg.State.UserTakeover == want {
+				return
+			}
+		}
+	}
+
+	if err := ws.Write(ctx, websocket.MessageText, []byte(`{"type":"takeover","active":true}`)); err != nil {
+		t.Fatalf("ws.Write takeover on: %v", err)
+	}
+	waitTakeover(true)
+
+	if err := ws.Write(ctx, websocket.MessageText, []byte(`{"type":"takeover","active":false}`)); err != nil {
+		t.Fatalf("ws.Write takeover off: %v", err)
+	}
+	waitTakeover(false)
+}
