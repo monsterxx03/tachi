@@ -68,3 +68,29 @@ func TestToolArgsTitleBash(t *testing.T) {
 		})
 	}
 }
+
+func TestToolArgsSummaryBrowser(t *testing.T) {
+	tests := []struct {
+		tool string
+		args string
+		want string
+	}{
+		{ToolNameBrowserOpen, `{"url":"https://example.com"}`, "https://example.com"},
+		{ToolNameBrowserOpen, `{"url":"https://example.com","new_tab":true}`, "[新标签] https://example.com"},
+		{ToolNameBrowserSnapshot, `{}`, "tree"},
+		{ToolNameBrowserSnapshot, `{"mode":"links","query":"docs","detail":"compact"}`, `links "docs" (compact)`},
+		{ToolNameBrowserSnapshot, `{"mode":"element","ref":"e12"}`, "element e12"},
+		{ToolNameBrowserAct, `{"actions":[{"type":"click","ref":"e1"},{"type":"type","ref":"e2","text":"hello"},{"type":"press","key":"a","modifiers":["cmd"]}]}`, `click e1, type e2 "hello", press cmd+a`},
+		{ToolNameBrowserWait, `{"text":"Loaded","url":"/done"}`, `等待 "Loaded" · URL 含 "/done"`},
+		{ToolNameBrowserWait, `{"text":"loading","gone":true}`, `等待消失 "loading"`},
+		{ToolNameBrowserTabs, `{"action":"select","tab_id":"t1"}`, "select t1"},
+	}
+	for _, tt := range tests {
+		if got := ToolArgsSummary(tt.tool, tt.args); got != tt.want {
+			t.Errorf("ToolArgsSummary(%s, %s) = %q, want %q", tt.tool, tt.args, got, tt.want)
+		}
+		if title := ToolArgsTitle(tt.tool, tt.args); title == "" {
+			t.Errorf("ToolArgsTitle(%s, %s) returned empty", tt.tool, tt.args)
+		}
+	}
+}

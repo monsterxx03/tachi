@@ -52,8 +52,9 @@ func (p *Page) conn() *cdpConn {
 	return p.m.conn.Load()
 }
 
-// navigate loads url and waits for the page to finish loading.
-func (p *Page) navigate(ctx context.Context, url string) error {
+// navigateStart sends Page.navigate without waiting for load completion so
+// callers can release opMu before waiting.
+func (p *Page) navigateStart(ctx context.Context, url string) error {
 	c := p.conn()
 	if c == nil {
 		return fmt.Errorf("browser is not running")
@@ -67,27 +68,20 @@ func (p *Page) navigate(ctx context.Context, url string) error {
 	if res.ErrorText != "" {
 		return fmt.Errorf("navigate %s: %s", url, res.ErrorText)
 	}
-	p.waitReady(ctx, 15*time.Second)
-	p.refreshInfo()
 	return nil
 }
 
-func (p *Page) reload(ctx context.Context) error {
+func (p *Page) reloadStart(ctx context.Context) error {
 	c := p.conn()
 	if c == nil {
 		return fmt.Errorf("browser is not running")
 	}
-	if err := c.callContext(ctx, p.SessionID, "Page.reload", nil, nil); err != nil {
-		return err
-	}
-	p.waitReady(ctx, 15*time.Second)
-	p.refreshInfo()
-	return nil
+	return c.callContext(ctx, p.SessionID, "Page.reload", nil, nil)
 }
 
-// historyDelta moves delta steps through the session history (-1 back, +1
-// forward) and waits for the target page to load.
-func (p *Page) historyDelta(ctx context.Context, delta int) error {
+// historyDeltaStart navigates delta steps through session history (-1 back, +1
+// forward) without waiting for load completion.
+func (p *Page) historyDeltaStart(ctx context.Context, delta int) error {
 	c := p.conn()
 	if c == nil {
 		return fmt.Errorf("browser is not running")
@@ -105,10 +99,23 @@ func (p *Page) historyDelta(ctx context.Context, delta int) error {
 	if idx < 0 || idx >= len(res.Entries) {
 		return fmt.Errorf("no more history in that direction")
 	}
-	if err := c.callContext(ctx, p.SessionID, "Page.navigateToHistoryEntry", map[string]any{"entryId": res.Entries[idx].ID}, nil); err != nil {
+	return c.callContext(ctx, p.SessionID, "Page.navigateToHistoryEntry", map[string]any{"entryId": res.Entries[idx].ID}, nil)
+}
+
+func (p *Page) reload(ctx context.Context) error {
+	if err := p.reloadStart(ctx); err != nil {
 		return err
 	}
-	p.waitReady(ctx, 15*time.Second)
+	p.waitReadyUnlocked(ctx, 15*time.Second)
+	p.refreshInfo()
+	return nil
+}
+
+func (p *Page) historyDelta(ctx context.Context, delta int) error {
+	if err := p.historyDeltaStart(ctx, delta); err != nil {
+		return err
+	}
+	p.waitReadyUnlocked(ctx, 15*time.Second)
 	p.refreshInfo()
 	return nil
 }
@@ -143,12 +150,12 @@ func (p *Page) evaluateCtx(ctx context.Context, expr string) (string, error) {
 }
 
 // waitReady polls document.readyState until it is complete, the budget runs
-// out, or ctx is cancelled. Errors are ignored: a navigation in flight makes
-// evaluate fail for a moment, and the next poll picks up the new document.
+// out, the tab disappears, or ctx is cancelled. Must be called WITHOUT opMu
+// held so heavy pages never freeze panel input or tab switching.
 func (p *Page) waitReady(ctx context.Context, budget time.Duration) {
 	deadline := time.Now().Add(budget)
 	for time.Now().Before(deadline) {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || !p.m.hasPage(p.TargetID) {
 			return
 		}
 		state, err := p.evaluateCtx(ctx, "document.readyState")
@@ -157,6 +164,22 @@ func (p *Page) waitReady(ctx context.Context, budget time.Duration) {
 		}
 		sleepCtx(ctx, 100*time.Millisecond)
 	}
+}
+
+// waitReadyUnlocked temporarily releases m.opMu while waiting for readyState so
+// panel interactions (clicking tabs, closing tabs, scrolling) stay responsive
+// during long page loads inside Act. Caller holds m.opMu.
+func (p *Page) waitReadyUnlocked(ctx context.Context, budget time.Duration) {
+	p.m.opMu.Unlock()
+	p.waitReady(ctx, budget)
+	p.m.opMu.Lock()
+}
+
+// sleepUnlocked temporarily releases m.opMu while sleeping. Caller holds m.opMu.
+func (p *Page) sleepUnlocked(ctx context.Context, d time.Duration) {
+	p.m.opMu.Unlock()
+	sleepCtx(ctx, d)
+	p.m.opMu.Lock()
 }
 
 func (p *Page) refreshInfo() {
@@ -261,10 +284,10 @@ func (p *Page) doAction(ctx context.Context, a Action) error {
 }
 
 // settle gives the page a moment to react (navigation, re-render) before the
-// next snapshot is taken.
+// next snapshot is taken, without holding opMu across the wait.
 func (p *Page) settle(ctx context.Context) {
-	sleepCtx(ctx, 200*time.Millisecond)
-	p.waitReady(ctx, 5*time.Second)
+	p.sleepUnlocked(ctx, 200*time.Millisecond)
+	p.waitReadyUnlocked(ctx, 5*time.Second)
 }
 
 // centerOfRef scrolls the element to the viewport center and returns its center
@@ -289,12 +312,14 @@ func (p *Page) centerOfRef(ref string) (float64, float64, error) {
 		} `json:"object"`
 	}
 	if c.call(p.SessionID, "DOM.resolveNode", map[string]any{"backendNodeId": backendID}, &resolved) == nil && resolved.Object.ObjectID != "" {
+		defer func() {
+			_ = c.call(p.SessionID, "Runtime.releaseObject", map[string]any{"objectId": resolved.Object.ObjectID}, nil)
+		}()
 		_ = c.call(p.SessionID, "Runtime.callFunctionOn", map[string]any{
 			"objectId":            resolved.Object.ObjectID,
-			"functionDeclaration": "function(){ this.scrollIntoView({block:'center', inline:'center', behavior:'instant'}); }",
+			"functionDeclaration": "function(){ const el = this.scrollIntoView ? this : this.parentElement; if (el && el.scrollIntoView) el.scrollIntoView({block:'center', inline:'center', behavior:'instant'}); }",
 			"returnByValue":       true,
 		}, nil)
-		_ = c.call(p.SessionID, "Runtime.releaseObject", map[string]any{"objectId": resolved.Object.ObjectID}, nil)
 	} else {
 		_ = c.call(p.SessionID, "DOM.scrollIntoViewIfNeeded", map[string]any{"backendNodeId": backendID}, nil)
 	}
@@ -303,14 +328,29 @@ func (p *Page) centerOfRef(ref string) (float64, float64, error) {
 			Border []float64 `json:"border"`
 		} `json:"model"`
 	}
-	if err := c.call(p.SessionID, "DOM.getBoxModel", map[string]any{"backendNodeId": backendID}, &box); err != nil {
-		return 0, 0, fmt.Errorf("element %s has no clickable box (hidden or detached?): %w", ref, err)
+	if err := c.call(p.SessionID, "DOM.getBoxModel", map[string]any{"backendNodeId": backendID}, &box); err == nil && len(box.Model.Border) >= 8 {
+		q := box.Model.Border
+		return (q[0] + q[2] + q[4] + q[6]) / 4, (q[1] + q[3] + q[5] + q[7]) / 4, nil
 	}
-	q := box.Model.Border
-	if len(q) < 8 {
-		return 0, 0, fmt.Errorf("element %s has no box", ref)
+	// Fallback to getBoundingClientRect for SVG/inline nodes where getBoxModel fails.
+	if resolved.Object.ObjectID != "" {
+		var rectRes struct {
+			Result struct {
+				Value string `json:"value"`
+			} `json:"result"`
+		}
+		if c.call(p.SessionID, "Runtime.callFunctionOn", map[string]any{
+			"objectId":            resolved.Object.ObjectID,
+			"functionDeclaration": "function(){ const el = this.getBoundingClientRect ? this : this.parentElement; if (!el || !el.getBoundingClientRect) return ''; const r = el.getBoundingClientRect(); if (r.width <= 0 || r.height <= 0) return ''; return JSON.stringify([r.left + r.width/2, r.top + r.height/2]); }",
+			"returnByValue":       true,
+		}, &rectRes) == nil && rectRes.Result.Value != "" {
+			var pt [2]float64
+			if json.Unmarshal([]byte(rectRes.Result.Value), &pt) == nil {
+				return pt[0], pt[1], nil
+			}
+		}
 	}
-	return (q[0] + q[2] + q[4] + q[6]) / 4, (q[1] + q[3] + q[5] + q[7]) / 4, nil
+	return 0, 0, fmt.Errorf("element %s has no clickable box (hidden or detached?)", ref)
 }
 
 // callOnRef resolves an element ref to a remote object and runs fnDecl with
@@ -400,7 +440,7 @@ func (p *Page) hoverRef(ctx context.Context, ref string) error {
 	}
 	p.mouseMove(x, y)
 	// Hover menus usually open on the next animation frame.
-	sleepCtx(ctx, 150*time.Millisecond)
+	p.sleepUnlocked(ctx, 150*time.Millisecond)
 	return nil
 }
 
@@ -561,13 +601,37 @@ func (p *Page) scroll(ctx context.Context, direction string, amount float64) err
 }
 
 func (p *Page) mouseMove(x, y float64) {
+	p.mouseMoveButtons(x, y, 0)
+}
+
+func (p *Page) mouseMoveButtons(x, y float64, buttons int) {
 	c := p.conn()
 	if c == nil {
 		return
 	}
+	btn := "none"
+	switch {
+	case buttons&1 != 0:
+		btn = "left"
+	case buttons&2 != 0:
+		btn = "right"
+	case buttons&4 != 0:
+		btn = "middle"
+	}
 	_ = c.call(p.SessionID, "Input.dispatchMouseEvent", map[string]any{
-		"type": "mouseMoved", "x": x, "y": y, "button": "none", "buttons": 0,
+		"type": "mouseMoved", "x": x, "y": y, "button": btn, "buttons": buttons,
 	}, nil)
+}
+
+func buttonBit(button string) int {
+	switch button {
+	case "right":
+		return 2
+	case "middle":
+		return 4
+	default:
+		return 1
+	}
 }
 
 func (p *Page) mouseButton(kind string, x, y float64, button string) {
@@ -575,6 +639,14 @@ func (p *Page) mouseButton(kind string, x, y float64, button string) {
 }
 
 func (p *Page) mouseButtonAt(kind string, x, y float64, button string, count int) {
+	buttons := 0
+	if kind == "mousePressed" {
+		buttons = buttonBit(button)
+	}
+	p.mouseButtonFull(kind, x, y, button, count, buttons)
+}
+
+func (p *Page) mouseButtonFull(kind string, x, y float64, button string, count, buttons int) {
 	c := p.conn()
 	if c == nil {
 		return
@@ -582,9 +654,8 @@ func (p *Page) mouseButtonAt(kind string, x, y float64, button string, count int
 	if button == "" {
 		button = "left"
 	}
-	buttons := 0
-	if kind == "mousePressed" {
-		buttons = 1
+	if count <= 0 {
+		count = 1
 	}
 	_ = c.call(p.SessionID, "Input.dispatchMouseEvent", map[string]any{
 		"type": kind, "x": x, "y": y, "button": button, "buttons": buttons, "clickCount": count,
@@ -676,8 +747,6 @@ func (p *Page) pressKeyMods(name string, mods []string) {
 			d.Code = "Key" + ch
 		case r[0] >= '0' && r[0] <= '9':
 			d.Code = "Digit" + ch
-		default:
-			return
 		}
 		def = d
 	}
@@ -686,12 +755,17 @@ func (p *Page) pressKeyMods(name string, mods []string) {
 		"windowsVirtualKeyCode": def.VK, "nativeVirtualKeyCode": def.VK,
 		"modifiers": mask,
 	}
+	// Preserve text for Shift-only special keys (e.g. Shift+Enter newline in
+	// textareas); omit text when Alt/Ctrl/Cmd is held.
+	if def.Text != "" && mask&(1|2|4) == 0 {
+		down["text"] = def.Text
+	}
 	up := map[string]any{
 		"type": "keyUp", "key": def.Key, "code": def.Code,
 		"windowsVirtualKeyCode": def.VK, "nativeVirtualKeyCode": def.VK,
 		"modifiers": mask,
 	}
-	// Browser-level shortcuts (cmd/ctrl+a, cmd/ctrl+z) are not reachable from a
+	// Browser-level shortcuts (cmd/ctrl+a, cmd/ctrl+z, ...) are not reachable from a
 	// raw key event in headless Chrome; the editing command is the one that
 	// actually selects/undoes in the focused field.
 	if mask&(2|4) != 0 {
@@ -699,11 +773,56 @@ func (p *Page) pressKeyMods(name string, mods []string) {
 		case "a":
 			down["commands"] = []string{"selectAll"}
 		case "z":
-			down["commands"] = []string{"undo"}
+			if mask&8 != 0 {
+				down["commands"] = []string{"redo"}
+			} else {
+				down["commands"] = []string{"undo"}
+			}
+		case "y":
+			down["commands"] = []string{"redo"}
+		case "c":
+			down["commands"] = []string{"copy"}
+		case "x":
+			down["commands"] = []string{"cut"}
+		case "v":
+			down["commands"] = []string{"paste"}
 		}
 	}
 	_ = c.call(p.SessionID, "Input.dispatchKeyEvent", down, nil)
 	_ = c.call(p.SessionID, "Input.dispatchKeyEvent", up, nil)
+}
+
+// copySelection reads the current text selection (never reading password inputs).
+// When cut is true and non-empty text is selected inside an editable control, it
+// also deletes the selection.
+func (p *Page) copySelection(cut bool) (string, error) {
+	const fn = `(function(doCut){
+		const el = document.activeElement;
+		if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) {
+			const type = (el.type || '').toLowerCase();
+			if (type === 'password') return '';
+			const start = el.selectionStart, end = el.selectionEnd;
+			if (typeof start === 'number' && typeof end === 'number' && end > start) {
+				const txt = el.value.slice(start, end);
+				if (doCut && !el.readOnly && !el.disabled) {
+					el.setRangeText('', start, end, 'start');
+					el.dispatchEvent(new Event('input', {bubbles: true}));
+				}
+				return txt;
+			}
+		}
+		const sel = window.getSelection ? window.getSelection() : null;
+		const txt = sel ? sel.toString() : '';
+		if (doCut && txt) {
+			try { document.execCommand('delete'); } catch (e) {}
+		}
+		return txt;
+	})`
+	arg := "false"
+	if cut {
+		arg = "true"
+	}
+	return p.evaluate(fn + "(" + arg + ")")
 }
 
 func (p *Page) insertText(text string) {

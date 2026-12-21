@@ -1,0 +1,90 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/monsterxx03/tachi/browser"
+)
+
+func TestBrowserStreamServerAuthAndErrorFeedback(t *testing.T) {
+	mgr := browser.New(t.TempDir())
+	// Point to a non-existent binary so the test stays fast, offline, and never
+	// touches the user's real Chrome profile while also exercising startup error reporting.
+	mgr.SetChromePath("/nonexistent-tachi-chrome-binary")
+	defer mgr.Close()
+
+	srv, err := newBrowserStreamServer(mgr)
+	if err != nil {
+		t.Fatalf("newBrowserStreamServer: %v", err)
+	}
+	defer srv.close()
+
+	// Missing/wrong token must be rejected with 403.
+	badURL := strings.Replace(srv.url, "ws://", "http://", 1)
+	badURL = strings.Split(badURL, "?")[0] + "?token=wrong"
+	resp, err := http.Get(badURL)
+	if err != nil {
+		t.Fatalf("http.Get: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", resp.StatusCode)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	ws, _, err := websocket.Dial(ctx, srv.url, nil)
+	if err != nil {
+		t.Fatalf("websocket.Dial: %v", err)
+	}
+	defer ws.Close(websocket.StatusNormalClosure, "")
+
+	// Sending a disallowed scheme must return a JSON error message instead of
+	// being swallowed silently, and ping must be answered with pong immediately.
+	if err := ws.Write(ctx, websocket.MessageText, []byte(`{"type":"ping"}`)); err != nil {
+		t.Fatalf("ws.Write ping: %v", err)
+	}
+	if err := ws.Write(ctx, websocket.MessageText, []byte(`{"type":"nav","url":"file:///etc/passwd"}`)); err != nil {
+		t.Fatalf("ws.Write: %v", err)
+	}
+	gotState := false
+	gotStartErr := false
+	gotNavErr := false
+	gotPong := false
+	for !gotState || !gotStartErr || !gotNavErr || !gotPong {
+		typ, data, err := ws.Read(ctx)
+		if err != nil {
+			t.Fatalf("ws.Read (gotState=%v gotStartErr=%v gotNavErr=%v gotPong=%v): %v", gotState, gotStartErr, gotNavErr, gotPong, err)
+		}
+		if typ != websocket.MessageText {
+			continue
+		}
+		var msg struct {
+			Type    string `json:"type"`
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(data, &msg) != nil {
+			continue
+		}
+		switch msg.Type {
+		case "state":
+			gotState = true
+		case "pong":
+			gotPong = true
+		case "error":
+			if strings.Contains(msg.Message, "unsupported url scheme") {
+				gotNavErr = true
+			}
+			if strings.Contains(msg.Message, "start chrome") {
+				gotStartErr = true
+			}
+		}
+	}
+}

@@ -92,6 +92,32 @@ func ToolArgsSummary(name, argsJSON string) string {
 		if t, ok := args["title"].(string); ok && strings.TrimSpace(t) != "" {
 			return strings.TrimSpace(t)
 		}
+	case ToolNameBrowserOpen:
+		if u, ok := args["url"].(string); ok && u != "" {
+			if nt, _ := args["new_tab"].(bool); nt {
+				return "[新标签] " + u
+			}
+			return u
+		}
+	case ToolNameBrowserSnapshot:
+		return browserSnapshotSummary(args)
+	case ToolNameBrowserAct:
+		if s := browserActSummary(args); s != "" {
+			return s
+		}
+	case ToolNameBrowserWait:
+		if s := browserWaitSummary(args); s != "" {
+			return s
+		}
+	case ToolNameBrowserTabs:
+		action, _ := args["action"].(string)
+		if action == "" {
+			action = "list"
+		}
+		if id, _ := args["tab_id"].(string); id != "" {
+			return action + " " + id
+		}
+		return action
 	}
 	// Fallback: format all top-level arguments for unknown tools.
 	return formatFullArgs(args)
@@ -155,6 +181,10 @@ func ToolArgsTitle(name, argsJSON string) string {
 		if m, ok := args["message"].(string); ok {
 			return TruncateForTitle(m, 50)
 		}
+	case ToolNameBrowserOpen, ToolNameBrowserSnapshot, ToolNameBrowserAct, ToolNameBrowserWait, ToolNameBrowserTabs:
+		if s := ToolArgsSummary(name, argsJSON); s != "" {
+			return TruncateForTitle(s, 60)
+		}
 	}
 	// Fallback: use the first key=value pair from the args.
 	return formatFullArgsTitle(args)
@@ -203,4 +233,111 @@ func formatFullArgsTitle(args map[string]any) string {
 		return TruncateForTitle(k+": "+s, 50)
 	}
 	return ""
+}
+
+func browserSnapshotSummary(args map[string]any) string {
+	mode, _ := args["mode"].(string)
+	if mode == "" {
+		mode = "tree"
+	}
+	parts := []string{mode}
+	if ref, _ := args["ref"].(string); ref != "" {
+		parts = append(parts, ref)
+	}
+	if q, _ := args["query"].(string); strings.TrimSpace(q) != "" {
+		parts = append(parts, fmt.Sprintf("%q", q))
+	}
+	if detail, _ := args["detail"].(string); detail != "" && detail != "standard" {
+		parts = append(parts, "("+detail+")")
+	}
+	return strings.Join(parts, " ")
+}
+
+func browserActSummary(args map[string]any) string {
+	raw, ok := args["actions"].([]any)
+	if !ok || len(raw) == 0 {
+		return ""
+	}
+	var parts []string
+	for i, item := range raw {
+		if i >= 4 {
+			parts = append(parts, fmt.Sprintf("+%d", len(raw)-i))
+			break
+		}
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		typ, _ := m["type"].(string)
+		if typ == "" {
+			continue
+		}
+		ref, _ := m["ref"].(string)
+		switch typ {
+		case "type":
+			txt, _ := m["text"].(string)
+			txt = strutil.TruncateFitted(txt, 24)
+			if ref != "" {
+				parts = append(parts, fmt.Sprintf("type %s %q", ref, txt))
+			} else {
+				parts = append(parts, fmt.Sprintf("type %q", txt))
+			}
+		case "press":
+			key, _ := m["key"].(string)
+			if mods, ok := m["modifiers"].([]any); ok && len(mods) > 0 {
+				var ms []string
+				for _, mv := range mods {
+					if s, ok := mv.(string); ok && s != "" {
+						ms = append(ms, s)
+					}
+				}
+				if len(ms) > 0 {
+					key = strings.Join(ms, "+") + "+" + key
+				}
+			}
+			parts = append(parts, "press "+key)
+		case "scroll":
+			if ref != "" {
+				parts = append(parts, "scroll "+ref)
+			} else if dir, _ := m["direction"].(string); dir != "" {
+				parts = append(parts, "scroll "+dir)
+			} else {
+				parts = append(parts, "scroll")
+			}
+		case "select":
+			opt, _ := m["label"].(string)
+			if opt == "" {
+				opt, _ = m["value"].(string)
+			}
+			if ref != "" && opt != "" {
+				parts = append(parts, fmt.Sprintf("select %s %q", ref, strutil.TruncateFitted(opt, 24)))
+			} else if ref != "" {
+				parts = append(parts, "select "+ref)
+			} else {
+				parts = append(parts, "select")
+			}
+		default:
+			if ref != "" {
+				parts = append(parts, typ+" "+ref)
+			} else {
+				parts = append(parts, typ)
+			}
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+func browserWaitSummary(args map[string]any) string {
+	var parts []string
+	if txt, _ := args["text"].(string); strings.TrimSpace(txt) != "" {
+		if gone, _ := args["gone"].(bool); gone {
+			parts = append(parts, fmt.Sprintf("等待消失 %q", strutil.TruncateFitted(txt, 30)))
+		} else {
+			parts = append(parts, fmt.Sprintf("等待 %q", strutil.TruncateFitted(txt, 30)))
+		}
+	}
+	if u, _ := args["url"].(string); strings.TrimSpace(u) != "" {
+		parts = append(parts, fmt.Sprintf("URL 含 %q", strutil.TruncateFitted(u, 30)))
+	}
+	return strings.Join(parts, " · ")
 }

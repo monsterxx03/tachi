@@ -235,6 +235,7 @@ export interface ProcessSummary {
   sent: number // SendFile — shown at the turn's tail, so the row must not call them 其它
   commands: number // Bash
   searches: number // Grep / Glob / WebSearch / WebFetch / MCP search
+  browsers: number // BrowserOpen / BrowserSnapshot / BrowserAct / BrowserTabs / BrowserWait
   other: number // everything else (SubAgent, SavePlan, Skill, …)
 }
 
@@ -325,7 +326,7 @@ export function turnView(parts: Part[] | undefined, opts: TurnViewOptions = {}):
     })
   }
 
-  const summary: ProcessSummary = { steps: 0, thinking: 0, notes: 0, failed: 0, files: 0, edits: 0, sent: 0, commands: 0, searches: 0, other: 0 }
+  const summary: ProcessSummary = { steps: 0, thinking: 0, notes: 0, failed: 0, files: 0, edits: 0, sent: 0, commands: 0, searches: 0, browsers: 0, other: 0 }
   const folded: IndexedPart[] = []
   const exposed: IndexedPart[] = []
   const attachments: IndexedPart[] = []
@@ -436,6 +437,13 @@ function countTool(s: ProcessSummary, name: string): void {
     case 'MCPSearchTools':
       s.searches++
       return
+    case 'BrowserOpen':
+    case 'BrowserSnapshot':
+    case 'BrowserAct':
+    case 'BrowserTabs':
+    case 'BrowserWait':
+      s.browsers++
+      return
   }
   if (name.startsWith('mcp__')) s.searches++
   else s.other++
@@ -449,6 +457,7 @@ export function processSummaryLine(s: ProcessSummary): string {
   if (s.sent) bits.push(`发了 ${s.sent} 个文件`)
   if (s.commands) bits.push(`跑了 ${s.commands} 条命令`)
   if (s.searches) bits.push(`搜了 ${s.searches} 次`)
+  if (s.browsers) bits.push(`操作了 ${s.browsers} 次浏览器`)
   if (s.other) bits.push(`其它 ${s.other}`)
   if (s.notes > 0) bits.push(`含 ${s.notes} 段过程说明`)
   return bits.join(' · ')

@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -152,13 +153,17 @@ func reapStaleProfileHolder(profile string) {
 		return
 	}
 	_ = p.Kill()
+	// SingletonLock is a symlink whose target does not exist on disk, so os.Stat
+	// always fails immediately; poll the PID with signal 0 until it is gone, then
+	// clear any dangling lock file left behind by SIGKILL.
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if _, err := os.Stat(filepath.Join(profile, "SingletonLock")); err != nil {
-			return
+		if err := p.Signal(syscall.Signal(0)); err != nil {
+			break
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+	_ = os.Remove(filepath.Join(profile, "SingletonLock"))
 }
 
 func readDevToolsActivePort(path string) (port, wsPath string, err error) {

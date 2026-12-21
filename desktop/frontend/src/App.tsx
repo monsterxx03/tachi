@@ -1152,6 +1152,8 @@ function App() {
   // transcript's scroll offset), and coming back must not cost any of it. The file view takes the
   // CONTENT COLUMN (the chat is inert under it); the settings page covers the whole window.
   const [view, setView] = useState<'chat' | 'settings' | 'file' | 'cron' | 'remote'>('chat')
+  const viewRef = useRef(view)
+  viewRef.current = view
   // ⌘F over the conversation. It is the LOWEST host in find.tsx's stack (the chat mounts first), so
   // any overlay or panel on top keeps the key for itself — the rule that lets a preview, a review's
   // pane or the file view search its own text. While either other view is up the chat is not the
@@ -1226,9 +1228,11 @@ function App() {
   const [terminalOpenBySession, setTerminalOpenBySession] = useState<Record<string, boolean>>({})
   const terminalOpen = !!(currentId && terminalOpenBySession[currentId])
   // Managed browser panel (PoC): a single right-column slot, opened manually from the titlebar or
-  // automatically when the agent uses the browser tools (agent:browser_state).
+  // automatically when the agent launches/opens a page in the browser.
   const [browserOpen, setBrowserOpen] = useState(false)
+  const [browserRunning, setBrowserRunning] = useState(false)
   const browserOpenRef = useRef(false)
+  const browserRunningRef = useRef(false)
   const setSelectedTerminal = useCallback((name: string) => {
     const sid = currentIdRef.current
     if (!sid) return
@@ -1328,10 +1332,11 @@ function App() {
     AgentService.SetFilePreviewPanelWidth(px).catch(() => {})
   }, [])
   // Opening a preview from anywhere in the conversation (attachment card, reply link, diff panel,
-  // plan panel) lands here — one slot, one column (previewopen.ts).
+  // plan panel) lands here — one slot, one column (previewopen.ts). Keeping browserOpen intact
+  // lets closing the preview restore the browser panel (same as file tree / terminal), while
+  // `!preview && browserOpen` unmounts BrowserPanel during preview so screencasting pauses.
   useEffect(() => onOpenPreview((target) => {
     setPreview(target)
-    if (target) setBrowserOpen(false)
   }), [])
   useEffect(() => { browserOpenRef.current = browserOpen }, [browserOpen])
   const setBrowserVisible = useCallback((open: boolean) => {
@@ -1346,12 +1351,28 @@ function App() {
       AgentService.SetOneOffPanelOpen(false).catch(() => {})
     }
   }, [])
-  // The agent started using the managed browser: bring the panel up so the user can watch.
+  // Track managed browser liveness for the titlebar indicator. Only auto-open on the
+  // stopped -> running transition (first launch) or when the current session explicitly calls
+  // BrowserOpen — never on background title/URL updates after the user closed the panel.
   useEffect(() => {
-    const off = Events.On('agent:browser_state', () => {
-      if (!browserOpenRef.current) setBrowserVisible(true)
+    const canAutoOpen = () => viewRef.current === 'chat' || viewRef.current === 'file'
+    const offState = Events.On('agent:browser_state', (ev: { data?: { running?: boolean } }) => {
+      const running = !!ev?.data?.running
+      const wasRunning = browserRunningRef.current
+      browserRunningRef.current = running
+      setBrowserRunning(running)
+      if (running && !wasRunning && !browserOpenRef.current && canAutoOpen()) {
+        setBrowserVisible(true)
+      }
     })
-    return () => off?.()
+    const offEvent = Events.On('agent:event', (ev: { data?: { sessionId?: string; event?: { Type?: string; ToolName?: string } } }) => {
+      const payload = ev?.data
+      if (!payload || payload.sessionId !== currentIdRef.current) return
+      if (payload.event?.Type === 'tool_call_start' && payload.event?.ToolName === 'BrowserOpen') {
+        if (!browserOpenRef.current && canAutoOpen()) setBrowserVisible(true)
+      }
+    })
+    return () => { offState?.(); offEvent?.() }
   }, [setBrowserVisible])
   // A preview belongs to the conversation it was opened in (relative links resolve against that
   // session's workspace); switching conversations closes it.
@@ -3650,8 +3671,6 @@ function App() {
   // 选区菜单点「引用」之后，把内容以缩略引用块放入输入框，人留在原地继续读、继续选。
   // 只在普通会话里启用（受管只读会话没有输入框）。若当前在文件视图或全屏预览浮层里，
   // 输入框被盖在下面，顺手弹一条轻提示确认已经放进去。
-  const viewRef = useRef(view)
-  viewRef.current = view
   useEffect(() => {
     if (managedSession) return
     return onQuoteSelection((q) => {
@@ -4059,9 +4078,9 @@ function App() {
                   : terminalOpen ? '收起终端面板' : `展开终端面板（${MOD_KEY}J）`}>
                 <Icon as={Terminal} size={ICON_MD} />
               </button>
-              <button className={`sidebar-toggle browser-toggle no-drag ${browserOpen ? '' : 'is-collapsed'}`}
+              <button className={`sidebar-toggle browser-toggle no-drag ${browserOpen ? '' : 'is-collapsed'} ${browserRunning ? 'has-live' : ''}`}
                 onClick={() => setBrowserVisible(!browserOpen)}
-                title={browserOpen ? '收起浏览器面板' : '展开浏览器面板'}>
+                title={browserOpen ? '收起浏览器面板' : browserRunning ? '展开浏览器面板（运行中）' : '展开浏览器面板'}>
                 <Icon as={Globe} size={ICON_MD} />
               </button>
               <button className={`sidebar-toggle oneoff-toggle no-drag ${oneoffOpen ? '' : 'is-collapsed'}`}

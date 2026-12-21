@@ -4,14 +4,13 @@
 // (AgentService.BrowserStreamURL) and paints them on a canvas. Mouse, wheel
 // and keyboard input are sent back as JSON messages, plus resize so Chrome lays
 // the page out at the panel's CSS size. State messages carry url/title/tabs.
-//
-// This is deliberately minimal: no permission UI, no devtools, no annotations.
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ArrowLeft, RotateCw, X, Plus } from 'lucide-react'
+import { ArrowLeft, ArrowRight, ExternalLink, RotateCw, X, Plus } from 'lucide-react'
 import { AgentService } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import { Icon, ICON_SM, ICON_XS } from './icons'
-import { clampPanelWidth as clampSharedWidth, imeActive, panelRoom as panelRoomFor } from './lib'
+import { clampPanelWidth as clampSharedWidth, copyText, imeActive, panelRoom as panelRoomFor } from './lib'
+import { IS_MAC, isMod } from './platform'
 
 // Width bounds mirror the other right-column panels: the panel's width is a display choice kept in
 // localStorage (the remote terminal panel does the same); nothing is written to the session.
@@ -20,6 +19,9 @@ const BROWSER_PANEL_MIN_WIDTH = 360
 const BROWSER_PANEL_MAX_WIDTH = 1600
 const BROWSER_PANEL_KEY_STEP = 24
 const BROWSER_WIDTH_STORAGE_KEY = 'tachi.browserPanelWidth'
+const RESIZE_DEBOUNCE_MS = 100
+const HEARTBEAT_INTERVAL_MS = 10000
+const HEARTBEAT_TIMEOUT_MS = 5000
 
 const clampPanelWidth = (px: number, room: number) => clampSharedWidth(px, room, BROWSER_PANEL_MIN_WIDTH)
 const panelRoom = () => panelRoomFor(BROWSER_PANEL_MIN_WIDTH, BROWSER_PANEL_MAX_WIDTH)
@@ -39,10 +41,8 @@ function storeWidth(px: number) {
 type TabInfo = { id: string; title: string; url: string; active: boolean }
 type BrowserState = { running: boolean; url: string; title: string; active: string; tabs: TabInfo[] | null }
 
-// Escape is deliberately absent: it bubbles to the window listener below, which closes
-// the panel (a page that reacts to Esc loses that one key here).
 const SPECIAL_KEYS = new Set([
-  'Enter', 'Tab', 'Backspace', 'Delete',
+  'Enter', 'Tab', 'Escape', 'Backspace', 'Delete',
   'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
   'Home', 'End', 'PageUp', 'PageDown',
 ])
@@ -53,20 +53,82 @@ function buttonName(button: number): string {
   return 'left'
 }
 
+function collectModifiers(e: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }): string[] {
+  const mods: string[] = []
+  if (e.altKey) mods.push('alt')
+  if (e.ctrlKey) mods.push('ctrl')
+  if (e.metaKey) mods.push('cmd')
+  if (e.shiftKey) mods.push('shift')
+  return mods
+}
+
+function isHttpURL(u: string): boolean {
+  return /^https?:\/\//i.test(u)
+}
+
 export function BrowserPanel({ onClose }: { onClose: () => void }) {
   const [state, setState] = useState<BrowserState>({ running: false, url: '', title: '', active: '', tabs: [] })
   const [connected, setConnected] = useState(false)
+  const [reconnecting, setReconnecting] = useState(false)
+  const [starting, setStarting] = useState(false)
+  const [loading, setLoading] = useState(false)
+  const [errorMsg, setErrorMsg] = useState('')
   const [address, setAddress] = useState('')
   const [width, setWidth] = useState(loadStoredWidth)
   const [room, setRoom] = useState(panelRoom)
   const [dragging, setDragging] = useState(false)
   const shownWidth = clampPanelWidth(width, room)
   const panelRef = useRef<HTMLElement | null>(null)
+  const draggingRef = useRef(false)
 
   useEffect(() => {
     const onWinResize = () => setRoom(panelRoom())
     window.addEventListener('resize', onWinResize)
     return () => window.removeEventListener('resize', onWinResize)
+  }, [])
+
+  const wsRef = useRef<WebSocket | null>(null)
+  const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const viewRef = useRef<HTMLDivElement | null>(null)
+  const imeRef = useRef<HTMLTextAreaElement | null>(null)
+  const addressRef = useRef<HTMLInputElement | null>(null)
+  const viewportRef = useRef({ w: 0, h: 0, dpr: 0 })
+  const lastSentViewport = useRef({ w: 0, h: 0, dpr: 0 })
+  const resizeTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const pendingFrame = useRef<ArrayBuffer | null>(null)
+  const frameSeqRef = useRef(0)
+  const rafRef = useRef(0)
+  const pendingMove = useRef<{ x: number; y: number; buttons: number } | null>(null)
+  const moveRaf = useRef(0)
+  const pressedRef = useRef(false)
+  const addressFocused = useRef(false)
+  const lastUrlRef = useRef('')
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (rafRef.current) cancelAnimationFrame(rafRef.current)
+      if (moveRaf.current) cancelAnimationFrame(moveRaf.current)
+      if (resizeTimerRef.current) clearTimeout(resizeTimerRef.current)
+    }
+  }, [])
+
+  const send = useCallback((msg: Record<string, unknown>) => {
+    const ws = wsRef.current
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg))
+  }, [])
+
+  const flushViewport = useCallback(() => {
+    const vp = viewportRef.current
+    if (vp.w <= 0 || vp.h <= 0) return
+    const prev = lastSentViewport.current
+    if (prev.w === vp.w && prev.h === vp.h && prev.dpr === vp.dpr) return
+    const ws = wsRef.current
+    if (!ws || ws.readyState !== WebSocket.OPEN) return
+    lastSentViewport.current = { ...vp }
+    ws.send(JSON.stringify({ type: 'resize', width: vp.w, height: vp.h, dpr: vp.dpr || 1 }))
   }, [])
 
   const onDragStart = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
@@ -77,6 +139,7 @@ export function BrowserPanel({ onClose }: { onClose: () => void }) {
     const startW = panel.getBoundingClientRect().width
     const maxW = panelRoom()
     let latest = startW
+    draggingRef.current = true
     setDragging(true)
     document.body.classList.add('is-resizing')
     const onMove = (ev: PointerEvent) => {
@@ -88,15 +151,18 @@ export function BrowserPanel({ onClose }: { onClose: () => void }) {
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', onUp)
       document.body.classList.remove('is-resizing')
+      draggingRef.current = false
       setDragging(false)
       const w = Math.round(latest)
       setWidth(w)
       storeWidth(w)
+      // Send one resize to Chrome now that the drag has settled.
+      requestAnimationFrame(() => flushViewport())
     }
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
     window.addEventListener('pointercancel', onUp)
-  }, [])
+  }, [flushViewport])
 
   const onResizerKey = useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
     const maxW = panelRoom()
@@ -113,130 +179,218 @@ export function BrowserPanel({ onClose }: { onClose: () => void }) {
     }
   }, [shownWidth])
 
-
-  const wsRef = useRef<WebSocket | null>(null)
-  const canvasRef = useRef<HTMLCanvasElement | null>(null)
-  const viewRef = useRef<HTMLDivElement | null>(null)
-  const imeRef = useRef<HTMLTextAreaElement | null>(null)
-  const viewportRef = useRef({ w: 0, h: 0, dpr: 0 })
-  const pendingFrame = useRef<ArrayBuffer | null>(null)
-  const rafRef = useRef(0)
-  const pendingMove = useRef<{ x: number; y: number } | null>(null)
-  const moveRaf = useRef(0)
-  const pressedRef = useRef(false)
-  const addressFocused = useRef(false)
-
-  const send = useCallback((msg: Record<string, unknown>) => {
-    const ws = wsRef.current
-    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg))
-  }, [])
-
   const coords = useCallback((e: { clientX: number; clientY: number }) => {
     const cv = canvasRef.current
     if (!cv) return { x: 0, y: 0 }
     const rect = cv.getBoundingClientRect()
     const vp = viewportRef.current
-    const sx = vp.w > 0 ? vp.w / rect.width : 1
-    const sy = vp.h > 0 ? vp.h / rect.height : 1
+    const sx = vp.w > 0 && rect.width > 0 ? vp.w / rect.width : 1
+    const sy = vp.h > 0 && rect.height > 0 ? vp.h / rect.height : 1
     return { x: (e.clientX - rect.left) * sx, y: (e.clientY - rect.top) * sy }
   }, [])
 
   // Paint the latest received frame on the canvas (one draw per animation frame).
+  // Resizing the canvas backing store right before drawImage avoids the white
+  // flash that clearing cv.width/cv.height inside ResizeObserver causes.
+  // Every received frame is acknowledged once painted (or skipped) so the server
+  // keeps at most a small window of frames in flight.
   const paint = useCallback(() => {
     rafRef.current = 0
     const buf = pendingFrame.current
     pendingFrame.current = null
+    if (!buf) return
     const cv = canvasRef.current
-    if (!buf || !cv) return
+    if (!cv) {
+      send({ type: 'ack' })
+      return
+    }
+    const seq = ++frameSeqRef.current
     createImageBitmap(new Blob([buf], { type: 'image/jpeg' }))
       .then((bmp) => {
-        const ctx = cv.getContext('2d')
-        if (ctx) ctx.drawImage(bmp, 0, 0, cv.width, cv.height)
+        if (!mountedRef.current || seq !== frameSeqRef.current) {
+          bmp.close()
+          return
+        }
+        const target = canvasRef.current
+        if (!target) {
+          bmp.close()
+          return
+        }
+        if (target.width !== bmp.width) target.width = bmp.width
+        if (target.height !== bmp.height) target.height = bmp.height
+        const ctx = target.getContext('2d')
+        if (ctx) ctx.drawImage(bmp, 0, 0)
         bmp.close()
       })
       .catch(() => { /* a broken frame is skipped; the next one repaints */ })
-  }, [])
+      .finally(() => { send({ type: 'ack' }) })
+  }, [send])
 
-  // Connect the websocket and reconnect once if it drops while the panel is open.
+  // Connect the websocket with a single-socket guard, heartbeat ping/pong to
+  // detect half-open stalls, and automatic reconnect while the panel is open.
   useEffect(() => {
     let closed = false
-    let ws: WebSocket | null = null
+    let connectSeq = 0
     let retry: ReturnType<typeof setTimeout> | undefined
+    let heartbeat: ReturnType<typeof setInterval> | undefined
+    let pongTimeout: ReturnType<typeof setTimeout> | undefined
+
+    const clearHeartbeat = () => {
+      if (heartbeat) { clearInterval(heartbeat); heartbeat = undefined }
+      if (pongTimeout) { clearTimeout(pongTimeout); pongTimeout = undefined }
+    }
+
+    const closeSocket = (sock: WebSocket | null) => {
+      if (!sock) return
+      sock.onopen = null
+      sock.onclose = null
+      sock.onmessage = null
+      sock.onerror = null
+      try { sock.close() } catch { /* ignore */ }
+    }
+
+    const scheduleReconnect = () => {
+      if (closed || retry) return
+      setReconnecting(true)
+      retry = setTimeout(() => {
+        retry = undefined
+        connect()
+      }, 1000)
+    }
 
     const connect = () => {
+      if (closed) return
+      const seq = ++connectSeq
       AgentService.BrowserStreamURL()
         .then((url) => {
-          if (closed) return
-          ws = new WebSocket(url)
+          if (closed || seq !== connectSeq) return
+          // Guarantee at most one live socket per panel instance.
+          if (wsRef.current) {
+            closeSocket(wsRef.current)
+            wsRef.current = null
+          }
+          clearHeartbeat()
+          const ws = new WebSocket(url)
           ws.binaryType = 'arraybuffer'
           wsRef.current = ws
           ws.onopen = () => {
+            if (closed || wsRef.current !== ws) {
+              closeSocket(ws)
+              return
+            }
             setConnected(true)
+            setReconnecting(false)
+            setErrorMsg('')
+            lastSentViewport.current = { w: 0, h: 0, dpr: 0 }
             // The first ResizeObserver callback usually runs before the socket is
             // open and `send` drops messages then — resend the current viewport or
             // Chrome stays at its launch size and clicks land at wrong coordinates.
-            const vp = viewportRef.current
-            if (vp.w > 0 && vp.h > 0) ws!.send(JSON.stringify({ type: 'resize', width: vp.w, height: vp.h, dpr: vp.dpr || 1 }))
+            flushViewport()
+            // Periodic ping catches a silently dead/half-open loopback socket
+            // before WebKit fires onclose.
+            heartbeat = setInterval(() => {
+              if (ws.readyState !== WebSocket.OPEN) return
+              try { ws.send(JSON.stringify({ type: 'ping' })) } catch { return }
+              if (pongTimeout) clearTimeout(pongTimeout)
+              pongTimeout = setTimeout(() => {
+                pongTimeout = undefined
+                if (wsRef.current !== ws) return
+                clearHeartbeat()
+                closeSocket(ws)
+                wsRef.current = null
+                setConnected(false)
+                setLoading(false)
+                scheduleReconnect()
+              }, HEARTBEAT_TIMEOUT_MS)
+            }, HEARTBEAT_INTERVAL_MS)
           }
           ws.onclose = () => {
+            clearHeartbeat()
             setConnected(false)
+            setLoading(false)
             if (wsRef.current === ws) wsRef.current = null
-            if (!closed) retry = setTimeout(connect, 1000)
+            scheduleReconnect()
           }
           ws.onmessage = (ev) => {
+            if (pongTimeout) {
+              clearTimeout(pongTimeout)
+              pongTimeout = undefined
+            }
             if (typeof ev.data === 'string') {
               try {
-                const msg = JSON.parse(ev.data) as { type?: string; state?: BrowserState }
+                const msg = JSON.parse(ev.data) as {
+                  type?: string
+                  state?: BrowserState
+                  starting?: boolean
+                  loading?: boolean
+                  message?: string
+                  text?: string
+                }
                 if (msg.type === 'state' && msg.state) {
                   const st = msg.state
                   setState({ ...st, tabs: st.tabs || [] })
+                  if (st.running) setStarting(false)
+                  lastUrlRef.current = st.url || ''
                   if (!addressFocused.current) setAddress(st.url || '')
+                } else if (msg.type === 'status') {
+                  setStarting(!!msg.starting)
+                } else if (msg.type === 'loading') {
+                  setLoading(!!msg.loading)
+                  if (msg.loading) setErrorMsg('')
+                } else if (msg.type === 'error' && msg.message) {
+                  setErrorMsg(msg.message)
+                } else if (msg.type === 'clipboard' && msg.text) {
+                  copyText(msg.text)
                 }
-              } catch { /* ignore malformed state */ }
+              } catch { /* ignore malformed message */ }
               return
             }
+            // If an unpainted frame is being superseded, ack it so the server's
+            // in-flight credit stays balanced.
+            if (pendingFrame.current) send({ type: 'ack' })
             pendingFrame.current = ev.data as ArrayBuffer
             if (!rafRef.current) rafRef.current = requestAnimationFrame(paint)
           }
         })
         .catch(() => {
-          if (!closed) retry = setTimeout(connect, 1000)
+          scheduleReconnect()
         })
     }
     connect()
 
     return () => {
       closed = true
+      connectSeq++
+      clearHeartbeat()
       if (retry) clearTimeout(retry)
-      if (wsRef.current) {
-        wsRef.current.close()
-        wsRef.current = null
-      }
+      closeSocket(wsRef.current)
+      wsRef.current = null
     }
-  }, [paint])
+  }, [flushViewport, paint, send])
 
-  // Keep the canvas backing store and Chrome's viewport in step with the panel size.
+  // Keep Chrome's viewport in step with the panel size (debounced during resize
+  // so dragging the panel does not flood CDP with setDeviceMetricsOverride calls).
   useEffect(() => {
     const view = viewRef.current
-    const cv = canvasRef.current
-    if (!view || !cv) return
+    if (!view) return
     const ro = new ResizeObserver(() => {
       const rect = view.getBoundingClientRect()
       const w = Math.max(100, Math.floor(rect.width))
       const h = Math.max(100, Math.floor(rect.height))
       const dpr = window.devicePixelRatio || 1
-      const pw = Math.round(w * dpr)
-      const ph = Math.round(h * dpr)
-      if (cv.width !== pw) cv.width = pw
-      if (cv.height !== ph) cv.height = ph
       const prev = viewportRef.current
       if (prev.w === w && prev.h === h && prev.dpr === dpr) return
       viewportRef.current = { w, h, dpr }
-      send({ type: 'resize', width: w, height: h, dpr })
+      if (draggingRef.current) return
+      if (resizeTimerRef.current) clearTimeout(resizeTimerRef.current)
+      resizeTimerRef.current = setTimeout(() => {
+        resizeTimerRef.current = undefined
+        flushViewport()
+      }, RESIZE_DEBOUNCE_MS)
     })
     ro.observe(view)
     return () => ro.disconnect()
-  }, [send])
+  }, [flushViewport])
 
   // Native wheel listener: React's onWheel is passive, and we need preventDefault
   // so the page scroll does not also scroll the panel.
@@ -256,11 +410,13 @@ export function BrowserPanel({ onClose }: { onClose: () => void }) {
     imeRef.current?.focus({ preventScroll: true })
   }, [])
 
-  // Esc closes the panel from anywhere inside it, like the terminal panel does. An Escape
-  // somebody already claimed (defaultPrevented) stays theirs, and never during IME composition.
+  // Esc closes the panel when nothing inside claimed it (mirroring TerminalPanel:
+  // when the canvas has focus, Escape goes to the webpage; when the address bar
+  // has focus, Escape reverts the URL and blurs it).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented || imeActive(e)) return
+      if (panelRef.current?.closest('[inert]')) return
       e.preventDefault()
       onClose()
     }
@@ -270,22 +426,41 @@ export function BrowserPanel({ onClose }: { onClose: () => void }) {
 
   const onMouseMove = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
     const { x, y } = coords(e)
-    pendingMove.current = { x, y }
+    pendingMove.current = { x, y, buttons: e.buttons }
     if (moveRaf.current) return
     moveRaf.current = requestAnimationFrame(() => {
       moveRaf.current = 0
       const m = pendingMove.current
       pendingMove.current = null
-      if (m) send({ type: 'mouse', action: 'move', x: m.x, y: m.y })
+      if (m) send({ type: 'mouse', action: 'move', x: m.x, y: m.y, buttons: m.buttons })
     })
   }, [coords, send])
 
   const onMouseDown = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
     e.preventDefault()
+    // Move the hidden IME textarea to the click point so the OS CJK candidate
+    // popup appears near the clicked field instead of the top-left corner.
+    const view = viewRef.current
+    const ime = imeRef.current
+    if (view && ime) {
+      const vr = view.getBoundingClientRect()
+      const left = Math.max(0, Math.min(vr.width - 2, e.clientX - vr.left))
+      const top = Math.max(0, Math.min(vr.height - 2, e.clientY - vr.top))
+      ime.style.left = `${left}px`
+      ime.style.top = `${top}px`
+    }
     focusIme()
     const { x, y } = coords(e)
     pressedRef.current = true
-    send({ type: 'mouse', action: 'down', x, y, button: buttonName(e.button) })
+    send({
+      type: 'mouse',
+      action: 'down',
+      x,
+      y,
+      button: buttonName(e.button),
+      buttons: e.buttons,
+      clickCount: e.detail || 1,
+    })
   }, [coords, focusIme, send])
 
   // Released on the window, not the canvas: letting go after dragging the mouse
@@ -296,17 +471,89 @@ export function BrowserPanel({ onClose }: { onClose: () => void }) {
       if (!pressedRef.current) return
       pressedRef.current = false
       const { x, y } = coords(e)
-      send({ type: 'mouse', action: 'up', x, y, button: buttonName(e.button) })
+      send({
+        type: 'mouse',
+        action: 'up',
+        x,
+        y,
+        button: buttonName(e.button),
+        buttons: e.buttons,
+        clickCount: e.detail || 1,
+      })
     }
     window.addEventListener('mouseup', onWindowUp)
     return () => window.removeEventListener('mouseup', onWindowUp)
   }, [coords, send])
 
+  const onPanelKeyDown = useCallback((e: React.KeyboardEvent<HTMLElement>) => {
+    if (imeActive(e.nativeEvent) || !isMod(e)) return
+    const k = e.key.toLowerCase()
+    if (k === 'l') {
+      e.preventDefault()
+      e.stopPropagation()
+      addressRef.current?.focus()
+      addressRef.current?.select()
+    } else if (k === 'r') {
+      e.preventDefault()
+      e.stopPropagation()
+      send({ type: 'reload' })
+    }
+  }, [send])
+
   const onKeyDown = useCallback((e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.nativeEvent.isComposing) return
+    if (imeActive(e.nativeEvent)) return
+    const modKey = IS_MAC ? 'cmd' : 'ctrl'
+    if (isMod(e)) {
+      const k = e.key.toLowerCase()
+      if (k === 'c') {
+        e.preventDefault()
+        e.stopPropagation()
+        send({ type: 'copy' })
+        return
+      }
+      if (k === 'x') {
+        e.preventDefault()
+        e.stopPropagation()
+        send({ type: 'cut' })
+        return
+      }
+      if (k === 'a') {
+        e.preventDefault()
+        e.stopPropagation()
+        send({ type: 'key', key: 'a', modifiers: [modKey] })
+        return
+      }
+      if (k === 'z') {
+        e.preventDefault()
+        e.stopPropagation()
+        send({ type: 'key', key: 'z', modifiers: e.shiftKey ? [modKey, 'shift'] : [modKey] })
+        return
+      }
+      if (k === 'y') {
+        e.preventDefault()
+        e.stopPropagation()
+        send({ type: 'key', key: 'y', modifiers: [modKey] })
+        return
+      }
+      if (e.key === '[') {
+        e.preventDefault()
+        e.stopPropagation()
+        send({ type: 'back' })
+        return
+      }
+      if (e.key === ']') {
+        e.preventDefault()
+        e.stopPropagation()
+        send({ type: 'forward' })
+        return
+      }
+      // Let Cmd/Ctrl+V fall through to native onPaste, and app shortcuts (Cmd+K, Cmd+B, …) bubble.
+      return
+    }
     if (SPECIAL_KEYS.has(e.key)) {
       e.preventDefault()
-      send({ type: 'key', key: e.key })
+      const modifiers = collectModifiers(e)
+      send(modifiers.length > 0 ? { type: 'key', key: e.key, modifiers } : { type: 'key', key: e.key })
       return
     }
     if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
@@ -327,16 +574,37 @@ export function BrowserPanel({ onClose }: { onClose: () => void }) {
     e.preventDefault()
     const url = address.trim()
     if (!url) return
+    setErrorMsg('')
     send({ type: 'nav', url })
-    imeRef.current?.blur()
-    ;(document.activeElement as HTMLElement | null)?.blur()
-  }, [address, send])
+    addressRef.current?.blur()
+    focusIme()
+  }, [address, focusIme, send])
+
+  const onAddressKeyDown = useCallback((e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Escape' && !imeActive(e.nativeEvent)) {
+      e.preventDefault()
+      setAddress(lastUrlRef.current)
+      addressRef.current?.blur()
+    }
+  }, [])
+
+  const openExternal = useCallback(() => {
+    if (!isHttpURL(state.url)) return
+    AgentService.OpenURL(state.url).catch(() => {})
+  }, [state.url])
+
+  const restartBrowser = useCallback(() => {
+    setErrorMsg('')
+    setStarting(true)
+    send({ type: 'nav', url: state.url && state.url !== 'about:blank' ? state.url : 'about:blank' })
+  }, [send, state.url])
 
   const tabs = state.tabs || []
+  const canOpenExternal = isHttpURL(state.url)
 
   return (
     <aside ref={panelRef} className={`terminal-panel browser-panel${dragging ? ' is-dragging' : ''}`}
-      style={{ width: `${shownWidth}px` }} aria-label="内置浏览器">
+      style={{ width: `${shownWidth}px` }} aria-label="内置浏览器" onKeyDown={onPanelKeyDown}>
       <div
         className={`terminal-resizer ${dragging ? 'is-dragging' : ''}`}
         role="separator"
@@ -346,28 +614,39 @@ export function BrowserPanel({ onClose }: { onClose: () => void }) {
         onPointerDown={onDragStart}
         onKeyDown={onResizerKey}
       />
-      {/* One toolbar row: back / reload / address / new tab / close. The tab strip only
-          appears when there is more than one tab, so a single-tab session stays one row. */}
+      {/* One toolbar row: back / forward / reload / address / open external / new tab / close.
+          The tab strip only appears when there is more than one tab, so a single-tab session stays one row. */}
       <div className="browser-bar">
         <button className="terminal-icon-btn" title="后退" aria-label="后退"
           onClick={() => send({ type: 'back' })}>
           <Icon as={ArrowLeft} size={ICON_SM} />
         </button>
+        <button className="terminal-icon-btn" title="前进" aria-label="前进"
+          onClick={() => send({ type: 'forward' })}>
+          <Icon as={ArrowRight} size={ICON_SM} />
+        </button>
         <button className="terminal-icon-btn" title="刷新" aria-label="刷新"
           onClick={() => send({ type: 'reload' })}>
-          <Icon as={RotateCw} size={ICON_SM} />
+          <Icon as={RotateCw} size={ICON_SM} className={loading ? 'browser-spin' : undefined} />
         </button>
         <form className="browser-address-form" onSubmit={submitAddress}>
           <input
+            ref={addressRef}
             className="browser-address"
             value={address}
+            title={state.title || state.url || undefined}
             placeholder="输入网址，回车打开"
             spellCheck={false}
-            onFocus={() => { addressFocused.current = true }}
+            onFocus={(e) => { addressFocused.current = true; e.currentTarget.select() }}
             onBlur={() => { addressFocused.current = false }}
+            onKeyDown={onAddressKeyDown}
             onChange={(e) => setAddress(e.target.value)}
           />
         </form>
+        <button className="terminal-icon-btn" title="在系统浏览器中打开" aria-label="在系统浏览器中打开"
+          disabled={!canOpenExternal} onClick={openExternal}>
+          <Icon as={ExternalLink} size={ICON_SM} />
+        </button>
         <button className="terminal-icon-btn" title="新建标签" aria-label="新建标签"
           onClick={() => send({ type: 'tab', action: 'new' })}>
           <Icon as={Plus} size={ICON_SM} />
@@ -384,6 +663,12 @@ export function BrowserPanel({ onClose }: { onClose: () => void }) {
             <div key={tab.id} className={`terminal-tab-wrap ${tab.active ? 'is-active' : ''}`}>
               <button role="tab" aria-selected={tab.active} className="terminal-tab"
                 onClick={() => send({ type: 'tab', action: 'select', id: tab.id })}
+                onMouseDown={(e) => {
+                  if (e.button === 1) {
+                    e.preventDefault()
+                    send({ type: 'tab', action: 'close', id: tab.id })
+                  }
+                }}
                 title={tab.title || tab.url}>
                 <span className="terminal-tab-name">{tab.title || tab.url || '未命名'}</span>
               </button>
@@ -401,6 +686,7 @@ export function BrowserPanel({ onClose }: { onClose: () => void }) {
           ref={canvasRef}
           onMouseMove={onMouseMove}
           onMouseDown={onMouseDown}
+          onContextMenu={(e) => e.preventDefault()}
         />
         <textarea
           ref={imeRef}
@@ -408,9 +694,42 @@ export function BrowserPanel({ onClose }: { onClose: () => void }) {
           aria-label="浏览器键盘输入"
           onKeyDown={onKeyDown}
           onPaste={onPaste}
-          onCompositionEnd={(e) => { if (e.data) send({ type: 'text', text: e.data }) }}
+          onCompositionEnd={(e) => {
+            if (e.data) send({ type: 'text', text: e.data })
+            e.currentTarget.value = ''
+          }}
+          onInput={(e) => {
+            if (imeActive(e.nativeEvent as KeyboardEvent)) return
+            const val = e.currentTarget.value
+            if (val) {
+              send({ type: 'text', text: val })
+              e.currentTarget.value = ''
+            }
+          }}
         />
-        {!connected ? <div className="browser-placeholder">正在连接浏览器…</div> : null}
+        {errorMsg && state.running ? (
+          <div className="browser-error-bar" role="alert">
+            <span className="browser-error-text" title={errorMsg}>{errorMsg}</span>
+            <button className="terminal-icon-btn" title="关闭提示" aria-label="关闭提示"
+              onClick={() => setErrorMsg('')}>
+              <Icon as={X} size={ICON_XS} />
+            </button>
+          </div>
+        ) : null}
+        {!connected ? (
+          <div className="browser-placeholder">{reconnecting ? '连接已断开，正在重连…' : '正在连接浏览器…'}</div>
+        ) : starting ? (
+          <div className="browser-placeholder">正在启动内置浏览器…</div>
+        ) : !state.running ? (
+          <div className="browser-placeholder">
+            {errorMsg ? (
+              <div className="browser-placeholder-err">{errorMsg}</div>
+            ) : (
+              <div>内置浏览器已停止</div>
+            )}
+            <button className="btn ghost" onClick={restartBrowser}>重新启动</button>
+          </div>
+        ) : null}
       </div>
     </aside>
   )

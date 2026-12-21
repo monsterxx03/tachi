@@ -48,6 +48,17 @@ func TestFormatDiff(t *testing.T) {
 	if formatDiff(before, before) != "(page structure unchanged)" {
 		t.Errorf("identical snapshots should report unchanged")
 	}
+
+	// Inserting an element near the top shifts every following [eN] ref by +1;
+	// formatDiff must not dump all unchanged shifted lines as diffs.
+	shifted := "page \"A\"\n- alert \"Saved\" [e1]\n- button \"Go\" [e2]\n"
+	gotShifted := formatDiff(before, shifted)
+	if !strings.Contains(gotShifted, `alert "Saved" [e1]`) {
+		t.Errorf("diff should include inserted alert with its new ref, got %q", gotShifted)
+	}
+	if strings.Contains(gotShifted, `button "Go"`) {
+		t.Errorf("diff should ignore ref-only shifts on unchanged elements, got %q", gotShifted)
+	}
 }
 
 // TestAgainstRealChrome is the end-to-end PoC check: it launches the local
@@ -609,6 +620,10 @@ func TestNormalizeURL(t *testing.T) {
 		"  example.com  ":       "https://example.com",
 		"https://a.test/b":      "https://a.test/b",
 		"http://localhost:3000": "http://localhost:3000",
+		"localhost:3000":        "http://localhost:3000",
+		"127.0.0.1:8080/api":    "http://127.0.0.1:8080/api",
+		"[::1]:5173":            "http://[::1]:5173",
+		"app.localhost:3000":    "http://app.localhost:3000",
 		"about:blank":           "about:blank",
 	}
 	for in, want := range ok {
@@ -621,6 +636,141 @@ func TestNormalizeURL(t *testing.T) {
 		if _, err := normalizeURL(bad); err == nil {
 			t.Errorf("normalizeURL(%q) should be rejected", bad)
 		}
+	}
+}
+
+// TestActTargetBlankAdoptsNewTab: clicking a target=_blank link inside Act must
+// adopt the newly opened tab right away and return its snapshot, instead of
+// returning "(page structure unchanged)" on the old tab.
+func TestActTargetBlankAdoptsNewTab(t *testing.T) {
+	if _, err := findChrome(); err != nil {
+		t.Skip("no Chrome found:", err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if r.URL.Path == "/child" {
+			_, _ = w.Write([]byte(`<html><head><title>Child Tab</title></head><body><h1>Child Content</h1></body></html>`))
+			return
+		}
+		_, _ = w.Write([]byte(`<html><head><title>Parent Tab</title></head><body><a href="/child" target="_blank">Open Child</a></body></html>`))
+	}))
+	defer srv.Close()
+
+	m := New(t.TempDir())
+	defer m.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	if _, err := m.Open(ctx, srv.URL, false); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	snap, err := m.Snapshot(ctx, detailStandard, "", "")
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	out, err := m.Act(ctx, []Action{{Type: "click", Ref: refOf(t, snap, `link "Open Child"`)}})
+	if err != nil {
+		t.Fatalf("Act click target=_blank: %v", err)
+	}
+	if !strings.Contains(out, "Opened new tab") || !strings.Contains(out, "Child Content") {
+		t.Errorf("Act should report the newly opened tab and its snapshot, got:\n%s", out)
+	}
+	tabs, err := m.ListTabs(ctx)
+	if err != nil || len(tabs) != 2 {
+		t.Fatalf("expected 2 tabs, got err=%v tabs=%+v", err, tabs)
+	}
+	if st := m.State(); !strings.Contains(st.URL, "/child") || st.Title != "Child Tab" {
+		t.Errorf("active state should reflect child tab, got %+v", st)
+	}
+}
+
+// TestSPANavigationAndEditing: SPA pushState updates State().URL/Title;
+// Shift+Enter inserts a newline in a textarea; CopySelection copies normal
+// inputs and refuses password fields; query-filtered snapshots keep lastSnapshot
+// intact and filter text mode.
+func TestSPANavigationAndEditing(t *testing.T) {
+	if _, err := findChrome(); err != nil {
+		t.Skip("no Chrome found:", err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<html><head><title>Home</title></head><body>
+<button id="go" onclick="history.pushState({}, '', '/spa/route'); document.title='SPA Route';">Go SPA</button>
+<textarea id="ta" aria-label="Editor">line1</textarea>
+<input id="pw" type="password" aria-label="Secret" value="s3cr3t">
+<p>alpha line</p><p>beta target</p>
+</body></html>`))
+	}))
+	defer srv.Close()
+
+	m := New(t.TempDir())
+	defer m.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	if _, err := m.Open(ctx, srv.URL, false); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	// Text mode query filter.
+	filtered, err := m.Snapshot(ctx, detailCompact, "text", "beta")
+	if err != nil {
+		t.Fatalf("Snapshot text query: %v", err)
+	}
+	if !strings.Contains(filtered, "beta target") || strings.Contains(filtered, "alpha line") {
+		t.Errorf("text query filter failed, got:\n%s", filtered)
+	}
+
+	snap, err := m.Snapshot(ctx, detailStandard, "", "")
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	// SPA pushState navigation should update State().URL and Title.
+	if _, err := m.Act(ctx, []Action{{Type: "click", Ref: refOf(t, snap, `button "Go SPA"`)}}); err != nil {
+		t.Fatalf("Act SPA click: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		st := m.State()
+		if strings.Contains(st.URL, "/spa/route") && st.Title == "SPA Route" {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if st := m.State(); !strings.Contains(st.URL, "/spa/route") || st.Title != "SPA Route" {
+		t.Errorf("SPA navigation should update state, got %+v", st)
+	}
+
+	// Shift+Enter inserts a newline in textarea, and CopySelection reads it.
+	if _, err := m.Act(ctx, []Action{
+		{Type: "click", Ref: refOf(t, snap, `textbox "Editor"`)},
+		{Type: "press", Key: "End"},
+		{Type: "press", Key: "Enter", Modifiers: []string{"shift"}},
+		{Type: "type", Text: "line2"},
+		{Type: "press", Key: "a", Modifiers: []string{"cmd"}},
+	}); err != nil {
+		t.Fatalf("Act editor: %v", err)
+	}
+	copied, err := m.CopySelection(false)
+	if err != nil {
+		t.Fatalf("CopySelection: %v", err)
+	}
+	if copied != "line1\nline2" {
+		t.Errorf("CopySelection = %q, want %q", copied, "line1\nline2")
+	}
+
+	// Password fields must never be exposed by CopySelection.
+	if _, err := m.Act(ctx, []Action{
+		{Type: "click", Ref: refOf(t, snap, `textbox "Secret"`)},
+		{Type: "press", Key: "a", Modifiers: []string{"cmd"}},
+	}); err != nil {
+		t.Fatalf("Act secret: %v", err)
+	}
+	secret, err := m.CopySelection(false)
+	if err != nil {
+		t.Fatalf("CopySelection password: %v", err)
+	}
+	if secret != "" {
+		t.Errorf("CopySelection must not leak password value, got %q", secret)
 	}
 }
 
@@ -644,6 +794,93 @@ func TestOpenNewTabFreshBrowser(t *testing.T) {
 	}
 	if len(tabs) != 1 {
 		t.Fatalf("want exactly 1 tab on a fresh browser with new_tab, got %d: %+v", len(tabs), tabs)
+	}
+}
+
+// TestTabOpsNotBlockedBySlowLoad: a slow-loading page must not hold opMu across
+// waitReady (up to 15s), so switching or closing tabs responds immediately.
+func TestTabOpsNotBlockedBySlowLoad(t *testing.T) {
+	if _, err := findChrome(); err != nil {
+		t.Skip("no Chrome found:", err)
+	}
+	releaseSlow := make(chan struct{})
+	defer close(releaseSlow)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/slow":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte(`<html><head><title>Slow</title></head><body><h1>Slow</h1><script src="/hang.js"></script></body></html>`))
+		case "/hang.js":
+			w.Header().Set("Content-Type", "application/javascript")
+			select {
+			case <-releaseSlow:
+			case <-r.Context().Done():
+			}
+			_, _ = w.Write([]byte(`// done`))
+		default:
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte(`<html><head><title>Fast</title></head><body><h1>Fast</h1></body></html>`))
+		}
+	}))
+	defer srv.Close()
+
+	m := New(t.TempDir())
+	defer m.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	if _, err := m.Open(ctx, srv.URL+"/fast", false); err != nil {
+		t.Fatalf("Open fast: %v", err)
+	}
+	tabs, _ := m.ListTabs(ctx)
+	if len(tabs) != 1 {
+		t.Fatalf("want 1 tab, got %+v", tabs)
+	}
+	fastID := tabs[0].ID
+
+	// Start opening the slow page in a new tab; it will hang in waitReady until
+	// the tab is closed or releaseSlow is closed.
+	openDone := make(chan error, 1)
+	go func() {
+		_, err := m.Open(ctx, srv.URL+"/slow", true)
+		openDone <- err
+	}()
+
+	// Wait until the slow tab appears in State().
+	var slowID string
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, tab := range m.State().Tabs {
+			if tab.ID != fastID {
+				slowID = tab.ID
+				break
+			}
+		}
+		if slowID != "" {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	if slowID == "" {
+		t.Fatal("slow tab never appeared")
+	}
+
+	// Switching back to the fast tab and closing the slow tab must NOT wait for
+	// the slow page's 15s waitReady budget.
+	t0 := time.Now()
+	if err := m.SelectTab(ctx, fastID); err != nil {
+		t.Fatalf("SelectTab while slow tab loading: %v", err)
+	}
+	if err := m.CloseTab(ctx, slowID); err != nil {
+		t.Fatalf("CloseTab while slow tab loading: %v", err)
+	}
+	if elapsed := time.Since(t0); elapsed > 3*time.Second {
+		t.Fatalf("SelectTab+CloseTab took %s (blocked by slow load waitReady?)", elapsed)
+	}
+	select {
+	case <-openDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Open on closed slow tab did not exit promptly")
 	}
 }
 

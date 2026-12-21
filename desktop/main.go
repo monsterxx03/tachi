@@ -421,6 +421,7 @@ func main() {
 		}
 		// The managed browser is a child process holding its profile lock; a quit that
 		// left it alive made the next launch's Chrome refuse to start.
+		desk.closeBrowserServer()
 		browser.Default().Close()
 	})
 

@@ -210,7 +210,7 @@ body.is-resizing-y .jump-latest {
 .preview-body { position: relative; flex: 1 1 auto; min-height: 0; overflow: auto; }
 
 /* ── Terminal panel（右列：实时后台终端与历史快照） ──────────────────────────── */
-.terminal-toggle.has-live { color: var(--accent-2); }
+.terminal-toggle.has-live, .browser-toggle.has-live { color: var(--accent-2); }
 .terminal-toggle.is-waiting { color: var(--amber); background: var(--amber-wash); }
 .terminal-panel {
   width: 440px;
@@ -1954,9 +1954,48 @@ body.is-resizing-y .jump-latest {
   position: absolute;
   inset: 0;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 10px;
+  padding: 20px;
+  text-align: center;
   color: var(--text-dim);
   font-size: var(--fs-ui);
   background: var(--app-bg);
 }
+.browser-placeholder-err {
+  max-width: 360px;
+  color: var(--danger, #d9534f);
+  line-height: 1.5;
+  word-break: break-word;
+}
+.browser-error-bar {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  right: 8px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--panel-solid);
+  color: var(--text);
+  font-size: var(--fs-xs, 12px);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);
+}
+.browser-error-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@keyframes browser-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+.browser-spin { animation: browser-spin 0.8s linear infinite; }

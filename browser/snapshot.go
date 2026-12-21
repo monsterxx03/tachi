@@ -187,6 +187,29 @@ func truncRunes(s string, n int) string {
 	return string(r[:n]) + "…"
 }
 
+// stripTrailingRef drops a trailing " [e12]" element ref so formatDiff does not
+// treat every line after an inserted element as changed merely because its ref
+// number shifted by one.
+func stripTrailingRef(s string) string {
+	if !strings.HasSuffix(s, "]") {
+		return s
+	}
+	i := strings.LastIndex(s, " [e")
+	if i < 0 {
+		return s
+	}
+	digits := s[i+3 : len(s)-1]
+	if len(digits) == 0 {
+		return s
+	}
+	for _, r := range digits {
+		if r < '0' || r > '9' {
+			return s
+		}
+	}
+	return s[:i]
+}
+
 // formatDiff returns the lines present in `after` but not in `before`, keeping
 // the page's indentation, or a short "unchanged" note. It is intentionally
 // line-set based: good enough for "what changed after I clicked" and far
@@ -194,12 +217,14 @@ func truncRunes(s string, n int) string {
 func formatDiff(before, after string) string {
 	seen := make(map[string]bool)
 	for _, l := range strings.Split(before, "\n") {
-		seen[strings.TrimSpace(l)] = true
+		if t := strings.TrimSpace(l); t != "" {
+			seen[stripTrailingRef(t)] = true
+		}
 	}
 	var out []string
 	for _, l := range strings.Split(after, "\n") {
 		t := strings.TrimSpace(l)
-		if t == "" || seen[t] {
+		if t == "" || seen[stripTrailingRef(t)] {
 			continue
 		}
 		out = append(out, l)

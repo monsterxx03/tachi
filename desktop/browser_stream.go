@@ -23,35 +23,47 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
 
 	"github.com/monsterxx03/tachi/browser"
+	"github.com/monsterxx03/tachi/pkg/logger"
 )
 
 const browserStateEventName = "agent:browser_state"
 
 const (
-	browserInputTimeout = 30 * time.Second
-	browserWSReadLimit  = 1 << 20 // input messages are small JSON; refuse huge ones
-	browserWriteTimeout = 10 * time.Second
+	browserInputTimeout          = 30 * time.Second
+	browserWSReadLimit           = 1 << 20 // input messages are small JSON; refuse huge ones
+	browserWriteTimeout          = 10 * time.Second
+	browserFrameMaxInFlight      = 2               // cap unacked frames in flight so slow webviews never fill TCP buffers
+	browserFrameAckSafetyTimeout = 2 * time.Second // safety valve if a client misses an ack
+	browserInputQueueSize        = 64
+	browserSlowOpLogThreshold    = 500 * time.Millisecond
 )
 
 type browserStreamServer struct {
-	ln    net.Listener
-	token string
-	url   string
-	srv   *http.Server
+	mgr    *browser.Manager
+	ln     net.Listener
+	token  string
+	url    string
+	srv    *http.Server
+	nextID atomic.Int64
 
 	mu    sync.Mutex
 	conns map[*browserWSConn]struct{}
 }
 
 type browserWSConn struct {
+	id      int64
 	ws      *websocket.Conn
 	stateCh chan browser.State // size 1, latest state wins
+	msgCh   chan []byte        // small JSON control messages (status/loading/error/clipboard/pong)
+	ackCh   chan struct{}      // frame ack notifications from the panel
 }
 
 func (c *browserWSConn) pushState(st browser.State) {
@@ -69,6 +81,24 @@ func (c *browserWSConn) pushState(st browser.State) {
 	}
 }
 
+func (c *browserWSConn) sendJSON(v any) {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return
+	}
+	select {
+	case c.msgCh <- data:
+	default:
+	}
+}
+
+func (c *browserWSConn) notifyAck() {
+	select {
+	case c.ackCh <- struct{}{}:
+	default:
+	}
+}
+
 func randomToken() (string, error) {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
@@ -77,7 +107,10 @@ func randomToken() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-func newBrowserStreamServer() (*browserStreamServer, error) {
+func newBrowserStreamServer(mgr *browser.Manager) (*browserStreamServer, error) {
+	if mgr == nil {
+		mgr = browser.Default()
+	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
@@ -88,6 +121,7 @@ func newBrowserStreamServer() (*browserStreamServer, error) {
 		return nil, err
 	}
 	s := &browserStreamServer{
+		mgr:   mgr,
 		ln:    ln,
 		token: token,
 		url:   "ws://" + ln.Addr().String() + "/ws?token=" + token,
@@ -99,7 +133,7 @@ func newBrowserStreamServer() (*browserStreamServer, error) {
 	go func() { _ = s.srv.Serve(ln) }()
 	// Every state change (navigation, title, tabs) is pushed to connected panels. The
 	// listener lives as long as the process, like the server itself.
-	browser.Default().AddStateListener(func(st browser.State) {
+	mgr.AddStateListener(func(st browser.State) {
 		s.broadcastState(st)
 	})
 	return s, nil
@@ -118,16 +152,130 @@ func (s *browserStreamServer) broadcastState(st browser.State) {
 	}
 }
 
-func (s *browserStreamServer) register(c *browserWSConn) {
+func (s *browserStreamServer) register(c *browserWSConn) int {
 	s.mu.Lock()
 	s.conns[c] = struct{}{}
+	n := len(s.conns)
 	s.mu.Unlock()
+	return n
 }
 
-func (s *browserStreamServer) unregister(c *browserWSConn) {
+func (s *browserStreamServer) unregister(c *browserWSConn) int {
 	s.mu.Lock()
 	delete(s.conns, c)
+	n := len(s.conns)
 	s.mu.Unlock()
+	return n
+}
+
+// browserInputQueue serializes pointer/keyboard/resize messages off the WS read
+// loop so ws.Read never stalls waiting on browser.Manager's opMu. High-frequency
+// mouse moves are coalesced (latest wins) so a brief pause never builds a backlog.
+type browserInputQueue struct {
+	mgr    *browser.Manager
+	conn   *browserWSConn
+	events chan browserInputMsg
+	moveMu sync.Mutex
+	move   *browserInputMsg
+	moveCh chan struct{}
+}
+
+func newBrowserInputQueue(mgr *browser.Manager, conn *browserWSConn) *browserInputQueue {
+	return &browserInputQueue{
+		mgr:    mgr,
+		conn:   conn,
+		events: make(chan browserInputMsg, browserInputQueueSize),
+		moveCh: make(chan struct{}, 1),
+	}
+}
+
+func (q *browserInputQueue) enqueue(msg browserInputMsg) {
+	if msg.Type == "mouse" && msg.Action == "move" {
+		m := msg
+		q.moveMu.Lock()
+		q.move = &m
+		q.moveMu.Unlock()
+		select {
+		case q.moveCh <- struct{}{}:
+		default:
+		}
+		return
+	}
+	select {
+	case q.events <- msg:
+	default:
+		// Drop rather than stalling ws.Read if the queue is saturated.
+	}
+}
+
+func (q *browserInputQueue) popMove() *browserInputMsg {
+	q.moveMu.Lock()
+	m := q.move
+	q.move = nil
+	q.moveMu.Unlock()
+	return m
+}
+
+func (q *browserInputQueue) run(ctx context.Context) {
+	for {
+		// Drain discrete events (clicks, keys, resize) ahead of coalesced moves.
+		select {
+		case <-ctx.Done():
+			return
+		case msg := <-q.events:
+			q.apply(msg)
+			continue
+		default:
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case msg := <-q.events:
+			q.apply(msg)
+		case <-q.moveCh:
+			if m := q.popMove(); m != nil {
+				q.mgr.MouseMoveButtons(m.X, m.Y, m.Buttons)
+			}
+		}
+	}
+}
+
+func (q *browserInputQueue) apply(msg browserInputMsg) {
+	m := q.mgr
+	switch msg.Type {
+	case "resize":
+		m.SetViewport(msg.Width, msg.Height, msg.DPR)
+	case "mouse":
+		button := msg.Button
+		if button == "" {
+			button = "left"
+		}
+		count := msg.ClickCount
+		if count <= 0 {
+			count = 1
+		}
+		switch msg.Action {
+		case "down":
+			m.MouseMoveButtons(msg.X, msg.Y, msg.Buttons)
+			m.MouseDownAt(msg.X, msg.Y, button, count, msg.Buttons)
+		case "up":
+			m.MouseUpAt(msg.X, msg.Y, button, count, msg.Buttons)
+		case "wheel":
+			m.Wheel(msg.X, msg.Y, msg.DeltaX, msg.DeltaY)
+		}
+	case "key":
+		if len(msg.Modifiers) > 0 {
+			m.KeyPressMods(msg.Key, msg.Modifiers)
+		} else {
+			m.KeyPress(msg.Key)
+		}
+	case "text":
+		m.InsertText(msg.Text)
+	case "copy", "cut":
+		if text, err := m.CopySelection(msg.Type == "cut"); err == nil && text != "" {
+			q.conn.sendJSON(map[string]any{"type": "clipboard", "text": text})
+		}
+	}
 }
 
 func (s *browserStreamServer) handleWS(w http.ResponseWriter, r *http.Request) {
@@ -144,130 +292,324 @@ func (s *browserStreamServer) handleWS(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	conn := &browserWSConn{ws: ws, stateCh: make(chan browser.State, 1)}
-	s.register(conn)
-	frames, unsub := browser.Default().SubscribeFrames()
+	log := logger.New("desktop")
+	connID := s.nextID.Add(1)
+	startedAt := time.Now()
+	conn := &browserWSConn{
+		id:      connID,
+		ws:      ws,
+		stateCh: make(chan browser.State, 1),
+		msgCh:   make(chan []byte, 32),
+		ackCh:   make(chan struct{}, 8),
+	}
+	activeConns := s.register(conn)
+	log.Info(ctx, "browser ws: connected", "conn_id", connID, "conns", activeConns)
+
+	frames, unsub := s.mgr.SubscribeFramesOnly()
+	var readErr error
 	defer func() {
+		cancel()
 		unsub()
-		s.unregister(conn)
+		rem := s.unregister(conn)
 		_ = ws.Close(websocket.StatusNormalClosure, "")
+		log.Info(context.Background(), "browser ws: disconnected",
+			"conn_id", connID,
+			"conns", rem,
+			"duration", time.Since(startedAt).Round(time.Millisecond).String(),
+			"err", readErr)
 	}()
 
-	// Single writer goroutine: binary frames and JSON text messages.
+	// Single writer goroutine: control messages (state/pong/error/loading) always
+	// take strict priority over binary JPEG frames, and frames use credit-based
+	// flow control so a throttled/backgrounded webview never fills TCP buffers and
+	// triggers a write timeout that kills the connection.
 	go func() {
+		writeMsg := func(typ websocket.MessageType, payload []byte) bool {
+			wctx, wcancel := context.WithTimeout(ctx, browserWriteTimeout)
+			err := ws.Write(wctx, typ, payload)
+			wcancel()
+			if err != nil {
+				if ctx.Err() == nil {
+					log.Warn(context.Background(), "browser ws: write failed", "conn_id", connID, "err", err)
+				}
+				cancel()
+				return false
+			}
+			return true
+		}
+		writeState := func(st browser.State) bool {
+			payload, err := json.Marshal(map[string]any{"type": "state", "state": st})
+			if err != nil {
+				return true
+			}
+			return writeMsg(websocket.MessageText, payload)
+		}
+		drainControl := func() bool {
+			for {
+				select {
+				case <-ctx.Done():
+					return false
+				case st := <-conn.stateCh:
+					if !writeState(st) {
+						return false
+					}
+				case payload := <-conn.msgCh:
+					if !writeMsg(websocket.MessageText, payload) {
+						return false
+					}
+				default:
+					return true
+				}
+			}
+		}
+
+		var pendingFrame []byte
+		inFlight := 0
+		safetyTimer := time.NewTimer(browserFrameAckSafetyTimeout)
+		safetyTimer.Stop()
+		defer safetyTimer.Stop()
+		safetyArmed := false
+		resetSafety := func() {
+			if !safetyTimer.Stop() && safetyArmed {
+				select {
+				case <-safetyTimer.C:
+				default:
+				}
+			}
+			safetyTimer.Reset(browserFrameAckSafetyTimeout)
+			safetyArmed = true
+		}
+		stopSafety := func() {
+			if !safetyTimer.Stop() && safetyArmed {
+				select {
+				case <-safetyTimer.C:
+				default:
+				}
+			}
+			safetyArmed = false
+		}
+
 		for {
+			if !drainControl() {
+				return
+			}
+			if pendingFrame != nil && inFlight < browserFrameMaxInFlight {
+				frame := pendingFrame
+				pendingFrame = nil
+				if !writeMsg(websocket.MessageBinary, frame) {
+					return
+				}
+				inFlight++
+				resetSafety()
+				continue
+			}
+			var safetyC <-chan time.Time
+			if safetyArmed {
+				safetyC = safetyTimer.C
+			}
 			select {
 			case <-ctx.Done():
 				return
+			case st := <-conn.stateCh:
+				if !writeState(st) {
+					return
+				}
+			case payload := <-conn.msgCh:
+				if !writeMsg(websocket.MessageText, payload) {
+					return
+				}
+			case <-conn.ackCh:
+				if inFlight > 0 {
+					inFlight--
+				}
+				if inFlight == 0 {
+					stopSafety()
+				}
+			case <-safetyC:
+				safetyArmed = false
+				if inFlight > 0 {
+					inFlight--
+				}
+				if inFlight > 0 {
+					resetSafety()
+				}
 			case frame, ok := <-frames:
 				if !ok {
 					return
 				}
-				wctx, wcancel := context.WithTimeout(ctx, browserWriteTimeout)
-				err := ws.Write(wctx, websocket.MessageBinary, frame)
-				wcancel()
-				if err != nil {
-					cancel()
-					return
-				}
-			case st := <-conn.stateCh:
-				payload, err := json.Marshal(map[string]any{"type": "state", "state": st})
-				if err != nil {
-					continue
-				}
-				wctx, wcancel := context.WithTimeout(ctx, browserWriteTimeout)
-				err = ws.Write(wctx, websocket.MessageText, payload)
-				wcancel()
-				if err != nil {
-					cancel()
-					return
-				}
+				pendingFrame = frame
 			}
 		}
 	}()
 
-	conn.pushState(browser.Default().State())
+	inputQ := newBrowserInputQueue(s.mgr, conn)
+	go inputQ.run(ctx)
 
-	// Reader: panel input messages.
+	initial := s.mgr.State()
+	conn.pushState(initial)
+	if !initial.Running {
+		conn.sendJSON(map[string]any{"type": "status", "starting": true})
+	}
+	go func() {
+		err := s.mgr.EnsureStarted()
+		if ctx.Err() != nil {
+			return
+		}
+		conn.sendJSON(map[string]any{"type": "status", "starting": false})
+		if err != nil {
+			log.Warn(ctx, "browser ws: start chrome failed", "conn_id", connID, "err", err)
+			conn.sendJSON(map[string]any{"type": "error", "message": err.Error()})
+		}
+	}()
+
+	var navMu sync.Mutex
+	var navCancel context.CancelFunc
+	runNav := func(op string, fn func(context.Context) error) {
+		navMu.Lock()
+		if navCancel != nil {
+			navCancel()
+		}
+		nctx, ncancel := context.WithTimeout(ctx, browserInputTimeout)
+		navCancel = ncancel
+		navMu.Unlock()
+
+		go func() {
+			defer ncancel()
+			t0 := time.Now()
+			conn.sendJSON(map[string]any{"type": "loading", "loading": true})
+			err := fn(nctx)
+			if ctx.Err() != nil {
+				return
+			}
+			conn.sendJSON(map[string]any{"type": "loading", "loading": false})
+			dur := time.Since(t0)
+			if err != nil && nctx.Err() == nil && !strings.Contains(err.Error(), "no more history") {
+				log.Warn(ctx, "browser ws: nav failed", "conn_id", connID, "op", op, "duration", dur.Round(time.Millisecond).String(), "err", err)
+				conn.sendJSON(map[string]any{"type": "error", "message": err.Error()})
+			} else if dur >= browserSlowOpLogThreshold {
+				log.Info(ctx, "browser ws: slow nav", "conn_id", connID, "op", op, "duration", dur.Round(time.Millisecond).String())
+			}
+		}()
+	}
+
+	// Reader: dispatches every message without blocking on browser.Manager's opMu
+	// so heartbeats, frame acks, tab switches and closes always land immediately.
 	for {
 		typ, data, err := ws.Read(ctx)
 		if err != nil {
+			readErr = err
 			break
 		}
 		if typ != websocket.MessageText {
 			continue
 		}
-		handleBrowserPanelInput(ctx, data)
+		handleBrowserPanelInput(ctx, s.mgr, conn, inputQ, runNav, log, data)
 	}
 }
 
 // browserInputMsg is one JSON message from the browser panel.
 type browserInputMsg struct {
-	Type   string  `json:"type"`   // resize | mouse | key | text | nav | back | forward | reload | tab
-	Action string  `json:"action"` // mouse: move/down/up/wheel; tab: new/select/close
-	X      float64 `json:"x"`
-	Y      float64 `json:"y"`
-	DeltaX float64 `json:"deltaX"`
-	DeltaY float64 `json:"deltaY"`
-	Button string  `json:"button"`
-	Key    string  `json:"key"`
-	Text   string  `json:"text"`
-	URL    string  `json:"url"`
-	Width  int     `json:"width"`
-	Height int     `json:"height"`
-	DPR    float64 `json:"dpr"`
-	ID     string  `json:"id"`
+	Type       string   `json:"type"`   // ping | ack | resize | mouse | key | text | copy | cut | nav | back | forward | reload | tab
+	Action     string   `json:"action"` // mouse: move/down/up/wheel; tab: new/select/close
+	X          float64  `json:"x"`
+	Y          float64  `json:"y"`
+	DeltaX     float64  `json:"deltaX"`
+	DeltaY     float64  `json:"deltaY"`
+	Button     string   `json:"button"`
+	Buttons    int      `json:"buttons"`
+	ClickCount int      `json:"clickCount"`
+	Key        string   `json:"key"`
+	Modifiers  []string `json:"modifiers"`
+	Text       string   `json:"text"`
+	URL        string   `json:"url"`
+	Width      int      `json:"width"`
+	Height     int      `json:"height"`
+	DPR        float64  `json:"dpr"`
+	ID         string   `json:"id"`
 }
 
-func handleBrowserPanelInput(parent context.Context, data []byte) {
+func handleBrowserPanelInput(
+	parent context.Context,
+	m *browser.Manager,
+	conn *browserWSConn,
+	inputQ *browserInputQueue,
+	runNav func(string, func(context.Context) error),
+	log *logger.Logger,
+	data []byte,
+) {
 	var msg browserInputMsg
 	if json.Unmarshal(data, &msg) != nil {
 		return
 	}
-	m := browser.Default()
-	ctx, cancel := context.WithTimeout(parent, browserInputTimeout)
-	defer cancel()
 	switch msg.Type {
-	case "resize":
-		m.SetViewport(msg.Width, msg.Height, msg.DPR)
-	case "mouse":
-		button := msg.Button
-		if button == "" {
-			button = "left"
-		}
-		switch msg.Action {
-		case "move":
-			m.MouseMove(msg.X, msg.Y)
-		case "down":
-			m.MouseMove(msg.X, msg.Y)
-			m.MouseDown(msg.X, msg.Y, button)
-		case "up":
-			m.MouseUp(msg.X, msg.Y, button)
-		case "wheel":
-			m.Wheel(msg.X, msg.Y, msg.DeltaX, msg.DeltaY)
-		}
-	case "key":
-		m.KeyPress(msg.Key)
-	case "text":
-		m.InsertText(msg.Text)
+	case "ping":
+		conn.sendJSON(map[string]any{"type": "pong"})
+	case "ack":
+		conn.notifyAck()
+	case "resize", "mouse", "key", "text", "copy", "cut":
+		inputQ.enqueue(msg)
 	case "nav":
-		_, _ = m.Open(ctx, msg.URL, false)
+		url := msg.URL
+		runNav("nav", func(ctx context.Context) error {
+			_, err := m.Open(ctx, url, false)
+			return err
+		})
 	case "back":
-		_ = m.Back(ctx)
+		runNav("back", func(ctx context.Context) error {
+			return m.Back(ctx)
+		})
 	case "forward":
-		_ = m.Forward(ctx)
+		runNav("forward", func(ctx context.Context) error {
+			return m.Forward(ctx)
+		})
 	case "reload":
-		_ = m.Reload(ctx)
+		runNav("reload", func(ctx context.Context) error {
+			return m.Reload(ctx)
+		})
 	case "tab":
-		switch msg.Action {
-		case "new":
-			_, _ = m.NewTab(ctx)
-		case "select":
-			_ = m.SelectTab(ctx, msg.ID)
-		case "close":
-			_ = m.CloseTab(ctx, msg.ID)
-		}
+		action, id := msg.Action, msg.ID
+		go func() {
+			t0 := time.Now()
+			tctx, tcancel := context.WithTimeout(parent, browserInputTimeout)
+			defer tcancel()
+			var err error
+			switch action {
+			case "new":
+				_, err = m.NewTab(tctx)
+			case "select":
+				err = m.SelectTab(tctx, id)
+			case "close":
+				err = m.CloseTab(tctx, id)
+			}
+			dur := time.Since(t0)
+			if err != nil && parent.Err() == nil {
+				log.Warn(parent, "browser ws: tab action failed", "conn_id", conn.id, "action", action, "tab_id", id, "duration", dur.Round(time.Millisecond).String(), "err", err)
+				conn.sendJSON(map[string]any{"type": "error", "message": err.Error()})
+			} else if dur >= browserSlowOpLogThreshold {
+				log.Info(parent, "browser ws: slow tab action", "conn_id", conn.id, "action", action, "tab_id", id, "duration", dur.Round(time.Millisecond).String())
+			}
+		}()
 	}
+}
+
+func (s *browserStreamServer) close() {
+	if s == nil {
+		return
+	}
+	if s.srv != nil {
+		_ = s.srv.Close()
+	}
+	if s.ln != nil {
+		_ = s.ln.Close()
+	}
+}
+
+func (d *desktopApp) closeBrowserServer() {
+	d.browserSrvMu.Lock()
+	srv := d.browserSrv
+	d.browserSrv = nil
+	d.browserSrvMu.Unlock()
+	srv.close()
 }
 
 // initBrowser registers the desktop as a state listener so any navigation or
@@ -286,7 +628,7 @@ func (d *desktopApp) browserStreamURL() (string, error) {
 	d.browserSrvMu.Lock()
 	defer d.browserSrvMu.Unlock()
 	if d.browserSrv == nil {
-		srv, err := newBrowserStreamServer()
+		srv, err := newBrowserStreamServer(browser.Default())
 		if err != nil {
 			return "", err
 		}
