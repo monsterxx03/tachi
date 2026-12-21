@@ -679,6 +679,21 @@ html[data-platform='darwin'] .app {
     animation-duration: 1.8s !important;
     animation-iteration-count: infinite !important;
   }
+  /* The AI action cue says "the AI just clicked HERE" — a position, not decoration: a ring
+     fast-forwarded to the end of its ripple is opacity:0, i.e. invisible for the whole
+     second the panel keeps it. With motion reduced the cue stays put instead, until the
+     cue's own timer drops it. */
+  .browser-cue-dot,
+  .browser-cue-tag,
+  .browser-cue-drag {
+    animation: none !important;
+    opacity: 1;
+  }
+  .browser-cue-ring {
+    animation: none !important;
+    transform: translate(-50%, -50%) scale(1);
+  }
+  .browser-cue-ring.is-second { display: none; }
   /* The rolling status line is the one case that is neither: it does not move to say "still
      working", it moves because its CONTENT changed — same row, new text. The displacement goes
      (that is what this setting is for), but a swap that becomes an instant cut is the very thing

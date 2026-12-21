@@ -904,6 +904,33 @@ func (m *Manager) removeTarget(targetID string) (existed bool, wasActive bool) {
 // screencast. Without this the panel keeps showing nothing — the closed tab's
 // stream is gone and nobody started one for the tab that became active.
 // opMu held.
+// presentPageLocked brings a page in front of its own browser so its screencast
+// produces frames. In attach mode that browser is the user's daily Chrome:
+// activating a target raises that Chrome window and pulls focus away from
+// Tachi, so instead enable focus emulation on the tab — a background tab with
+// emulated focus renders frames as if it were in front. opMu held.
+func (m *Manager) presentPageLocked(c *cdpConn, p *Page) {
+	if c == nil || p == nil {
+		return
+	}
+	if m.attached.Load() {
+		m.setFocusEmulationLocked(c, p, true)
+		return
+	}
+	_ = c.call("", "Target.activateTarget", map[string]any{"targetId": p.TargetID}, nil)
+}
+
+// setFocusEmulationLocked toggles focus emulation on a page in the user's daily
+// Chrome. While streaming, a claimed tab stays in the background of the user's
+// browser and only renders because of this; turn it off once nobody is
+// streaming it so idle tabs do not keep painting. opMu held.
+func (m *Manager) setFocusEmulationLocked(c *cdpConn, p *Page, on bool) {
+	if c == nil || p == nil {
+		return
+	}
+	_ = c.call(p.SessionID, "Emulation.setFocusEmulationEnabled", map[string]any{"enabled": on}, nil)
+}
+
 func (m *Manager) refitActiveTabLocked() {
 	c := m.conn.Load()
 	if c == nil {
@@ -920,7 +947,7 @@ func (m *Manager) refitActiveTabLocked() {
 		m.subMu.Unlock()
 		return
 	}
-	_ = c.call("", "Target.activateTarget", map[string]any{"targetId": page.TargetID}, nil)
+	m.presentPageLocked(c, page)
 	if m.viewportSet {
 		page.applyViewport(m.viewport)
 	}
@@ -1397,9 +1424,7 @@ func (m *Manager) EnsureStartedContext(ctx context.Context) error {
 			m.active = page.TargetID
 			m.pagesMu.Unlock()
 			if old != page {
-				if c := m.conn.Load(); c != nil {
-					_ = c.call("", "Target.activateTarget", map[string]any{"targetId": page.TargetID}, nil)
-				}
+				m.presentPageLocked(m.conn.Load(), page)
 				m.restartScreencastLocked(old, page)
 			} else {
 				m.syncScreencastLocked(page)
@@ -1454,9 +1479,7 @@ func (m *Manager) SetViewScope(scope string) {
 	if m.alive() {
 		if next != nil {
 			if next != old {
-				if c := m.conn.Load(); c != nil {
-					_ = c.call("", "Target.activateTarget", map[string]any{"targetId": next.TargetID}, nil)
-				}
+				m.presentPageLocked(m.conn.Load(), next)
 				m.restartScreencastLocked(old, next)
 			} else {
 				m.syncScreencastLocked(next)
@@ -1543,6 +1566,7 @@ func (m *Manager) detachPageLocked(ctx context.Context, p *Page) {
 	}
 	p.applyAudioStateLocked(ctx, false)
 	p.clearViewport(ctx)
+	_ = c.callContext(ctx, p.SessionID, "Emulation.setFocusEmulationEnabled", map[string]any{"enabled": false}, nil)
 	_ = c.callContext(ctx, p.SessionID, "Page.stopScreencast", nil, nil)
 	_ = c.callContext(ctx, "", "Target.detachFromTarget", map[string]any{"sessionId": p.SessionID}, nil)
 	if m.initialTargets != nil {
@@ -1671,7 +1695,7 @@ func (m *Manager) ClaimTab(ctx context.Context, targetID string) (State, error) 
 	}
 	m.pagesMu.Unlock()
 	if display {
-		_ = c.call("", "Target.activateTarget", map[string]any{"targetId": targetID}, nil)
+		m.presentPageLocked(c, page)
 		m.restartScreencastLocked(old, page)
 	}
 	m.opMu.Unlock()
@@ -1709,6 +1733,7 @@ func (m *Manager) stopScreencastIfIdle() {
 	if page := m.activePageLocked(); page != nil {
 		_ = c.call(page.SessionID, "Page.stopScreencast", nil, nil)
 		if m.attached.Load() {
+			m.setFocusEmulationLocked(c, page, false)
 			page.clearViewport(context.Background())
 		}
 	}
@@ -1790,8 +1815,11 @@ func (m *Manager) restartScreencastLocked(oldPage, newPage *Page) {
 	}
 	if oldPage != nil && oldPage != newPage {
 		_ = c.call(oldPage.SessionID, "Page.stopScreencast", nil, nil)
-		if m.attached.Load() && oldPage.Claimed {
-			oldPage.clearViewport(context.Background())
+		if m.attached.Load() {
+			m.setFocusEmulationLocked(c, oldPage, false)
+			if oldPage.Claimed {
+				oldPage.clearViewport(context.Background())
+			}
 		}
 	}
 	watch := newPage != nil && m.hasViewers()
@@ -2342,8 +2370,7 @@ func (m *Manager) SelectTab(ctx context.Context, id string) error {
 	}
 	m.pagesMu.Unlock()
 	if display {
-		c := m.conn.Load()
-		_ = c.call("", "Target.activateTarget", map[string]any{"targetId": id}, nil)
+		m.presentPageLocked(m.conn.Load(), page)
 		m.restartScreencastLocked(old, page)
 	}
 	m.notifyState()

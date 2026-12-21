@@ -1677,6 +1677,102 @@ func TestAttachModeLifecycleAndClaim(t *testing.T) {
 	}
 }
 
+// TestAttachClaimKeepsUserTabInFront verifies that streaming a tab from the
+// user's daily Chrome never activates it: the user's active tab stays active
+// (switching Tachi sessions must not pull the daily Chrome window forward),
+// and the claimed background tab still renders frames for the panel.
+func TestAttachClaimKeepsUserTabInFront(t *testing.T) {
+	chromePath, err := findChrome()
+	if err != nil {
+		t.Skip("no Chrome found:", err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<html><head><title>Tab</title></head><body><h1>Tab</h1>
+<canvas id="c" width="200" height="200"></canvas>
+<script>const g=document.getElementById('c').getContext('2d');let n=0;setInterval(()=>{g.fillStyle=n%2?'red':'blue';g.fillRect(0,0,200,200);n++},50)</script>
+</body></html>`))
+	}))
+	defer srv.Close()
+
+	extDir := t.TempDir()
+	extCmd, extExit, extWS, err := launchChrome(chromePath, extDir)
+	if err != nil {
+		t.Fatalf("launch external chrome: %v", err)
+	}
+	defer func() {
+		_ = extCmd.Process.Kill()
+		<-extExit
+	}()
+	extConn, err := dialCDP(extWS, nil)
+	if err != nil {
+		t.Fatalf("dial external chrome: %v", err)
+	}
+	defer extConn.close()
+
+	var userTab, claimedTab struct {
+		TargetID string `json:"targetId"`
+	}
+	if err := extConn.call("", "Target.createTarget", map[string]any{"url": srv.URL + "/user"}, &userTab); err != nil {
+		t.Fatalf("create user tab: %v", err)
+	}
+	if err := extConn.call("", "Target.createTarget", map[string]any{"url": srv.URL + "/claim"}, &claimedTab); err != nil {
+		t.Fatalf("create claimed tab: %v", err)
+	}
+	// The user is looking at userTab; claimedTab sits in the background.
+	if err := extConn.call("", "Target.activateTarget", map[string]any{"targetId": userTab.TargetID}, nil); err != nil {
+		t.Fatalf("activate user tab: %v", err)
+	}
+	time.Sleep(400 * time.Millisecond)
+
+	m := New(t.TempDir())
+	m.SetAttachURL(extWS)
+	m.SetMode(ModeAttach)
+	defer m.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	ctxA := WithScope(ctx, "conv-a")
+	m.SetViewScope("conv-a")
+	frames, unsub := m.SubscribeFramesOnly()
+	defer unsub()
+	if err := m.EnsureStartedContext(ctx); err != nil {
+		t.Fatalf("EnsureStartedContext: %v", err)
+	}
+	if _, err := m.ClaimTab(ctxA, claimedTab.TargetID); err != nil {
+		t.Fatalf("ClaimTab: %v", err)
+	}
+	select {
+	case frame := <-frames:
+		if len(frame) < 100 || frame[0] != 0xFF || frame[1] != 0xD8 {
+			t.Errorf("claimed tab frame not JPEG (len=%d)", len(frame))
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("no screencast frame from claimed background tab")
+	}
+
+	var att struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := extConn.call("", "Target.attachToTarget", map[string]any{"targetId": userTab.TargetID, "flatten": true}, &att); err != nil {
+		t.Fatalf("attach user tab: %v", err)
+	}
+	var eval struct {
+		Result struct {
+			Value string `json:"value"`
+		} `json:"result"`
+	}
+	if err := extConn.call(att.SessionID, "Runtime.evaluate", map[string]any{
+		"expression":    "document.visibilityState",
+		"returnByValue": true,
+	}, &eval); err != nil {
+		t.Fatalf("evaluate visibilityState: %v", err)
+	}
+	if eval.Result.Value != "visible" {
+		t.Errorf("user's active tab visibilityState = %q, want visible: streaming a claimed tab must not activate it", eval.Result.Value)
+	}
+}
+
 // TestAudioMuteToggle verifies that managed Chrome starts muted by default,
 // keeps media elements muted even when page scripts try to unmute them, and
 // dynamically unmutes/re-mutes live pages and subsequent navigations without
