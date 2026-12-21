@@ -157,9 +157,17 @@ func (m *Manager) Links(ctx context.Context, detail, query string) (string, erro
 }
 
 const linksFn = `function() {
+  const isVisible = (el) => {
+    if (el.hidden) return false;
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 || r.height > 0;
+  };
   const out = [];
   const seen = new Set();
   for (const a of document.querySelectorAll('a[href]')) {
+    if (!isVisible(a)) continue;
     const href = a.href || '';
     if (!href || href.indexOf('javascript:') === 0) continue;
     const text = (a.innerText || a.getAttribute('aria-label') || a.title || '').trim().replace(/\s+/g, ' ');
@@ -208,6 +216,13 @@ func (m *Manager) FormFields(ctx context.Context, detail string) (string, error)
 }
 
 const formFieldsFn = `function() {
+  const isVisible = (el) => {
+    if (el.hidden) return false;
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 || r.height > 0;
+  };
   const labelFor = (el) => {
     let l = el.getAttribute('aria-label') || el.getAttribute('placeholder') || '';
     if (!l && el.id) {
@@ -228,6 +243,7 @@ const formFieldsFn = `function() {
     const tag = el.tagName.toLowerCase();
     const type = (el.type || '').toLowerCase();
     if (tag === 'input' && type === 'hidden') continue;
+    if (!isVisible(el)) continue;
     const f = {tag: tag, type: tag === 'select' ? '' : type, label: labelFor(el)};
     if (tag === 'select') {
       f.value = Array.from(el.selectedOptions).map(o => o.text.trim()).join(', ');

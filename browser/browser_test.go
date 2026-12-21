@@ -37,6 +37,39 @@ func TestFormatAXCompactTree(t *testing.T) {
 	}
 }
 
+func TestFormatAXNoiseReduction(t *testing.T) {
+	nodes := []axNode{
+		{NodeID: "1", Role: axValue{"RootWebArea"}, Name: axValue{"Demo"}, ChildIDs: []string{"2"}},
+		{NodeID: "2", Role: axValue{"LayoutTable"}, ChildIDs: []string{"3"}},
+		{NodeID: "3", Role: axValue{"LayoutTableRow"}, ChildIDs: []string{"4"}},
+		{NodeID: "4", Role: axValue{"LayoutTableCell"}, Name: axValue{"News"}, ChildIDs: []string{"5", "7"}},
+		{NodeID: "5", Role: axValue{"link"}, Name: axValue{"\ue619 新闻"}, BackendDOMNodeID: 10, ChildIDs: []string{"6"}},
+		{NodeID: "6", Role: axValue{"StaticText"}, Name: axValue{"新闻"}},
+		{NodeID: "7", Role: axValue{"link"}, Name: axValue{"标题"}, BackendDOMNodeID: 20, ChildIDs: []string{"8", "9"}},
+		{NodeID: "8", Role: axValue{"StaticText"}, Name: axValue{"\ue619"}},
+		{NodeID: "9", Role: axValue{"StaticText"}, Name: axValue{"补充说明"}},
+	}
+	got, refs := formatAX(nodes, detailStandard, "")
+	if strings.Contains(got, "LayoutTable") {
+		t.Errorf("LayoutTable wrappers should be skipped, got:\n%s", got)
+	}
+	if strings.Contains(got, "\ue619") {
+		t.Errorf("PUA icon glyphs should be stripped, got:\n%s", got)
+	}
+	if strings.Contains(got, "text: 新闻") {
+		t.Errorf("duplicate StaticText matching parent link name should be omitted, got:\n%s", got)
+	}
+	if !strings.Contains(got, `- link "新闻" [e1]`) {
+		t.Errorf("cleaned link should remain with e1, got:\n%s", got)
+	}
+	if !strings.Contains(got, "text: 补充说明") {
+		t.Errorf("distinct child text must be preserved, got:\n%s", got)
+	}
+	if refs["e1"] != 10 || refs["e2"] != 20 {
+		t.Errorf("refs = %v, want e1->10 e2->20", refs)
+	}
+}
+
 func TestFormatDiff(t *testing.T) {
 	before := "page \"A\"\n- button \"Go\" [e1]\n"
 	after := "page \"A\"\n- button \"Go\" [e1]\n- text: done\n"
@@ -985,6 +1018,264 @@ body{margin:0;padding:16px}
 	}
 	if !strings.Contains(text, "COOKIE:tachi_sess=logged_in") {
 		t.Errorf("cookie did not survive graceful Chrome restart; page text:\n%s", text)
+	}
+}
+
+// TestHandoffFlow verifies that Handoff exposes active prompt state without
+// holding opMu, returns refreshed page content on Continue, and reports Cancel.
+func TestHandoffFlow(t *testing.T) {
+	if _, err := findChrome(); err != nil {
+		t.Skip("no Chrome found:", err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if r.URL.Path == "/logged-in" {
+			_, _ = w.Write([]byte(`<html><head><title>Dashboard</title></head><body><h1>Welcome back</h1></body></html>`))
+			return
+		}
+		_, _ = w.Write([]byte(`<html><head><title>Login</title></head><body><h1>Scan QR</h1></body></html>`))
+	}))
+	defer srv.Close()
+
+	m := New(t.TempDir())
+	defer m.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	if _, err := m.Open(ctx, srv.URL+"/login", false); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	resCh := make(chan string, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		out, err := m.Handoff(ctx, "请扫码登录", 15*time.Second)
+		if err != nil {
+			errCh <- err
+			return
+		}
+		resCh <- out
+	}()
+
+	// Wait for handoff banner state to appear.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if st := m.State(); st.Handoff != nil && st.Handoff.Active && st.Handoff.Prompt == "请扫码登录" {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	if st := m.State(); st.Handoff == nil || !st.Handoff.Active {
+		t.Fatalf("expected active handoff in State, got %+v", st.Handoff)
+	}
+
+	// Simulate user navigating to logged-in page while handoff is waiting (must not block on opMu).
+	if _, err := m.Open(ctx, srv.URL+"/logged-in", false); err != nil {
+		t.Fatalf("Open during handoff: %v", err)
+	}
+	m.ResolveHandoff(true)
+
+	select {
+	case err := <-errCh:
+		t.Fatalf("Handoff error: %v", err)
+	case out := <-resCh:
+		if !strings.Contains(out, "User completed browser handoff") || !strings.Contains(out, "Welcome back") {
+			t.Errorf("Handoff output missing refreshed page:\n%s", out)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Handoff did not resume after ResolveHandoff(true)")
+	}
+	if st := m.State(); st.Handoff != nil {
+		t.Errorf("Handoff should be cleared after completion, got %+v", st.Handoff)
+	}
+
+	// Verify Cancel path.
+	go func() {
+		out, err := m.Handoff(ctx, "请过验证码", 15*time.Second)
+		if err != nil {
+			errCh <- err
+			return
+		}
+		resCh <- out
+	}()
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if st := m.State(); st.Handoff != nil && st.Handoff.Active {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	m.ResolveHandoff(false)
+	select {
+	case err := <-errCh:
+		t.Fatalf("Handoff cancel error: %v", err)
+	case out := <-resCh:
+		if !strings.Contains(out, "cancelled") {
+			t.Errorf("expected cancelled message, got:\n%s", out)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Handoff did not resume after ResolveHandoff(false)")
+	}
+}
+
+// TestDialogsAlertConfirmPrompt verifies alerts are recorded and auto-accepted,
+// while confirm/prompt pause cleanly without deadlocking and can be answered by
+// either BrowserAct(dialog) or Manager.HandleDialog (panel UI).
+func TestDialogsAlertConfirmPrompt(t *testing.T) {
+	if _, err := findChrome(); err != nil {
+		t.Skip("no Chrome found:", err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<html><head><title>Dialogs</title></head><body>
+<button id="a" onclick="alert('hello alert'); document.getElementById('out').textContent='after-alert'">Alert</button>
+<button id="c" onclick="document.getElementById('out').textContent='confirm=' + confirm('Delete item?')">Confirm</button>
+<button id="p" onclick="document.getElementById('out').textContent='prompt=' + prompt('Your name?', 'guest')">Prompt</button>
+<div id="out"></div>
+</body></html>`))
+	}))
+	defer srv.Close()
+
+	m := New(t.TempDir())
+	defer m.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	if _, err := m.Open(ctx, srv.URL, false); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	snap, err := m.Snapshot(ctx, detailStandard, "", "")
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+
+	// 1. Alert: auto-accepted and reported to the model.
+	out, err := m.Act(ctx, []Action{{Type: "click", Ref: refOf(t, snap, `button "Alert"`)}})
+	if err != nil {
+		t.Fatalf("Act alert: %v", err)
+	}
+	if !strings.Contains(out, "hello alert") || !strings.Contains(out, "after-alert") {
+		t.Errorf("alert output should include dialog note and page change, got:\n%s", out)
+	}
+
+	// 2. Confirm: does NOT auto-accept or hang; surfaces dialog to State and Act output.
+	snap, _ = m.Snapshot(ctx, detailStandard, "", "")
+	t0 := time.Now()
+	out, err = m.Act(ctx, []Action{{Type: "click", Ref: refOf(t, snap, `button "Confirm"`)}})
+	if err != nil {
+		t.Fatalf("Act confirm: %v", err)
+	}
+	if elapsed := time.Since(t0); elapsed > 5*time.Second {
+		t.Fatalf("Act on confirm blocked for %s (should return promptly)", elapsed)
+	}
+	if !strings.Contains(out, "Delete item?") {
+		t.Errorf("confirm output should report the dialog message, got:\n%s", out)
+	}
+	if st := m.State(); st.Dialog == nil || st.Dialog.Type != "confirm" || st.Dialog.Message != "Delete item?" {
+		t.Fatalf("State.Dialog = %+v, want confirm 'Delete item?'", st.Dialog)
+	}
+
+	// Dismiss confirm via BrowserAct dialog action.
+	f := false
+	out, err = m.Act(ctx, []Action{{Type: "dialog", Accept: &f}})
+	if err != nil {
+		t.Fatalf("Act dialog dismiss: %v", err)
+	}
+	if !strings.Contains(out, "confirm=false") {
+		t.Errorf("after dismissing confirm, expected confirm=false, got:\n%s", out)
+	}
+	if st := m.State(); st.Dialog != nil {
+		t.Errorf("State.Dialog should be nil after handling, got %+v", st.Dialog)
+	}
+
+	// 3. Prompt: answered via HandleDialog (panel path) with custom input text.
+	snap, _ = m.Snapshot(ctx, detailStandard, "", "")
+	out, err = m.Act(ctx, []Action{{Type: "click", Ref: refOf(t, snap, `button "Prompt"`)}})
+	if err != nil {
+		t.Fatalf("Act prompt: %v", err)
+	}
+	if !strings.Contains(out, "Your name?") {
+		t.Errorf("prompt output should report prompt message, got:\n%s", out)
+	}
+	if err := m.HandleDialog(ctx, true, "Will"); err != nil {
+		t.Fatalf("HandleDialog prompt: %v", err)
+	}
+	text, err := m.Snapshot(ctx, detailCompact, "text", "")
+	if err != nil {
+		t.Fatalf("Snapshot after prompt: %v", err)
+	}
+	if !strings.Contains(text, "prompt=Will") {
+		t.Errorf("expected prompt=Will on page, got:\n%s", text)
+	}
+}
+
+// TestDownloadsTrackedToDir verifies Chrome downloads land in DownloadDir(),
+// update State.Downloads, report paths in FormatDownloads(), and can be dismissed.
+func TestDownloadsTrackedToDir(t *testing.T) {
+	if _, err := findChrome(); err != nil {
+		t.Skip("no Chrome found:", err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/dl" {
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Disposition", `attachment; filename="report.txt"`)
+			_, _ = w.Write([]byte("hello download body"))
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<html><head><title>DL</title></head><body><a href="/dl" download="report.txt">Download Report</a></body></html>`))
+	}))
+	defer srv.Close()
+
+	m := New(t.TempDir())
+	defer m.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	if _, err := m.Open(ctx, srv.URL, false); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	snap, err := m.Snapshot(ctx, detailStandard, "", "")
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	if _, err := m.Act(ctx, []Action{{Type: "click", Ref: refOf(t, snap, `link "Download Report"`)}}); err != nil {
+		t.Fatalf("Act download click: %v", err)
+	}
+
+	var done DownloadInfo
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, dl := range m.Downloads() {
+			if dl.State == "completed" {
+				done = dl
+				break
+			}
+		}
+		if done.State == "completed" {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if done.State != "completed" {
+		t.Fatalf("download never completed; downloads = %+v", m.Downloads())
+	}
+	if done.Filename != "report.txt" || done.Path == "" {
+		t.Fatalf("unexpected download info: %+v", done)
+	}
+	raw, err := os.ReadFile(done.Path)
+	if err != nil {
+		t.Fatalf("read downloaded file %s: %v", done.Path, err)
+	}
+	if string(raw) != "hello download body" {
+		t.Errorf("downloaded content = %q, want %q", string(raw), "hello download body")
+	}
+	if formatted := m.FormatDownloads(); !strings.Contains(formatted, "report.txt") || !strings.Contains(formatted, done.Path) {
+		t.Errorf("FormatDownloads missing file/path:\n%s", formatted)
+	}
+	m.DismissDownload(done.ID)
+	if st := m.State(); len(st.Downloads) != 0 {
+		t.Errorf("dismissed download should be hidden from State.Downloads, got %+v", st.Downloads)
 	}
 }
 

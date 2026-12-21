@@ -53,14 +53,18 @@ func detailCharLimit(detail string) int {
 }
 
 // rolesSkipped are structural nodes that carry no meaning for the model. Their
-// children are still visited.
+// children are still visited. LayoutTable* are CSS/HTML layout wrappers (real
+// data tables use role "table"/"row"/"cell" and are kept).
 var rolesSkipped = map[string]bool{
-	"none":          true,
-	"generic":       true,
-	"ignored":       true,
-	"presentation":  true,
-	"InlineTextBox": true,
-	"LineBreak":     true,
+	"none":            true,
+	"generic":         true,
+	"ignored":         true,
+	"presentation":    true,
+	"InlineTextBox":   true,
+	"LineBreak":       true,
+	"LayoutTable":     true,
+	"LayoutTableRow":  true,
+	"LayoutTableCell": true,
 }
 
 // stateProps are the AX properties worth printing as flags.
@@ -102,31 +106,37 @@ func formatAX(nodes []axNode, detail, query string) (string, map[string]int) {
 	limit := detailCharLimit(detail)
 	refs := map[string]int{}
 	var sb strings.Builder
-	var walk func(n *axNode, depth int)
-	walk = func(n *axNode, depth int) {
+	var walk func(n *axNode, depth int, parentName string)
+	walk = func(n *axNode, depth int, parentName string) {
 		if n == nil || sb.Len() > limit {
 			return
 		}
 		role := n.Role.Value
 		line := ""
 		showChildrenAt := depth
+		childParentName := parentName
 		switch {
 		case n.Ignored || rolesSkipped[role]:
 			// structural: skip the line, flatten children one level
 			showChildrenAt = max(depth-1, 0)
 		case role == "RootWebArea":
-			line = fmt.Sprintf("page %q", truncRunes(n.Name.Value, maxNameRunes))
+			name := cleanAXText(n.Name.Value)
+			line = fmt.Sprintf("page %q", truncRunes(name, maxNameRunes))
+			childParentName = ""
 		case role == "StaticText":
-			txt := truncRunes(strings.TrimSpace(n.Name.Value), maxTextRunes)
-			if txt != "" {
-				line = "text: " + txt
+			txt := cleanAXText(n.Name.Value)
+			// Skip StaticText that simply repeats its emitted parent's label
+			// (e.g. `- link "News" [e1]` followed by `text: News`).
+			if txt != "" && txt != parentName {
+				line = "text: " + truncRunes(txt, maxTextRunes)
 			}
 		default:
+			name := cleanAXText(n.Name.Value)
 			var b strings.Builder
 			b.WriteString("- ")
 			b.WriteString(role)
-			if n.Name.Value != "" {
-				fmt.Fprintf(&b, " %q", truncRunes(n.Name.Value, maxNameRunes))
+			if name != "" {
+				fmt.Fprintf(&b, " %q", truncRunes(name, maxNameRunes))
 			}
 			if n.Value.Value != "" {
 				fmt.Fprintf(&b, " value=%q", truncRunes(n.Value.Value, maxValueRune))
@@ -151,23 +161,21 @@ func formatAX(nodes []axNode, detail, query string) (string, map[string]int) {
 				b.WriteString(" [" + ref + "]")
 			}
 			line = b.String()
+			childParentName = name
 		}
 
-		emitted := false
 		if line != "" && (query == "" || strings.Contains(strings.ToLower(line), strings.ToLower(query))) {
 			indent := strings.Repeat("  ", min(max(showChildrenAt, 0), maxDepth))
 			sb.WriteString(indent)
 			sb.WriteString(line)
 			sb.WriteByte('\n')
-			emitted = true
 		}
-		_ = emitted
 		nextDepth := showChildrenAt + 1
 		for _, cid := range n.ChildIDs {
-			walk(byID[cid], nextDepth)
+			walk(byID[cid], nextDepth, childParentName)
 		}
 	}
-	walk(root, 0)
+	walk(root, 0, "")
 
 	out := sb.String()
 	if strings.TrimSpace(out) == "" {
@@ -177,6 +185,32 @@ func formatAX(nodes []axNode, detail, query string) (string, map[string]int) {
 		out += "\n… (truncated; pass a detail level or filter with query)\n"
 	}
 	return out, refs
+}
+
+// cleanAXText strips Private Use Area icon-font glyphs (e.g. \ue619 used by
+// web icon fonts) and collapses extra whitespace so snapshots stay readable.
+func cleanAXText(s string) string {
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	prevSpace := true
+	for _, r := range s {
+		if (r >= 0xE000 && r <= 0xF8FF) || (r >= 0xF0000 && r <= 0xFFFFD) || (r >= 0x100000 && r <= 0x10FFFD) {
+			continue
+		}
+		if r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == '\u00a0' {
+			if !prevSpace {
+				b.WriteByte(' ')
+				prevSpace = true
+			}
+			continue
+		}
+		b.WriteRune(r)
+		prevSpace = false
+	}
+	return strings.TrimSpace(b.String())
 }
 
 func truncRunes(s string, n int) string {

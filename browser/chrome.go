@@ -87,13 +87,13 @@ func launchChrome(chromePath, dir string) (*exec.Cmd, <-chan error, string, erro
 		"--disable-extensions",
 		"--disable-default-apps",
 		"--disable-component-update",
+		"--disable-blink-features=AutomationControlled",
 		"--hide-scrollbars",
 		"--mute-audio",
 		"--window-size=1280,800",
 		"about:blank",
 	}
 	cmd := exec.Command(chromePath, args...)
-	cmd.Env = append(os.Environ(), "CHROME_HEADLESS=1")
 	// Chrome's stderr is chatty; discard it so a broken launch shows up as the
 	// timeout below rather than as noise in Tachi's logs.
 	cmd.Stdout = nil

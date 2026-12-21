@@ -509,8 +509,8 @@ func (s *browserStreamServer) handleWS(w http.ResponseWriter, r *http.Request) {
 
 // browserInputMsg is one JSON message from the browser panel.
 type browserInputMsg struct {
-	Type       string   `json:"type"`   // ping | ack | resize | mouse | key | text | copy | cut | nav | back | forward | reload | tab
-	Action     string   `json:"action"` // mouse: move/down/up/wheel; tab: new/select/close
+	Type       string   `json:"type"`   // ping | ack | resize | mouse | key | text | copy | cut | nav | back | forward | reload | tab | handoff | dialog | download
+	Action     string   `json:"action"` // mouse: move/down/up/wheel; tab: new/select/close; handoff: done/cancel; dialog: accept/dismiss; download: dismiss
 	X          float64  `json:"x"`
 	Y          float64  `json:"y"`
 	DeltaX     float64  `json:"deltaX"`
@@ -546,6 +546,22 @@ func handleBrowserPanelInput(
 		conn.sendJSON(map[string]any{"type": "pong"})
 	case "ack":
 		conn.notifyAck()
+	case "handoff":
+		m.ResolveHandoff(msg.Action == "done")
+	case "dialog":
+		accept, text := msg.Action == "accept", msg.Text
+		go func() {
+			dctx, dcancel := context.WithTimeout(parent, browserInputTimeout)
+			defer dcancel()
+			if err := m.HandleDialog(dctx, accept, text); err != nil && parent.Err() == nil {
+				log.Warn(parent, "browser ws: dialog action failed", "conn_id", conn.id, "accept", accept, "err", err)
+				conn.sendJSON(map[string]any{"type": "error", "message": err.Error()})
+			}
+		}()
+	case "download":
+		if msg.Action == "dismiss" {
+			m.DismissDownload(msg.ID)
+		}
 	case "resize", "mouse", "key", "text", "copy", "cut":
 		inputQ.enqueue(msg)
 	case "nav":

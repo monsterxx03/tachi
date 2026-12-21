@@ -6,7 +6,7 @@
 // the page out at the panel's CSS size. State messages carry url/title/tabs.
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ArrowLeft, ArrowRight, ExternalLink, RotateCw, X, Plus } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Download, ExternalLink, FolderOpen, RotateCw, X, Plus } from 'lucide-react'
 import { AgentService } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import { Icon, ICON_SM, ICON_XS } from './icons'
 import { clampPanelWidth as clampSharedWidth, copyText, imeActive, panelRoom as panelRoomFor } from './lib'
@@ -39,7 +39,40 @@ function storeWidth(px: number) {
 }
 
 type TabInfo = { id: string; title: string; url: string; active: boolean }
-type BrowserState = { running: boolean; url: string; title: string; active: string; tabs: TabInfo[] | null }
+type HandoffState = { active: boolean; prompt: string }
+type DialogInfo = { type: string; message: string; defaultPrompt?: string; url?: string }
+type DownloadInfo = {
+  id: string
+  filename: string
+  url: string
+  path?: string
+  state: string
+  receivedBytes: number
+  totalBytes: number
+}
+type BrowserState = {
+  running: boolean
+  url: string
+  title: string
+  active: string
+  tabs: TabInfo[] | null
+  handoff?: HandoffState | null
+  dialog?: DialogInfo | null
+  downloads?: DownloadInfo[] | null
+}
+
+function formatBytes(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return '0 B'
+  if (n < 1024) return `${Math.round(n)} B`
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function dialogTypeLabel(typ: string): string {
+  if (typ === 'prompt') return '网页输入'
+  if (typ === 'beforeunload') return '离开确认'
+  return '网页确认'
+}
 
 const SPECIAL_KEYS = new Set([
   'Enter', 'Tab', 'Escape', 'Backspace', 'Delete',
@@ -74,6 +107,7 @@ export function BrowserPanel({ onClose }: { onClose: () => void }) {
   const [loading, setLoading] = useState(false)
   const [errorMsg, setErrorMsg] = useState('')
   const [address, setAddress] = useState('')
+  const [dialogInput, setDialogInput] = useState('')
   const [width, setWidth] = useState(loadStoredWidth)
   const [room, setRoom] = useState(panelRoom)
   const [dragging, setDragging] = useState(false)
@@ -599,7 +633,21 @@ export function BrowserPanel({ onClose }: { onClose: () => void }) {
     send({ type: 'nav', url: state.url && state.url !== 'about:blank' ? state.url : 'about:blank' })
   }, [send, state.url])
 
+  const dialogKey = state.dialog ? `${state.dialog.type}:${state.dialog.message}:${state.dialog.defaultPrompt || ''}` : ''
+  useEffect(() => {
+    setDialogInput(state.dialog?.defaultPrompt || '')
+  }, [dialogKey])
+
+  const submitDialog = useCallback((accept: boolean) => {
+    send({
+      type: 'dialog',
+      action: accept ? 'accept' : 'dismiss',
+      ...(accept && state.dialog?.type === 'prompt' ? { text: dialogInput } : {}),
+    })
+  }, [dialogInput, send, state.dialog?.type])
+
   const tabs = state.tabs || []
+  const downloads = state.downloads || []
   const canOpenExternal = isHttpURL(state.url)
 
   return (
@@ -681,6 +729,45 @@ export function BrowserPanel({ onClose }: { onClose: () => void }) {
         </div>
       ) : null}
 
+      {state.handoff?.active ? (
+        <div className="browser-banner browser-handoff" role="status">
+          <div className="browser-banner-body">
+            <span className="browser-banner-tag">等待你操作</span>
+            <span className="browser-banner-text">{state.handoff.prompt}</span>
+          </div>
+          <div className="browser-banner-actions">
+            <button className="btn" onClick={() => send({ type: 'handoff', action: 'done' })}>已完成，继续</button>
+            <button className="btn ghost" onClick={() => send({ type: 'handoff', action: 'cancel' })}>取消</button>
+          </div>
+        </div>
+      ) : null}
+
+      {state.dialog ? (
+        <div className="browser-banner browser-dialog" role="alertdialog" aria-label={dialogTypeLabel(state.dialog.type)}>
+          <div className="browser-banner-body">
+            <span className="browser-banner-tag">{dialogTypeLabel(state.dialog.type)}</span>
+            <span className="browser-banner-text">{state.dialog.message || '页面请求确认'}</span>
+          </div>
+          {state.dialog.type === 'prompt' ? (
+            <input
+              className="browser-dialog-input"
+              value={dialogInput}
+              autoFocus
+              onChange={(e) => setDialogInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (imeActive(e.nativeEvent)) return
+                if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); submitDialog(true) }
+                else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); submitDialog(false) }
+              }}
+            />
+          ) : null}
+          <div className="browser-banner-actions">
+            <button className="btn" onClick={() => submitDialog(true)}>确定</button>
+            <button className="btn ghost" onClick={() => submitDialog(false)}>取消</button>
+          </div>
+        </div>
+      ) : null}
+
       <div className="browser-view" ref={viewRef}>
         <canvas
           ref={canvasRef}
@@ -731,6 +818,53 @@ export function BrowserPanel({ onClose }: { onClose: () => void }) {
           </div>
         ) : null}
       </div>
+
+      {downloads.length > 0 ? (
+        <div className="browser-downloads" aria-label="下载列表">
+          {downloads.slice(0, 4).map((dl) => {
+            const done = dl.state === 'completed'
+            const canceled = dl.state === 'canceled'
+            const pct = dl.totalBytes > 0 ? Math.min(100, Math.round((dl.receivedBytes / dl.totalBytes) * 100)) : null
+            const statusText = done
+              ? (dl.totalBytes > 0 ? formatBytes(dl.totalBytes) : '已完成')
+              : canceled
+                ? '已取消'
+                : pct !== null ? `${pct}%` : formatBytes(dl.receivedBytes)
+            return (
+              <div key={dl.id} className={`browser-dl-item${done ? ' is-done' : ''}${canceled ? ' is-canceled' : ''}`}>
+                <Icon as={Download} size={ICON_XS} />
+                <button
+                  className="browser-dl-name"
+                  disabled={!done || !dl.path}
+                  title={dl.path || dl.filename}
+                  onClick={() => { if (dl.path) AgentService.OpenPath(dl.path).catch(() => {}) }}
+                >
+                  {dl.filename}
+                </button>
+                <span className="browser-dl-meta">{statusText}</span>
+                {done && dl.path ? (
+                  <button
+                    className="terminal-icon-btn"
+                    title="在文件夹中显示"
+                    aria-label="在文件夹中显示"
+                    onClick={() => AgentService.RevealPath(dl.path!).catch(() => {})}
+                  >
+                    <Icon as={FolderOpen} size={ICON_XS} />
+                  </button>
+                ) : null}
+                <button
+                  className="terminal-icon-btn"
+                  title="隐藏此条"
+                  aria-label="隐藏此条"
+                  onClick={() => send({ type: 'download', action: 'dismiss', id: dl.id })}
+                >
+                  <Icon as={X} size={ICON_XS} />
+                </button>
+              </div>
+            )
+          })}
+        </div>
+      ) : null}
     </aside>
   )
 }

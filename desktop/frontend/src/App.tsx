@@ -1231,8 +1231,10 @@ function App() {
   // automatically when the agent launches/opens a page in the browser.
   const [browserOpen, setBrowserOpen] = useState(false)
   const [browserRunning, setBrowserRunning] = useState(false)
+  const [browserWaiting, setBrowserWaiting] = useState('')
   const browserOpenRef = useRef(false)
   const browserRunningRef = useRef(false)
+  const browserWaitingRef = useRef(false)
   const setSelectedTerminal = useCallback((name: string) => {
     const sid = currentIdRef.current
     if (!sid) return
@@ -1351,17 +1353,36 @@ function App() {
       AgentService.SetOneOffPanelOpen(false).catch(() => {})
     }
   }, [])
-  // Track managed browser liveness for the titlebar indicator. Only auto-open on the
-  // stopped -> running transition (first launch) or when the current session explicitly calls
-  // BrowserOpen — never on background title/URL updates after the user closed the panel.
+  // Track managed browser liveness and waiting states (human handoff / JS dialogs)
+  // for the titlebar indicator. Auto-open on first launch, when the current session
+  // calls BrowserOpen, or when the browser needs user attention (handoff / dialog)
+  // — never on routine background title/URL updates after the user closed the panel.
   useEffect(() => {
     const canAutoOpen = () => viewRef.current === 'chat' || viewRef.current === 'file'
-    const offState = Events.On('agent:browser_state', (ev: { data?: { running?: boolean } }) => {
-      const running = !!ev?.data?.running
+    const offState = Events.On('agent:browser_state', (ev: {
+      data?: {
+        running?: boolean
+        handoff?: { active?: boolean; prompt?: string } | null
+        dialog?: { type?: string; message?: string } | null
+      }
+    }) => {
+      const data = ev?.data
+      const running = !!data?.running
       const wasRunning = browserRunningRef.current
       browserRunningRef.current = running
       setBrowserRunning(running)
-      if (running && !wasRunning && !browserOpenRef.current && canAutoOpen()) {
+
+      const waitingLabel = data?.handoff?.active
+        ? `等待你接管：${data.handoff.prompt || '请在浏览器面板完成操作'}`
+        : data?.dialog
+          ? `等待处理弹窗：${data.dialog.message || data.dialog.type || ''}`
+          : ''
+      const isWaiting = waitingLabel !== ''
+      const wasWaiting = browserWaitingRef.current
+      browserWaitingRef.current = isWaiting
+      setBrowserWaiting(waitingLabel)
+
+      if (((running && !wasRunning) || (isWaiting && !wasWaiting)) && !browserOpenRef.current && canAutoOpen()) {
         setBrowserVisible(true)
       }
     })
@@ -4078,9 +4099,11 @@ function App() {
                   : terminalOpen ? '收起终端面板' : `展开终端面板（${MOD_KEY}J）`}>
                 <Icon as={Terminal} size={ICON_MD} />
               </button>
-              <button className={`sidebar-toggle browser-toggle no-drag ${browserOpen ? '' : 'is-collapsed'} ${browserRunning ? 'has-live' : ''}`}
+              <button className={`sidebar-toggle browser-toggle no-drag ${browserOpen ? '' : 'is-collapsed'} ${browserWaiting ? 'is-waiting' : browserRunning ? 'has-live' : ''}`}
                 onClick={() => setBrowserVisible(!browserOpen)}
-                title={browserOpen ? '收起浏览器面板' : browserRunning ? '展开浏览器面板（运行中）' : '展开浏览器面板'}>
+                title={browserWaiting
+                  ? `浏览器${browserWaiting}`
+                  : browserOpen ? '收起浏览器面板' : browserRunning ? '展开浏览器面板（运行中）' : '展开浏览器面板'}>
                 <Icon as={Globe} size={ICON_MD} />
               </button>
               <button className={`sidebar-toggle oneoff-toggle no-drag ${oneoffOpen ? '' : 'is-collapsed'}`}

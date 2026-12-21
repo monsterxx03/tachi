@@ -11,7 +11,7 @@ import (
 
 // Action is one step of BrowserAct.
 type Action struct {
-	Type      string   `json:"type"` // click | dblclick | hover | type | press | scroll | select | check | uncheck | upload | back | forward | reload
+	Type      string   `json:"type"` // click | dblclick | hover | type | press | scroll | select | check | uncheck | upload | dialog | back | forward | reload
 	Ref       string   `json:"ref,omitempty"`
 	Text      string   `json:"text,omitempty"`
 	Key       string   `json:"key,omitempty"`
@@ -21,6 +21,7 @@ type Action struct {
 	Value     string   `json:"value,omitempty"` // select: option value
 	Label     string   `json:"label,omitempty"` // select: option text
 	Files     []string `json:"files,omitempty"` // upload: absolute paths on this machine
+	Accept    *bool    `json:"accept,omitempty"` // dialog: true=OK, false=Cancel
 }
 
 type keyDef struct {
@@ -155,7 +156,7 @@ func (p *Page) evaluateCtx(ctx context.Context, expr string) (string, error) {
 func (p *Page) waitReady(ctx context.Context, budget time.Duration) {
 	deadline := time.Now().Add(budget)
 	for time.Now().Before(deadline) {
-		if ctx.Err() != nil || !p.m.hasPage(p.TargetID) {
+		if ctx.Err() != nil || !p.m.hasPage(p.TargetID) || p.hasPendingDialog() {
 			return
 		}
 		state, err := p.evaluateCtx(ctx, "document.readyState")
@@ -272,6 +273,13 @@ func (p *Page) doAction(ctx context.Context, a Action) error {
 		return p.checkRef(ctx, a.Ref, false)
 	case "upload":
 		return p.uploadRef(ctx, a.Ref, a.Files)
+	case "dialog":
+		accept := a.Accept != nil && *a.Accept
+		if err := p.handleDialog(ctx, accept, a.Text); err != nil {
+			return err
+		}
+		p.settle(ctx)
+		return nil
 	case "back":
 		return p.historyDelta(ctx, -1)
 	case "forward":
@@ -279,7 +287,7 @@ func (p *Page) doAction(ctx context.Context, a Action) error {
 	case "reload":
 		return p.reload(ctx)
 	default:
-		return fmt.Errorf("unknown action type %q (want click, dblclick, hover, type, press, scroll, select, check, uncheck, upload, back, forward or reload)", a.Type)
+		return fmt.Errorf("unknown action type %q (want click, dblclick, hover, type, press, scroll, select, check, uncheck, upload, dialog, back, forward or reload)", a.Type)
 	}
 }
 
@@ -657,7 +665,9 @@ func (p *Page) mouseButtonFull(kind string, x, y float64, button string, count, 
 	if count <= 0 {
 		count = 1
 	}
-	_ = c.call(p.SessionID, "Input.dispatchMouseEvent", map[string]any{
+	dctx, dcancel := p.withDialogCancel(context.Background())
+	defer dcancel()
+	_ = c.callContext(dctx, p.SessionID, "Input.dispatchMouseEvent", map[string]any{
 		"type": kind, "x": x, "y": y, "button": button, "buttons": buttons, "clickCount": count,
 	}, nil)
 }
@@ -697,8 +707,10 @@ func (p *Page) pressKey(name string) {
 		"type": "keyUp", "key": def.Key, "code": def.Code,
 		"windowsVirtualKeyCode": def.VK, "nativeVirtualKeyCode": def.VK,
 	}
-	_ = c.call(p.SessionID, "Input.dispatchKeyEvent", down, nil)
-	_ = c.call(p.SessionID, "Input.dispatchKeyEvent", up, nil)
+	dctx, dcancel := p.withDialogCancel(context.Background())
+	defer dcancel()
+	_ = c.callContext(dctx, p.SessionID, "Input.dispatchKeyEvent", down, nil)
+	_ = c.callContext(dctx, p.SessionID, "Input.dispatchKeyEvent", up, nil)
 }
 
 // modifierMask maps modifier names to CDP's Input modifier bitmask.
@@ -788,8 +800,10 @@ func (p *Page) pressKeyMods(name string, mods []string) {
 			down["commands"] = []string{"paste"}
 		}
 	}
-	_ = c.call(p.SessionID, "Input.dispatchKeyEvent", down, nil)
-	_ = c.call(p.SessionID, "Input.dispatchKeyEvent", up, nil)
+	dctx, dcancel := p.withDialogCancel(context.Background())
+	defer dcancel()
+	_ = c.callContext(dctx, p.SessionID, "Input.dispatchKeyEvent", down, nil)
+	_ = c.callContext(dctx, p.SessionID, "Input.dispatchKeyEvent", up, nil)
 }
 
 // copySelection reads the current text selection (never reading password inputs).

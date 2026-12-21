@@ -319,6 +319,12 @@ func browserActSummary(args map[string]any) string {
 			} else {
 				parts = append(parts, "select")
 			}
+		case "dialog":
+			if acc, _ := m["accept"].(bool); acc {
+				parts = append(parts, "dialog accept")
+			} else {
+				parts = append(parts, "dialog dismiss")
+			}
 		default:
 			if ref != "" {
 				parts = append(parts, typ+" "+ref)
@@ -331,6 +337,12 @@ func browserActSummary(args map[string]any) string {
 }
 
 func browserWaitSummary(args map[string]any) string {
+	if handoff, _ := args["handoff"].(bool); handoff {
+		if p, _ := args["prompt"].(string); strings.TrimSpace(p) != "" {
+			return fmt.Sprintf("等待人工接管：%q", strutil.TruncateFitted(strings.TrimSpace(p), 40))
+		}
+		return "等待人工接管"
+	}
 	var parts []string
 	if txt, _ := args["text"].(string); strings.TrimSpace(txt) != "" {
 		if gone, _ := args["gone"].(bool); gone {

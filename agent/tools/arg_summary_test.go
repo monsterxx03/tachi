@@ -83,9 +83,12 @@ func TestToolArgsSummaryBrowser(t *testing.T) {
 		{ToolNameBrowserSnapshot, `{"mode":"screenshot"}`, "screenshot"},
 		{ToolNameBrowserSnapshot, `{"mode":"screenshot","ref":"e12"}`, "screenshot e12"},
 		{ToolNameBrowserSnapshot, `{"mode":"screenshot","full_page":true}`, "screenshot (full)"},
+		{ToolNameBrowserSnapshot, `{"mode":"downloads"}`, "downloads"},
 		{ToolNameBrowserAct, `{"actions":[{"type":"click","ref":"e1"},{"type":"type","ref":"e2","text":"hello"},{"type":"press","key":"a","modifiers":["cmd"]}]}`, `click e1, type e2 "hello", press cmd+a`},
+		{ToolNameBrowserAct, `{"actions":[{"type":"dialog","accept":true}]}`, "dialog accept"},
 		{ToolNameBrowserWait, `{"text":"Loaded","url":"/done"}`, `等待 "Loaded" · URL 含 "/done"`},
 		{ToolNameBrowserWait, `{"text":"loading","gone":true}`, `等待消失 "loading"`},
+		{ToolNameBrowserWait, `{"handoff":true,"prompt":"请扫码登录"}`, `等待人工接管："请扫码登录"`},
 		{ToolNameBrowserTabs, `{"action":"select","tab_id":"t1"}`, "select t1"},
 	}
 	for _, tt := range tests {

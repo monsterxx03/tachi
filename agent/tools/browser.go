@@ -77,7 +77,8 @@ func (t BrowserSnapshotTool) Description() string {
 		"links lists the page's links (visible text -> URL), optional `query` filter; " +
 		"forms lists form fields with their labels, current values, checked state and dropdown options; " +
 		"element reads one element by `ref` (tag, text, value, link target, checked/disabled, dropdown options); " +
-		"screenshot attaches a visual JPEG image of the current viewport (use for charts, canvas, CAPTCHAs, complex layouts or icon-only UI; pass `ref` to capture one element, or `full_page=true` for the full scrollable page). " +
+		"screenshot attaches a visual JPEG image of the current viewport (use for charts, canvas, CAPTCHAs, complex layouts or icon-only UI; pass `ref` to capture one element, or `full_page=true` for the full scrollable page); " +
+		"downloads lists recent files downloaded by the browser and their local file paths. " +
 		"Use detail=compact when context is tight. " + browserUntrustedNote
 }
 func (t BrowserSnapshotTool) Properties() map[string]PropertySchema {
@@ -90,8 +91,8 @@ func (t BrowserSnapshotTool) Properties() map[string]PropertySchema {
 		},
 		"mode": {
 			Type:        "string",
-			Description: "tree, text, links, forms, element or screenshot",
-			Enum:        []string{"tree", "text", "links", "forms", "element", "screenshot"},
+			Description: "tree, text, links, forms, element, screenshot or downloads",
+			Enum:        []string{"tree", "text", "links", "forms", "element", "screenshot", "downloads"},
 			Default:     "tree",
 		},
 		"query": {
@@ -151,8 +152,10 @@ func (t BrowserSnapshotTool) ExecuteContext(ctx context.Context, args string) (s
 			Data:      base64.StdEncoding.EncodeToString(shot.Data),
 		}})
 		return formatBrowserScreenshotResult(shot, in.Ref, in.FullPage, sent), nil
+	case "downloads":
+		return m.FormatDownloads(), nil
 	default:
-		return "", fmt.Errorf("unknown mode %q (want tree, text, links, forms, element or screenshot)", in.Mode)
+		return "", fmt.Errorf("unknown mode %q (want tree, text, links, forms, element, screenshot or downloads)", in.Mode)
 	}
 }
 
@@ -191,13 +194,21 @@ func (t BrowserWaitTool) Name() string { return ToolNameBrowserWait }
 func (t BrowserWaitTool) Description() string {
 	return "Wait until something changes on the current page of the managed browser before continuing: " +
 		"`text` appears (visible page text, case-insensitive), `text` disappears (with gone=true), " +
-		"or the URL contains a substring (`url`). Give both to require both. " +
-		"Use it after clicking or navigating to a slow page, or for content a page loads asynchronously — " +
-		"then take a fresh BrowserSnapshot to get up-to-date element refs. " +
-		"Returns the page title and URL once the condition holds, or an error on timeout. " + browserUntrustedNote
+		"the URL contains a substring (`url`), OR pause for human takeover (`handoff=true` with a short `prompt` telling the user what to do in the browser panel). " +
+		"Always use `handoff=true` when you encounter a login wall, QR code, CAPTCHA, or 2FA instead of guessing or waiting for a timeout — the panel pops up a banner and returns the updated page once the user clicks Continue. " +
+		"For `text`/`url`, give both to require both; then take a fresh BrowserSnapshot to get up-to-date element refs. " + browserUntrustedNote
 }
 func (t BrowserWaitTool) Properties() map[string]PropertySchema {
 	return map[string]PropertySchema{
+		"handoff": {
+			Type:        "boolean",
+			Description: "Pause and ask the user to take over in the browser panel (e.g. login, QR code, CAPTCHA, 2FA). Returns the refreshed page once the user clicks Continue",
+			Default:     false,
+		},
+		"prompt": {
+			Type:        "string",
+			Description: "With handoff=true: short instruction shown to the user in the browser panel banner (e.g. '请扫码登录后点击继续')",
+		},
 		"text": {
 			Type:        "string",
 			Description: "Visible page text to wait for (substring, case-insensitive)",
@@ -213,7 +224,7 @@ func (t BrowserWaitTool) Properties() map[string]PropertySchema {
 		},
 		"timeout": {
 			Type:        "number",
-			Description: "Seconds to wait before failing (default 10, max 60)",
+			Description: "Seconds to wait before failing (default 10 / max 60 for text/url; default 300 / max 900 for handoff)",
 		},
 	}
 }
@@ -222,6 +233,8 @@ func (t BrowserWaitTool) Parallel() bool     { return false }
 
 func (t BrowserWaitTool) ExecuteContext(ctx context.Context, args string) (string, error) {
 	var in struct {
+		Handoff bool    `json:"handoff"`
+		Prompt  string  `json:"prompt"`
 		Text    string  `json:"text"`
 		Gone    bool    `json:"gone"`
 		URL     string  `json:"url"`
@@ -231,6 +244,9 @@ func (t BrowserWaitTool) ExecuteContext(ctx context.Context, args string) (strin
 		if err := json.Unmarshal([]byte(args), &in); err != nil {
 			return "", fmt.Errorf("invalid args: %w", err)
 		}
+	}
+	if in.Handoff {
+		return browser.Default().Handoff(ctx, in.Prompt, time.Duration(in.Timeout*float64(time.Second)))
 	}
 	return browser.Default().Wait(ctx, browser.WaitOptions{
 		Text:    in.Text,
@@ -251,6 +267,7 @@ func (t BrowserActTool) Description() string {
 		"press (key: Enter, Tab, Escape, Backspace, ArrowUp/Down/Left/Right, or a single character; optional modifiers [\"cmd\",\"ctrl\",\"shift\",\"alt\"] for shortcuts like cmd+a), " +
 		"scroll (direction + amount in px, or ref to scroll an element into view), " +
 		"select (ref + value or label for a native dropdown), check / uncheck (ref), upload (ref + files: absolute paths on this machine), " +
+		"dialog (accept: true/false + optional text for an open confirm/prompt dialog), " +
 		"back, forward, reload. " +
 		"Returns only what changed on the page compared with before; take a BrowserSnapshot to refresh refs. " +
 		"If the page loads more content after an action, use BrowserWait before reading it. " + browserUntrustedNote
@@ -265,10 +282,11 @@ func (t BrowserActTool) Properties() map[string]PropertySchema {
 				"properties": map[string]any{
 					"type": map[string]any{
 						"type": "string",
-						"enum": []string{"click", "dblclick", "hover", "type", "press", "scroll", "select", "check", "uncheck", "upload", "back", "forward", "reload"},
+						"enum": []string{"click", "dblclick", "hover", "type", "press", "scroll", "select", "check", "uncheck", "upload", "dialog", "back", "forward", "reload"},
 					},
 					"ref":       map[string]any{"type": "string", "description": "Element ref from the last snapshot, e.g. e12"},
-					"text":      map[string]any{"type": "string", "description": "Text to type (for type)"},
+					"text":      map[string]any{"type": "string", "description": "Text to type (for type) or prompt answer (for dialog)"},
+					"accept":    map[string]any{"type": "boolean", "description": "Accept (true) or dismiss/cancel (false) an open confirm/prompt dialog (for dialog)"},
 					"key":       map[string]any{"type": "string", "description": "Key name or single character (for press)"},
 					"modifiers": map[string]any{"type": "array", "items": map[string]any{"type": "string", "enum": []string{"cmd", "ctrl", "shift", "alt"}}, "description": "Modifier keys held during press (for press)"},
 					"direction": map[string]any{"type": "string", "enum": []string{"up", "down", "left", "right"}},

@@ -29,11 +29,14 @@ type Tab struct {
 
 // State is the snapshot of the browser the desktop panel and frontend render.
 type State struct {
-	Running bool   `json:"running"`
-	URL     string `json:"url"`
-	Title   string `json:"title"`
-	Active  string `json:"active"`
-	Tabs    []Tab  `json:"tabs"`
+	Running   bool           `json:"running"`
+	URL       string         `json:"url"`
+	Title     string         `json:"title"`
+	Active    string         `json:"active"`
+	Tabs      []Tab          `json:"tabs"`
+	Handoff   *HandoffState  `json:"handoff,omitempty"`
+	Dialog    *DialogInfo    `json:"dialog,omitempty"`
+	Downloads []DownloadInfo `json:"downloads,omitempty"`
 }
 
 // Page is one attached page target.
@@ -42,11 +45,14 @@ type Page struct {
 	TargetID  string
 	SessionID string
 
-	mu           sync.Mutex
-	url          string
-	title        string
-	refs         map[string]int // ref -> backendDOMNodeId (from the last snapshot)
-	lastSnapshot string
+	mu            sync.Mutex
+	url           string
+	title         string
+	refs          map[string]int // ref -> backendDOMNodeId (from the last snapshot)
+	lastSnapshot  string
+	pendingDialog *DialogInfo
+	dialogOpened  chan struct{}
+	recentDialogs []string
 }
 
 // Manager owns the single managed Chrome process and its pages. Public methods
@@ -87,6 +93,12 @@ type Manager struct {
 
 	stateSubsMu sync.RWMutex
 	stateSubs   []func(State)
+
+	handoffMu sync.Mutex
+	handoff   *handoffWaiter
+
+	dlMu      sync.Mutex
+	downloads []*DownloadInfo
 
 	viewport    Viewport
 	viewportSet bool
@@ -225,6 +237,7 @@ func (m *Manager) ensureLocked() error {
 		}
 	}
 	_ = conn.call("", "Target.setDiscoverTargets", map[string]any{"discover": true}, nil)
+	m.configureDownloadsLocked(conn)
 	return nil
 }
 
@@ -278,6 +291,7 @@ func (m *Manager) Close() {
 		}
 	}
 	m.resetPagesLocked()
+	m.ResolveHandoff(false)
 }
 
 // --- event handling (read goroutine; never takes opMu) ---
@@ -403,9 +417,65 @@ func (m *Manager) handleEvent(sessionID, method string, params json.RawMessage) 
 			go m.adoptTarget(p.TargetInfo.TargetID, p.TargetInfo.URL)
 		}
 	case "Page.javascriptDialogOpening":
-		// PoC: accept alerts/confirms automatically so the page never wedges.
-		if c := m.conn.Load(); c != nil {
-			go c.call(sessionID, "Page.handleJavaScriptDialog", map[string]any{"accept": true}, nil)
+		var p struct {
+			URL           string `json:"url"`
+			Message       string `json:"message"`
+			Type          string `json:"type"`
+			DefaultPrompt string `json:"defaultPrompt"`
+		}
+		if json.Unmarshal(params, &p) != nil {
+			return
+		}
+		if p.Type == "" || p.Type == "alert" {
+			// Alerts carry information only (no accept/cancel choice): record
+			// the message for the agent and accept immediately so the page never
+			// stalls on an informational notice.
+			if v, ok := m.pageBySession.Load(sessionID); ok {
+				v.(*Page).recordDialogNote(fmt.Sprintf("alert: %q", truncRunes(p.Message, 200)))
+			}
+			if c := m.conn.Load(); c != nil {
+				go c.call(sessionID, "Page.handleJavaScriptDialog", map[string]any{"accept": true}, nil)
+			}
+			return
+		}
+		// confirm / prompt / beforeunload: pause and surface to both the user's
+		// browser panel and the agent instead of blindly auto-confirming.
+		if v, ok := m.pageBySession.Load(sessionID); ok {
+			v.(*Page).setPendingDialog(&DialogInfo{
+				Type:          p.Type,
+				Message:       p.Message,
+				DefaultPrompt: p.DefaultPrompt,
+				URL:           p.URL,
+			})
+			m.notifyState()
+		}
+	case "Page.javascriptDialogClosed":
+		if v, ok := m.pageBySession.Load(sessionID); ok {
+			page := v.(*Page)
+			if page.getPendingDialog() != nil {
+				page.setPendingDialog(nil)
+				m.notifyState()
+			}
+		}
+	case "Browser.downloadWillBegin":
+		var p struct {
+			GUID              string `json:"guid"`
+			URL               string `json:"url"`
+			SuggestedFilename string `json:"suggestedFilename"`
+		}
+		if json.Unmarshal(params, &p) == nil {
+			m.onDownloadWillBegin(p.GUID, p.URL, p.SuggestedFilename)
+		}
+	case "Browser.downloadProgress":
+		var p struct {
+			GUID          string  `json:"guid"`
+			TotalBytes    float64 `json:"totalBytes"`
+			ReceivedBytes float64 `json:"receivedBytes"`
+			State         string  `json:"state"`
+			FilePath      string  `json:"filePath"`
+		}
+		if json.Unmarshal(params, &p) == nil {
+			m.onDownloadProgress(p.GUID, p.TotalBytes, p.ReceivedBytes, p.State, p.FilePath)
 		}
 	}
 }
@@ -670,10 +740,14 @@ func indexOf(list []string, v string) int {
 
 // State returns the current browser state without touching CDP.
 func (m *Manager) State() State {
-	st := State{Running: m.alive()}
+	st := State{
+		Running:   m.alive(),
+		Handoff:   m.handoffState(),
+		Downloads: m.visibleDownloads(),
+	}
 	m.pagesMu.RLock()
-	defer m.pagesMu.RUnlock()
 	st.Active = m.active
+	var activePage *Page
 	for _, id := range m.order {
 		p := m.pages[id]
 		if p == nil {
@@ -688,7 +762,12 @@ func (m *Manager) State() State {
 		st.Tabs = append(st.Tabs, Tab{ID: id, Title: title, URL: url, Active: id == m.active})
 		if id == m.active {
 			st.URL, st.Title = url, title
+			activePage = p
 		}
+	}
+	m.pagesMu.RUnlock()
+	if activePage != nil {
+		st.Dialog = activePage.getPendingDialog()
 	}
 	return st
 }
@@ -914,6 +993,7 @@ func (m *Manager) Open(ctx context.Context, rawURL string, newTab bool) (State, 
 	}
 	var ferr error
 	if err == nil {
+		page.dismissBlockingDialog(ctx)
 		ferr = page.navigateStart(ctx, url)
 	}
 	m.opMu.Unlock()
@@ -988,6 +1068,7 @@ func (m *Manager) Back(ctx context.Context) error {
 	m.opMu.Lock()
 	page, err := m.ensurePageLocked()
 	if err == nil {
+		page.dismissBlockingDialog(ctx)
 		err = page.historyDeltaStart(ctx, -1)
 	}
 	m.opMu.Unlock()
@@ -1005,6 +1086,7 @@ func (m *Manager) Forward(ctx context.Context) error {
 	m.opMu.Lock()
 	page, err := m.ensurePageLocked()
 	if err == nil {
+		page.dismissBlockingDialog(ctx)
 		err = page.historyDeltaStart(ctx, 1)
 	}
 	m.opMu.Unlock()
@@ -1022,6 +1104,7 @@ func (m *Manager) Reload(ctx context.Context) error {
 	m.opMu.Lock()
 	page, err := m.ensurePageLocked()
 	if err == nil {
+		page.dismissBlockingDialog(ctx)
 		err = page.reloadStart(ctx)
 	}
 	m.opMu.Unlock()
@@ -1046,6 +1129,9 @@ func (m *Manager) Snapshot(ctx context.Context, detail, mode, query string) (str
 	if err != nil {
 		return "", err
 	}
+	if dlg := page.getPendingDialog(); dlg != nil {
+		return formatPendingDialog(dlg), nil
+	}
 	if mode == "text" {
 		text, err := page.innerText()
 		if err != nil {
@@ -1063,7 +1149,11 @@ func (m *Manager) Snapshot(ctx context.Context, detail, mode, query string) (str
 			}
 			text = strings.Join(kept, "\n")
 		}
-		return truncRunes(text, detailCharLimit(detail)), nil
+		out := truncRunes(text, detailCharLimit(detail))
+		if notes := page.drainDialogNotes(); notes != "" {
+			out = notes + "\n\n" + out
+		}
+		return out, nil
 	}
 	text, refs, err := page.snapshot(detail, query)
 	if err != nil {
@@ -1078,6 +1168,9 @@ func (m *Manager) Snapshot(ctx context.Context, detail, mode, query string) (str
 		page.lastSnapshot = text
 	}
 	page.mu.Unlock()
+	if notes := page.drainDialogNotes(); notes != "" {
+		return notes + "\n\n" + text, nil
+	}
 	return text, nil
 }
 
@@ -1093,11 +1186,18 @@ func (m *Manager) Act(ctx context.Context, actions []Action) (string, error) {
 		m.opMu.Unlock()
 		return "", err
 	}
+	dlBefore := m.downloadSnapshot()
+	// If a dialog is already open and the first action is not handling it, report
+	// immediately instead of hanging on snapshot/input CDP calls.
+	if dlg := page.getPendingDialog(); dlg != nil && !strings.EqualFold(actions[0].Type, "dialog") {
+		m.opMu.Unlock()
+		return formatPendingDialog(dlg), nil
+	}
 	before := ""
 	page.mu.Lock()
 	before = page.lastSnapshot
 	page.mu.Unlock()
-	if before == "" {
+	if before == "" && !page.hasPendingDialog() {
 		if text, refs, err := page.snapshot(detailStandard, ""); err == nil {
 			page.mu.Lock()
 			page.refs = refs
@@ -1121,6 +1221,9 @@ func (m *Manager) Act(ctx context.Context, actions []Action) (string, error) {
 	}
 	m.pagesMu.RUnlock()
 	for i, a := range actions {
+		if i > 0 && page.hasPendingDialog() && !strings.EqualFold(a.Type, "dialog") {
+			break
+		}
 		if err := page.doAction(ctx, a); err != nil {
 			problems = append(problems, fmt.Sprintf("action %d (%s): %v", i+1, a.Type, err))
 			break
@@ -1142,11 +1245,36 @@ func (m *Manager) Act(ctx context.Context, actions []Action) (string, error) {
 			problems = append(problems, "active tab was closed during action")
 			break
 		}
+		if page.hasPendingDialog() {
+			// Pause the sequence if a blocking dialog opened; next step may handle
+			// it if explicitly specified, otherwise return immediately.
+			if i+1 >= len(actions) || !strings.EqualFold(actions[i+1].Type, "dialog") {
+				break
+			}
+		}
 	}
 	if !m.hasPage(page.TargetID) {
 		m.opMu.Unlock()
 		m.notifyState()
 		return "", fmt.Errorf("%s", strings.Join(problems, "; "))
+	}
+	if dlg := page.getPendingDialog(); dlg != nil {
+		notes := page.drainDialogNotes()
+		dls := m.formatNewDownloads(dlBefore)
+		m.opMu.Unlock()
+		m.notifyState()
+		if len(problems) > 0 {
+			return "", fmt.Errorf("%s", strings.Join(problems, "; "))
+		}
+		var parts []string
+		if notes != "" {
+			parts = append(parts, notes)
+		}
+		if dls != "" {
+			parts = append(parts, dls)
+		}
+		parts = append(parts, formatPendingDialog(dlg))
+		return strings.Join(parts, "\n\n"), nil
 	}
 	page.refreshInfo()
 	after, refs, err := page.snapshot(detailStandard, "")
@@ -1156,6 +1284,8 @@ func (m *Manager) Act(ctx context.Context, actions []Action) (string, error) {
 		page.lastSnapshot = after
 		page.mu.Unlock()
 	}
+	notes := page.drainDialogNotes()
+	dls := m.formatNewDownloads(dlBefore)
 	page.mu.Lock()
 	title, url := page.title, page.url
 	page.mu.Unlock()
@@ -1171,13 +1301,24 @@ func (m *Manager) Act(ctx context.Context, actions []Action) (string, error) {
 	if len(problems) > 0 {
 		return "", fmt.Errorf("%s", strings.Join(problems, "; "))
 	}
+	var prefix []string
+	if notes != "" {
+		prefix = append(prefix, notes)
+	}
+	if dls != "" {
+		prefix = append(prefix, dls)
+	}
+	body := formatDiff(before, after)
 	if switchedTab {
 		if title == "" {
 			title = url
 		}
-		return fmt.Sprintf("Opened new tab (now active): %s\nURL: %s\n\n%s", title, url, after), nil
+		body = fmt.Sprintf("Opened new tab (now active): %s\nURL: %s\n\n%s", title, url, after)
 	}
-	return formatDiff(before, after), nil
+	if len(prefix) > 0 {
+		return strings.Join(prefix, "\n") + "\n\n" + body, nil
+	}
+	return body, nil
 }
 
 // ListTabs returns the tabs in order.
@@ -1253,11 +1394,12 @@ func (m *Manager) CloseTab(ctx context.Context, id string) error {
 		return err
 	}
 	m.pagesMu.RLock()
-	_, ok := m.pages[id]
+	page, ok := m.pages[id]
 	m.pagesMu.RUnlock()
 	if !ok {
 		return fmt.Errorf("no such tab: %s", id)
 	}
+	page.dismissBlockingDialog(ctx)
 	c := m.conn.Load()
 	if err := c.call("", "Target.closeTarget", map[string]any{"targetId": id}, nil); err != nil {
 		return err
