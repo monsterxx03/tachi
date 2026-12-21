@@ -45,7 +45,7 @@ import { SettingsPage } from './settings'
 import { RemotePage } from './remote'
 import { FindBar, useFind } from './find'
 import { useSidebarWidth } from './sidebar'
-import { bumpFontScale, reconcileFontScale, resetFontScale } from './fontsize'
+import { bumpFocusedFontSize, reconcileFontScale, resetFocusedFontSize } from './fontsize'
 import { useTheme, useThemeHostSync } from './theme'
 import { isMod, IS_MAC, MOD_KEY } from './platform'
 import type { Question } from '../bindings/github.com/monsterxx03/tachi/agent/tools'
@@ -3103,13 +3103,13 @@ function App() {
       const paletteUp = (searchPalette !== null || !!modelPalette) && !IS_MAC
       if (e.key === '/' && !e.shiftKey) { e.preventDefault(); composer.focusInput() }
       else if (e.key === ',') { e.preventDefault(); setView('settings') }
-      // The reading size. ⌘= / ⌘⇧= and ⌘- / ⌘⇧- are the same press on a US layout (the shifted
-      // forms type + and _), and ⌘0 returns to the stylesheet's own size. The keys reach the page
-      // only because the app menu no longer carries Wails' View → Zoom items, which magnified the
-      // WHOLE window (see desktop/menu.go).
-      else if (e.key === '=' || e.key === '+') { e.preventDefault(); bumpFontScale(1) }
-      else if (e.key === '-' || e.key === '_') { e.preventDefault(); bumpFontScale(-1) }
-      else if (e.key === '0') { e.preventDefault(); resetFontScale() }
+      // The reading size (or terminal font size when focus is inside the terminal panel). ⌘= / ⌘⇧=
+      // and ⌘- / ⌘⇧- are the same press on a US layout (the shifted forms type + and _), and ⌘0
+      // returns to the stylesheet's own size. The keys reach the page only because the app menu no
+      // longer carries Wails' View → Zoom items, which magnified the WHOLE window (see desktop/menu.go).
+      else if (e.key === '=' || e.key === '+') { e.preventDefault(); bumpFocusedFontSize(1, e.target) }
+      else if (e.key === '-' || e.key === '_') { e.preventDefault(); bumpFocusedFontSize(-1, e.target) }
+      else if (e.key === '0') { e.preventDefault(); resetFocusedFontSize(e.target) }
       else if (e.key.toLowerCase() === 'b') { e.preventDefault(); setSidebarCollapsed((v) => !v) }
       // ⌘E is the file tree: the right column's navigator, and the way into the file view. It works in
       // the file view too (that is how a reader gets back to the tree without leaving what they are
@@ -4755,7 +4755,7 @@ function App() {
             <div className="shortcut-body">
               <div className="shortcut-section">全局</div>
               <div className="shortcut-row"><kbd>{MOD_KEY} /</kbd><span>聚焦输入框</span></div>
-              <div className="shortcut-row"><kbd>{MOD_KEY} = / {MOD_KEY} -</kbd><span>放大 / 缩小阅读字号（{MOD_KEY} 0 复位；消息区、评审报告与预览一起变）</span></div>
+              <div className="shortcut-row"><kbd>{MOD_KEY} = / {MOD_KEY} -</kbd><span>放大 / 缩小字号（{MOD_KEY} 0 复位；焦点在终端内调终端字号，否则调阅读字号）</span></div>
               <div className="shortcut-row"><kbd>{MOD_KEY} ,</kbd><span>打开设置（设置页里按 Esc 返回会话）</span></div>
               <div className="shortcut-row"><kbd>{MOD_KEY} N</kbd><span>新建会话（当前会话属于项目时，就在该项目里新建）</span></div>
               <div className="shortcut-row"><kbd>{MOD_KEY} ⇧ N</kbd><span>新建会话（不属于任何项目，侧栏停在新建的那一行）</span></div>

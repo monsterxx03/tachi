@@ -1653,6 +1653,14 @@ export function SetSkipApproval(skip: boolean): $CancellablePromise<string> {
 }
 
 /**
+ * SetTerminalFontSize records the terminal grid's font size in CSS pixels (⌘= / ⌘- / ⌘0 while
+ * focus is inside the terminal panel). Out-of-bounds values are ignored.
+ */
+export function SetTerminalFontSize(px: number): $CancellablePromise<void> {
+    return $Call.ByID(3257766400, px);
+}
+
+/**
  * SetTerminalPanelWidth remembers the right-side terminal panel width in
  * desktop_ui.json, refusing out-of-bounds values.
  */

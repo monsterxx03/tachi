@@ -1,7 +1,9 @@
 package browser
 
 import (
+	"bytes"
 	"context"
+	"image/jpeg"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -881,6 +883,108 @@ func TestTabOpsNotBlockedBySlowLoad(t *testing.T) {
 	case <-openDone:
 	case <-time.After(3 * time.Second):
 		t.Fatal("Open on closed slow tab did not exit promptly")
+	}
+}
+
+// TestScreenshotModesAndCookiePersistence verifies viewport, element, and
+// full-page screenshots against real Chrome, and confirms graceful Close()
+// persists cookies across a full browser restart.
+func TestScreenshotModesAndCookiePersistence(t *testing.T) {
+	if _, err := findChrome(); err != nil {
+		t.Skip("no Chrome found:", err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if r.URL.Path == "/set-cookie" {
+			http.SetCookie(w, &http.Cookie{Name: "tachi_sess", Value: "logged_in", Path: "/", MaxAge: 3600})
+		}
+		_, _ = w.Write([]byte(`<html><head><title>Shot</title><style>
+body{margin:0;padding:16px}
+#card{width:240px;height:120px;background:#2563eb;color:#fff;display:flex;align-items:center;justify-content:center}
+</style></head><body>
+<div id="card" role="region" aria-label="ChartCard">Chart</div>
+<div style="height:2200px"></div>
+<div id="ck"></div>
+<script>document.getElementById('ck').textContent='COOKIE:'+document.cookie;</script>
+</body></html>`))
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+
+	m := New(dir)
+	m.SetViewport(800, 600, 1)
+	if _, err := m.Open(ctx, srv.URL+"/set-cookie", false); err != nil {
+		m.Close()
+		t.Fatalf("Open: %v", err)
+	}
+
+	// 1. Viewport screenshot.
+	vpShot, err := m.Screenshot(ctx, ScreenshotOptions{})
+	if err != nil {
+		m.Close()
+		t.Fatalf("Screenshot viewport: %v", err)
+	}
+	vpCfg, err := jpeg.DecodeConfig(bytes.NewReader(vpShot.Data))
+	if err != nil {
+		m.Close()
+		t.Fatalf("decode viewport jpeg: %v", err)
+	}
+	if vpCfg.Width != 800 || vpCfg.Height != 600 {
+		t.Errorf("viewport screenshot = %dx%d, want 800x600", vpCfg.Width, vpCfg.Height)
+	}
+
+	// 2. Element screenshot by ref.
+	snap, err := m.Snapshot(ctx, detailStandard, "", "")
+	if err != nil {
+		m.Close()
+		t.Fatalf("Snapshot: %v", err)
+	}
+	elShot, err := m.Screenshot(ctx, ScreenshotOptions{Ref: refOf(t, snap, `region "ChartCard"`)})
+	if err != nil {
+		m.Close()
+		t.Fatalf("Screenshot element: %v", err)
+	}
+	elCfg, err := jpeg.DecodeConfig(bytes.NewReader(elShot.Data))
+	if err != nil {
+		m.Close()
+		t.Fatalf("decode element jpeg: %v", err)
+	}
+	if elCfg.Width < 220 || elCfg.Width > 260 || elCfg.Height < 100 || elCfg.Height > 140 {
+		t.Errorf("element screenshot = %dx%d, want ~240x120", elCfg.Width, elCfg.Height)
+	}
+
+	// 3. Full-page screenshot should be taller than the 600px viewport.
+	fullShot, err := m.Screenshot(ctx, ScreenshotOptions{FullPage: true})
+	if err != nil {
+		m.Close()
+		t.Fatalf("Screenshot full page: %v", err)
+	}
+	fullCfg, err := jpeg.DecodeConfig(bytes.NewReader(fullShot.Data))
+	if err != nil {
+		m.Close()
+		t.Fatalf("decode full jpeg: %v", err)
+	}
+	if fullCfg.Height < 2000 {
+		t.Errorf("full-page screenshot height = %d, want >= 2000", fullCfg.Height)
+	}
+
+	// 4. Graceful Close() and relaunch on the same profile dir should preserve cookies.
+	m.Close()
+
+	m2 := New(dir)
+	defer m2.Close()
+	if _, err := m2.Open(ctx, srv.URL+"/", false); err != nil {
+		t.Fatalf("relaunch Open: %v", err)
+	}
+	text, err := m2.Snapshot(ctx, detailCompact, "text", "")
+	if err != nil {
+		t.Fatalf("relaunch Snapshot: %v", err)
+	}
+	if !strings.Contains(text, "COOKIE:tachi_sess=logged_in") {
+		t.Errorf("cookie did not survive graceful Chrome restart; page text:\n%s", text)
 	}
 }
 

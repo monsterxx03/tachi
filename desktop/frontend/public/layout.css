@@ -475,10 +475,14 @@ body.is-resizing-y .jump-latest {
   background: var(--term-bg);
   color: var(--term-ink);
   font-family: var(--mono);
-  font-size: var(--fs-meta);
+  font-size: var(--fs-term);
   line-height: 1.5;
   user-select: text;
   -webkit-user-select: text;
+}
+.terminal-panel:focus,
+.terminal-screen:focus {
+  outline: none;
 }
 .terminal-screen::selection,
 .terminal-screen *::selection {
@@ -499,7 +503,7 @@ body.is-resizing-y .jump-latest {
   -webkit-user-select: none;
   white-space: pre;
   font-family: var(--mono);
-  font-size: var(--fs-meta);
+  font-size: var(--fs-term);
   line-height: 1.5;
 }
 .terminal-capture {
@@ -544,7 +548,7 @@ body.is-resizing-y .jump-latest {
 .terminal-plain {
   margin: 0;
   font-family: var(--mono);
-  font-size: var(--fs-meta);
+  font-size: var(--fs-term);
   line-height: 1.5;
   white-space: pre;
 }

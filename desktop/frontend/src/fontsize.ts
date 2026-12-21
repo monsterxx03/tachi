@@ -21,6 +21,13 @@ const STORAGE_KEY = 'tachi.desktop.fontScale'
 const MIN_PERCENT = 80
 const MAX_PERCENT = 160
 
+// Terminal grid font size in CSS pixels, mirrored by index.html and desktop/ui_state_file.go.
+const TERM_STORAGE_KEY = 'tachi.desktop.terminalFontSize'
+const TERM_MIN_PX = 10
+const TERM_MAX_PX = 24
+const TERM_STEP_PX = 1
+const TERM_DEFAULT_PX = 12
+
 /** One press of ⌘= or ⌘-. Ten percent is eight steps across the whole range — enough to feel at
  *  the default's 15.5px, small enough to land on the size the reader was after. */
 const STEP_PERCENT = 10
@@ -30,6 +37,10 @@ const DEFAULT_PERCENT = 100
 
 function clampPercent(pct: number): number {
   return Math.max(MIN_PERCENT, Math.min(MAX_PERCENT, pct))
+}
+
+function clampTermPx(px: number): number {
+  return Math.max(TERM_MIN_PX, Math.min(TERM_MAX_PX, Math.round(px)))
 }
 
 /** The step this webview stored, or null when it has none — a first launch, or storage blocked. */
@@ -44,11 +55,27 @@ export function storedFontScalePercent(): number | null {
   }
 }
 
+export function storedTerminalFontSize(): number | null {
+  try {
+    const raw = localStorage.getItem(TERM_STORAGE_KEY)
+    if (!raw) return null
+    const px = Number.parseInt(raw, 10)
+    return Number.isFinite(px) && px >= TERM_MIN_PX && px <= TERM_MAX_PX ? px : null
+  } catch {
+    return null
+  }
+}
+
 /** What is on screen right now, in percent — read off the applied variable, so the boot script's
  *  value and everything after it are the same fact. */
 export function currentFontScalePercent(): number {
   const applied = Number.parseFloat(document.documentElement.style.getPropertyValue('--fs-scale'))
   return Number.isFinite(applied) && applied > 0 ? Math.round(applied * 100) : DEFAULT_PERCENT
+}
+
+export function currentTerminalFontSize(): number {
+  const applied = Number.parseFloat(document.documentElement.style.getPropertyValue('--fs-term'))
+  return Number.isFinite(applied) && applied > 0 ? clampTermPx(applied) : TERM_DEFAULT_PX
 }
 
 // apply paints the scale, and remembers it where the two stores can find it again: localStorage
@@ -66,6 +93,18 @@ function apply(percent: number, remember: boolean) {
   mirrorToGo(percent)
 }
 
+function applyTerminal(px: number, remember: boolean) {
+  document.documentElement.style.setProperty('--fs-term', `${px}px`)
+  if (remember) {
+    try {
+      localStorage.setItem(TERM_STORAGE_KEY, String(px))
+    } catch {
+      /* storage blocked: this session still resizes, it just will not persist */
+    }
+  }
+  mirrorTermToGo(px)
+}
+
 /** How long the Go mirror waits for the presses to stop (ms).
  *
  *  The webview paints every press, but the FILE only needs the size the reader stopped at — and
@@ -77,12 +116,21 @@ function apply(percent: number, remember: boolean) {
 const MIRROR_DEBOUNCE_MS = 200
 
 let mirrorTimer: number | undefined
+let termMirrorTimer: number | undefined
 
 function mirrorToGo(percent: number) {
   if (mirrorTimer !== undefined) window.clearTimeout(mirrorTimer)
   mirrorTimer = window.setTimeout(() => {
     mirrorTimer = undefined
     AgentService.SetReadingFontScale(percent).catch(() => {})
+  }, MIRROR_DEBOUNCE_MS)
+}
+
+function mirrorTermToGo(px: number) {
+  if (termMirrorTimer !== undefined) window.clearTimeout(termMirrorTimer)
+  termMirrorTimer = window.setTimeout(() => {
+    termMirrorTimer = undefined
+    AgentService.SetTerminalFontSize(px).catch(() => {})
   }, MIRROR_DEBOUNCE_MS)
 }
 
@@ -100,6 +148,33 @@ export function resetFontScale(): void {
   if (currentFontScalePercent() !== DEFAULT_PERCENT) apply(DEFAULT_PERCENT, true)
 }
 
+export function bumpTerminalFontSize(steps: number): void {
+  const now = currentTerminalFontSize()
+  const next = clampTermPx(now + steps * TERM_STEP_PX)
+  if (next !== now) applyTerminal(next, true)
+}
+
+export function resetTerminalFontSize(): void {
+  if (currentTerminalFontSize() !== TERM_DEFAULT_PX) applyTerminal(TERM_DEFAULT_PX, true)
+}
+
+export function isTerminalFocused(target?: EventTarget | null): boolean {
+  const active = document.activeElement
+  if (active instanceof Element && active.closest('.terminal-panel')) return true
+  if (target instanceof Element && target.closest('.terminal-panel')) return true
+  return false
+}
+
+export function bumpFocusedFontSize(steps: number, target?: EventTarget | null): void {
+  if (isTerminalFocused(target)) bumpTerminalFontSize(steps)
+  else bumpFontScale(steps)
+}
+
+export function resetFocusedFontSize(target?: EventTarget | null): void {
+  if (isTerminalFocused(target)) resetTerminalFontSize()
+  else resetFontScale()
+}
+
 // reconcileFontScale settles the two stores once, at mount. There are two of them on purpose (one
 // is what the boot frame reads, the other is the record Go keeps), so a mismatch means one was
 // cleared or edited by hand:
@@ -109,14 +184,20 @@ export function resetFontScale(): void {
 //     the file is the only thing that still remembers the choice.
 export function reconcileFontScale(): void {
   const stored = storedFontScalePercent()
-  if (stored !== null) {
-    apply(stored, false)
-    return
-  }
+  const storedTerm = storedTerminalFontSize()
+  if (stored !== null) apply(stored, false)
+  if (storedTerm !== null) applyTerminal(storedTerm, false)
+  if (stored !== null && storedTerm !== null) return
   AgentService.GetUIState()
     .then((st) => {
-      const pct = st?.readingFontScale ?? 0
-      if (pct >= MIN_PERCENT && pct <= MAX_PERCENT) apply(pct, true)
+      if (stored === null) {
+        const pct = st?.readingFontScale ?? 0
+        if (pct >= MIN_PERCENT && pct <= MAX_PERCENT) apply(pct, true)
+      }
+      if (storedTerm === null) {
+        const px = st?.terminalFontSize ?? 0
+        if (px >= TERM_MIN_PX && px <= TERM_MAX_PX) applyTerminal(px, true)
+      }
     })
     .catch(() => { /* an unreadable preference just means the default size */ })
 }

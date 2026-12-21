@@ -306,6 +306,7 @@
   --fs-scale: 1;
   --fs-prose: calc(14px * var(--fs-scale));     /* assistant markdown: replies, a review's report, file previews */
   --fs-bubble: calc(13px * var(--fs-scale));    /* the reader's own message */
+  --fs-term: 12px;                              /* terminal grid: ⌘= / ⌘- / ⌘0 when focused in terminal */
   --fs-finding: 12px;   /* one review finding, in the side panel */
 
   --ease: cubic-bezier(0.32, 0.72, 0, 1);

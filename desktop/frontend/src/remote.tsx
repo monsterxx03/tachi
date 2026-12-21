@@ -27,7 +27,7 @@ import { AgentsIcon, ApprovalSelect, AskForm, CacheRing, Caret, CommandPicker, C
 import { PlanInlineCard } from './plan'
 import { ComposerControls, ComposerStatus, PendingBar } from './composer'
 import { SKILL_SUBCOMMANDS, matchSlashCommands, parseModelCommand, readAsDataURL } from './composer'
-import { bumpFontScale, resetFontScale } from './fontsize'
+import { bumpFocusedFontSize, resetFocusedFontSize } from './fontsize'
 import { CronPanel } from './cron'
 import { clampMenu, usePopoverPosition } from './popover'
 import { TurnPart } from './parts'
@@ -1847,9 +1847,9 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
       // 页面不生效，所以这里自己接住）。字号是整窗的一个偏好，不随页面切。
       if (isMod(e) && !e.altKey) {
         const k = e.key
-        if (k === '=' || k === '+') { e.preventDefault(); bumpFontScale(1); return }
-        if (k === '-' || k === '_') { e.preventDefault(); bumpFontScale(-1); return }
-        if (k === '0') { e.preventDefault(); resetFontScale(); return }
+        if (k === '=' || k === '+') { e.preventDefault(); bumpFocusedFontSize(1, e.target); return }
+        if (k === '-' || k === '_') { e.preventDefault(); bumpFocusedFontSize(-1, e.target); return }
+        if (k === '0') { e.preventDefault(); resetFocusedFontSize(e.target); return }
         if (k === '/') { e.preventDefault(); inputRef.current?.focus(); return }
         if (k === '?' || (e.shiftKey && e.code === 'Slash')) { e.preventDefault(); setShortcutsOpen((v) => !v); return }
       }
@@ -2468,7 +2468,7 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
               <div className="shortcut-row"><kbd>{MOD_KEY} E</kbd><span>文件树（那台机器的工作目录）</span></div>
               <div className="shortcut-row"><kbd>{MOD_KEY} J</kbd><span>终端面板（那台机器的终端）</span></div>
               <div className="shortcut-row"><kbd>{MOD_KEY} /</kbd><span>聚焦输入框</span></div>
-              <div className="shortcut-row"><kbd>{MOD_KEY} = / {MOD_KEY} -</kbd><span>放大 / 缩小阅读字号（{MOD_KEY} 0 复位）</span></div>
+              <div className="shortcut-row"><kbd>{MOD_KEY} = / {MOD_KEY} -</kbd><span>放大 / 缩小字号（{MOD_KEY} 0 复位；焦点在终端内调终端字号，否则调阅读字号）</span></div>
               <div className="shortcut-row"><kbd>{MOD_KEY} ?</kbd><span>显示本快捷键列表</span></div>
               <div className="shortcut-section">消息区（聚焦时）</div>
               <div className="shortcut-row"><kbd>G</kbd><span>跳到最新消息</span></div>

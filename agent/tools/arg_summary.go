@@ -244,6 +244,9 @@ func browserSnapshotSummary(args map[string]any) string {
 	if ref, _ := args["ref"].(string); ref != "" {
 		parts = append(parts, ref)
 	}
+	if fp, _ := args["full_page"].(bool); fp && mode == "screenshot" {
+		parts = append(parts, "(full)")
+	}
 	if q, _ := args["query"].(string); strings.TrimSpace(q) != "" {
 		parts = append(parts, fmt.Sprintf("%q", q))
 	}

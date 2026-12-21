@@ -59,6 +59,10 @@
           if (pct >= 80 && pct <= 160) {
             document.documentElement.style.setProperty('--fs-scale', String(pct / 100))
           }
+          var termPx = parseInt(localStorage.getItem('tachi.desktop.terminalFontSize') || '', 10)
+          if (termPx >= 10 && termPx <= 24) {
+            document.documentElement.style.setProperty('--fs-term', termPx + 'px')
+          }
         } catch (e) {
           /* storage blocked → the stylesheet's own size */
         }

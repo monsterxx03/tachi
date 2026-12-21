@@ -2,12 +2,14 @@ package tools
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/monsterxx03/tachi/browser"
+	"github.com/monsterxx03/tachi/llm"
 )
 
 // The browser tools drive the single managed Chrome instance (package browser).
@@ -63,7 +65,8 @@ func (t BrowserOpenTool) ExecuteContext(ctx context.Context, args string) (strin
 }
 
 // BrowserSnapshotTool reads the current page as an accessibility tree (with
-// element refs) or as plain visible text.
+// element refs), plain visible text, links, form fields, single element info,
+// or a visual screenshot.
 type BrowserSnapshotTool struct{}
 
 func (t BrowserSnapshotTool) Name() string { return ToolNameBrowserSnapshot }
@@ -73,7 +76,8 @@ func (t BrowserSnapshotTool) Description() string {
 		"text returns the visible plain text only; " +
 		"links lists the page's links (visible text -> URL), optional `query` filter; " +
 		"forms lists form fields with their labels, current values, checked state and dropdown options; " +
-		"element reads one element by `ref` (tag, text, value, link target, checked/disabled, dropdown options). " +
+		"element reads one element by `ref` (tag, text, value, link target, checked/disabled, dropdown options); " +
+		"screenshot attaches a visual JPEG image of the current viewport (use for charts, canvas, CAPTCHAs, complex layouts or icon-only UI; pass `ref` to capture one element, or `full_page=true` for the full scrollable page). " +
 		"Use detail=compact when context is tight. " + browserUntrustedNote
 }
 func (t BrowserSnapshotTool) Properties() map[string]PropertySchema {
@@ -86,8 +90,8 @@ func (t BrowserSnapshotTool) Properties() map[string]PropertySchema {
 		},
 		"mode": {
 			Type:        "string",
-			Description: "tree, text, links, forms or element",
-			Enum:        []string{"tree", "text", "links", "forms", "element"},
+			Description: "tree, text, links, forms, element or screenshot",
+			Enum:        []string{"tree", "text", "links", "forms", "element", "screenshot"},
 			Default:     "tree",
 		},
 		"query": {
@@ -96,7 +100,12 @@ func (t BrowserSnapshotTool) Properties() map[string]PropertySchema {
 		},
 		"ref": {
 			Type:        "string",
-			Description: "Element ref for mode=element, e.g. e12 from the last snapshot",
+			Description: "Element ref for mode=element or mode=screenshot (captures just that element), e.g. e12 from the last snapshot",
+		},
+		"full_page": {
+			Type:        "boolean",
+			Description: "With mode=screenshot: capture the full scrollable page instead of only the visible viewport",
+			Default:     false,
 		},
 	}
 }
@@ -105,10 +114,11 @@ func (t BrowserSnapshotTool) Parallel() bool     { return false }
 
 func (t BrowserSnapshotTool) ExecuteContext(ctx context.Context, args string) (string, error) {
 	var in struct {
-		Detail string `json:"detail"`
-		Mode   string `json:"mode"`
-		Query  string `json:"query"`
-		Ref    string `json:"ref"`
+		Detail   string `json:"detail"`
+		Mode     string `json:"mode"`
+		Query    string `json:"query"`
+		Ref      string `json:"ref"`
+		FullPage bool   `json:"full_page"`
 	}
 	if strings.TrimSpace(args) != "" {
 		if err := json.Unmarshal([]byte(args), &in); err != nil {
@@ -127,9 +137,50 @@ func (t BrowserSnapshotTool) ExecuteContext(ctx context.Context, args string) (s
 		return m.FormFields(ctx, in.Detail)
 	case "element":
 		return m.ReadElement(ctx, in.Ref)
+	case "screenshot":
+		shot, err := m.Screenshot(ctx, browser.ScreenshotOptions{
+			Ref:      in.Ref,
+			FullPage: in.FullPage,
+		})
+		if err != nil {
+			return "", err
+		}
+		sent := AddImageParts(ctx, []llm.ContentPart{{
+			Type:      llm.ContentPartImage,
+			MediaType: shot.MediaType,
+			Data:      base64.StdEncoding.EncodeToString(shot.Data),
+		}})
+		return formatBrowserScreenshotResult(shot, in.Ref, in.FullPage, sent), nil
 	default:
-		return "", fmt.Errorf("unknown mode %q (want tree, text, links, forms or element)", in.Mode)
+		return "", fmt.Errorf("unknown mode %q (want tree, text, links, forms, element or screenshot)", in.Mode)
 	}
+}
+
+func formatBrowserScreenshotResult(shot *browser.ScreenshotResult, ref string, fullPage bool, sent []llm.ContentPart) string {
+	scope := "viewport"
+	if strings.TrimSpace(ref) != "" {
+		scope = "element " + strings.TrimSpace(ref)
+	} else if fullPage {
+		scope = "full page"
+	}
+	mediaType := shot.MediaType
+	sizeBytes := len(shot.Data)
+	if len(sent) > 0 && sent[0].Data != "" {
+		mediaType = sent[0].MediaType
+		if decoded, err := base64.StdEncoding.DecodeString(sent[0].Data); err == nil {
+			sizeBytes = len(decoded)
+		}
+	}
+	title := shot.Title
+	if title == "" {
+		title = shot.URL
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Screenshot captured (%s, %s, %d bytes)\nPage: %s\nURL: %s", scope, mediaType, sizeBytes, title, shot.URL)
+	if shot.Clamped {
+		b.WriteString("\nNote: height was capped at 8000px.")
+	}
+	return b.String()
 }
 
 // BrowserWaitTool waits for something to appear/disappear on the page before

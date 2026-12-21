@@ -66,6 +66,11 @@ type uiState struct {
 	FileTreeWidth int `json:"fileTreeWidth,omitempty"`
 	// TerminalPanelWidth is the right-side terminal panel width in CSS pixels (0 = default).
 	TerminalPanelWidth int `json:"terminalPanelWidth,omitempty"`
+	// TerminalFontSize is the terminal grid's font size in CSS pixels (0 = never touched, use the
+	// stylesheet's default 12px). Same bargain as ReadingFontScale: the webview owns the live
+	// value (and the boot script paints it before first frame), while desktop_ui.json keeps the
+	// durable record.
+	TerminalFontSize int `json:"terminalFontSize,omitempty"`
 	// FilePreviewPanelWidth is the right-hand file preview column's width in CSS pixels (0 =
 	// default). Same bargain as the other right-column widths: the reader's choice is stored, what
 	// can be shown is derived from the room there is, and the setter refuses a hand-edited value
@@ -182,6 +187,32 @@ func (s *AgentService) SetReadingFontScale(pct int) {
 			return false
 		}
 		st.ReadingFontScale = pct
+		return true
+	})
+}
+
+// The terminal font size bounds in CSS pixels, mirrored by desktop/frontend/src/fontsize.ts
+// and desktop/frontend/index.html.
+const (
+	terminalFontMinPx = 10
+	terminalFontMaxPx = 24
+)
+
+func validTerminalFontSize(px int) bool {
+	return px >= terminalFontMinPx && px <= terminalFontMaxPx
+}
+
+// SetTerminalFontSize records the terminal grid's font size in CSS pixels (⌘= / ⌘- / ⌘0 while
+// focus is inside the terminal panel). Out-of-bounds values are ignored.
+func (s *AgentService) SetTerminalFontSize(px int) {
+	if !validTerminalFontSize(px) {
+		return
+	}
+	updateUIState(func(st *uiState) bool {
+		if st.TerminalFontSize == px {
+			return false
+		}
+		st.TerminalFontSize = px
 		return true
 	})
 }

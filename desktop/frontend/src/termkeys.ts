@@ -53,6 +53,9 @@ export function shouldLetBrowserHandle(e: KeyboardEvent): boolean {
     if (!e.shiftKey && e.code >= 'Digit1' && e.code <= 'Digit9') {
       return true
     }
+    if ((!e.shiftKey && (e.key === '=' || e.key === '-' || e.key === '0')) || (e.shiftKey && e.key === '+')) {
+      return true
+    }
   }
   return false
 }

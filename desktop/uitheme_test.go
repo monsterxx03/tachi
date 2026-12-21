@@ -208,3 +208,35 @@ func TestReadingFontScaleBounds(t *testing.T) {
 		t.Errorf("state = %+v, want both fields kept", st)
 	}
 }
+
+func TestTerminalFontSizeBounds(t *testing.T) {
+	config.SetBaseDir(t.TempDir())
+	svc := &AgentService{}
+
+	svc.SetTerminalFontSize(15)
+	if got := svc.GetUIState().TerminalFontSize; got != 15 {
+		t.Errorf("terminalFontSize = %d, want 15", got)
+	}
+	for _, bad := range []int{0, -1, terminalFontMinPx - 1, terminalFontMaxPx + 1, 999} {
+		svc.SetTerminalFontSize(bad)
+		if got := svc.GetUIState().TerminalFontSize; got != 15 {
+			t.Errorf("terminalFontSize after %d = %d, want previous 15", bad, got)
+		}
+	}
+	for _, ok := range []int{terminalFontMinPx, terminalFontMaxPx} {
+		svc.SetTerminalFontSize(ok)
+		if got := svc.GetUIState().TerminalFontSize; got != ok {
+			t.Errorf("terminalFontSize = %d, want %d", got, ok)
+		}
+	}
+	// Default (12px) is stored like any other size so ⌘0 persists the reset.
+	svc.SetTerminalFontSize(12)
+	if got := svc.GetUIState().TerminalFontSize; got != 12 {
+		t.Errorf("terminalFontSize = %d, want 12", got)
+	}
+	// Shares desktop_ui.json with ReadingFontScale without clobbering it.
+	svc.SetReadingFontScale(120)
+	if st := svc.GetUIState(); st.TerminalFontSize != 12 || st.ReadingFontScale != 120 {
+		t.Errorf("state = %+v, want both fields kept", st)
+	}
+}

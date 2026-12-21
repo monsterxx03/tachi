@@ -1103,6 +1103,7 @@ export const TerminalPanel = memo(function TerminalPanel({
       ref={panelRef}
       className="terminal-panel"
       style={{ width: `${shownWidth}px` }}
+      tabIndex={-1}
       aria-label="终端面板"
     >
       <div
@@ -1280,6 +1281,7 @@ export const TerminalPanel = memo(function TerminalPanel({
             <div
               ref={screenRef}
               className="terminal-screen"
+              tabIndex={-1}
               title={linkHovered ? `点击打开（按住 ${MOD_KEY} 点击链接或文件路径）` : undefined}
               onScroll={onScreenScroll}
               onMouseMove={handleScreenMouseMove}

@@ -57,14 +57,15 @@ func findChrome() (string, error) {
 }
 
 // launchChrome starts a headless Chrome with its own profile under dir and
-// returns the process plus the browser-level websocket URL from
-// DevToolsActivePort. --remote-debugging-port=0 lets the kernel pick a port and
-// Chrome writes both the port and the ws path to that file, so nothing ever
-// opens a fixed debugging port.
-func launchChrome(chromePath, dir string) (*exec.Cmd, string, error) {
+// returns the process, its exit channel (closed/signalled when Wait reaps it),
+// and the browser-level websocket URL from DevToolsActivePort.
+// --remote-debugging-port=0 lets the kernel pick a port and Chrome writes both
+// the port and the ws path to that file, so nothing ever opens a fixed
+// debugging port.
+func launchChrome(chromePath, dir string) (*exec.Cmd, <-chan error, string, error) {
 	profile := filepath.Join(dir, "profile")
 	if err := os.MkdirAll(profile, 0o700); err != nil {
-		return nil, "", fmt.Errorf("create browser profile dir: %w", err)
+		return nil, nil, "", fmt.Errorf("create browser profile dir: %w", err)
 	}
 	portFile := filepath.Join(profile, "DevToolsActivePort")
 	_ = os.Remove(portFile)
@@ -98,7 +99,7 @@ func launchChrome(chromePath, dir string) (*exec.Cmd, string, error) {
 	cmd.Stdout = nil
 	cmd.Stderr = nil
 	if err := cmd.Start(); err != nil {
-		return nil, "", fmt.Errorf("start chrome: %w", err)
+		return nil, nil, "", fmt.Errorf("start chrome: %w", err)
 	}
 	// Wait in a goroutine: it reaps the child (so a killed Chrome never stays a
 	// zombie) and its result is the only reliable early-exit signal — without it
@@ -110,17 +111,17 @@ func launchChrome(chromePath, dir string) (*exec.Cmd, string, error) {
 	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
 		if port, wsPath, err := readDevToolsActivePort(portFile); err == nil {
-			return cmd, fmt.Sprintf("ws://127.0.0.1:%s%s", port, wsPath), nil
+			return cmd, exitCh, fmt.Sprintf("ws://127.0.0.1:%s%s", port, wsPath), nil
 		}
 		select {
 		case exitErr := <-exitCh:
-			return nil, "", fmt.Errorf("chrome exited before writing DevToolsActivePort: %v", exitErr)
+			return nil, nil, "", fmt.Errorf("chrome exited before writing DevToolsActivePort: %v", exitErr)
 		default:
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
 	_ = cmd.Process.Kill()
-	return nil, "", fmt.Errorf("timed out waiting for Chrome DevToolsActivePort (%s)", portFile)
+	return nil, nil, "", fmt.Errorf("timed out waiting for Chrome DevToolsActivePort (%s)", portFile)
 }
 
 // reapStaleProfileHolder kills a Chrome process that still holds the profile

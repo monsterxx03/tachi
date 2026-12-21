@@ -58,8 +58,9 @@ type Manager struct {
 
 	opMu sync.Mutex
 
-	conn atomic.Pointer[cdpConn]
-	cmd  *exec.Cmd
+	conn   atomic.Pointer[cdpConn]
+	cmd    *exec.Cmd
+	exitCh <-chan error
 
 	pagesMu       sync.RWMutex
 	pages         map[string]*Page // targetId -> page
@@ -171,8 +172,9 @@ func (m *Manager) ensureLocked() error {
 	if m.cmd != nil {
 		_ = m.cmd.Process.Kill()
 		m.cmd = nil
+		m.exitCh = nil
 	}
-	cmd, wsURL, err := launchChrome(path, m.dir)
+	cmd, exitCh, wsURL, err := launchChrome(path, m.dir)
 	if err != nil {
 		return err
 	}
@@ -182,6 +184,7 @@ func (m *Manager) ensureLocked() error {
 		return err
 	}
 	m.cmd = cmd
+	m.exitCh = exitCh
 	m.conn.Store(conn)
 	m.resetPagesLocked()
 	// Watch for unexpected Chrome exits so connected panels learn Running=false
@@ -237,17 +240,42 @@ func (m *Manager) resetPagesLocked() {
 	m.subMu.Unlock()
 }
 
-// Close terminates the managed Chrome process.
+// Close terminates the managed Chrome process cleanly (asking Chrome to flush
+// its profile/cookies via Browser.close first, falling back to SIGKILL if it
+// does not exit promptly).
 func (m *Manager) Close() {
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
-	if c := m.conn.Swap(nil); c != nil {
+	c := m.conn.Swap(nil)
+	cmd := m.cmd
+	exitCh := m.exitCh
+	m.cmd = nil
+	m.exitCh = nil
+
+	if c != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = c.callContext(ctx, "", "Browser.close", nil, nil)
+		cancel()
 		c.close()
 	}
-	if m.cmd != nil {
-		_ = m.cmd.Process.Kill()
-		// The Wait goroutine started by launchChrome reaps it.
-		m.cmd = nil
+	if cmd != nil {
+		exited := false
+		if exitCh != nil {
+			select {
+			case <-exitCh:
+				exited = true
+			case <-time.After(2 * time.Second):
+			}
+		}
+		if !exited {
+			_ = cmd.Process.Kill()
+			if exitCh != nil {
+				select {
+				case <-exitCh:
+				case <-time.After(1 * time.Second):
+				}
+			}
+		}
 	}
 	m.resetPagesLocked()
 }

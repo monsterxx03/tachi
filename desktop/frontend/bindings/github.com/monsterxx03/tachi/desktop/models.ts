@@ -2554,6 +2554,11 @@ export interface UIStateVO {
     "terminalPanelWidth"?: number;
 
     /**
+     * TerminalFontSize is the terminal grid's font size in CSS pixels; 0 means "never changed".
+     */
+    "terminalFontSize"?: number;
+
+    /**
      * FilePreviewPanelWidth is the right-hand file preview column's width; 0 means "never dragged".
      */
     "filePreviewPanelWidth"?: number;
