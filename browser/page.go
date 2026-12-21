@@ -852,10 +852,66 @@ func (p *Page) insertText(text string) {
 
 func (p *Page) applyViewport(vp Viewport) {
 	c := p.conn()
+	if c == nil || vp.Width <= 0 || vp.Height <= 0 {
+		return
+	}
+	if p.m.isAttached() && !p.Claimed {
+		// Resize Tachi's dedicated Chrome window to match the desktop panel so
+		// headed Chrome's screencast surface has the exact same aspect ratio
+		// (no top/bottom letterboxing). Never resize the user's own Chrome
+		// window for Claimed tabs.
+		p.fitWindowToViewport(vp)
+	}
+	_ = c.call(p.SessionID, "Emulation.setDeviceMetricsOverride", map[string]any{
+		"width":             vp.Width,
+		"height":            vp.Height,
+		"screenWidth":       vp.Width,
+		"screenHeight":      vp.Height,
+		"deviceScaleFactor": vp.DPR,
+		"mobile":            false,
+	}, nil)
+}
+
+func (p *Page) fitWindowToViewport(vp Viewport) {
+	c := p.conn()
 	if c == nil {
 		return
 	}
-	_ = c.call(p.SessionID, "Emulation.setDeviceMetricsOverride", map[string]any{
-		"width": vp.Width, "height": vp.Height, "deviceScaleFactor": vp.DPR, "mobile": false,
+	var win struct {
+		WindowID int `json:"windowId"`
+		Bounds   struct {
+			WindowState string `json:"windowState"`
+		} `json:"bounds"`
+	}
+	if err := c.call("", "Browser.getWindowForTarget", map[string]any{"targetId": p.TargetID}, &win); err != nil || win.WindowID == 0 {
+		return
+	}
+	if win.Bounds.WindowState != "" && win.Bounds.WindowState != "normal" {
+		return
+	}
+	overheadW, overheadH := 0, 88
+	if raw, err := p.evaluate("JSON.stringify({w: Math.max(0, window.outerWidth - window.innerWidth), h: Math.max(0, window.outerHeight - window.innerHeight)})"); err == nil {
+		var d struct {
+			W int `json:"w"`
+			H int `json:"h"`
+		}
+		if json.Unmarshal([]byte(raw), &d) == nil && d.H > 0 && d.H < 300 {
+			overheadW, overheadH = d.W, d.H
+		}
+	}
+	_ = c.call("", "Browser.setWindowBounds", map[string]any{
+		"windowId": win.WindowID,
+		"bounds": map[string]any{
+			"width":  vp.Width + overheadW,
+			"height": vp.Height + overheadH,
+		},
 	}, nil)
+}
+
+func (p *Page) clearViewport(ctx context.Context) {
+	c := p.conn()
+	if c == nil {
+		return
+	}
+	_ = c.callContext(ctx, p.SessionID, "Emulation.clearDeviceMetricsOverride", nil, nil)
 }

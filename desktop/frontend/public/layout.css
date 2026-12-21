@@ -131,6 +131,7 @@ body.is-resizing .chat-wrap,
 body.is-resizing .sidebar .session-list,
 body.is-resizing .filetree-list,
 body.is-resizing .terminal-screen,
+body.is-resizing .browser-view,
 body.is-resizing .oneoff-body,
 body.is-resizing .preview-body { pointer-events: none !important; }
 body.is-resizing .main,
@@ -1896,7 +1897,8 @@ body.is-resizing-y .jump-latest {
 }
 
 /* ── Browser panel（右列：受管浏览器直播画面，PoC） ─────────────────────────── */
-.browser-panel { min-width: 360px; }
+.browser-panel { min-width: 320px; }
+.browser-panel > .terminal-resizer { width: 8px; }
 /* One toolbar row (back / reload / address / new tab / close), same height as the other
    panels' header so the browser does not eat a whole extra row for its own title. */
 .browser-bar {
@@ -1933,7 +1935,11 @@ body.is-resizing-y .jump-latest {
   flex: 1 1 0;
   min-height: 0;
   overflow: hidden;
+  overscroll-behavior: none;
   background: #fff;
+}
+.browser-view.is-attach {
+  background: var(--app-bg);
 }
 .browser-view canvas {
   display: block;
@@ -1941,6 +1947,157 @@ body.is-resizing-y .jump-latest {
   height: 100%;
   outline: none;
   cursor: default;
+  overscroll-behavior: none;
+}
+.browser-view canvas.is-attach {
+  object-fit: contain;
+}
+.browser-mode-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  height: 24px;
+  padding: 0 7px 0 5px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel-solid);
+  color: var(--text-dim);
+  font-size: var(--fs-xs, 11px);
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.14s var(--ease), border-color 0.14s var(--ease), color 0.14s var(--ease);
+}
+.browser-mode-toggle:hover {
+  color: var(--text);
+  border-color: var(--accent-line-soft, var(--border));
+}
+.browser-mode-toggle.is-on {
+  background: var(--accent-soft, rgba(127, 127, 127, 0.14));
+  border-color: var(--accent-line-soft, var(--border));
+  color: var(--accent-2, var(--text));
+}
+.browser-mode-track {
+  position: relative;
+  display: inline-block;
+  width: 20px;
+  height: 12px;
+  border-radius: 999px;
+  background: var(--border);
+  transition: background 0.14s var(--ease);
+}
+.browser-mode-toggle.is-on .browser-mode-track {
+  background: var(--accent-2, var(--accent, #2f81f7));
+}
+.browser-mode-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 0.14s var(--ease);
+}
+.browser-mode-toggle.is-on .browser-mode-thumb {
+  transform: translateX(8px);
+}
+.browser-mode-label {
+  white-space: nowrap;
+}
+.browser-import-drawer {
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel-solid);
+  max-height: 220px;
+  display: flex;
+  flex-direction: column;
+}
+.browser-import-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: var(--fs-xs, 12px);
+  color: var(--text-dim);
+}
+.browser-import-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.browser-import-empty {
+  padding: 12px 10px;
+  text-align: center;
+  font-size: var(--fs-xs, 12px);
+  color: var(--text-dim);
+}
+.browser-import-list {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+.browser-import-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.browser-import-item:last-child { border-bottom: 0; }
+.browser-import-item:hover { background: var(--hover, rgba(127, 127, 127, 0.08)); }
+.browser-import-title {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-ui);
+  color: var(--text);
+}
+.browser-import-url {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-xs, 11px);
+  color: var(--text-dim);
+}
+.browser-attach-guide {
+  gap: 12px;
+}
+.browser-attach-title {
+  font-weight: 600;
+  color: var(--text);
+}
+.browser-attach-steps {
+  margin: 0;
+  padding-left: 18px;
+  max-width: 360px;
+  text-align: left;
+  line-height: 1.6;
+  font-size: var(--fs-xs, 12px);
+  color: var(--text-dim);
+}
+.browser-attach-steps code {
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: var(--panel-solid);
+  color: var(--text);
+  font-size: 11px;
+}
+.browser-attach-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
 }
 /* The off-screen textarea that receives keystrokes (incl. IME composition). */
 .browser-ime {

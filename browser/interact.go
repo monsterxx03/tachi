@@ -59,7 +59,16 @@ func (m *Manager) DownloadDir() string {
 	return filepath.Join(m.dir, "downloads")
 }
 
-func (m *Manager) configureDownloadsLocked(conn *cdpConn) {
+func (m *Manager) configureDownloadsLocked(conn *cdpConn, attached bool) {
+	if attached {
+		// Do not override the user's daily Chrome download directory; only
+		// observe download events.
+		_ = conn.call("", "Browser.setDownloadBehavior", map[string]any{
+			"behavior":      "default",
+			"eventsEnabled": true,
+		}, nil)
+		return
+	}
 	dlDir := m.DownloadDir()
 	if err := os.MkdirAll(dlDir, 0o755); err != nil {
 		return

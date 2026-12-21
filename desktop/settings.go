@@ -39,6 +39,7 @@ import (
 	"strings"
 
 	"github.com/monsterxx03/tachi/agent"
+	"github.com/monsterxx03/tachi/browser"
 	"github.com/monsterxx03/tachi/config"
 	"github.com/monsterxx03/tachi/pkg/linediff"
 	"github.com/monsterxx03/tachi/pkg/logger"
@@ -436,6 +437,16 @@ var settingsTable = []settingApply{
 		},
 	},
 	{
+		Key:      "browser.mode",
+		Category: catTools,
+		Mode:     applyPush,
+		Note:     "浏览器连接模式：managed 为独立内置浏览器（默认），attach 为连接本机正在运行的日常 Chrome（复用已登录状态，需在 Chrome 地址栏打开 chrome://inspect/#remote-debugging 并勾选允许）。",
+		Apply: func(_ *desktopApp, cfg *config.Config) error {
+			browser.Default().SetMode(browser.ParseMode(cfg.Browser.Mode))
+			return nil
+		},
+	},
+	{
 		Key:      "tool_result",
 		Category: catTools,
 		Mode:     applyPush,
@@ -776,6 +787,11 @@ var settingChoices = map[string]func(*config.Config) []string{
 	"dream.provider":          providerNames,
 	"providers.*.type":        providerTypes,
 	"badge.transport":         badgeTransports,
+	"browser.mode":            browserModes,
+}
+
+func browserModes(*config.Config) []string {
+	return []string{string(browser.ModeManaged), string(browser.ModeAttach)}
 }
 
 // badgeTransports is the device link's transport, as a closed set.

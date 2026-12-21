@@ -89,7 +89,6 @@ func launchChrome(chromePath, dir string) (*exec.Cmd, <-chan error, string, erro
 		"--disable-component-update",
 		"--disable-blink-features=AutomationControlled",
 		"--hide-scrollbars",
-		"--mute-audio",
 		"--window-size=1280,800",
 		"about:blank",
 	}

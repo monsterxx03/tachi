@@ -64,7 +64,15 @@ type cdpConn struct {
 }
 
 func dialCDP(wsURL string, onEvent func(sessionID, method string, params json.RawMessage)) (*cdpConn, error) {
-	ws, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	return dialCDPContext(context.Background(), wsURL, 15*time.Second, onEvent)
+}
+
+func dialCDPContext(ctx context.Context, wsURL string, handshakeTimeout time.Duration, onEvent func(sessionID, method string, params json.RawMessage)) (*cdpConn, error) {
+	d := *websocket.DefaultDialer
+	if handshakeTimeout > 0 {
+		d.HandshakeTimeout = handshakeTimeout
+	}
+	ws, _, err := d.DialContext(ctx, wsURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("connect cdp: %w", err)
 	}

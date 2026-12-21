@@ -21,6 +21,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"strings"
@@ -49,6 +50,7 @@ const (
 type browserStreamServer struct {
 	mgr          *browser.Manager
 	resolveScope func(string) string
+	persistMode  func(browser.Mode)
 	ln           net.Listener
 	token        string
 	url          string
@@ -294,9 +296,13 @@ func (q *browserInputQueue) apply(msg browserInputMsg) {
 		}
 		switch msg.Action {
 		case "down":
-			m.MouseMoveButtons(msg.X, msg.Y, msg.Buttons)
+			q.popMove()
+			m.MouseMoveButtons(msg.X, msg.Y, 0)
 			m.MouseDownAt(msg.X, msg.Y, button, count, msg.Buttons)
 		case "up":
+			if mv := q.popMove(); mv != nil {
+				m.MouseMoveButtons(mv.X, mv.Y, mv.Buttons)
+			}
 			m.MouseUpAt(msg.X, msg.Y, button, count, msg.Buttons)
 		case "wheel":
 			m.Wheel(msg.X, msg.Y, msg.DeltaX, msg.DeltaY)
@@ -485,25 +491,42 @@ func (s *browserStreamServer) handleWS(w http.ResponseWriter, r *http.Request) {
 	inputQ := newBrowserInputQueue(s.mgr, conn)
 	go inputQ.run(ctx)
 
+	var startMu sync.Mutex
+	var startCancel context.CancelFunc
+	startBrowser := func() {
+		startMu.Lock()
+		if startCancel != nil {
+			startCancel()
+		}
+		sctx, scancel := context.WithCancel(ctx)
+		startCancel = scancel
+		startMu.Unlock()
+
+		conn.sendJSON(map[string]any{"type": "status", "starting": true})
+		go func() {
+			defer scancel()
+			if sc := conn.getScope(); sc != "" {
+				s.mgr.SetViewScope(sc)
+			}
+			err := s.mgr.EnsureStartedContext(sctx)
+			if ctx.Err() != nil || sctx.Err() != nil {
+				return
+			}
+			conn.sendJSON(map[string]any{"type": "status", "starting": false})
+			if err != nil {
+				log.Warn(ctx, "browser ws: start chrome failed", "conn_id", connID, "mode", s.mgr.Mode(), "err", err)
+				payload := map[string]any{"type": "error", "message": err.Error()}
+				if errors.Is(err, browser.ErrAttachNotReady) {
+					payload["code"] = "attach_not_ready"
+				}
+				conn.sendJSON(payload)
+			}
+		}()
+	}
+
 	initial := s.mgr.StateForScope(initScope)
 	conn.pushState(initial)
-	if !initial.Running {
-		conn.sendJSON(map[string]any{"type": "status", "starting": true})
-	}
-	go func() {
-		if sc := conn.getScope(); sc != "" {
-			s.mgr.SetViewScope(sc)
-		}
-		err := s.mgr.EnsureStarted()
-		if ctx.Err() != nil {
-			return
-		}
-		conn.sendJSON(map[string]any{"type": "status", "starting": false})
-		if err != nil {
-			log.Warn(ctx, "browser ws: start chrome failed", "conn_id", connID, "err", err)
-			conn.sendJSON(map[string]any{"type": "error", "message": err.Error()})
-		}
-	}()
+	startBrowser()
 
 	var navMu sync.Mutex
 	var navCancel context.CancelFunc
@@ -546,15 +569,17 @@ func (s *browserStreamServer) handleWS(w http.ResponseWriter, r *http.Request) {
 		if typ != websocket.MessageText {
 			continue
 		}
-		handleBrowserPanelInput(ctx, s.mgr, s.resolve, conn, inputQ, runNav, log, data)
+		handleBrowserPanelInput(ctx, s.mgr, s.resolve, s.persistMode, conn, inputQ, startBrowser, runNav, log, data)
 	}
 }
 
 // browserInputMsg is one JSON message from the browser panel.
 type browserInputMsg struct {
-	Type       string   `json:"type"`   // ping | ack | scope | resize | mouse | key | text | copy | cut | nav | back | forward | reload | tab | handoff | dialog | download
-	Action     string   `json:"action"` // mouse: move/down/up/wheel; tab: new/select/close; handoff: done/cancel; dialog: accept/dismiss; download: dismiss
+	Type       string   `json:"type"`   // ping | ack | scope | mode | mute | reconnect | external_tabs | resize | mouse | key | text | copy | cut | nav | back | forward | reload | tab | handoff | dialog | download
+	Action     string   `json:"action"` // mouse: move/down/up/wheel; tab: new/select/close/claim; handoff: done/cancel; dialog: accept/dismiss; download: dismiss
 	Scope      string   `json:"scope"`
+	Mode       string   `json:"mode"`
+	Muted      bool     `json:"muted"`
 	X          float64  `json:"x"`
 	Y          float64  `json:"y"`
 	DeltaX     float64  `json:"deltaX"`
@@ -576,8 +601,10 @@ func handleBrowserPanelInput(
 	parent context.Context,
 	m *browser.Manager,
 	resolveScope func(string) string,
+	persistMode func(browser.Mode),
 	conn *browserWSConn,
 	inputQ *browserInputQueue,
+	startBrowser func(),
 	runNav func(string, func(context.Context) error),
 	log *logger.Logger,
 	data []byte,
@@ -600,6 +627,44 @@ func handleBrowserPanelInput(
 		conn.pushState(m.StateForScope(resolved))
 		msg.Scope = resolved
 		inputQ.enqueue(msg)
+	case "mode":
+		mode := browser.ParseMode(msg.Mode)
+		go func() {
+			m.SetMode(mode)
+			if persistMode != nil {
+				persistMode(mode)
+			}
+			if parent.Err() != nil {
+				return
+			}
+			startBrowser()
+		}()
+	case "reconnect":
+		startBrowser()
+	case "mute":
+		muted := msg.Muted
+		go func() {
+			mctx, mcancel := context.WithTimeout(parent, browserInputTimeout)
+			defer mcancel()
+			m.SetMuted(mctx, muted)
+		}()
+	case "external_tabs":
+		go func() {
+			tctx, tcancel := context.WithTimeout(parent, browserInputTimeout)
+			defer tcancel()
+			tabs, err := m.ListExternalTabs(tctx)
+			if parent.Err() != nil {
+				return
+			}
+			if err != nil {
+				conn.sendJSON(map[string]any{"type": "error", "message": err.Error()})
+				return
+			}
+			if tabs == nil {
+				tabs = []browser.Tab{}
+			}
+			conn.sendJSON(map[string]any{"type": "external_tabs", "tabs": tabs})
+		}()
 	case "handoff":
 		m.ResolveHandoffForScope(conn.getScope(), msg.Action == "done")
 	case "dialog":
@@ -653,6 +718,8 @@ func handleBrowserPanelInput(
 				err = m.SelectTab(tctx, id)
 			case "close":
 				err = m.CloseTab(tctx, id)
+			case "claim":
+				_, err = m.ClaimTab(tctx, id)
 			}
 			dur := time.Since(t0)
 			if err != nil && parent.Err() == nil {
@@ -714,11 +781,15 @@ func (d *desktopApp) resolveBrowserScope(sessionID string) string {
 	return sessionID
 }
 
-// initBrowser registers the desktop as a state listener so any navigation or
-// tab change is pushed to the window (which opens/updates the browser panel).
-// Panels connected over the loopback WS are served by the listener registered
-// in newBrowserStreamServer; broadcasting here too would send every state twice.
+// initBrowser applies the configured browser mode and registers the desktop as
+// a state listener so any navigation or tab change is pushed to the window
+// (which opens/updates the browser panel). Panels connected over the loopback
+// WS are served by the listener registered in newBrowserStreamServer;
+// broadcasting here too would send every state twice.
 func (d *desktopApp) initBrowser() {
+	if cfg := d.config(); cfg != nil {
+		browser.Default().SetMode(browser.ParseMode(cfg.Browser.Mode))
+	}
 	browser.Default().AddStateListener(func(st browser.State) {
 		payload := desktopBrowserState{State: st}
 		if len(st.Waiting) > 0 {
@@ -751,6 +822,9 @@ func (d *desktopApp) browserStreamURL() (string, error) {
 		srv, err := newBrowserStreamServerWithResolver(browser.Default(), d.resolveBrowserScope)
 		if err != nil {
 			return "", err
+		}
+		srv.persistMode = func(mode browser.Mode) {
+			(&AgentService{desk: d}).SaveSettings(map[string]any{"browser.mode": string(mode)}, nil, nil)
 		}
 		d.browserSrv = srv
 	}

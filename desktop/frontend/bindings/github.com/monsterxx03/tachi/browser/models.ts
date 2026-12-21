@@ -42,17 +42,45 @@ export interface HandoffState {
 }
 
 /**
+ * Mode selects how Manager connects to Chrome.
+ */
+export enum Mode {
+    /**
+     * The Go zero value for the underlying type of the enum.
+     */
+    $zero = "",
+
+    /**
+     * ModeManaged launches and owns an isolated headless Chrome with its own
+     * profile under ~/.tachi/browser/profile.
+     */
+    ModeManaged = "managed",
+
+    /**
+     * ModeAttach connects to the user's already-running daily Chrome over its
+     * native remote-debugging endpoint (chrome://inspect/#remote-debugging).
+     */
+    ModeAttach = "attach",
+};
+
+/**
  * State is the snapshot of the browser the desktop panel and frontend render.
  */
 export interface State {
     "running": boolean;
+    "mode": Mode;
+    "muted": boolean;
+    "scope"?: string;
     "url": string;
     "title": string;
     "active": string;
+    "pageWidth"?: number;
+    "pageHeight"?: number;
     "tabs": Tab[] | null;
     "handoff"?: HandoffState | null;
     "dialog"?: DialogInfo | null;
     "downloads"?: DownloadInfo[] | null;
+    "waiting"?: WaitingNotice[] | null;
 }
 
 /**
@@ -63,4 +91,20 @@ export interface Tab {
     "title": string;
     "url": string;
     "active": boolean;
+    "owner"?: string;
+    "claimed"?: boolean;
+}
+
+/**
+ * WaitingNotice summarizes one conversation scope that currently needs user
+ * attention in the browser (human handoff or a blocking JS dialog).
+ */
+export interface WaitingNotice {
+    "scope": string;
+
+    /**
+     * handoff | dialog
+     */
+    "kind": string;
+    "prompt": string;
 }

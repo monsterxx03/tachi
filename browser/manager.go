@@ -21,25 +21,30 @@ var ErrNoChrome = errors.New("no chrome binary")
 
 // Tab describes one page target in the managed browser.
 type Tab struct {
-	ID     string `json:"id"`
-	Title  string `json:"title"`
-	URL    string `json:"url"`
-	Active bool   `json:"active"`
-	Owner  string `json:"owner,omitempty"`
+	ID      string `json:"id"`
+	Title   string `json:"title"`
+	URL     string `json:"url"`
+	Active  bool   `json:"active"`
+	Owner   string `json:"owner,omitempty"`
+	Claimed bool   `json:"claimed,omitempty"`
 }
 
 // State is the snapshot of the browser the desktop panel and frontend render.
 type State struct {
-	Running   bool            `json:"running"`
-	Scope     string          `json:"scope,omitempty"`
-	URL       string          `json:"url"`
-	Title     string          `json:"title"`
-	Active    string          `json:"active"`
-	Tabs      []Tab           `json:"tabs"`
-	Handoff   *HandoffState   `json:"handoff,omitempty"`
-	Dialog    *DialogInfo     `json:"dialog,omitempty"`
-	Downloads []DownloadInfo  `json:"downloads,omitempty"`
-	Waiting   []WaitingNotice `json:"waiting,omitempty"`
+	Running    bool            `json:"running"`
+	Mode       Mode            `json:"mode"`
+	Muted      bool            `json:"muted"`
+	Scope      string          `json:"scope,omitempty"`
+	URL        string          `json:"url"`
+	Title      string          `json:"title"`
+	Active     string          `json:"active"`
+	PageWidth  int             `json:"pageWidth,omitempty"`
+	PageHeight int             `json:"pageHeight,omitempty"`
+	Tabs       []Tab           `json:"tabs"`
+	Handoff    *HandoffState   `json:"handoff,omitempty"`
+	Dialog     *DialogInfo     `json:"dialog,omitempty"`
+	Downloads  []DownloadInfo  `json:"downloads,omitempty"`
+	Waiting    []WaitingNotice `json:"waiting,omitempty"`
 }
 
 // Page is one attached page target.
@@ -48,10 +53,15 @@ type Page struct {
 	TargetID  string
 	SessionID string
 	Owner     string
+	Claimed   bool // true when imported from the user's daily Chrome (detach instead of closing)
 
 	mu            sync.Mutex
 	url           string
 	title         string
+	deviceWidth   int
+	deviceHeight  int
+	audioScriptID string
+	mainWorldCtxs map[int]bool
 	refs          map[string]int // ref -> backendDOMNodeId (from the last snapshot)
 	lastSnapshot  string
 	pendingDialog *DialogInfo
@@ -66,11 +76,20 @@ type Manager struct {
 	dir        string
 	chromePath string // optional override; empty = search
 
+	modeMu    sync.RWMutex
+	mode      Mode   // ModeManaged (default) | ModeAttach
+	attachURL string // optional explicit CDP ws URL override (tests / power users)
+
+	connectMu     sync.Mutex
+	connectCancel context.CancelFunc
+
 	opMu sync.Mutex
 
-	conn   atomic.Pointer[cdpConn]
-	cmd    *exec.Cmd
-	exitCh <-chan error
+	conn     atomic.Pointer[cdpConn]
+	attached atomic.Bool // true when conn is attached to an external daily Chrome
+	muted    atomic.Bool // true by default so background pages never blast audio unexpectedly
+	cmd      *exec.Cmd
+	exitCh   <-chan error
 
 	pagesMu       sync.RWMutex
 	pages         map[string]*Page  // targetId -> page
@@ -140,12 +159,103 @@ func Default() *Manager {
 
 // New creates a manager storing its Chrome profile under dir.
 func New(dir string) *Manager {
-	return &Manager{
+	m := &Manager{
 		dir:         dir,
+		mode:        ModeManaged,
 		pages:       map[string]*Page{},
 		scopeActive: map[string]string{},
 		frameSubs:   map[int]chan []byte{},
 		handoffs:    map[string]*handoffWaiter{},
+	}
+	m.muted.Store(true)
+	return m
+}
+
+// Muted reports whether browser audio is currently muted.
+func (m *Manager) Muted() bool {
+	return m.muted.Load()
+}
+
+// SetMuted mutes or unmutes audio across all managed pages and future
+// navigations without restarting Chrome.
+func (m *Manager) SetMuted(ctx context.Context, muted bool) {
+	m.muted.Store(muted)
+	m.opMu.Lock()
+	if m.alive() {
+		m.pagesMu.RLock()
+		pages := make([]*Page, 0, len(m.order))
+		for _, id := range m.order {
+			if p := m.pages[id]; p != nil {
+				pages = append(pages, p)
+			}
+		}
+		m.pagesMu.RUnlock()
+		for _, p := range pages {
+			p.installAudioControlLocked(ctx, muted)
+		}
+	}
+	m.opMu.Unlock()
+	m.notifyState()
+}
+
+// Mode returns the configured browser connection mode (managed or attach).
+func (m *Manager) Mode() Mode {
+	m.modeMu.RLock()
+	mode := m.mode
+	m.modeMu.RUnlock()
+	if mode == "" {
+		return ModeManaged
+	}
+	return mode
+}
+
+// SetAttachURL overrides attach-mode endpoint discovery with a specific CDP
+// WebSocket URL (used by tests and custom setups).
+func (m *Manager) SetAttachURL(wsURL string) {
+	m.modeMu.Lock()
+	m.attachURL = strings.TrimSpace(wsURL)
+	m.modeMu.Unlock()
+}
+
+func (m *Manager) getAttachURL() string {
+	m.modeMu.RLock()
+	defer m.modeMu.RUnlock()
+	return m.attachURL
+}
+
+func (m *Manager) isAttached() bool {
+	return m.attached.Load()
+}
+
+// SetMode switches between ModeManaged (isolated headless Chrome) and
+// ModeAttach (connect to user's daily Chrome). Any active connection is closed
+// cleanly first — in attach mode this only disconnects the WebSocket and NEVER
+// terminates the user's Chrome.
+func (m *Manager) SetMode(mode Mode) {
+	mode = ParseMode(string(mode))
+	m.modeMu.RLock()
+	same := m.mode == mode
+	m.modeMu.RUnlock()
+	if same {
+		return
+	}
+	m.cancelInFlightConnect()
+	m.opMu.Lock()
+	m.closeLocked()
+	m.modeMu.Lock()
+	m.mode = mode
+	m.modeMu.Unlock()
+	m.opMu.Unlock()
+	m.notifyState()
+}
+
+func (m *Manager) cancelInFlightConnect() {
+	m.connectMu.Lock()
+	cancel := m.connectCancel
+	m.connectCancel = nil
+	m.connectMu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
 }
 
@@ -180,10 +290,19 @@ func (m *Manager) alive() bool {
 	}
 }
 
-// ensureLocked starts Chrome and connects CDP if it is not running. opMu held.
+// ensureLocked starts Chrome (managed mode) or connects to the user's running
+// daily Chrome (attach mode) if not already connected. opMu held.
 func (m *Manager) ensureLocked() error {
+	return m.ensureContextLocked(context.Background())
+}
+
+func (m *Manager) ensureContextLocked(ctx context.Context) error {
 	if m.alive() {
 		return nil
+	}
+	mode := m.Mode()
+	if mode == ModeAttach {
+		return m.ensureAttachLocked(ctx)
 	}
 	path, err := m.resolveChromeLocked()
 	if err != nil {
@@ -206,10 +325,61 @@ func (m *Manager) ensureLocked() error {
 	}
 	m.cmd = cmd
 	m.exitCh = exitCh
+	m.attached.Store(false)
+	m.installConnLocked(conn, false)
+	return nil
+}
+
+func (m *Manager) ensureAttachLocked(ctx context.Context) error {
+	wsURL, err := discoverAttachWSURL(m.getAttachURL())
+	if err != nil {
+		return err
+	}
+	dialCtx, cancel := context.WithCancel(ctx)
+	m.connectMu.Lock()
+	if m.connectCancel != nil {
+		m.connectCancel()
+	}
+	m.connectCancel = cancel
+	m.connectMu.Unlock()
+
+	// Release opMu while waiting on Chrome's "Allow remote debugging?" dialog
+	// so SetMode or panel close can cancel immediately without deadlocking.
+	m.opMu.Unlock()
+	conn, err := dialCDPContext(dialCtx, wsURL, attachHandshakeTimeout, m.handleEvent)
+	m.opMu.Lock()
+
+	m.connectMu.Lock()
+	m.connectCancel = nil
+	m.connectMu.Unlock()
+	cancel()
+
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("%w（%v）", ErrAttachNotReady, err)
+	}
+	if m.Mode() != ModeAttach {
+		conn.close()
+		return fmt.Errorf("browser mode changed while connecting")
+	}
+	if m.alive() {
+		conn.close()
+		return nil
+	}
+	m.cmd = nil
+	m.exitCh = nil
+	m.attached.Store(true)
+	m.installConnLocked(conn, true)
+	return nil
+}
+
+func (m *Manager) installConnLocked(conn *cdpConn, attached bool) {
 	m.conn.Store(conn)
 	m.resetPagesLocked()
-	// Watch for unexpected Chrome exits so connected panels learn Running=false
-	// instead of sitting on a frozen frame forever.
+	// Watch for unexpected Chrome exits / disconnects so connected panels learn
+	// Running=false instead of sitting on a frozen frame forever.
 	go func(c *cdpConn) {
 		<-c.done
 		if !m.conn.CompareAndSwap(c, nil) {
@@ -217,6 +387,7 @@ func (m *Manager) ensureLocked() error {
 		}
 		m.opMu.Lock()
 		if m.conn.Load() == nil {
+			m.attached.Store(false)
 			m.resetPagesLocked()
 			m.subMu.Lock()
 			m.lastFrame = nil
@@ -225,9 +396,9 @@ func (m *Manager) ensureLocked() error {
 		m.opMu.Unlock()
 		m.notifyState()
 	}(conn)
-	// Discover new page targets (target=_blank, window.open) so they become tabs. The
-	// targets that already exist (Chrome's initial about:blank) are remembered and
-	// skipped by adoptTarget so they can never hijack the active tab.
+	// Discover new page targets (target=_blank, window.open) so they become tabs.
+	// Existing targets (managed Chrome's initial about:blank, or ALL pre-existing
+	// tabs in the user's daily Chrome) are remembered and never adopted automatically.
 	m.initialTargets = map[string]bool{}
 	m.pendingMu.Lock()
 	m.pendingTargets = nil
@@ -246,8 +417,7 @@ func (m *Manager) ensureLocked() error {
 		}
 	}
 	_ = conn.call("", "Target.setDiscoverTargets", map[string]any{"discover": true}, nil)
-	m.configureDownloadsLocked(conn)
-	return nil
+	m.configureDownloadsLocked(conn, attached)
 }
 
 func (m *Manager) resetPagesLocked() {
@@ -263,25 +433,46 @@ func (m *Manager) resetPagesLocked() {
 	m.subMu.Unlock()
 }
 
-// Close terminates the managed Chrome process cleanly (asking Chrome to flush
-// its profile/cookies via Browser.close first, falling back to SIGKILL if it
-// does not exit promptly).
+// Close terminates the managed Chrome process cleanly — or, in attach mode,
+// simply disconnects the CDP WebSocket without touching the user's daily Chrome.
 func (m *Manager) Close() {
+	m.cancelInFlightConnect()
 	m.opMu.Lock()
-	defer m.opMu.Unlock()
+	m.closeLocked()
+	m.opMu.Unlock()
+}
+
+func (m *Manager) closeLocked() {
 	c := m.conn.Swap(nil)
+	wasAttached := m.attached.Swap(false)
 	cmd := m.cmd
 	exitCh := m.exitCh
 	m.cmd = nil
 	m.exitCh = nil
 
 	if c != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = c.callContext(ctx, "", "Browser.close", nil, nil)
-		cancel()
+		if wasAttached {
+			ctx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
+			m.pagesMu.RLock()
+			pages := make([]*Page, 0, len(m.pages))
+			for _, p := range m.pages {
+				if p != nil {
+					pages = append(pages, p)
+				}
+			}
+			m.pagesMu.RUnlock()
+			for _, p := range pages {
+				_ = c.callContext(ctx, p.SessionID, "Emulation.clearDeviceMetricsOverride", nil, nil)
+			}
+			cancel()
+		} else {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = c.callContext(ctx, "", "Browser.close", nil, nil)
+			cancel()
+		}
 		c.close()
 	}
-	if cmd != nil {
+	if !wasAttached && cmd != nil {
 		exited := false
 		if exitCh != nil {
 			select {
@@ -301,6 +492,9 @@ func (m *Manager) Close() {
 		}
 	}
 	m.resetPagesLocked()
+	m.subMu.Lock()
+	m.lastFrame = nil
+	m.subMu.Unlock()
 	m.resolveAllHandoffs(false)
 }
 
@@ -318,9 +512,29 @@ func (m *Manager) handleEvent(sessionID, method string, params json.RawMessage) 
 			Data      string `json:"data"`
 			FrameID   int    `json:"sessionId"`
 			SessionID int    `json:"-"`
+			Metadata  struct {
+				DeviceWidth  float64 `json:"deviceWidth"`
+				DeviceHeight float64 `json:"deviceHeight"`
+			} `json:"metadata"`
 		}
 		if err := json.Unmarshal(params, &p); err != nil {
 			return
+		}
+		if p.Metadata.DeviceWidth > 0 && p.Metadata.DeviceHeight > 0 {
+			if v, ok := m.pageBySession.Load(sessionID); ok {
+				page := v.(*Page)
+				dw, dh := int(p.Metadata.DeviceWidth), int(p.Metadata.DeviceHeight)
+				page.mu.Lock()
+				changed := page.deviceWidth != dw || page.deviceHeight != dh
+				if changed {
+					page.deviceWidth = dw
+					page.deviceHeight = dh
+				}
+				page.mu.Unlock()
+				if changed {
+					m.notifyState()
+				}
+			}
 		}
 		if c := m.conn.Load(); c != nil {
 			now := time.Now().UnixNano()
@@ -491,6 +705,45 @@ func (m *Manager) handleEvent(sessionID, method string, params json.RawMessage) 
 		}
 		if json.Unmarshal(params, &p) == nil {
 			m.onDownloadProgress(p.GUID, p.TotalBytes, p.ReceivedBytes, p.State, p.FilePath)
+		}
+	case "Runtime.executionContextCreated":
+		var p struct {
+			Context struct {
+				ID      int `json:"id"`
+				AuxData struct {
+					IsDefault bool `json:"isDefault"`
+				} `json:"auxData"`
+			} `json:"context"`
+		}
+		if json.Unmarshal(params, &p) == nil && p.Context.ID > 0 && p.Context.AuxData.IsDefault {
+			if v, ok := m.pageBySession.Load(sessionID); ok {
+				page := v.(*Page)
+				page.mu.Lock()
+				if page.mainWorldCtxs == nil {
+					page.mainWorldCtxs = map[int]bool{}
+				}
+				page.mainWorldCtxs[p.Context.ID] = true
+				page.mu.Unlock()
+			}
+		}
+	case "Runtime.executionContextDestroyed":
+		var p struct {
+			ExecutionContextID int `json:"executionContextId"`
+		}
+		if json.Unmarshal(params, &p) == nil && p.ExecutionContextID > 0 {
+			if v, ok := m.pageBySession.Load(sessionID); ok {
+				page := v.(*Page)
+				page.mu.Lock()
+				delete(page.mainWorldCtxs, p.ExecutionContextID)
+				page.mu.Unlock()
+			}
+		}
+	case "Runtime.executionContextsCleared":
+		if v, ok := m.pageBySession.Load(sessionID); ok {
+			page := v.(*Page)
+			page.mu.Lock()
+			page.mainWorldCtxs = map[int]bool{}
+			page.mu.Unlock()
 		}
 	}
 }
@@ -668,15 +921,23 @@ func (m *Manager) adoptTargetLocked(targetID, url, openerID, fallbackOwner strin
 	}
 	m.pagesMu.RLock()
 	_, exists := m.pages[targetID]
+	var openerKnown bool
 	var openerOwner string
 	if openerID != "" {
 		if opener := m.pages[openerID]; opener != nil {
+			openerKnown = true
 			openerOwner = opener.Owner
 		}
 	}
 	viewScope := m.viewScope
 	m.pagesMu.RUnlock()
 	if exists {
+		return nil
+	}
+	// In attach mode the user is also browsing normally in their daily Chrome:
+	// only auto-adopt tabs spawned from a tab Tachi already owns (target=_blank /
+	// window.open), never tabs the user opened manually in their own windows.
+	if m.attached.Load() && !openerKnown {
 		return nil
 	}
 	owner := openerOwner
@@ -766,9 +1027,19 @@ func (m *Manager) attachLocked(targetID, url, owner string) (*Page, error) {
 	if err := c.call("", "Target.attachToTarget", map[string]any{"targetId": targetID, "flatten": true}, &res); err != nil {
 		return nil, err
 	}
-	page := &Page{m: m, TargetID: targetID, SessionID: res.SessionID, Owner: owner, url: url, refs: map[string]int{}}
-	for _, method := range []string{"Page.enable", "DOM.enable", "Accessibility.enable"} {
+	page := &Page{
+		m:             m,
+		TargetID:      targetID,
+		SessionID:     res.SessionID,
+		Owner:         owner,
+		url:           url,
+		mainWorldCtxs: map[int]bool{},
+		refs:          map[string]int{},
+	}
+	m.pageBySession.Store(page.SessionID, page)
+	for _, method := range []string{"Page.enable", "DOM.enable", "Accessibility.enable", "Runtime.enable"} {
 		if err := c.call(page.SessionID, method, nil, nil); err != nil {
+			m.pageBySession.Delete(page.SessionID)
 			return nil, err
 		}
 	}
@@ -778,10 +1049,10 @@ func (m *Manager) attachLocked(targetID, url, owner string) (*Page, error) {
 		m.order = append(m.order, targetID)
 	}
 	m.pagesMu.Unlock()
-	m.pageBySession.Store(page.SessionID, page)
 	if m.viewportSet {
 		page.applyViewport(m.viewport)
 	}
+	page.installAudioControlLocked(context.Background(), m.muted.Load())
 	return page, nil
 }
 
@@ -848,6 +1119,8 @@ func (m *Manager) StateForScope(scope string) State {
 	scope = strings.TrimSpace(scope)
 	st := State{
 		Running:   m.alive(),
+		Mode:      m.Mode(),
+		Muted:     m.Muted(),
 		Scope:     scope,
 		Downloads: m.visibleDownloads(),
 		Waiting:   m.waitingNotices(),
@@ -873,14 +1146,15 @@ func (m *Manager) StateForScope(scope string) State {
 			activeID = id
 		}
 		p.mu.Lock()
-		url, title := p.url, p.title
+		url, title, dw, dh := p.url, p.title, p.deviceWidth, p.deviceHeight
 		p.mu.Unlock()
 		if title == "" {
 			title = url
 		}
-		st.Tabs = append(st.Tabs, Tab{ID: id, Title: title, URL: url, Active: id == activeID, Owner: p.Owner})
+		st.Tabs = append(st.Tabs, Tab{ID: id, Title: title, URL: url, Active: id == activeID, Owner: p.Owner, Claimed: p.Claimed})
 		if id == activeID {
 			st.URL, st.Title = url, title
+			st.PageWidth, st.PageHeight = dw, dh
 			activePage = p
 		}
 	}
@@ -1020,16 +1294,19 @@ func (m *Manager) SubscribeFramesOnly() (<-chan []byte, func()) {
 	return ch, unsub
 }
 
-// EnsureStarted launches Chrome if it is not running and starts screencasting
-// the viewed scope's active tab (creating an initial blank tab only in unscoped
-// mode so a freshly opened conversation panel does not create a stray unscoped
-// tab).
+// EnsureStarted launches Chrome (or attaches in attach mode) and starts
+// screencasting the viewed scope's active tab.
 func (m *Manager) EnsureStarted() error {
+	return m.EnsureStartedContext(context.Background())
+}
+
+// EnsureStartedContext is the cancellable counterpart to EnsureStarted.
+func (m *Manager) EnsureStartedContext(ctx context.Context) error {
 	m.opMu.Lock()
-	err := m.ensureLocked()
+	err := m.ensureContextLocked(ctx)
 	if err == nil {
 		view := m.currentViewScope()
-		if view == "" {
+		if view == "" && !m.attached.Load() {
 			if page, perr := m.ensurePageForScopeLocked(""); perr == nil {
 				m.syncScreencastLocked(page)
 			} else {
@@ -1148,9 +1425,13 @@ func (m *Manager) CloseScope(ctx context.Context, scope string) {
 	c := m.conn.Load()
 	wasActive := false
 	for _, p := range targets {
-		p.dismissBlockingDialog(ctx)
-		if c != nil {
-			_ = c.callContext(ctx, "", "Target.closeTarget", map[string]any{"targetId": p.TargetID}, nil)
+		if p.Claimed {
+			m.detachPageLocked(ctx, p)
+		} else {
+			p.dismissBlockingDialog(ctx)
+			if c != nil {
+				_ = c.callContext(ctx, "", "Target.closeTarget", map[string]any{"targetId": p.TargetID}, nil)
+			}
 		}
 		_, wa := m.removeTarget(p.TargetID)
 		if wa {
@@ -1162,6 +1443,160 @@ func (m *Manager) CloseScope(ctx context.Context, scope string) {
 	}
 	m.opMu.Unlock()
 	m.notifyState()
+}
+
+// detachPageLocked stops screencasting, restores audio on the tab, and detaches
+// CDP from a claimed daily-Chrome tab without closing the tab itself. opMu held.
+func (m *Manager) detachPageLocked(ctx context.Context, p *Page) {
+	c := m.conn.Load()
+	if c == nil || p == nil {
+		return
+	}
+	p.mu.Lock()
+	scriptID := p.audioScriptID
+	p.audioScriptID = ""
+	p.mu.Unlock()
+	if scriptID != "" {
+		_ = c.callContext(ctx, p.SessionID, "Page.removeScriptToEvaluateOnNewDocument", map[string]any{
+			"identifier": scriptID,
+		}, nil)
+	}
+	p.applyAudioStateLocked(ctx, false)
+	p.clearViewport(ctx)
+	_ = c.callContext(ctx, p.SessionID, "Page.stopScreencast", nil, nil)
+	_ = c.callContext(ctx, "", "Target.detachFromTarget", map[string]any{"sessionId": p.SessionID}, nil)
+	if m.initialTargets != nil {
+		m.initialTargets[p.TargetID] = true
+	}
+}
+
+// ListExternalTabs lists open HTTP/HTTPS tabs in the attached daily Chrome that
+// are not yet managed by any Tachi conversation, so the user can import one.
+func (m *Manager) ListExternalTabs(ctx context.Context) ([]Tab, error) {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	if !m.attached.Load() || !m.alive() {
+		return nil, nil
+	}
+	c := m.conn.Load()
+	var res struct {
+		TargetInfos []struct {
+			TargetID string `json:"targetId"`
+			Type     string `json:"type"`
+			Title    string `json:"title"`
+			URL      string `json:"url"`
+		} `json:"targetInfos"`
+	}
+	if err := c.callContext(ctx, "", "Target.getTargets", nil, &res); err != nil {
+		return nil, err
+	}
+	m.pagesMu.RLock()
+	defer m.pagesMu.RUnlock()
+	var out []Tab
+	for _, t := range res.TargetInfos {
+		if t.Type != "page" || t.TargetID == "" {
+			continue
+		}
+		if _, managed := m.pages[t.TargetID]; managed {
+			continue
+		}
+		lower := strings.ToLower(t.URL)
+		if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
+			continue
+		}
+		title := strings.TrimSpace(t.Title)
+		if title == "" {
+			title = t.URL
+		}
+		out = append(out, Tab{ID: t.TargetID, Title: title, URL: t.URL})
+	}
+	return out, nil
+}
+
+// ClaimTab imports an existing tab from the user's attached daily Chrome into
+// ctx's conversation scope. Closing or removing a claimed tab later detaches it
+// instead of closing the user's tab in Chrome.
+func (m *Manager) ClaimTab(ctx context.Context, targetID string) (State, error) {
+	targetID = strings.TrimSpace(targetID)
+	if targetID == "" {
+		return State{}, fmt.Errorf("target id is required")
+	}
+	scope := ScopeFromContext(ctx)
+	m.opMu.Lock()
+	if !m.attached.Load() || !m.alive() {
+		m.opMu.Unlock()
+		return State{}, fmt.Errorf("未连接到本机 Chrome")
+	}
+	m.pagesMu.RLock()
+	existing := m.pages[targetID]
+	m.pagesMu.RUnlock()
+	if existing != nil {
+		if scope != "" && existing.Owner != scope {
+			m.opMu.Unlock()
+			return State{}, fmt.Errorf("该标签页已被其他对话占用")
+		}
+		m.opMu.Unlock()
+		if err := m.SelectTab(ctx, targetID); err != nil {
+			return State{}, err
+		}
+		return m.StateForScope(scope), nil
+	}
+	c := m.conn.Load()
+	var res struct {
+		TargetInfos []struct {
+			TargetID string `json:"targetId"`
+			Type     string `json:"type"`
+			Title    string `json:"title"`
+			URL      string `json:"url"`
+		} `json:"targetInfos"`
+	}
+	if err := c.callContext(ctx, "", "Target.getTargets", nil, &res); err != nil {
+		m.opMu.Unlock()
+		return State{}, err
+	}
+	var found bool
+	var targetURL, targetTitle string
+	for _, t := range res.TargetInfos {
+		if t.TargetID == targetID && t.Type == "page" {
+			found = true
+			targetURL = t.URL
+			targetTitle = t.Title
+			break
+		}
+	}
+	if !found {
+		m.opMu.Unlock()
+		return State{}, fmt.Errorf("标签页已关闭或不存在")
+	}
+	delete(m.initialTargets, targetID)
+	old := m.activePageLocked()
+	page, err := m.attachLocked(targetID, targetURL, scope)
+	if err != nil {
+		m.opMu.Unlock()
+		return State{}, err
+	}
+	page.Claimed = true
+	if targetTitle != "" {
+		page.mu.Lock()
+		page.title = targetTitle
+		page.mu.Unlock()
+	}
+	display := m.shouldDisplayScopeLocked(scope)
+	m.pagesMu.Lock()
+	if scope != "" {
+		m.scopeActive[scope] = targetID
+	}
+	if display {
+		m.active = targetID
+	}
+	m.pagesMu.Unlock()
+	if display {
+		_ = c.call("", "Target.activateTarget", map[string]any{"targetId": targetID}, nil)
+		m.restartScreencastLocked(old, page)
+	}
+	m.opMu.Unlock()
+	m.notifyState()
+	return m.StateForScope(scope), nil
 }
 
 // SubscribeFrames returns a channel of JPEG frames (latest-wins: a slow reader
@@ -1193,6 +1628,9 @@ func (m *Manager) stopScreencastIfIdle() {
 	}
 	if page := m.activePageLocked(); page != nil {
 		_ = c.call(page.SessionID, "Page.stopScreencast", nil, nil)
+		if m.attached.Load() {
+			page.clearViewport(context.Background())
+		}
 	}
 }
 
@@ -1250,6 +1688,9 @@ func (m *Manager) syncScreencastLocked(page *Page) {
 	m.subMu.Unlock()
 	c := m.conn.Load()
 	if watch && !already && c != nil {
+		if m.viewportSet {
+			page.applyViewport(m.viewport)
+		}
 		_ = c.call(page.SessionID, "Page.startScreencast", screencastParams(), nil)
 	}
 }
@@ -1269,6 +1710,9 @@ func (m *Manager) restartScreencastLocked(oldPage, newPage *Page) {
 	}
 	if oldPage != nil && oldPage != newPage {
 		_ = c.call(oldPage.SessionID, "Page.stopScreencast", nil, nil)
+		if m.attached.Load() && oldPage.Claimed {
+			oldPage.clearViewport(context.Background())
+		}
 	}
 	watch := newPage != nil && m.hasViewers()
 	m.lastFrameAt.Store(0)
@@ -1668,7 +2112,27 @@ func (m *Manager) newTabForScopeLocked(scope, url string) (*Page, error) {
 	c := m.conn.Load()
 	display := m.shouldDisplayScopeLocked(scope)
 	params := map[string]any{"url": url}
-	if scope != "" {
+	if m.attached.Load() {
+		// In attach mode, open the conversation's first Tachi-created tab in a
+		// dedicated Chrome window so we never steal tab focus in the user's own
+		// browsing window.
+		hasOwnedTab := false
+		m.pagesMu.RLock()
+		for _, p := range m.pages {
+			if p != nil && !p.Claimed && (scope == "" || p.Owner == scope) {
+				hasOwnedTab = true
+				break
+			}
+		}
+		m.pagesMu.RUnlock()
+		if !hasOwnedTab {
+			params["newWindow"] = true
+			if m.viewportSet {
+				params["width"] = m.viewport.Width
+				params["height"] = m.viewport.Height + 88
+			}
+		}
+	} else if scope != "" {
 		// In --headless=new, multiple tabs inside the same BrowserWindow mark
 		// inactive tabs as occluded, stalling Input.* dispatches for ~5s per
 		// action. Giving each scoped tab its own headless window keeps every
@@ -1752,10 +2216,16 @@ func (m *Manager) CloseTab(ctx context.Context, id string) error {
 	if !ok || (scope != "" && page.Owner != scope) {
 		return fmt.Errorf("no such tab: %s", id)
 	}
-	page.dismissBlockingDialog(ctx)
-	c := m.conn.Load()
-	if err := c.call("", "Target.closeTarget", map[string]any{"targetId": id}, nil); err != nil {
-		return err
+	if page.Claimed {
+		// Imported from the user's daily Chrome: detach so it stays open in
+		// Chrome while leaving this conversation's tab strip.
+		m.detachPageLocked(ctx, page)
+	} else {
+		page.dismissBlockingDialog(ctx)
+		c := m.conn.Load()
+		if err := c.call("", "Target.closeTarget", map[string]any{"targetId": id}, nil); err != nil {
+			return err
+		}
 	}
 	existed, wasActive := m.removeTarget(id)
 	if existed {

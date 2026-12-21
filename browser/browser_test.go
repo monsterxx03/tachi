@@ -1522,6 +1522,234 @@ func TestScopedTabsIsolation(t *testing.T) {
 	}
 }
 
+// TestAttachModeLifecycleAndClaim simulates connecting Tachi to a user's
+// already-running Chrome browser:
+//   - Pre-existing user tabs are ignored (never listed or overwritten).
+//   - Scoped Open/Snapshot/Act work normally and stream frames with CSS page size.
+//   - ListExternalTabs discovers the user's pre-existing tab and ClaimTab imports
+//     it into the conversation so the agent can read it.
+//   - Closing a claimed tab detaches it without closing it in the external Chrome.
+//   - Closing Manager / switching mode disconnects without killing the external Chrome.
+func TestAttachModeLifecycleAndClaim(t *testing.T) {
+	chromePath, err := findChrome()
+	if err != nil {
+		t.Skip("no Chrome found:", err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		switch r.URL.Path {
+		case "/user":
+			_, _ = w.Write([]byte(`<html><head><title>UserTab</title></head><body><h1>My Daily Tab</h1></body></html>`))
+		case "/ai":
+			_, _ = w.Write([]byte(`<html><head><title>AITab</title></head><body><h1>Agent Tab</h1></body></html>`))
+		default:
+			_, _ = w.Write([]byte(`<html><head><title>Blank</title></head><body>ok</body></html>`))
+		}
+	}))
+	defer srv.Close()
+
+	// Spin up an independent "daily Chrome" instance and open a user tab in it.
+	extDir := t.TempDir()
+	extCmd, extExit, extWS, err := launchChrome(chromePath, extDir)
+	if err != nil {
+		t.Fatalf("launch external chrome: %v", err)
+	}
+	defer func() {
+		_ = extCmd.Process.Kill()
+		<-extExit
+	}()
+	extConn, err := dialCDP(extWS, nil)
+	if err != nil {
+		t.Fatalf("dial external chrome: %v", err)
+	}
+	defer extConn.close()
+
+	var userTarget struct {
+		TargetID string `json:"targetId"`
+	}
+	if err := extConn.call("", "Target.createTarget", map[string]any{"url": srv.URL + "/user"}, &userTarget); err != nil {
+		t.Fatalf("create user tab: %v", err)
+	}
+	// Give the user tab a moment to load its title/URL.
+	time.Sleep(400 * time.Millisecond)
+
+	m := New(t.TempDir())
+	m.SetAttachURL(extWS)
+	m.SetMode(ModeAttach)
+	defer m.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	ctxA := WithScope(ctx, "conv-a")
+	m.SetViewScope("conv-a")
+
+	frames, unsub := m.SubscribeFramesOnly()
+	defer unsub()
+
+	if err := m.EnsureStartedContext(ctx); err != nil {
+		t.Fatalf("EnsureStartedContext attach: %v", err)
+	}
+	// Pre-existing user tab must NOT appear in conv-a's tabs.
+	if tabs, err := m.ListTabs(ctxA); err != nil || len(tabs) != 0 {
+		t.Fatalf("expected 0 managed tabs initially, got %+v (err=%v)", tabs, err)
+	}
+
+	// Open a Tachi-managed tab in conv-a; must not touch userTarget.
+	st, err := m.Open(ctxA, srv.URL+"/ai", false)
+	if err != nil {
+		t.Fatalf("Open in attach mode: %v", err)
+	}
+	if st.Mode != ModeAttach || len(st.Tabs) != 1 || st.Tabs[0].ID == userTarget.TargetID {
+		t.Fatalf("unexpected attach state after Open: %+v", st)
+	}
+	select {
+	case frame := <-frames:
+		if len(frame) < 100 || frame[0] != 0xFF || frame[1] != 0xD8 {
+			t.Errorf("attach frame not JPEG (len=%d)", len(frame))
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("no screencast frame in attach mode")
+	}
+
+	// External tabs list should include the user's daily tab.
+	extTabs, err := m.ListExternalTabs(ctx)
+	if err != nil {
+		t.Fatalf("ListExternalTabs: %v", err)
+	}
+	foundUser := false
+	for _, et := range extTabs {
+		if et.ID == userTarget.TargetID {
+			foundUser = true
+			break
+		}
+	}
+	if !foundUser {
+		t.Fatalf("expected userTarget %s in external tabs, got %+v", userTarget.TargetID, extTabs)
+	}
+
+	// Claiming the user tab brings it into conv-a so Snapshot reads it.
+	if _, err := m.ClaimTab(ctxA, userTarget.TargetID); err != nil {
+		t.Fatalf("ClaimTab: %v", err)
+	}
+	snap, err := m.Snapshot(ctxA, detailCompact, "text", "")
+	if err != nil {
+		t.Fatalf("Snapshot claimed tab: %v", err)
+	}
+	if !strings.Contains(snap, "My Daily Tab") {
+		t.Errorf("claimed tab snapshot missing 'My Daily Tab':\n%s", snap)
+	}
+
+	// Closing the claimed tab detaches it WITHOUT closing it in the external Chrome.
+	if err := m.CloseTab(ctxA, userTarget.TargetID); err != nil {
+		t.Fatalf("CloseTab(claimed): %v", err)
+	}
+	var afterTargets struct {
+		TargetInfos []struct {
+			TargetID string `json:"targetId"`
+		} `json:"targetInfos"`
+	}
+	if err := extConn.call("", "Target.getTargets", nil, &afterTargets); err != nil {
+		t.Fatalf("external Target.getTargets: %v", err)
+	}
+	stillOpen := false
+	for _, ti := range afterTargets.TargetInfos {
+		if ti.TargetID == userTarget.TargetID {
+			stillOpen = true
+			break
+		}
+	}
+	if !stillOpen {
+		t.Errorf("closing a claimed tab must detach it, not close it in the user's Chrome")
+	}
+
+	// Switching mode / closing Manager must NOT terminate the external Chrome.
+	m.SetMode(ModeManaged)
+	m.Close()
+	select {
+	case exitErr := <-extExit:
+		t.Fatalf("external Chrome was terminated on disconnect: %v", exitErr)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if err := extConn.call("", "Target.getTargets", nil, &afterTargets); err != nil {
+		t.Fatalf("external Chrome should still respond after detach: %v", err)
+	}
+}
+
+// TestAudioMuteToggle verifies that managed Chrome starts muted by default,
+// keeps media elements muted even when page scripts try to unmute them, and
+// dynamically unmutes/re-mutes live pages and subsequent navigations without
+// restarting Chrome.
+func TestAudioMuteToggle(t *testing.T) {
+	if _, err := findChrome(); err != nil {
+		t.Skip("no Chrome found:", err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<html><head><title>Audio</title></head><body>
+<video id="v"></video>
+<script>
+  const v = document.getElementById('v');
+  v.muted = false;
+</script>
+</body></html>`))
+	}))
+	defer srv.Close()
+
+	m := New(t.TempDir())
+	defer m.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	if !m.Muted() {
+		t.Fatalf("manager should start muted by default")
+	}
+	st, err := m.Open(ctx, srv.URL, false)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if !st.Muted {
+		t.Fatalf("State.Muted = false, want true")
+	}
+
+	readVideoMuted := func() string {
+		t.Helper()
+		m.opMu.Lock()
+		defer m.opMu.Unlock()
+		p := m.activePageLocked()
+		out, err := p.evaluate("String(document.getElementById('v').muted)")
+		if err != nil {
+			t.Fatalf("evaluate video.muted: %v", err)
+		}
+		return out
+	}
+
+	if got := readVideoMuted(); got != "true" {
+		t.Fatalf("video.muted while manager muted = %q, want true", got)
+	}
+
+	m.SetMuted(ctx, false)
+	if m.Muted() || m.State().Muted {
+		t.Fatalf("manager should be unmuted after SetMuted(false)")
+	}
+	if got := readVideoMuted(); got != "false" {
+		t.Fatalf("video.muted after SetMuted(false) = %q, want false", got)
+	}
+
+	// Navigating to a fresh page while unmuted keeps it unmuted.
+	if _, err := m.Open(ctx, srv.URL+"?p=2", false); err != nil {
+		t.Fatalf("Open second page: %v", err)
+	}
+	if got := readVideoMuted(); got != "false" {
+		t.Fatalf("video.muted on fresh page while unmuted = %q, want false", got)
+	}
+
+	// Re-muting immediately mutes the live video element again.
+	m.SetMuted(ctx, true)
+	if got := readVideoMuted(); got != "true" {
+		t.Fatalf("video.muted after SetMuted(true) = %q, want true", got)
+	}
+}
+
 func refOf(t *testing.T, snap, linePrefix string) string {
 	t.Helper()
 	for _, line := range strings.Split(snap, "\n") {

@@ -345,7 +345,8 @@ type WebFetchConfig struct {
 // by default, and only the windowed desktop entry turns it on (the live panel is
 // their interface; the other entries have nowhere to show the browser).
 type BrowserConfig struct {
-	Enabled bool `yaml:"enabled,omitempty"`
+	Enabled bool   `yaml:"enabled,omitempty"`
+	Mode    string `yaml:"mode,omitempty"` // managed (default) | attach (connect to user's daily Chrome)
 }
 
 // WebFetchProviderConfig is a single web fetch provider entry.
