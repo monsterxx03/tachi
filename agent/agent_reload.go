@@ -103,6 +103,7 @@ func (a *AIAgent) ReloadTools() error {
 			tools.ToolNameBrowserAct,
 			tools.ToolNameBrowserTabs,
 			tools.ToolNameBrowserWait,
+			tools.ToolNameBrowserEval,
 		} {
 			a.UnregisterTool(name)
 		}

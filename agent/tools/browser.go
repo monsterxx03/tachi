@@ -102,7 +102,9 @@ func (t BrowserSnapshotTool) Description() string {
 		"links lists the page's links (visible text -> URL), optional `query` filter; " +
 		"forms lists form fields with their labels, current values, checked state and dropdown options; " +
 		"element reads one element by `ref` (tag, text, value, link target, checked/disabled, dropdown options); " +
-		"screenshot attaches a visual JPEG image of the current viewport (use for charts, canvas, CAPTCHAs, complex layouts or icon-only UI; pass `ref` to capture one element, or `full_page=true` for the full scrollable page); " +
+		"screenshot attaches a visual JPEG image of the current viewport (use for charts, canvas, CAPTCHAs, complex layouts or icon-only UI; pass `marks=true` to draw numbered e1/e2/... boxes from the last snapshot onto the viewport image, `ref` to capture one element, or `full_page=true` for the full scrollable page); " +
+		"console lists recent console logs, uncaught JS exceptions and browser errors (optional `query` filter); " +
+		"network lists recent HTTP/fetch/XHR requests with status, type and duration (use `failed_only=true` for network errors and HTTP >= 400, optional `query` filter); " +
 		"downloads lists recent files downloaded by the browser and their local file paths. " +
 		"Use detail=compact when context is tight. " + browserUntrustedNote
 }
@@ -116,13 +118,13 @@ func (t BrowserSnapshotTool) Properties() map[string]PropertySchema {
 		},
 		"mode": {
 			Type:        "string",
-			Description: "tree, text, links, forms, element, screenshot or downloads",
-			Enum:        []string{"tree", "text", "links", "forms", "element", "screenshot", "downloads"},
+			Description: "tree, text, links, forms, element, screenshot, console, network or downloads",
+			Enum:        []string{"tree", "text", "links", "forms", "element", "screenshot", "console", "network", "downloads"},
 			Default:     "tree",
 		},
 		"query": {
 			Type:        "string",
-			Description: "Only keep tree lines (or links) containing this text (case-insensitive)",
+			Description: "Only keep lines matching this text (case-insensitive) in tree, text, links, console or network mode",
 		},
 		"ref": {
 			Type:        "string",
@@ -133,6 +135,16 @@ func (t BrowserSnapshotTool) Properties() map[string]PropertySchema {
 			Description: "With mode=screenshot: capture the full scrollable page instead of only the visible viewport",
 			Default:     false,
 		},
+		"marks": {
+			Type:        "boolean",
+			Description: "With mode=screenshot: overlay numbered boxes labelled e1, e2, ... for the visible elements of the last snapshot, so the image and the refs line up",
+			Default:     false,
+		},
+		"failed_only": {
+			Type:        "boolean",
+			Description: "With mode=network: only show failed requests (network errors and HTTP status >= 400)",
+			Default:     false,
+		},
 	}
 }
 func (t BrowserSnapshotTool) Required() []string { return nil }
@@ -140,11 +152,13 @@ func (t BrowserSnapshotTool) Parallel() bool     { return false }
 
 func (t BrowserSnapshotTool) ExecuteContext(ctx context.Context, args string) (string, error) {
 	var in struct {
-		Detail   string `json:"detail"`
-		Mode     string `json:"mode"`
-		Query    string `json:"query"`
-		Ref      string `json:"ref"`
-		FullPage bool   `json:"full_page"`
+		Detail     string `json:"detail"`
+		Mode       string `json:"mode"`
+		Query      string `json:"query"`
+		Ref        string `json:"ref"`
+		FullPage   bool   `json:"full_page"`
+		Marks      bool   `json:"marks"`
+		FailedOnly bool   `json:"failed_only"`
 	}
 	if err := decodeBrowserArgs(args, &in); err != nil {
 		return "", err
@@ -166,6 +180,7 @@ func (t BrowserSnapshotTool) ExecuteContext(ctx context.Context, args string) (s
 		shot, err := m.Screenshot(bctx, browser.ScreenshotOptions{
 			Ref:      in.Ref,
 			FullPage: in.FullPage,
+			Marks:    in.Marks,
 		})
 		if err != nil {
 			return "", err
@@ -175,15 +190,19 @@ func (t BrowserSnapshotTool) ExecuteContext(ctx context.Context, args string) (s
 			MediaType: shot.MediaType,
 			Data:      base64.StdEncoding.EncodeToString(shot.Data),
 		}})
-		return formatBrowserScreenshotResult(shot, in.Ref, in.FullPage, sent), nil
+		return formatBrowserScreenshotResult(shot, in.Ref, in.FullPage, in.Marks, sent), nil
+	case "console":
+		return m.ConsoleLog(bctx, in.Detail, in.Query)
+	case "network":
+		return m.NetworkLog(bctx, in.Detail, in.Query, in.FailedOnly)
 	case "downloads":
 		return m.FormatDownloads(), nil
 	default:
-		return "", fmt.Errorf("unknown mode %q (want tree, text, links, forms, element, screenshot or downloads)", in.Mode)
+		return "", fmt.Errorf("unknown mode %q (want tree, text, links, forms, element, screenshot, console, network or downloads)", in.Mode)
 	}
 }
 
-func formatBrowserScreenshotResult(shot *browser.ScreenshotResult, ref string, fullPage bool, sent []llm.ContentPart) string {
+func formatBrowserScreenshotResult(shot *browser.ScreenshotResult, ref string, fullPage, marks bool, sent []llm.ContentPart) string {
 	scope := "viewport"
 	if strings.TrimSpace(ref) != "" {
 		scope = "element " + strings.TrimSpace(ref)
@@ -214,6 +233,17 @@ func formatBrowserScreenshotResult(shot *browser.ScreenshotResult, ref string, f
 	if shot.Clamped {
 		b.WriteString("\nNote: height was capped at 8000px.")
 	}
+	if shot.Marks > 0 {
+		fmt.Fprintf(&b, "\nMarks: %d numbered boxes (e1, e2, ...) mark visible snapshot refs — pass those refs to BrowserAct or read them with BrowserSnapshot(mode=\"element\")", shot.Marks)
+	} else if marks {
+		if strings.TrimSpace(ref) != "" || fullPage {
+			b.WriteString("\nNote: marks=true only applies to viewport screenshots (ignored with ref or full_page).")
+		} else if shot.MarkError != "" {
+			fmt.Fprintf(&b, "\nNote: marks=true could not draw boxes (%s); the screenshot is unmarked.", shot.MarkError)
+		} else {
+			b.WriteString("\nNote: marks=true drew 0 boxes (no visible refs from the last snapshot — take a fresh BrowserSnapshot first).")
+		}
+	}
 	return b.String()
 }
 
@@ -225,9 +255,11 @@ func (t BrowserWaitTool) Name() string { return ToolNameBrowserWait }
 func (t BrowserWaitTool) Description() string {
 	return "Wait until something changes on the current page of the managed browser before continuing: " +
 		"`text` appears (visible page text, case-insensitive), `text` disappears (with gone=true), " +
-		"the URL contains a substring (`url`), OR pause for human takeover (`handoff=true` with a short `prompt` telling the user what to do in the browser panel). " +
+		"the URL contains a substring (`url`), a CSS `selector` matches a visible element (or disappears with gone=true), " +
+		"the network goes quiet (`quiet=true`: no requests in flight and the page finished loading — good after clicking something that triggers async loading), " +
+		"OR pause for human takeover (`handoff=true` with a short `prompt` telling the user what to do in the browser panel). " +
 		"Always use `handoff=true` when you encounter a login wall, QR code, CAPTCHA, or 2FA instead of guessing or waiting for a timeout — the panel pops up a banner and returns the updated page once the user clicks Continue. " +
-		"For `text`/`url`, give both to require both; then take a fresh BrowserSnapshot to get up-to-date element refs. " + browserUntrustedNote
+		"Combine conditions (all must hold) when needed; then take a fresh BrowserSnapshot to get up-to-date element refs. " + browserUntrustedNote
 }
 func (t BrowserWaitTool) Properties() map[string]PropertySchema {
 	return map[string]PropertySchema{
@@ -246,16 +278,25 @@ func (t BrowserWaitTool) Properties() map[string]PropertySchema {
 		},
 		"gone": {
 			Type:        "boolean",
-			Description: "With text: wait until the text is no longer on the page (e.g. a loading message)",
+			Description: "With text or selector: wait until it is no longer on the page (e.g. a loading message)",
 			Default:     false,
 		},
 		"url": {
 			Type:        "string",
 			Description: "Wait until the page URL contains this substring",
 		},
+		"selector": {
+			Type:        "string",
+			Description: "CSS selector of an element to wait for (visible with a non-empty box)",
+		},
+		"quiet": {
+			Type:        "boolean",
+			Description: "Wait until the network is idle (no requests in flight for a short settle window and the page finished loading)",
+			Default:     false,
+		},
 		"timeout": {
 			Type:        "number",
-			Description: "Seconds to wait before failing (default 10 / max 60 for text/url; default 300 / max 900 for handoff)",
+			Description: "Seconds to wait before failing (default 10 / max 60 for wait conditions; default 300 / max 900 for handoff)",
 		},
 	}
 }
@@ -264,12 +305,14 @@ func (t BrowserWaitTool) Parallel() bool     { return false }
 
 func (t BrowserWaitTool) ExecuteContext(ctx context.Context, args string) (string, error) {
 	var in struct {
-		Handoff bool    `json:"handoff"`
-		Prompt  string  `json:"prompt"`
-		Text    string  `json:"text"`
-		Gone    bool    `json:"gone"`
-		URL     string  `json:"url"`
-		Timeout float64 `json:"timeout"`
+		Handoff  bool    `json:"handoff"`
+		Prompt   string  `json:"prompt"`
+		Text     string  `json:"text"`
+		Gone     bool    `json:"gone"`
+		URL      string  `json:"url"`
+		Selector string  `json:"selector"`
+		Quiet    bool    `json:"quiet"`
+		Timeout  float64 `json:"timeout"`
 	}
 	if err := decodeBrowserArgs(args, &in); err != nil {
 		return "", err
@@ -279,11 +322,46 @@ func (t BrowserWaitTool) ExecuteContext(ctx context.Context, args string) (strin
 		return browser.Default().Handoff(bctx, in.Prompt, time.Duration(in.Timeout*float64(time.Second)))
 	}
 	return browser.Default().Wait(bctx, browser.WaitOptions{
-		Text:    in.Text,
-		Gone:    in.Gone,
-		URL:     in.URL,
-		Timeout: time.Duration(in.Timeout * float64(time.Second)),
+		Text:     in.Text,
+		Gone:     in.Gone,
+		URL:      in.URL,
+		Selector: in.Selector,
+		Quiet:    in.Quiet,
+		Timeout:  time.Duration(in.Timeout * float64(time.Second)),
 	})
+}
+
+// BrowserEvalTool runs a JavaScript expression in the active page. It is an
+// escape hatch registered with the rest of the browser tools (gated only by
+// config.browser.enabled and the desktop panel being available).
+type BrowserEvalTool struct{}
+
+func (t BrowserEvalTool) Name() string { return ToolNameBrowserEval }
+func (t BrowserEvalTool) Description() string {
+	return "Run a JavaScript expression in the current page of the managed browser. " +
+		"Escape hatch for things BrowserAct cannot do: reading tables or data, scrolling infinite lists, computing values on the page. " +
+		"The script is evaluated as an expression and promises are awaited; wrap multi-statement async work in an async IIFE like (async () => { ...; return result })() and return a small value (string/number/array/object). " +
+		"Prefer BrowserSnapshot/BrowserAct for normal reading and interaction. " + browserUntrustedNote
+}
+func (t BrowserEvalTool) Properties() map[string]PropertySchema {
+	return map[string]PropertySchema{
+		"script": {
+			Type:        "string",
+			Description: "JavaScript expression to evaluate in the page (promises are awaited; the result is returned by value)",
+		},
+	}
+}
+func (t BrowserEvalTool) Required() []string { return []string{"script"} }
+func (t BrowserEvalTool) Parallel() bool     { return false }
+
+func (t BrowserEvalTool) ExecuteContext(ctx context.Context, args string) (string, error) {
+	var in struct {
+		Script string `json:"script"`
+	}
+	if err := decodeBrowserArgs(args, &in); err != nil {
+		return "", err
+	}
+	return browser.Default().Eval(browserCtx(ctx), in.Script)
 }
 
 // BrowserActTool performs a sequence of interactions in the managed browser.

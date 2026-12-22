@@ -970,6 +970,7 @@ func (a *AIAgent) RegisterTools() {
 			a.Config.ToolRegistry.Register(tools.BrowserActTool{})
 			a.Config.ToolRegistry.Register(tools.BrowserTabsTool{})
 			a.Config.ToolRegistry.Register(tools.BrowserWaitTool{})
+			a.Config.ToolRegistry.Register(tools.BrowserEvalTool{})
 		}
 	}
 

@@ -235,7 +235,7 @@ export interface ProcessSummary {
   sent: number // SendFile — shown at the turn's tail, so the row must not call them 其它
   commands: number // Bash
   searches: number // Grep / Glob / WebSearch / WebFetch / MCP search
-  browsers: number // BrowserOpen / BrowserSnapshot / BrowserAct / BrowserTabs / BrowserWait
+  browsers: number // BrowserOpen / BrowserSnapshot / BrowserAct / BrowserTabs / BrowserWait / BrowserEval
   other: number // everything else (SubAgent, SavePlan, Skill, …)
 }
 
@@ -442,6 +442,7 @@ function countTool(s: ProcessSummary, name: string): void {
     case 'BrowserAct':
     case 'BrowserTabs':
     case 'BrowserWait':
+    case 'BrowserEval':
       s.browsers++
       return
   }

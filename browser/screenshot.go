@@ -18,6 +18,7 @@ const (
 type ScreenshotOptions struct {
 	Ref      string // optional element ref from the last snapshot; captures just that element
 	FullPage bool   // capture the full scrollable page (ignored when Ref is set)
+	Marks    bool   // overlay numbered eN boxes for visible snapshot refs (viewport captures only)
 }
 
 // ScreenshotResult holds the encoded screenshot bytes and page metadata.
@@ -26,9 +27,11 @@ type ScreenshotResult struct {
 	MediaType string
 	Title     string
 	URL       string
-	Width     int  // CSS viewport/capture width (matches BrowserAct x coordinate space)
-	Height    int  // CSS viewport/capture height (matches BrowserAct y coordinate space)
-	Clamped   bool // true if a full-page capture was capped at screenshotMaxFullHeight
+	Width     int    // CSS viewport/capture width (matches BrowserAct x coordinate space)
+	Height    int    // CSS viewport/capture height (matches BrowserAct y coordinate space)
+	Clamped   bool   // true if a full-page capture was capped at screenshotMaxFullHeight
+	Marks     int    // number of numbered eN boxes drawn onto a marks screenshot
+	MarkError string // non-empty when marks were requested but drawing them failed
 }
 
 // Screenshot captures a JPEG image of the active page (visible viewport by
@@ -63,6 +66,11 @@ func (m *Manager) Screenshot(ctx context.Context, opts ScreenshotOptions) (*Scre
 			return err
 		}
 
+		var marks []screenshotMark
+		if opts.Marks && opts.Ref == "" && !opts.FullPage && capW > 0 && capH > 0 {
+			marks = page.markRects(ctx, capW, capH)
+		}
+
 		var res struct {
 			Data string `json:"data"`
 		}
@@ -76,6 +84,15 @@ func (m *Manager) Screenshot(ctx context.Context, opts ScreenshotOptions) (*Scre
 		if err != nil {
 			return fmt.Errorf("decode screenshot: %w", err)
 		}
+		var markErr string
+		if len(marks) > 0 {
+			if annotated, aerr := annotateScreenshotMarks(data, marks); aerr == nil {
+				data = annotated
+			} else {
+				markErr = aerr.Error()
+				marks = nil
+			}
+		}
 		page.refreshInfo()
 		page.mu.Lock()
 		title, url := page.title, page.url
@@ -88,6 +105,8 @@ func (m *Manager) Screenshot(ctx context.Context, opts ScreenshotOptions) (*Scre
 			Width:     capW,
 			Height:    capH,
 			Clamped:   clamped,
+			Marks:     len(marks),
+			MarkError: markErr,
 		}
 		return nil
 	})

@@ -2,10 +2,19 @@ package browser
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 )
+
+type permanentWaitError struct {
+	err error
+}
+
+func (e *permanentWaitError) Error() string { return e.err.Error() }
+func (e *permanentWaitError) Unwrap() error { return e.err }
 
 const (
 	waitDefaultTimeout = 10 * time.Second
@@ -14,13 +23,18 @@ const (
 )
 
 // WaitOptions is what Manager.Wait waits for: text on the page (or its
-// disappearance, with Gone) and/or the URL containing a substring. When both
-// are set both must hold. At least one must be set.
+// disappearance, with Gone), the URL containing a substring, a CSS selector
+// matching a visible element (or its absence, with Gone), and/or the network
+// going quiet (no requests in flight for a short settle window and
+// document.readyState complete). When several are set all must hold. At least
+// one must be set. Gone applies to Text and Selector.
 type WaitOptions struct {
-	Text    string
-	Gone    bool
-	URL     string
-	Timeout time.Duration // 0 = 10s, capped at 60s
+	Text     string
+	Gone     bool
+	URL      string
+	Selector string
+	Quiet    bool
+	Timeout  time.Duration // 0 = 10s, capped at 60s
 }
 
 // Wait polls the active page until the condition holds or the timeout runs
@@ -29,8 +43,9 @@ type WaitOptions struct {
 func (m *Manager) Wait(ctx context.Context, opts WaitOptions) (string, error) {
 	opts.Text = strings.TrimSpace(opts.Text)
 	opts.URL = strings.TrimSpace(opts.URL)
-	if opts.Text == "" && opts.URL == "" {
-		return "", fmt.Errorf("wait requires text or url")
+	opts.Selector = strings.TrimSpace(opts.Selector)
+	if opts.Text == "" && opts.URL == "" && opts.Selector == "" && !opts.Quiet {
+		return "", fmt.Errorf("wait requires text, url, selector or quiet")
 	}
 	timeout := opts.Timeout
 	if timeout <= 0 {
@@ -56,6 +71,10 @@ func (m *Manager) Wait(ctx context.Context, opts WaitOptions) (string, error) {
 			return m.waitSatisfied(scope, opts), nil
 		}
 		if err != nil {
+			var perm *permanentWaitError
+			if errors.As(err, &perm) {
+				return "", perm.err
+			}
 			lastErr = err
 		}
 		if ctx.Err() != nil {
@@ -102,7 +121,100 @@ func (m *Manager) waitCheck(ctx context.Context, scope string, opts WaitOptions)
 			return false, nil
 		}
 	}
+	if opts.Selector != "" {
+		visible, err := page.selectorVisible(ctx, opts.Selector)
+		if err != nil {
+			return false, err
+		}
+		if opts.Gone == visible {
+			// Gone=false wants visible=true; Gone=true wants visible=false.
+			return false, nil
+		}
+	}
+	if opts.Quiet {
+		if !page.netCaptureEnabled() {
+			return false, &permanentWaitError{err: fmt.Errorf("quiet wait requires network capture, which is not enabled for this tab")}
+		}
+		if !page.networkQuiet() {
+			return false, nil
+		}
+		state, err := page.evaluateCtx(ctx, "document.readyState")
+		if err != nil {
+			return false, err
+		}
+		if state != "complete" {
+			return false, nil
+		}
+	}
 	return true, nil
+}
+
+// selectorVisible reports whether selector matches any visible element (non-empty
+// box, neither display:none nor visibility:hidden/collapse) in the top-level
+// document or any visible same-origin / cross-origin iframe. An invalid CSS
+// selector returns a permanentWaitError so Wait fails fast instead of polling
+// until timeout.
+func (p *Page) selectorVisible(ctx context.Context, selector string) (bool, error) {
+	sel, err := json.Marshal(selector)
+	if err != nil {
+		return false, err
+	}
+	expr := fmt.Sprintf(`(() => {
+		const sel = %s;
+		const isVis = (el, win) => {
+			if (!el) return false;
+			const r = el.getBoundingClientRect();
+			if (r.width <= 0 || r.height <= 0) return false;
+			const cs = (win || window).getComputedStyle(el);
+			return cs.visibility !== 'hidden' && cs.visibility !== 'collapse' && cs.display !== 'none';
+		};
+		const walk = (doc, depth) => {
+			if (!doc || depth > 4) return false;
+			const win = doc.defaultView || window;
+			const nodes = doc.querySelectorAll(sel);
+			for (let i = 0; i < nodes.length; i++) {
+				if (isVis(nodes[i], win)) return true;
+			}
+			for (const f of doc.querySelectorAll('iframe')) {
+				try {
+					const r = f.getBoundingClientRect();
+					if (r.width < 2 || r.height < 2) continue;
+					if (f.contentDocument && walk(f.contentDocument, depth + 1)) return true;
+				} catch (e) {}
+			}
+			return false;
+		};
+		try {
+			return walk(document, 0) ? 'true' : 'false';
+		} catch (e) {
+			return 'ERR:' + (e && e.message ? e.message : String(e));
+		}
+	})()`, sel)
+	raw, err := p.evaluateCtx(ctx, expr)
+	if err != nil {
+		return false, err
+	}
+	raw = strings.TrimSpace(raw)
+	if strings.HasPrefix(raw, "ERR:") {
+		return false, &permanentWaitError{err: fmt.Errorf("invalid selector %q: %s", selector, strings.TrimSpace(strings.TrimPrefix(raw, "ERR:")))}
+	}
+	if raw == "true" {
+		return true, nil
+	}
+	_, _, children := p.collectFrames()
+	if len(children) == 0 {
+		return false, nil
+	}
+	found := false
+	p.forEachChildSession(children, func(cf frameMeta) bool {
+		sub, serr := p.evaluateInSessionCtx(ctx, cf.SessionID, expr)
+		if serr == nil && strings.TrimSpace(sub) == "true" {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found, nil
 }
 
 func (m *Manager) waitSatisfied(scope string, opts WaitOptions) string {
@@ -131,6 +243,16 @@ func describeWait(opts WaitOptions) string {
 	}
 	if opts.URL != "" {
 		parts = append(parts, fmt.Sprintf("url to contain %q", opts.URL))
+	}
+	if opts.Selector != "" {
+		if opts.Gone {
+			parts = append(parts, fmt.Sprintf("selector %q to disappear", opts.Selector))
+		} else {
+			parts = append(parts, fmt.Sprintf("selector %q to be visible", opts.Selector))
+		}
+	}
+	if opts.Quiet {
+		parts = append(parts, "the network to go quiet")
 	}
 	return strings.Join(parts, " and ")
 }

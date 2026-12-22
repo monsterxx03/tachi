@@ -18,6 +18,7 @@ func TestBrowserToolsGating(t *testing.T) {
 		tools.ToolNameBrowserAct,
 		tools.ToolNameBrowserTabs,
 		tools.ToolNameBrowserWait,
+		tools.ToolNameBrowserEval,
 	}
 	has := func(a *AIAgent) bool {
 		for _, n := range names {
@@ -45,7 +46,7 @@ func TestBrowserToolsGating(t *testing.T) {
 	}
 	a := mk(true, true)
 	if !has(a) {
-		t.Fatal("desktop + browser.enabled=true should register all four browser tools")
+		t.Fatal("desktop + browser.enabled=true should register all browser tools")
 	}
 	// Turning the switch off must drop them from a live agent.
 	a.Config.FullConfig.Browser.Enabled = false

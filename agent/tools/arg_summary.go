@@ -109,6 +109,10 @@ func ToolArgsSummary(name, argsJSON string) string {
 		if s := browserWaitSummary(args); s != "" {
 			return s
 		}
+	case ToolNameBrowserEval:
+		if script, ok := args["script"].(string); ok && strings.TrimSpace(script) != "" {
+			return strutil.TruncateFitted(strutil.FirstLine(strings.TrimSpace(script)), 60)
+		}
 	case ToolNameBrowserTabs:
 		action, _ := args["action"].(string)
 		if action == "" {
@@ -181,7 +185,7 @@ func ToolArgsTitle(name, argsJSON string) string {
 		if m, ok := args["message"].(string); ok {
 			return TruncateForTitle(m, 50)
 		}
-	case ToolNameBrowserOpen, ToolNameBrowserSnapshot, ToolNameBrowserAct, ToolNameBrowserWait, ToolNameBrowserTabs:
+	case ToolNameBrowserOpen, ToolNameBrowserSnapshot, ToolNameBrowserAct, ToolNameBrowserWait, ToolNameBrowserTabs, ToolNameBrowserEval:
 		if s := ToolArgsSummary(name, argsJSON); s != "" {
 			return TruncateForTitle(s, 60)
 		}
@@ -246,6 +250,12 @@ func browserSnapshotSummary(args map[string]any) string {
 	}
 	if fp, _ := args["full_page"].(bool); fp && mode == "screenshot" {
 		parts = append(parts, "(full)")
+	}
+	if marks, _ := args["marks"].(bool); marks && mode == "screenshot" {
+		parts = append(parts, "(marks)")
+	}
+	if fo, _ := args["failed_only"].(bool); fo && mode == "network" {
+		parts = append(parts, "(failed)")
 	}
 	if q, _ := args["query"].(string); strings.TrimSpace(q) != "" {
 		parts = append(parts, fmt.Sprintf("%q", q))
@@ -353,6 +363,16 @@ func browserWaitSummary(args map[string]any) string {
 	}
 	if u, _ := args["url"].(string); strings.TrimSpace(u) != "" {
 		parts = append(parts, fmt.Sprintf("URL 含 %q", strutil.TruncateFitted(u, 30)))
+	}
+	if sel, _ := args["selector"].(string); strings.TrimSpace(sel) != "" {
+		if gone, _ := args["gone"].(bool); gone {
+			parts = append(parts, fmt.Sprintf("等待元素消失 %q", strutil.TruncateFitted(sel, 30)))
+		} else {
+			parts = append(parts, fmt.Sprintf("等待元素 %q", strutil.TruncateFitted(sel, 30)))
+		}
+	}
+	if quiet, _ := args["quiet"].(bool); quiet {
+		parts = append(parts, "等待网络空闲")
 	}
 	return strings.Join(parts, " · ")
 }

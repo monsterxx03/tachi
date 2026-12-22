@@ -72,6 +72,16 @@ type Page struct {
 	pendingDialog      *DialogInfo
 	dialogOpened       chan struct{}
 	recentDialogs      []string
+
+	// Per-page diagnostics (console / network), guarded by diagMu — never opMu,
+	// because the CDP read goroutine writes them.
+	diagMu      sync.Mutex
+	consoleLog  []ConsoleEntry
+	netRequests map[string]*netRequestRecord
+	netOrder    []string
+	lastNetAt   time.Time
+	netEnabled  bool // Network.enable succeeded on this page's main session
+	logEnabled  bool // Log.enable succeeded on this page's main session
 }
 
 // Manager owns the single managed Chrome process and its pages. Public methods

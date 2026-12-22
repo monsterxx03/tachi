@@ -35,6 +35,7 @@ const (
 	ToolNameBrowserAct      = "BrowserAct"
 	ToolNameBrowserTabs     = "BrowserTabs"
 	ToolNameBrowserWait     = "BrowserWait"
+	ToolNameBrowserEval     = "BrowserEval"
 )
 
 // PropertySchema defines a single property in the schema

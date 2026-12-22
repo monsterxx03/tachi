@@ -17,6 +17,9 @@ const (
 )
 
 func (m *Manager) handleEvent(sessionID, method string, params json.RawMessage) {
+	if m.handleDiagEvent(sessionID, method, params) {
+		return
+	}
 	switch method {
 	case "Page.screencastFrame":
 		var p struct {
@@ -73,6 +76,7 @@ func (m *Manager) handleEvent(sessionID, method string, params json.RawMessage) 
 		var p struct {
 			Frame struct {
 				ID       string `json:"id"`
+				LoaderID string `json:"loaderId"`
 				ParentID string `json:"parentId"`
 				URL      string `json:"url"`
 			} `json:"frame"`
@@ -83,6 +87,7 @@ func (m *Manager) handleEvent(sessionID, method string, params json.RawMessage) 
 				page.mu.Lock()
 				page.url = p.Frame.URL
 				page.mu.Unlock()
+				page.resetDiagnostics(p.Frame.LoaderID)
 				m.notifyState()
 			}
 		}
@@ -151,6 +156,8 @@ func (m *Manager) handleEvent(sessionID, method string, params json.RawMessage) 
 					_ = c.call(childSess, "DOM.enable", nil, nil)
 					_ = c.call(childSess, "Accessibility.enable", nil, nil)
 					_ = c.call(childSess, "Runtime.enable", nil, nil)
+					_ = c.call(childSess, "Network.enable", networkEnableParams, nil)
+					_ = c.call(childSess, "Log.enable", nil, nil)
 					m.enableFrameAutoAttach(c, childSess)
 				}()
 			}
@@ -593,6 +600,13 @@ func (m *Manager) attachLocked(targetID, url, owner string) (*Page, error) {
 			return nil, err
 		}
 	}
+	// Diagnostics domains are best-effort (never fail tab attachment if a
+	// restricted attach-mode proxy rejects them) and disable response body
+	// buffering since we only inspect request metadata.
+	page.setDiagCapture(
+		c.call(page.SessionID, "Network.enable", networkEnableParams, nil) == nil,
+		c.call(page.SessionID, "Log.enable", nil, nil) == nil,
+	)
 	m.enableFrameAutoAttach(c, page.SessionID)
 	m.pagesMu.Lock()
 	m.pages[targetID] = page
