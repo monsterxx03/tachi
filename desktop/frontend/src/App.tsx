@@ -1321,6 +1321,9 @@ function App() {
       setFileTreeOpen(false)
       setOneoffOpen(false)
       setBrowserOpen(false)
+      setSidebarCollapsed(true)
+      const sid = currentIdRef.current
+      if (sid) setTerminalOpenBySession((prev) => (prev[sid] ? { ...prev, [sid]: false } : prev))
       AgentService.SetFileTreeOpen(false).catch(() => {})
       AgentService.SetOneOffPanelOpen(false).catch(() => {})
     }
@@ -1347,6 +1350,7 @@ function App() {
       setPreview(null)
       setFileTreeOpen(false)
       setOneoffOpen(false)
+      setSidebarCollapsed(true)
       const sid = currentIdRef.current
       if (sid) setTerminalOpenBySession((prev) => (prev[sid] ? { ...prev, [sid]: false } : prev))
       AgentService.SetFileTreeOpen(false).catch(() => {})
