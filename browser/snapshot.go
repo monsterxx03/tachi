@@ -1,12 +1,39 @@
 package browser
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 )
 
+// axValue is CDP's AXValue.value, which the protocol types as `any`: Chrome
+// sends a string for most roles but a number for range/date inputs (e.g.
+// `"value":{"type":"number","value":5}`), and a bool for some switches.
+// UnmarshalJSON normalizes every scalar to its string form so the rest of the
+// snapshot code never sees a decode failure.
 type axValue struct {
 	Value string `json:"value"`
+}
+
+func (v *axValue) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Value json.RawMessage `json:"value"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	inner := strings.TrimSpace(string(raw.Value))
+	if inner == "" || inner == "null" {
+		v.Value = ""
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(raw.Value, &s); err == nil {
+		v.Value = s
+		return nil
+	}
+	v.Value = inner
+	return nil
 }
 
 type axPropertyValue struct {

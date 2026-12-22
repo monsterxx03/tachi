@@ -1071,20 +1071,62 @@ func (p *Page) applyViewport(vp Viewport) {
 	if c == nil || vp.Width <= 0 || vp.Height <= 0 {
 		return
 	}
-	if p.m.isAttached() && !p.Claimed {
-		// Resize Tachi's dedicated Chrome window to match the desktop panel so
-		// headed Chrome's screencast surface has the exact same aspect ratio
-		// (no top/bottom letterboxing). Never resize the user's own Chrome
-		// window for Claimed tabs.
-		p.fitWindowToViewport(vp)
+	if p.m.isAttached() {
+		if !p.Claimed {
+			// Resize Tachi's dedicated Chrome window to match the desktop panel so
+			// headed Chrome's screencast surface has the exact same aspect ratio
+			// (no top/bottom letterboxing). Never resize the user's own Chrome
+			// window for Claimed tabs.
+			p.fitWindowToViewport(vp)
+		}
+	} else {
+		// Keep outerWidth/outerHeight consistent with the overridden viewport too:
+		// a window smaller than its own content (innerHeight > outerHeight) is an
+		// obvious headless tell.
+		p.fitManagedWindow(vp)
+	}
+	// A real screen is larger than the browser window; mirroring the viewport
+	// into screen.* exactly is another headless fingerprint.
+	screenW, screenH := 1728, 1117
+	if vp.Width > screenW-100 {
+		screenW = vp.Width + 120
+	}
+	if vp.Height > screenH-100 {
+		screenH = vp.Height + 120
 	}
 	_ = c.call(p.SessionID, "Emulation.setDeviceMetricsOverride", map[string]any{
 		"width":             vp.Width,
 		"height":            vp.Height,
-		"screenWidth":       vp.Width,
-		"screenHeight":      vp.Height,
+		"screenWidth":       screenW,
+		"screenHeight":      screenH,
 		"deviceScaleFactor": vp.DPR,
 		"mobile":            false,
+	}, nil)
+}
+
+// chromeWindowOverhead is the height Chrome adds above the viewport (tab strip
+// plus toolbar) in a normal window; outerHeight minus innerHeight on macOS.
+const chromeWindowOverhead = 88
+
+// fitManagedWindow sizes the managed headless window around the emulated
+// viewport so outerWidth/outerHeight look like a real browser window.
+func (p *Page) fitManagedWindow(vp Viewport) {
+	c := p.conn()
+	if c == nil {
+		return
+	}
+	var win struct {
+		WindowID int `json:"windowId"`
+	}
+	if err := c.call("", "Browser.getWindowForTarget", map[string]any{"targetId": p.TargetID}, &win); err != nil || win.WindowID == 0 {
+		return
+	}
+	_ = c.call("", "Browser.setWindowBounds", map[string]any{
+		"windowId": win.WindowID,
+		"bounds": map[string]any{
+			"width":  vp.Width,
+			"height": vp.Height + chromeWindowOverhead,
+		},
 	}, nil)
 }
 
@@ -1105,7 +1147,7 @@ func (p *Page) fitWindowToViewport(vp Viewport) {
 	if win.Bounds.WindowState != "" && win.Bounds.WindowState != "normal" {
 		return
 	}
-	overheadW, overheadH := 0, 88
+	overheadW, overheadH := 0, chromeWindowOverhead
 	if raw, err := p.evaluate("JSON.stringify({w: Math.max(0, window.outerWidth - window.innerWidth), h: Math.max(0, window.outerHeight - window.innerHeight)})"); err == nil {
 		var d struct {
 			W int `json:"w"`

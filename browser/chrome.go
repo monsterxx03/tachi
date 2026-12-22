@@ -56,6 +56,49 @@ func findChrome() (string, error) {
 	return "", fmt.Errorf("no Chrome/Chromium found (set TACHI_BROWSER_PATH); tried: %s", strings.Join(tried, ", "))
 }
 
+// chromeMajorVersion returns the browser's major version (e.g. "159") by
+// running `<chrome> --version`, or "" when it cannot be determined.
+func chromeMajorVersion(chromePath string) string {
+	out, err := exec.Command(chromePath, "--version").Output()
+	if err != nil {
+		return ""
+	}
+	fields := strings.Fields(string(out))
+	if len(fields) == 0 {
+		return ""
+	}
+	v := fields[len(fields)-1]
+	if i := strings.IndexByte(v, '.'); i > 0 {
+		v = v[:i]
+	}
+	if v == "" {
+		return ""
+	}
+	for _, r := range v {
+		if r < '0' || r > '9' {
+			return ""
+		}
+	}
+	return v
+}
+
+// realisticUserAgent builds a normal headed-Chrome user-agent string so the
+// managed browser does not announce itself as HeadlessChrome.
+func realisticUserAgent(chromePath string) string {
+	major := chromeMajorVersion(chromePath)
+	if major == "" {
+		return ""
+	}
+	osPart := "X11; Linux x86_64"
+	switch runtime.GOOS {
+	case "darwin":
+		osPart = "Macintosh; Intel Mac OS X 10_15_7"
+	case "windows":
+		osPart = "Windows NT 10.0; Win64; x64"
+	}
+	return fmt.Sprintf("Mozilla/5.0 (%s) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/%s.0.0.0 Safari/537.36", osPart, major)
+}
+
 // launchChrome starts a headless Chrome with its own profile under dir and
 // returns the process, its exit channel (closed/signalled when Wait reaps it),
 // and the browser-level websocket URL from DevToolsActivePort.
@@ -96,6 +139,12 @@ func launchChrome(chromePath, dir string) (*exec.Cmd, <-chan error, string, erro
 		"--hide-scrollbars",
 		"--window-size=1280,800",
 		"about:blank",
+	}
+	// Strip the "HeadlessChrome/..." token out of the user-agent; it is the most
+	// direct bot signal a page can read, and Chrome's client hints are already
+	// clean (they report "Google Chrome").
+	if ua := realisticUserAgent(chromePath); ua != "" {
+		args = append(args[:len(args)-1], append([]string{"--user-agent=" + ua}, args[len(args)-1:]...)...)
 	}
 	cmd := exec.Command(chromePath, args...)
 	// Chrome's stderr is chatty; discard it so a broken launch shows up as the

@@ -82,6 +82,11 @@ func (m *Manager) Wait(ctx context.Context, opts WaitOptions) (string, error) {
 		}
 		if time.Now().After(deadline) {
 			msg := fmt.Sprintf("timed out after %s waiting for %s", timeout, describeWait(opts))
+			if opts.Quiet {
+				if busy := m.quietBusyNote(scope); busy != "" {
+					msg += "; still busy: " + busy
+				}
+			}
 			if lastErr != nil {
 				msg += " (" + lastErr.Error() + ")"
 			}
@@ -219,8 +224,12 @@ func (p *Page) selectorVisible(ctx context.Context, selector string) (bool, erro
 
 func (m *Manager) waitSatisfied(scope string, opts WaitOptions) string {
 	m.opMu.Lock()
+	idle := time.Duration(0)
 	if page := m.activePageForScopeLocked(scope); page != nil {
 		page.refreshInfo()
+		if opts.Quiet {
+			idle = page.networkIdleFor()
+		}
 	}
 	st := m.StateForScope(scope)
 	m.opMu.Unlock()
@@ -229,7 +238,23 @@ func (m *Manager) waitSatisfied(scope string, opts WaitOptions) string {
 	if title == "" {
 		title = st.URL
 	}
-	return fmt.Sprintf("wait satisfied: %s\nPage: %s\nURL: %s", describeWait(opts), title, st.URL)
+	desc := describeWait(opts)
+	if opts.Quiet && idle > 0 {
+		desc += fmt.Sprintf(" (wire quiet for %s)", idle.Round(10*time.Millisecond))
+	}
+	return fmt.Sprintf("wait satisfied: %s\nPage: %s\nURL: %s", desc, title, st.URL)
+}
+
+// quietBusyNote names the requests still keeping a quiet wait busy, for the
+// timeout message. Called without opMu held.
+func (m *Manager) quietBusyNote(scope string) string {
+	m.opMu.Lock()
+	page := m.activePageForScopeLocked(scope)
+	m.opMu.Unlock()
+	if page == nil {
+		return ""
+	}
+	return page.networkBusySummary(busySummaryLimit)
 }
 
 func describeWait(opts WaitOptions) string {

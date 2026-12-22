@@ -3,6 +3,7 @@ package browser
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"image/jpeg"
 	"net/http"
@@ -18,6 +19,20 @@ import (
 
 	"github.com/gorilla/websocket"
 )
+
+func TestAXValueAcceptsNumericValue(t *testing.T) {
+	// Chrome sends range inputs' AX value as a number; decoding must not fail.
+	var nodes struct {
+		Nodes []axNode `json:"nodes"`
+	}
+	raw := `{"nodes":[{"nodeId":"1","role":{"type":"string","value":"RootWebArea"},"name":{"type":"string","value":"Form"},"childIds":["2"]},{"nodeId":"2","role":{"type":"string","value":"slider"},"name":{"type":"string","value":"Range"},"value":{"type":"number","value":5}}]}`
+	if err := json.Unmarshal([]byte(raw), &nodes); err != nil {
+		t.Fatalf("unmarshal AX tree: %v", err)
+	}
+	if len(nodes.Nodes) != 2 || nodes.Nodes[1].Value.Value != "5" {
+		t.Fatalf("slider value = %q, want \"5\"", nodes.Nodes[1].Value.Value)
+	}
+}
 
 func TestFormatAXCompactTree(t *testing.T) {
 	nodes := []axNode{

@@ -10,10 +10,33 @@ import (
 	"image/jpeg"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestRealisticUserAgent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fixture")
+	}
+	fake := filepath.Join(t.TempDir(), "fake-chrome")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\necho 'Google Chrome 159.0.8154.108'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ua := realisticUserAgent(fake)
+	if !strings.Contains(ua, "Chrome/159.0.0.0") || !strings.Contains(ua, "Mozilla/5.0") {
+		t.Errorf("user agent = %q, want normal Chrome UA with major 159", ua)
+	}
+	if strings.Contains(ua, "Headless") {
+		t.Errorf("user agent %q must not mention Headless", ua)
+	}
+	if got := realisticUserAgent(filepath.Join(t.TempDir(), "missing")); got != "" {
+		t.Errorf("missing binary should yield empty UA, got %q", got)
+	}
+}
 
 func TestFormatEvalResult(t *testing.T) {
 	cases := []struct {
@@ -81,6 +104,105 @@ func TestConsoleFormatting(t *testing.T) {
 	}
 	if consoleLevel("warning") != "warning" || consoleLevel("assert") != "error" || consoleLevel("debug") != "debug" || consoleLevel("log") != "log" {
 		t.Error("consoleLevel mapping changed")
+	}
+}
+
+func TestNetworkQuietRules(t *testing.T) {
+	t.Run("waiting for response blocks", func(t *testing.T) {
+		p := &Page{}
+		p.diagMu.Lock()
+		rec := p.netRecordLocked("r1")
+		rec.url = "https://example.test/slow"
+		p.lastNetAt = time.Now().Add(-time.Second)
+		p.diagMu.Unlock()
+		if p.networkQuiet() {
+			t.Fatal("a request still waiting for response headers must block quiet")
+		}
+	})
+	t.Run("response received and wire quiet does not block", func(t *testing.T) {
+		p := &Page{}
+		p.diagMu.Lock()
+		rec := p.netRecordLocked("r1")
+		rec.url = "https://example.test/stream"
+		rec.started = time.Now()
+		rec.responseAt = time.Now()
+		p.lastNetAt = time.Now().Add(-2 * quietWindow)
+		p.diagMu.Unlock()
+		if !p.networkQuiet() {
+			t.Fatal("a streaming response with a quiet wire should not block quiet")
+		}
+	})
+	t.Run("stalled request past the grace period does not block", func(t *testing.T) {
+		p := &Page{}
+		p.diagMu.Lock()
+		rec := p.netRecordLocked("r1")
+		rec.url = "https://example.test/stalled"
+		rec.started = time.Now().Add(-pendingRequestGrace - time.Second)
+		p.lastNetAt = time.Now().Add(-pendingRequestGrace - time.Second)
+		p.diagMu.Unlock()
+		if !p.networkQuiet() {
+			t.Fatal("a request past pendingRequestGrace must stop blocking quiet")
+		}
+	})
+	t.Run("recent wire activity keeps quiet off", func(t *testing.T) {
+		p := &Page{}
+		p.diagMu.Lock()
+		rec := p.netRecordLocked("r1")
+		rec.url = "https://example.test/stream"
+		rec.responseAt = time.Now()
+		p.lastNetAt = time.Now()
+		p.diagMu.Unlock()
+		if p.networkQuiet() {
+			t.Fatal("recent data activity must hold quiet off")
+		}
+	})
+}
+
+func TestNetworkBusySummary(t *testing.T) {
+	p := &Page{}
+	p.diagMu.Lock()
+	rec := p.netRecordLocked("r1")
+	rec.method = "POST"
+	rec.url = "https://example.test/api/submit"
+	p.diagMu.Unlock()
+	got := p.networkBusySummary(3)
+	if !strings.Contains(got, "POST https://example.test/api/submit") || !strings.Contains(got, "waiting for response") {
+		t.Errorf("networkBusySummary = %q", got)
+	}
+	p.diagMu.Lock()
+	rec.responseAt = time.Now()
+	rec.started = time.Now()
+	p.lastNetAt = time.Now()
+	p.diagMu.Unlock()
+	if got := p.networkBusySummary(3); !strings.Contains(got, "still streaming") {
+		t.Errorf("networkBusySummary streaming = %q", got)
+	}
+}
+
+func TestIsNetworkURL(t *testing.T) {
+	for _, u := range []string{"https://a.test", "http://a.test", "wss://a.test/ws"} {
+		if !isNetworkURL(u) {
+			t.Errorf("%q should count as a network URL", u)
+		}
+	}
+	for _, u := range []string{"blob:https://www.bilibili.com/x", "data:text/javascript,1", "chrome-extension://abc/x.js", "about:blank"} {
+		if isNetworkURL(u) {
+			t.Errorf("%q must not count as a network URL", u)
+		}
+	}
+}
+
+func TestBlobRequestNotRecorded(t *testing.T) {
+	m := New(t.TempDir())
+	page := &Page{m: m}
+	m.pageBySession.Store("s1", page)
+	m.handleDiagEvent("s1", "Network.requestWillBeSent", json.RawMessage(`{"requestId":"b1","type":"Script","request":{"url":"blob:https://www.bilibili.com/deadbeef","method":"GET"}}`))
+	if len(page.netOrder) != 0 {
+		t.Fatalf("blob: request must not be recorded, got %#v", page.netOrder)
+	}
+	m.handleDiagEvent("s1", "Network.requestWillBeSent", json.RawMessage(`{"requestId":"h1","type":"XHR","request":{"url":"https://api.test/x","method":"GET"}}`))
+	if len(page.netOrder) != 1 {
+		t.Fatalf("http request should be recorded, got %#v", page.netOrder)
 	}
 }
 
@@ -316,6 +438,15 @@ document.getElementById('load').addEventListener('click', function(){
 		t.Fatalf("invalid selector err = %v", err)
 	} else if elapsed := time.Since(badStart); elapsed > 3*time.Second {
 		t.Fatalf("invalid selector waited %v instead of failing fast", elapsed)
+	}
+
+	// A blob: script is a local resource whose request never gets a
+	// loadingFinished; quiet must ignore it instead of timing out.
+	if out, err := m.Eval(ctx, `(() => { const b = URL.createObjectURL(new Blob(['window.__blobLoaded = 1'], {type: 'text/javascript'})); const s = document.createElement('script'); s.src = b; document.head.appendChild(s); return 'ok'; })()`); err != nil || out != "ok" {
+		t.Fatalf("inject blob script: %q, %v", out, err)
+	}
+	if _, err := m.Wait(ctx, WaitOptions{Quiet: true, Timeout: 10 * time.Second}); err != nil {
+		t.Fatalf("Wait quiet with a pending blob: %v", err)
 	}
 
 	// Click triggers async fetches, a console.error and a late DOM node.

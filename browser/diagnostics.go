@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 )
@@ -19,6 +20,13 @@ const (
 	diagTextMaxRunes  = 500
 	diagURLMaxRunes   = 300
 	quietWindow       = 600 * time.Millisecond
+	// pendingRequestGrace is how long a request that has not received response
+	// headers may keep the network "busy" before it is treated as stalled or
+	// long-lived (long-poll, blocked ad request, blob/data URL that never gets a
+	// loadingFinished) and no longer blocks quiet.
+	pendingRequestGrace = 5 * time.Second
+	// busySummaryLimit caps how many still-busy requests a quiet timeout names.
+	busySummaryLimit = 3
 )
 
 // networkEnableParams disables Chrome's in-memory response body caching because
@@ -50,15 +58,16 @@ type NetworkRequest struct {
 }
 
 type netRequestRecord struct {
-	loaderID string
-	method   string
-	url      string
-	typ      string
-	status   int
-	failed   string
-	started  time.Time
-	duration time.Duration
-	finished bool
+	loaderID   string
+	method     string
+	url        string
+	typ        string
+	status     int
+	failed     string
+	started    time.Time
+	responseAt time.Time // zero until responseReceived arrives
+	duration   time.Duration
+	finished   bool
 }
 
 // resetDiagnostics clears per-document diagnostics on top-level navigation.
@@ -174,16 +183,19 @@ func (p *Page) netRecordLocked(id string) *netRequestRecord {
 	return rec
 }
 
-// networkQuiet reports whether no request is in flight and nothing happened on
-// the wire for at least quietWindow. Long-lived streaming requests (EventSource
-// / WebSocket) are excluded so pages with live push channels can still settle.
+// networkQuiet reports whether nothing happened on the wire for at least
+// quietWindow and nothing is about to make something happen. A request blocks
+// quiet only while it is still waiting for response headers (and has not been
+// waiting longer than pendingRequestGrace). Once headers arrived the request
+// no longer blocks by itself: while body data is still arriving, lastNetAt
+// keeps moving (Network.dataReceived), and a quiet wire means it finished or is
+// a long-lived stream (long-poll, streaming download) that should not hold a
+// page open forever. EventSource / WebSocket are excluded for the same reason.
 func (p *Page) networkQuiet() bool {
 	p.diagMu.Lock()
 	defer p.diagMu.Unlock()
-	if len(p.netOrder) == 0 && p.lastNetAt.IsZero() {
-		return true
-	}
-	if time.Since(p.lastNetAt) < quietWindow {
+	now := time.Now()
+	if !p.lastNetAt.IsZero() && now.Sub(p.lastNetAt) < quietWindow {
 		return false
 	}
 	for _, rec := range p.netRequests {
@@ -193,9 +205,79 @@ func (p *Page) networkQuiet() bool {
 		if rec.typ == "EventSource" || rec.typ == "WebSocket" {
 			continue
 		}
+		if !rec.responseAt.IsZero() {
+			continue
+		}
+		if now.Sub(rec.started) >= pendingRequestGrace {
+			continue
+		}
 		return false
 	}
 	return true
+}
+
+// networkIdleFor is how long the wire has been quiet, or 0 when nothing was
+// ever observed for this document.
+func (p *Page) networkIdleFor() time.Duration {
+	p.diagMu.Lock()
+	defer p.diagMu.Unlock()
+	if p.lastNetAt.IsZero() {
+		return 0
+	}
+	return time.Since(p.lastNetAt)
+}
+
+// networkBusySummary names up to limit requests that are currently keeping the
+// network "busy" in the networkQuiet sense, so a quiet timeout can say what it
+// was waiting for instead of leaving the caller guessing.
+func (p *Page) networkBusySummary(limit int) string {
+	p.diagMu.Lock()
+	defer p.diagMu.Unlock()
+	now := time.Now()
+	type busyReq struct {
+		age  time.Duration
+		text string
+	}
+	var items []busyReq
+	for _, id := range p.netOrder {
+		rec := p.netRequests[id]
+		if rec == nil || rec.finished {
+			continue
+		}
+		if rec.typ == "EventSource" || rec.typ == "WebSocket" {
+			continue
+		}
+		state := "waiting for response"
+		if !rec.responseAt.IsZero() {
+			state = "response body still streaming"
+			if now.Sub(p.lastNetAt) >= quietWindow {
+				continue
+			}
+		} else if now.Sub(rec.started) >= pendingRequestGrace {
+			continue
+		}
+		method := rec.method
+		if method == "" {
+			method = "GET"
+		}
+		age := now.Sub(rec.started)
+		items = append(items, busyReq{
+			age:  age,
+			text: fmt.Sprintf("%s %s (%s, %s)", method, truncRunes(rec.url, 120), state, age.Round(100*time.Millisecond)),
+		})
+	}
+	if len(items) == 0 {
+		return ""
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].age > items[j].age })
+	if limit > 0 && len(items) > limit {
+		items = items[:limit]
+	}
+	parts := make([]string, len(items))
+	for i, it := range items {
+		parts[i] = it.text
+	}
+	return strings.Join(parts, "; ")
 }
 
 func (p *Page) consoleEntries() []ConsoleEntry {
@@ -289,6 +371,16 @@ func frameSource(url string, line int) string {
 		return fmt.Sprintf("%s:%d", url, line)
 	}
 	return url
+}
+
+// isNetworkURL reports whether a request URL is a real network endpoint. blob:
+// / data: / chrome-extension: URLs are local resources: they get a
+// requestWillBeSent, but blob: never receives loadingFinished, so recording
+// them would leave a permanently in-flight entry that blocks the quiet wait.
+func isNetworkURL(rawURL string) bool {
+	u := strings.ToLower(strings.TrimSpace(rawURL))
+	return strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://") ||
+		strings.HasPrefix(u, "ws://") || strings.HasPrefix(u, "wss://")
 }
 
 // handleDiagEvent consumes the console / log / network CDP events that feed the
@@ -386,6 +478,9 @@ func (m *Manager) handleDiagEvent(sessionID, method string, params json.RawMessa
 		if json.Unmarshal(params, &p) != nil || p.RequestID == "" {
 			return true
 		}
+		if !isNetworkURL(p.Request.URL) {
+			return true
+		}
 		page := m.pageForEventSession(sessionID)
 		if page == nil {
 			return true
@@ -402,6 +497,7 @@ func (m *Manager) handleDiagEvent(sessionID, method string, params json.RawMessa
 			rec.typ = p.Type
 		}
 		rec.started = now
+		rec.responseAt = time.Time{} // a redirect hop starts a fresh wait for headers
 		page.lastNetAt = now
 		page.diagMu.Unlock()
 		return true
@@ -435,7 +531,27 @@ func (m *Manager) handleDiagEvent(sessionID, method string, params json.RawMessa
 		if rec.url == "" {
 			rec.url = p.Response.URL
 		}
+		if rec.responseAt.IsZero() {
+			rec.responseAt = now
+		}
 		page.lastNetAt = now
+		page.diagMu.Unlock()
+		return true
+	case "Network.dataReceived":
+		var p struct {
+			RequestID string `json:"requestId"`
+		}
+		if json.Unmarshal(params, &p) != nil || p.RequestID == "" {
+			return true
+		}
+		page := m.pageForEventSession(sessionID)
+		if page == nil {
+			return true
+		}
+		page.diagMu.Lock()
+		if rec := page.netRequests[p.RequestID]; rec != nil && !rec.finished {
+			page.lastNetAt = time.Now()
+		}
 		page.diagMu.Unlock()
 		return true
 	case "Network.loadingFinished":
