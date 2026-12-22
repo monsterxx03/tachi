@@ -1322,8 +1322,6 @@ function App() {
       setOneoffOpen(false)
       setBrowserOpen(false)
       setSidebarCollapsed(true)
-      const sid = currentIdRef.current
-      if (sid) setTerminalOpenBySession((prev) => (prev[sid] ? { ...prev, [sid]: false } : prev))
       AgentService.SetFileTreeOpen(false).catch(() => {})
       AgentService.SetOneOffPanelOpen(false).catch(() => {})
     }
