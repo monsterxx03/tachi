@@ -18,7 +18,7 @@ import {
 import { localTerminalBackend, type TerminalBackend } from './terminalapi'
 import { FindBar, FindButton, useFind } from './find'
 import { Icon, ICON_SM, ICON_XS } from './icons'
-import { clampPanelWidth as clampSharedWidth, copyText, imeActive, panelRoom as panelRoomFor } from './lib'
+import { clampPanelWidth as clampSharedWidth, copyText, imeActive, widePanelRoom } from './lib'
 import { IS_MAC, isMod, MOD_KEY } from './platform'
 import { SelectionAsk } from './selask'
 import { keyEventToTerminalBytes, normalizeTerminalPaste, shouldLetBrowserHandle } from './termkeys'
@@ -45,9 +45,12 @@ const MOUSE_MOD_SUPER = 8
 const WHEEL_STEP_PX = 40
 
 // Width bounds mirrored by desktop/agent_terminal.go (terminalPanelMinWidth / MaxWidth).
+// Uses the same wide-panel rule as the built-in browser: up to 1600px, reserving a
+// compact 320px floor for the chat column instead of capping at 50% / 560px.
 export const TERMINAL_PANEL_DEFAULT_WIDTH = 440
 export const TERMINAL_PANEL_MIN_WIDTH = 320
-const TERMINAL_PANEL_MAX_WIDTH = 1000
+const TERMINAL_PANEL_MAX_WIDTH = 1600
+const TERMINAL_CHAT_MIN_WIDTH = 320
 const TERMINAL_PANEL_KEY_STEP = 24
 const MAX_AI_QUOTE_LINES = 120
 const MAX_AI_QUOTE_CHARS = 8000
@@ -96,7 +99,7 @@ interface CellMetrics {
   viewH: number
 }
 
-const panelRoom = () => panelRoomFor(TERMINAL_PANEL_MIN_WIDTH, TERMINAL_PANEL_MAX_WIDTH)
+const panelRoom = () => widePanelRoom(TERMINAL_PANEL_MIN_WIDTH, TERMINAL_PANEL_MAX_WIDTH, TERMINAL_CHAT_MIN_WIDTH)
 const clampPanelWidth = (px: number, room: number) => clampSharedWidth(px, room, TERMINAL_PANEL_MIN_WIDTH)
 const clampInt = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v))
 
@@ -508,9 +511,15 @@ export const TerminalPanel = memo(function TerminalPanel({
   }, [clearLinkHighlight])
 
   useEffect(() => {
-    const onWinResize = () => setRoom(panelRoom())
-    window.addEventListener('resize', onWinResize)
-    return () => window.removeEventListener('resize', onWinResize)
+    const measure = () => setRoom(panelRoom())
+    window.addEventListener('resize', measure)
+    const sidebar = document.querySelector('.sidebar')
+    const ro = sidebar && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null
+    if (sidebar && ro) ro.observe(sidebar)
+    return () => {
+      window.removeEventListener('resize', measure)
+      ro?.disconnect()
+    }
   }, [])
 
   // Switch to English input method as soon as the right-side terminal panel opens.

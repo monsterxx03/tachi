@@ -1079,6 +1079,17 @@ export function panelRoom(min: number, max: number): number {
   return Math.max(min, Math.min(max, content - keep))
 }
 
+// widePanelRoom is panelRoom for interactive workspaces (browser, terminal) that
+// genuinely benefit from taking more than half the window: it only reserves a
+// compact floor for the chat column instead of the 50% / 560px reader cap.
+export function widePanelRoom(min: number, max: number, chatMin = 320): number {
+  if (typeof window === 'undefined') return max
+  const sidebar = document.querySelector('.sidebar')
+  const used = sidebar ? sidebar.getBoundingClientRect().width : 0
+  const content = window.innerWidth - used
+  return Math.max(min, Math.min(max, Math.floor(content - chatMin)))
+}
+
 // clampPanelWidth limits a requested width to the room there is. The result is DISPLAY-ONLY: what
 // gets stored stays the width the reader chose, so a narrow window limits what is shown without
 // overwriting the choice — and widening the window gives the chosen width back.

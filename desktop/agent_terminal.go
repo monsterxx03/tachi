@@ -32,7 +32,7 @@ const (
 	maxTermRows = 200
 
 	terminalPanelMinWidth = 320
-	terminalPanelMaxWidth = 1000
+	terminalPanelMaxWidth = 1600
 )
 
 // TerminalEntryVO is one selectable terminal in a session's terminal panel.

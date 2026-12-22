@@ -14,7 +14,7 @@ import type {
 } from '../bindings/github.com/monsterxx03/tachi/browser/models'
 import { AgentService } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import { Icon, ICON_SM, ICON_XS } from './icons'
-import { clampPanelWidth as clampSharedWidth, copyText, fmtBytes, imeActive } from './lib'
+import { clampPanelWidth as clampSharedWidth, copyText, fmtBytes, imeActive, widePanelRoom } from './lib'
 import { IS_MAC, isMod } from './platform'
 
 // Width bounds for the right-side browser panel. Unlike narrow reader panels
@@ -37,12 +37,7 @@ const HEARTBEAT_TIMEOUT_MS = 5000
 const CHROME_REMOTE_DEBUG_URL = 'chrome://inspect/#remote-debugging'
 
 const clampPanelWidth = (px: number, room: number) => clampSharedWidth(px, room, BROWSER_PANEL_MIN_WIDTH)
-function panelRoom(): number {
-  const sidebar = document.querySelector('.sidebar')
-  const used = sidebar ? sidebar.getBoundingClientRect().width : 0
-  const content = window.innerWidth - used
-  return Math.max(BROWSER_PANEL_MIN_WIDTH, Math.min(BROWSER_PANEL_MAX_WIDTH, Math.floor(content - BROWSER_CHAT_MIN_WIDTH)))
-}
+const panelRoom = () => widePanelRoom(BROWSER_PANEL_MIN_WIDTH, BROWSER_PANEL_MAX_WIDTH, BROWSER_CHAT_MIN_WIDTH)
 
 function loadStoredWidth(): number {
   try {
