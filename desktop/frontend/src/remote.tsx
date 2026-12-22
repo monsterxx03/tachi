@@ -1157,8 +1157,8 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
         case 'cron_changed':
           void refreshPanels()
           return
-        case 'terminal_updated':
-          // Terminal output never touches the transcript; only the badge / auto-open rule reads it.
+        case 'terminals_changed':
+          // Terminal list/waiting metadata changed (normal typing echo never emits this).
           scheduleTerminalWaitingRefresh()
           return
         case 'session_state': {

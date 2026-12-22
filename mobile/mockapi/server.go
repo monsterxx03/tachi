@@ -140,6 +140,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/sessions/{id}/panels", s.guard(s.handlePanels))
 	mux.HandleFunc("GET /v1/sessions/{id}/terminals", s.guard(s.handleTerminals))
 	mux.HandleFunc("POST /v1/sessions/{id}/terminals/shell", s.guard(s.handleStartShell))
+	mux.HandleFunc("GET /v1/sessions/{id}/terminals/{name}/plain", s.guard(s.handleTerminalPlain))
 	mux.HandleFunc("GET /v1/sessions/{id}/terminals/{name}", s.guard(s.handleTerminalSnapshot))
 	mux.HandleFunc("POST /v1/sessions/{id}/terminals/{name}/input", s.guard(s.handleTerminalInput))
 	mux.HandleFunc("POST /v1/sessions/{id}/terminals/{name}/resize", s.guard(s.handleTerminalResize))

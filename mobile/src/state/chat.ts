@@ -66,7 +66,7 @@ export interface ChatState {
   btw: BtwNote[];
   /** 即时斜杠命令的回显便签（不写入历史记录，同会话重读快照时保留） */
   notices: CommandNotice[];
-  /** 每次收到 terminal_updated 时递增，驱动终端图标和画面按需刷新 */
+  /** 每次收到 terminals_changed 时递增，驱动终端列表和等待输入标记按需刷新 */
   terminalVersion: number;
 }
 
@@ -170,7 +170,7 @@ export function applyEvent(
       });
     }
 
-    case 'terminal_updated':
+    case 'terminals_changed':
       return same({ ...st, terminalVersion: (st.terminalVersion ?? 0) + 1 });
 
     case 'plan_updated':

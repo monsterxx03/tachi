@@ -3,26 +3,41 @@
 // The right-side terminal panel is one component; where its data comes from is this one
 // difference. The local backend talks to this window's own AgentService (the PC the panel has
 // always talked to); the remote backend talks to another machine's terminal endpoints through
-// desktop/remote_client.go. Both render with the same types (TerminalEntryVO /
-// TerminalSnapshotVO), so the panel needs no second set of shapes.
+// desktop/remote_client.go and desktop/remote_ws.go. Both render with the same types
+// (TerminalEntryVO / TerminalFrameVO), so the panel needs no second set of shapes.
 //
-// One real asymmetry: opening a path token clicked in the screen only makes sense on the machine
-// the terminal runs on. The local backend resolves it against this machine's filesystem and
-// opens the preview; the remote backend leaves `openPath` unset, so the click does nothing
-// (URLs still open in this machine's browser — that is where the reader wants them).
+// Live screens are push-driven: the panel calls `watch(sessionId, name)` when viewing a
+// terminal and receives incremental row diffs over `onFrame` (plain text is fetched on demand
+// via `plain()` only for Copy / Send-to-AI).
 
 import { Events } from '@wailsio/runtime'
 import {
   AgentService,
   type StartShellResultVO,
   type TerminalEntryVO,
-  type TerminalSnapshotVO,
+  type TerminalFrameVO,
 } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import type { OpenFile } from './useFileTree'
 
+export interface TerminalEventHandlers {
+  onFrame: (frame: TerminalFrameVO) => void
+  onClosed: (sessionId: string, name: string) => void
+  onListChanged: (sessionId: string, name: string) => void
+  onRefresh: (sessionId: string) => void
+}
+
 export type TerminalBackend = {
   list(sessionId: string): Promise<TerminalEntryVO[]>
-  snapshot(sessionId: string, name: string): Promise<TerminalSnapshotVO | null>
+  /**
+   * Subscribe to live screen frames for (sessionId, name). Local returns the
+   * initial full frame directly; remote sends WS `term_watch` and receives the
+   * initial full frame asynchronously via `onFrame`.
+   */
+  watch(sessionId: string, name: string): Promise<TerminalFrameVO | null>
+  /** Stop watching any terminal so the backend skips rendering when panel is hidden. */
+  unwatch(): void
+  /** Fetch clean unwrapped plain text on demand (for Copy / Send-to-AI). */
+  plain(sessionId: string, name: string): Promise<string>
   startShell(sessionId: string): Promise<StartShellResultVO>
   write(sessionId: string, name: string, data: string): Promise<string>
   resize(sessionId: string, name: string, cols: number, rows: number): Promise<string>
@@ -42,13 +57,17 @@ export type TerminalBackend = {
   openURL(url: string): Promise<void>
   /** Absent for a remote terminal: the path lives on the other machine's filesystem. */
   openPath?: (sessionId: string, termDir: string, raw: string, onOpenFile?: (file: OpenFile) => void) => Promise<void>
-  /** Terminal updates and "re-read what is on screen" hints for the sessions this backend serves. */
-  subscribe(onTerminal: (sessionId: string, name: string) => void, onRefresh: (sessionId: string) => void): () => void
+  /** Terminal frame pushes, close notices, and list-change notifications. */
+  subscribe(handlers: TerminalEventHandlers): () => void
 }
 
 export const localTerminalBackend: TerminalBackend = {
   list: (sessionId) => AgentService.ListSessionTerminals(sessionId).then((list) => list || []),
-  snapshot: (sessionId, name) => AgentService.GetTerminalSnapshot(sessionId, name).then((snap) => snap ?? null),
+  watch: (sessionId, name) => AgentService.WatchSessionTerminal(sessionId, name).then((frame) => frame ?? null),
+  unwatch: () => {
+    void AgentService.WatchSessionTerminal('', '').catch(() => {})
+  },
+  plain: (sessionId, name) => AgentService.GetTerminalPlain(sessionId, name).then((p) => p || ''),
   startShell: (sessionId) => AgentService.StartSessionShell(sessionId),
   write: (sessionId, name, data) => AgentService.WriteSessionTerminal(sessionId, name, data),
   resize: (sessionId, name, cols, rows) => AgentService.ResizeSessionTerminal(sessionId, name, cols, rows),
@@ -79,17 +98,27 @@ export const localTerminalBackend: TerminalBackend = {
       await AgentService.OpenPath(res.absPath)
     }
   },
-  subscribe: (onTerminal, onRefresh) => {
-    const offTerm = Events.On('agent:terminal_updated', (event) => {
+  subscribe: (handlers) => {
+    const offFrame = Events.On('agent:terminal_frame', (event) => {
+      const f = event.data as TerminalFrameVO | null
+      if (f && f.name) handlers.onFrame(f)
+    })
+    const offClosed = Events.On('agent:terminal_closed', (event) => {
       const d = event.data as { sessionId?: string; name?: string } | null
-      onTerminal(d?.sessionId || '', d?.name || '')
+      handlers.onClosed(d?.sessionId || '', d?.name || '')
+    })
+    const offList = Events.On('agent:terminals_changed', (event) => {
+      const d = event.data as { sessionId?: string; name?: string } | null
+      handlers.onListChanged(d?.sessionId || '', d?.name || '')
     })
     const offTasks = Events.On('agent:tasks_changed', (event) => {
       const d = event.data as { sessionId?: string } | null
-      onRefresh(d?.sessionId || '')
+      handlers.onRefresh(d?.sessionId || '')
     })
     return () => {
-      offTerm?.()
+      offFrame?.()
+      offClosed?.()
+      offList?.()
       offTasks?.()
     }
   },
@@ -128,13 +157,20 @@ export function remoteTerminalBackend(hostId: string): TerminalBackend {
       if (why) throw new Error(remoteTerminalText(why))
       return list || []
     },
-    snapshot: async (sessionId, name) => {
-      const [snap, why] = await AgentService.RemoteTerminalSnapshot(hostId, sessionId, name).catch(
-        () => [null, '连不上这台机器'] as [null, string],
+    watch: async (sessionId, name) => {
+      await AgentService.RemoteWatchTerminal(hostId, sessionId, name).catch(() => '')
+      // Remote host immediately pushes a full term_frame over the WebSocket.
+      return null
+    },
+    unwatch: () => {
+      void AgentService.RemoteWatchTerminal(hostId, '', '').catch(() => {})
+    },
+    plain: async (sessionId, name) => {
+      const [plain, why] = await AgentService.RemoteTerminalPlain(hostId, sessionId, name).catch(
+        () => ['', '连不上这台机器'] as [string, string],
       )
-      if (why === 'no_terminal') return null
-      if (why) throw new Error(remoteTerminalText(why))
-      return snap ?? null
+      if (why) return ''
+      return plain || ''
     },
     startShell: async (sessionId) => {
       const [res, why] = await AgentService.RemoteStartShell(hostId, sessionId).catch(
@@ -156,16 +192,24 @@ export function remoteTerminalBackend(hostId: string): TerminalBackend {
     openURL: async (url) => {
       await AgentService.OpenURL(url)
     },
-    subscribe: (onTerminal, onRefresh) => {
+    subscribe: (handlers) => {
       const off = Events.On('remote:event', (event) => {
         const ev = event?.data as Record<string, any> | null
         if (!ev || ev.hostId !== hostId) return
-        if (ev.type === 'terminal_updated') {
-          onTerminal(String(ev.sessionId || ''), String(ev.name || ''))
+        if (ev.type === 'term_frame' && ev.frame) {
+          handlers.onFrame(ev.frame as TerminalFrameVO)
+          return
+        }
+        if (ev.type === 'term_closed') {
+          handlers.onClosed(String(ev.sessionId || ''), String(ev.name || ''))
+          return
+        }
+        if (ev.type === 'terminals_changed') {
+          handlers.onListChanged(String(ev.sessionId || ''), String(ev.name || ''))
           return
         }
         if (ev.type === 'reconnected' || ev.type === 'lagged') {
-          onRefresh(String(ev.sessionId || ''))
+          handlers.onRefresh(String(ev.sessionId || ''))
         }
       })
       return () => off?.()

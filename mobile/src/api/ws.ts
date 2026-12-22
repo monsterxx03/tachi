@@ -40,6 +40,7 @@ const PONG_TIMEOUT_MS = 10_000;
 export class MobileSocket {
   private ws: WebSocket | null = null;
   private sessionId: string | null = null;
+  private watchedTerm: { sessionId: string; name: string } | null = null;
   private heartbeat: ReturnType<typeof setInterval> | null = null;
   private pongTimer: ReturnType<typeof setTimeout> | null = null;
   private retry = 0;
@@ -98,6 +99,9 @@ export class MobileSocket {
    * 别再把它的流推过来 —— 一段在跑的对话每秒几十条事件，全落在一个没人看的画面上。
    */
   subscribe(sessionId: string | null): void {
+    if (this.sessionId !== sessionId) {
+      this.watchedTerm = null;
+    }
     this.sessionId = sessionId;
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.send({ type: 'open', sessionId: sessionId ?? '' });
@@ -135,6 +139,9 @@ export class MobileSocket {
       this.retry = 0;
       this.opts.onStatus?.('open');
       if (this.sessionId) this.send({ type: 'open', sessionId: this.sessionId });
+      if (this.watchedTerm) {
+        this.send({ type: 'term_watch', sessionId: this.watchedTerm.sessionId, name: this.watchedTerm.name });
+      }
       if (this.reconnects > 0) this.opts.onReconnected?.();
       this.startHeartbeat(ws);
     };
@@ -175,6 +182,20 @@ export class MobileSocket {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(v));
     }
+  }
+
+  /** 订阅或取消订阅指定终端的实时画面帧推送；断线重连后会自动续订。 */
+  watchTerminal(sessionId: string | null, name: string | null): boolean {
+    if (!sessionId || !name) {
+      this.watchedTerm = null;
+      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+      this.ws.send(JSON.stringify({ type: 'term_unwatch' }));
+      return true;
+    }
+    this.watchedTerm = { sessionId, name };
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    this.ws.send(JSON.stringify({ type: 'term_watch', sessionId, name }));
+    return true;
   }
 
   /** 低延迟发送终端按键；连接未就绪时返回 false，由上层退回 HTTP。 */

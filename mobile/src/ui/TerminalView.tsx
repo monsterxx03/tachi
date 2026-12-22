@@ -17,7 +17,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView, type WebViewProps } from 'react-native-webview';
 import { api, type Pairing } from '../api/client';
 import { loadTerminalFontSize, saveTerminalFontSize } from '../api/storage';
-import type { TerminalEntry, TerminalSnapshot } from '../api/types';
+import type { TerminalEntry, TerminalFrame } from '../api/types';
 import { useTheme } from '../theme/ThemeContext';
 import type { ThemeTokens } from '../theme/tokens';
 import { EdgeBackZone, useEdgeBack } from './edgeBack';
@@ -72,10 +72,11 @@ export const TerminalView = memo(function TerminalView({
   sessionId,
   entries,
   loaded,
-  terminalVersion,
   initialName,
   onRefreshList,
   onSendInput,
+  onWatchTerminal,
+  onSubscribeTerminalEvents,
   onQuoteToChat,
   onClose,
 }: {
@@ -83,10 +84,14 @@ export const TerminalView = memo(function TerminalView({
   sessionId: string;
   entries: TerminalEntry[];
   loaded: boolean;
-  terminalVersion: number;
   initialName?: string;
   onRefreshList: () => Promise<TerminalEntry[]>;
   onSendInput: (name: string, data: string) => Promise<boolean>;
+  onWatchTerminal: (name: string | null) => boolean;
+  onSubscribeTerminalEvents: (handlers: {
+    onFrame: (frame: TerminalFrame) => void;
+    onClosed: (sessionId: string, name: string) => void;
+  }) => () => void;
   onQuoteToChat: (text: string) => void;
   onClose: () => void;
 }) {
@@ -100,7 +105,7 @@ export const TerminalView = memo(function TerminalView({
   const back = useEdgeBack(handleClose, { unmounts: true });
 
   const [selected, setSelected] = useState(initialName || '');
-  const [snapshot, setSnapshot] = useState<TerminalSnapshot | null>(null);
+  const [snapshot, setSnapshot] = useState<TerminalFrame | null>(null);
   const [termFocused, setTermFocused] = useState(false);
   const [ctrlArmed, setCtrlArmed] = useState(false);
   const [fontSize, setFontSize] = useState(DEFAULT_TERM_FONT_SIZE);
@@ -128,9 +133,15 @@ export const TerminalView = memo(function TerminalView({
   const ignoreEmptyUntilRef = useRef(0);
   const lastFocusedNameRef = useRef('');
   const webRef = useRef<WebViewHandle>(null);
+  const webLoadedRef = useRef(false);
+  webLoadedRef.current = webLoaded;
   const lastRenderedNameRef = useRef('');
-  const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
-  const reqSeqRef = useRef(0);
+  const frameVerRef = useRef(0);
+  const rowsRef = useRef<string[]>([]);
+  const styleRef = useRef('');
+  const lastFrameRef = useRef<TerminalFrame | null>(null);
+  const pendingInputRef = useRef<{ name: string; buf: string }>({ name: '', buf: '' });
+  const inputInFlightRef = useRef(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const tabScrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
   const tabLayoutsRef = useRef<Record<string, { x: number; width: number }>>({});
@@ -198,56 +209,116 @@ export const TerminalView = memo(function TerminalView({
     }
   }, [selected, entries.length]);
 
-  const loadSnapshot = useCallback(
-    async (name: string) => {
-      const seq = ++reqSeqRef.current;
-      if (!name) {
-        setSnapshot(null);
-        return;
-      }
-      try {
-        const { terminal } = await api.terminalSnapshot(pairing, sessionId, name);
-        if (reqSeqRef.current !== seq) return;
-        setSnapshot(terminal ?? null);
-      } catch {
-        if (reqSeqRef.current !== seq) return;
-        /* 终端可能刚结束或关闭，等列表刷新决定切去哪一个 */
-      }
-    },
-    [pairing, sessionId],
-  );
-
-  useEffect(() => {
-    if (!selected) {
-      setSnapshot(null);
-      return;
-    }
-    void loadSnapshot(selected);
-  }, [selected, terminalVersion, loadSnapshot]);
-
-  // 增量推送终端内容与光标状态到已加载的 WebView，避免整页刷新闪烁或丢失焦点。
-  const pushRender = useCallback((snap: TerminalSnapshot, size: number, focused: boolean) => {
+  const injectFrameToWeb = useCallback((frame: TerminalFrame, forceFull: boolean) => {
     if (!webRef.current) return;
-    const snapBottom = lastRenderedNameRef.current !== snap.name;
-    lastRenderedNameRef.current = snap.name;
-    const payload = {
-      html: snap.html || '',
-      // 有 HTML 画面时不再重复序列化纯文本，减少跨桥传输体积。
-      plain: snap.html ? '' : snap.plain || '',
-      showCursor: Boolean(snap.running && snap.interactive && snap.cursorVisible),
-      cursorX: Math.max(0, snap.cursorX || 0),
-      cursorY: Math.max(0, (snap.scrollbackRows || 0) + (snap.cursorY || 0)),
-      focused,
-      fontSize: size,
-      snapBottom,
-    };
+    const snapBottom = lastRenderedNameRef.current !== frame.name;
+    lastRenderedNameRef.current = frame.name;
+    const payload = forceFull
+      ? {
+          full: true,
+          style: styleRef.current,
+          totalRows: rowsRef.current.length,
+          rowHtml: rowsRef.current,
+          showCursor: Boolean(frame.running && frame.interactive && frame.cursorVisible),
+          cursorX: Math.max(0, frame.cursorX || 0),
+          cursorY: Math.max(0, (frame.scrollbackRows || 0) + (frame.cursorY || 0)),
+          focused: termFocusedRef.current,
+          fontSize: fontSizeRef.current,
+          snapBottom,
+        }
+      : {
+          full: Boolean(frame.full),
+          style: frame.style,
+          dropTop: frame.dropTop || 0,
+          totalRows: frame.totalRows || 0,
+          rowHtml: frame.full ? frame.rowHtml || [] : undefined,
+          patches: frame.full ? undefined : frame.patches || undefined,
+          showCursor: Boolean(frame.running && frame.interactive && frame.cursorVisible),
+          cursorX: Math.max(0, frame.cursorX || 0),
+          cursorY: Math.max(0, (frame.scrollbackRows || 0) + (frame.cursorY || 0)),
+          focused: termFocusedRef.current,
+          fontSize: fontSizeRef.current,
+          snapBottom,
+        };
     webRef.current.injectJavaScript(`window.__tachiRender && window.__tachiRender(${JSON.stringify(payload)});true;`);
   }, []);
 
+  // 订阅当前选中标签的实时画面帧推送；切换或离开页面自动退订。
   useEffect(() => {
-    if (!webLoaded || !snapshot) return;
-    pushRender(snapshot, fontSizeRef.current, termFocusedRef.current);
-  }, [webLoaded, snapshot, pushRender]);
+    frameVerRef.current = 0;
+    rowsRef.current = [];
+    styleRef.current = '';
+    lastFrameRef.current = null;
+    pendingInputRef.current = { name: '', buf: '' };
+    if (!selected) {
+      onWatchTerminal(null);
+      setSnapshot(null);
+      return;
+    }
+    onWatchTerminal(selected);
+    return () => {
+      onWatchTerminal(null);
+    };
+  }, [selected, onWatchTerminal]);
+
+  // 接收服务端主动推来的全量 / 行级增量画面帧，直接喂给 WebView 局部更新。
+  useEffect(() => {
+    return onSubscribeTerminalEvents({
+      onFrame: (frame) => {
+        const curName = selectedRef.current;
+        if (!curName || frame.name !== curName) return;
+        if (frame.sessionId && frame.sessionId !== sessionId) return;
+
+        if (!frame.full) {
+          if (frameVerRef.current === 0 || frame.baseVersion !== frameVerRef.current) {
+            onWatchTerminal(curName);
+            return;
+          }
+        }
+        frameVerRef.current = frame.version;
+
+        if (frame.style !== undefined && frame.style !== null) {
+          styleRef.current = frame.style;
+        }
+        if (frame.full) {
+          rowsRef.current = frame.rowHtml ? frame.rowHtml.slice() : [];
+        } else {
+          const dropTop = frame.dropTop || 0;
+          const totalRows = frame.totalRows || 0;
+          const curRows = rowsRef.current;
+          if (dropTop > 0) curRows.splice(0, dropTop);
+          if (curRows.length > totalRows) curRows.length = totalRows;
+          while (curRows.length < totalRows) curRows.push('');
+          if (frame.patches) {
+            for (const p of frame.patches) {
+              if (p.i >= 0 && p.i < curRows.length) curRows[p.i] = p.h;
+            }
+          }
+        }
+        lastFrameRef.current = frame;
+        setSnapshot(frame);
+        if (webLoadedRef.current) {
+          injectFrameToWeb(frame, false);
+        }
+      },
+      onClosed: (sid, name) => {
+        if (sid && sid !== sessionId) return;
+        if (name && name === selectedRef.current) {
+          frameVerRef.current = 0;
+          rowsRef.current = [];
+          lastFrameRef.current = null;
+          setSnapshot(null);
+        }
+        void onRefreshList();
+      },
+    });
+  }, [sessionId, onSubscribeTerminalEvents, onWatchTerminal, onRefreshList, injectFrameToWeb]);
+
+  // WebView 初次加载完成时，把已经缓存好的完整画面一次性灌进去。
+  useEffect(() => {
+    if (!webLoaded || !lastFrameRef.current) return;
+    injectFrameToWeb(lastFrameRef.current, true);
+  }, [webLoaded, injectFrameToWeb]);
 
   useEffect(() => {
     if (!webLoaded || !webRef.current) return;
@@ -289,26 +360,44 @@ export const TerminalView = memo(function TerminalView({
   const activeTermNameRef = useRef(activeTermName);
   activeTermNameRef.current = activeTermName;
 
+  const drainInput = useCallback(async () => {
+    if (inputInFlightRef.current) return;
+    inputInFlightRef.current = true;
+    try {
+      while (pendingInputRef.current.buf) {
+        const { name: termName, buf } = pendingInputRef.current;
+        pendingInputRef.current.buf = '';
+        try {
+          const usedWs = await onSendInput(termName, buf);
+          if (!usedWs) {
+            onWatchTerminal(termName);
+            void onRefreshList();
+          }
+        } catch {
+          setErrMsg('发送失败，检查网络后再试');
+          pendingInputRef.current.buf = '';
+          break;
+        }
+      }
+    } finally {
+      inputInFlightRef.current = false;
+    }
+  }, [onSendInput, onWatchTerminal, onRefreshList]);
+
   const sendRaw = useCallback(
     (data: string) => {
       const termName = activeTermNameRef.current;
       if (!termName || !data) return;
       setErrMsg('');
-      const next = writeQueueRef.current.then(async () => {
-        try {
-          const usedWs = await onSendInput(termName, data);
-          // 只有退回 HTTP 通道（实时推送可能不可用）时才主动补拉一次，避免 WS 正常时重复请求。
-          if (!usedWs) {
-            void loadSnapshot(termName);
-            void onRefreshList();
-          }
-        } catch {
-          setErrMsg('发送失败，检查网络后再试');
-        }
-      });
-      writeQueueRef.current = next.catch(() => {});
+      const cur = pendingInputRef.current;
+      if (cur.name === termName) {
+        cur.buf += data;
+      } else {
+        pendingInputRef.current = { name: termName, buf: data };
+      }
+      void drainInput();
     },
-    [onSendInput, loadSnapshot, onRefreshList],
+    [drainInput],
   );
 
   const clearCapture = useCallback(() => {
@@ -414,14 +503,13 @@ export const TerminalView = memo(function TerminalView({
       if (name) {
         setSelected(name);
         await onRefreshList();
-        await loadSnapshot(name);
       }
     } catch {
       setErrMsg('新建命令行失败');
     } finally {
       setStartingShell(false);
     }
-  }, [startingShell, pairing, sessionId, onRefreshList, loadSnapshot]);
+  }, [startingShell, pairing, sessionId, onRefreshList]);
 
   // 打开终端页时，如果这段会话还没有任何终端，自动新建一个辅助终端。只在第一次拿到列表时试
   // 一次（按会话记）：之后读者自己关掉最后一个标签，不会被立刻又开一个。
@@ -440,13 +528,12 @@ export const TerminalView = memo(function TerminalView({
     try {
       await api.stopTerminal(pairing, sessionId, snapshot.name);
       await onRefreshList();
-      await loadSnapshot(snapshot.name);
     } catch {
       setErrMsg('停止失败');
     } finally {
       setStopping(false);
     }
-  }, [snapshot, stopping, pairing, sessionId, onRefreshList, loadSnapshot]);
+  }, [snapshot, stopping, pairing, sessionId, onRefreshList]);
 
   const handleDismiss = useCallback(
     async (name: string) => {
@@ -468,33 +555,42 @@ export const TerminalView = memo(function TerminalView({
     setErrMsg('');
     try {
       await api.setTerminalPrivacy(pairing, sessionId, snapshot.name, !snapshot.privacy);
-      await loadSnapshot(snapshot.name);
-      await onRefreshList();
     } catch {
       setErrMsg('切换隐私保护失败');
     }
-  }, [snapshot, pairing, sessionId, loadSnapshot, onRefreshList]);
+  }, [snapshot, pairing, sessionId]);
 
   const handleCopy = useCallback(async () => {
-    if (!snapshot?.plain) return;
+    if (!snapshot?.name) return;
     hapticLight();
-    await Clipboard.setStringAsync(snapshot.plain);
-    setCopied(true);
-    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-    copyTimerRef.current = setTimeout(() => {
-      copyTimerRef.current = null;
-      setCopied(false);
-    }, 1400);
-  }, [snapshot?.plain]);
+    try {
+      const { plain } = await api.terminalPlain(pairing, sessionId, snapshot.name);
+      if (!plain) return;
+      await Clipboard.setStringAsync(plain);
+      setCopied(true);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopied(false);
+      }, 1400);
+    } catch {
+      setErrMsg('复制失败，请重试');
+    }
+  }, [pairing, sessionId, snapshot?.name]);
 
-  const handleQuote = useCallback(() => {
+  const handleQuote = useCallback(async () => {
     if (!snapshot || snapshot.privacy || snapshot.echoOff) return;
-    const text = trimTerminalQuote(snapshot.plain || '');
-    if (!text) return;
-    hapticLight();
-    const label = snapshot.kind === 'shell' ? `辅助终端 ${snapshot.name}` : `终端 ${snapshot.name}`;
-    onQuoteToChat(`引用自${label}：\n\`\`\`\n${text}\n\`\`\`\n`);
-  }, [snapshot, onQuoteToChat]);
+    try {
+      const { plain } = await api.terminalPlain(pairing, sessionId, snapshot.name);
+      const text = trimTerminalQuote(plain || '');
+      if (!text) return;
+      hapticLight();
+      const label = snapshot.kind === 'shell' ? `辅助终端 ${snapshot.name}` : `终端 ${snapshot.name}`;
+      onQuoteToChat(`引用自${label}：\n\`\`\`\n${text}\n\`\`\`\n`);
+    } catch {
+      setErrMsg('读取终端内容失败，请重试');
+    }
+  }, [pairing, sessionId, snapshot, onQuoteToChat]);
 
   const handleScrollBottom = useCallback(() => {
     hapticLight();
@@ -502,7 +598,7 @@ export const TerminalView = memo(function TerminalView({
   }, []);
 
   const sendBlockedByPrivacy = Boolean(snapshot?.privacy || snapshot?.echoOff);
-  const canQuote = Boolean(snapshot && trimTerminalQuote(snapshot.plain || '') && !sendBlockedByPrivacy);
+  const canQuote = Boolean(snapshot?.hasOutput && !sendBlockedByPrivacy);
 
   return (
     <Animated.View style={[styles.root, { backgroundColor: t.bg }, back.style]}>
@@ -632,7 +728,7 @@ export const TerminalView = memo(function TerminalView({
           <View
             style={[styles.menuSheet, { backgroundColor: t.panel, borderColor: t.border, shadowColor: t.shadow }]}
           >
-            {snapshot && snapshot.plain ? (
+            {snapshot && snapshot.hasOutput ? (
               <TermMenuRow
                 icon={copied ? 'check' : 'copy'}
                 label={copied ? '已复制' : '复制终端内容'}
@@ -649,7 +745,7 @@ export const TerminalView = memo(function TerminalView({
                 label="发给 AI"
                 color={t.accent2}
                 onPress={() => {
-                  handleQuote();
+                  void handleQuote();
                   setMenuOpen(false);
                 }}
               />

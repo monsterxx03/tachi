@@ -24,7 +24,7 @@ const (
 	termKindTask  = "task"
 	termKindShell = "shell"
 
-	userTermCoalesce = 32 * time.Millisecond
+	userTermCoalesce = 20 * time.Millisecond
 )
 
 type userTerminal struct {
@@ -43,10 +43,10 @@ type userTerminal struct {
 }
 
 type userTerminalStore struct {
-	mu     sync.Mutex
-	bySess map[string][]*userTerminal
-	seq    map[string]int
-	timers map[string]*time.Timer
+	mu         sync.Mutex
+	bySess     map[string][]*userTerminal
+	seq        map[string]int
+	coalescers map[string]*termvt.Coalescer
 }
 
 func resolveUserShell() string {
@@ -77,44 +77,40 @@ func (d *desktopApp) resolveShellWorkDir(sessionID string) string {
 	return "/"
 }
 
-func (d *desktopApp) scheduleUserTermUpdate(sessionID, name string) {
+func (d *desktopApp) userTermCoalescer(sessionID, name string) *termvt.Coalescer {
 	key := sessionID + "\x00" + name
 	d.userTerms.mu.Lock()
-	if d.userTerms.timers == nil {
-		d.userTerms.timers = make(map[string]*time.Timer)
+	defer d.userTerms.mu.Unlock()
+	if d.userTerms.coalescers == nil {
+		d.userTerms.coalescers = make(map[string]*termvt.Coalescer)
 	}
-	if _, pending := d.userTerms.timers[key]; pending {
-		d.userTerms.mu.Unlock()
-		return
+	if c, ok := d.userTerms.coalescers[key]; ok {
+		return c
 	}
-	d.userTerms.timers[key] = time.AfterFunc(userTermCoalesce, func() {
-		d.userTerms.mu.Lock()
-		delete(d.userTerms.timers, key)
-		d.userTerms.mu.Unlock()
-		d.emit(terminalUpdatedEvent, map[string]any{
-			"sessionId": sessionID,
-			"name":      name,
-		})
-		d.mobileNotify(sessionID, map[string]any{
-			"type": mobileEvTerminalUpdated,
-			"name": name,
-		})
+	c := termvt.NewCoalescer(userTermCoalesce, func() {
+		d.handleTerminalUpdate(sessionID, name)
 	})
+	d.userTerms.coalescers[key] = c
+	return c
+}
+
+func (d *desktopApp) stopUserTermCoalescer(sessionID, name string) {
+	key := sessionID + "\x00" + name
+	d.userTerms.mu.Lock()
+	c := d.userTerms.coalescers[key]
+	delete(d.userTerms.coalescers, key)
 	d.userTerms.mu.Unlock()
+	if c != nil {
+		c.Stop()
+	}
+}
+
+func (d *desktopApp) scheduleUserTermUpdate(sessionID, name string) {
+	d.userTermCoalescer(sessionID, name).Trigger()
 }
 
 func (d *desktopApp) emitUserTermUpdateNow(sessionID, name string) {
-	key := sessionID + "\x00" + name
-	d.userTerms.mu.Lock()
-	if t, ok := d.userTerms.timers[key]; ok {
-		t.Stop()
-		delete(d.userTerms.timers, key)
-	}
-	d.userTerms.mu.Unlock()
-	d.emit(terminalUpdatedEvent, map[string]any{
-		"sessionId": sessionID,
-		"name":      name,
-	})
+	d.userTermCoalescer(sessionID, name).TriggerNow()
 }
 
 func (d *desktopApp) startUserShell(sessionID string) (string, string) {
@@ -179,8 +175,9 @@ func (d *desktopApp) startUserShell(sessionID string) (string, string) {
 		}
 		ut.finalize(status, code)
 		_ = sess.Close()
+		d.stopUserTermCoalescer(sessionID, name)
 		d.removeUserShell(sessionID, ut)
-		d.emitUserTermUpdateNow(sessionID, name)
+		d.handleTerminalRemoved(sessionID, name)
 	}()
 
 	d.emitUserTermUpdateNow(sessionID, name)
@@ -219,6 +216,29 @@ func (ut *userTerminal) finalize(status string, exitCode int) {
 }
 
 func (ut *userTerminal) snapshot() *TerminalSnapshotVO {
+	return ut.captureSnapshot(true)
+}
+
+func (ut *userTerminal) renderSnapshot() *TerminalSnapshotVO {
+	return ut.captureSnapshot(false)
+}
+
+func (ut *userTerminal) plainText() string {
+	ut.mu.Lock()
+	if ut.finalSnap != nil {
+		p := ut.finalSnap.Plain
+		ut.mu.Unlock()
+		return p
+	}
+	ut.mu.Unlock()
+	p, err := ut.sess.PlainText()
+	if err != nil {
+		return ""
+	}
+	return p
+}
+
+func (ut *userTerminal) captureSnapshot(includePlain bool) *TerminalSnapshotVO {
 	ut.mu.Lock()
 	if ut.finalSnap != nil {
 		copied := *ut.finalSnap
@@ -227,7 +247,15 @@ func (ut *userTerminal) snapshot() *TerminalSnapshotVO {
 	}
 	ut.mu.Unlock()
 
-	raw, err := ut.sess.Snapshot()
+	var (
+		raw termvt.Snapshot
+		err error
+	)
+	if includePlain {
+		raw, err = ut.sess.Snapshot()
+	} else {
+		raw, err = ut.sess.RenderSnapshot()
+	}
 	if err != nil {
 		return nil
 	}
@@ -344,8 +372,9 @@ func (d *desktopApp) stopUserShell(sessionID, name string) (string, bool) {
 		return "", false
 	}
 	ut.finalize("killed", -1)
+	d.stopUserTermCoalescer(sessionID, name)
 	d.removeUserShell(sessionID, ut)
-	d.emitUserTermUpdateNow(sessionID, name)
+	d.handleTerminalRemoved(sessionID, name)
 	// Closing the pty waits for the child to exit (up to termvt's 2s grace before SIGKILL), and
 	// the reader's click must not: the tab is gone from the list already, so the process goes
 	// down in the background.
@@ -371,12 +400,13 @@ func (d *desktopApp) dismissUserShell(sessionID, name string) (bool, bool) {
 	d.userTerms.bySess[sessionID] = append(list[:idx], list[idx+1:]...)
 	d.userTerms.mu.Unlock()
 
+	d.stopUserTermCoalescer(sessionID, name)
 	if ut.running.Load() {
 		ut.finalize("killed", -1)
 		// Same reason as stopUserShell: the wait for the child belongs off the click's path.
 		go func() { _ = ut.sess.Close() }()
 	}
-	d.emitUserTermUpdateNow(sessionID, name)
+	d.handleTerminalRemoved(sessionID, name)
 	return true, true
 }
 
@@ -389,10 +419,10 @@ func (d *desktopApp) closeAllUserTerminals() {
 		all = append(all, list...)
 	}
 	d.userTerms.bySess = nil
-	for _, t := range d.userTerms.timers {
-		t.Stop()
+	for _, c := range d.userTerms.coalescers {
+		c.Stop()
 	}
-	d.userTerms.timers = nil
+	d.userTerms.coalescers = nil
 	d.userTerms.mu.Unlock()
 
 	for _, ut := range all {

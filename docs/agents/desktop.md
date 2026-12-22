@@ -101,6 +101,7 @@ make desktop-smoke ARGS="-keep"                         # keep the sandbox after
 | 定时任务（侧栏入口、完整页、新建表单、保存后的列表与弹层，以及弹层的 Esc / 按外面就关） | `cron-page` |
 | 定时任务真的跑一轮（`@every` 种子、消息区、会话记录、一次性清理） | `cron-run` |
 | 后台任务面板（状态栏 `.tasks-btn` 按钮与计数、空态、经 `agent:tasks_changed` 实时亮起、单独停止） | `bg-tasks` |
+| 右侧终端面板（⌘J 自动起辅助终端、显式订阅与行级增量推帧、局部 DOM 复用、按需拉纯文本发给 AI） | `terminal-panel` |
 | Agents 面板（状态栏按钮、每个节点的名字/身份/来源/可达性、展开后的 card、刷新是一次真往返） | `agents-panel` |
 | skill 发现 / 目录 | `skill-catalog`、`project-context` |
 | `/` 命令面板的 skill 补全与执行（`/<skill>` 激活、二次调用 directive、`/skill list`） | `skill-command` |

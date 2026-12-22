@@ -84,9 +84,6 @@ export interface State {
     "waiting"?: WaitingNotice[] | null;
 }
 
-/**
- * Tab describes one page target in the managed browser.
- */
 export interface Tab {
     "id": string;
     "title": string;

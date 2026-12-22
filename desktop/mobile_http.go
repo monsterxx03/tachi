@@ -577,6 +577,29 @@ func (m *mobileServer) handleTerminals(w http.ResponseWriter, r *http.Request) {
 	mobileWriteJSON(w, map[string]any{"terminals": svc.ListSessionTerminals(id)})
 }
 
+func (m *mobileServer) handleTerminalPlain(w http.ResponseWriter, r *http.Request) {
+	id, ok := m.requireMobileSession(w, r)
+	if !ok {
+		return
+	}
+	name := r.PathValue("name")
+	if ut := m.desk.findUserShell(id, name); ut != nil {
+		mobileWriteJSON(w, map[string]any{"plain": ut.plainText()})
+		return
+	}
+	a, _ := m.desk.agentOf(id)
+	if a == nil || a.Config.ProcessManager == nil {
+		mobileFail(w, http.StatusNotFound, "no_terminal")
+		return
+	}
+	plain, found := a.Config.ProcessManager.TerminalPlain(name)
+	if !found {
+		mobileFail(w, http.StatusNotFound, "no_terminal")
+		return
+	}
+	mobileWriteJSON(w, map[string]any{"plain": plain})
+}
+
 func (m *mobileServer) handleTerminalSnapshot(w http.ResponseWriter, r *http.Request) {
 	id, ok := m.requireMobileSession(w, r)
 	if !ok {

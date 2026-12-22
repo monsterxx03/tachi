@@ -125,6 +125,12 @@ func TestMobileTerminalEndpoints(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 
+	// On-demand plain text endpoint returns clean plain text without HTML.
+	rec = mobileJSONReq(t, h, "GET", "/v1/sessions/"+s.ID+"/terminals/ask/plain", "tok", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `GOT:yes`) {
+		t.Fatalf("plain = (%d,%s)", rec.Code, rec.Body.String())
+	}
+
 	// Dismiss finished tab.
 	rec = mobileJSONReq(t, h, "DELETE", "/v1/sessions/"+s.ID+"/terminals/ask", "tok", nil)
 	if rec.Code != http.StatusOK {
@@ -133,5 +139,9 @@ func TestMobileTerminalEndpoints(t *testing.T) {
 	rec = mobileJSONReq(t, h, "GET", "/v1/sessions/"+s.ID+"/terminals/ask", "tok", nil)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("after dismiss = %d, want 404", rec.Code)
+	}
+	rec = mobileJSONReq(t, h, "GET", "/v1/sessions/"+s.ID+"/terminals/ask/plain", "tok", nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("plain after dismiss = %d, want 404", rec.Code)
 	}
 }

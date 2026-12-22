@@ -481,15 +481,29 @@ func (s *Screen) VT() (string, error) {
 // mouse reporting state under a single lock so concurrent writes or resizes
 // cannot produce a torn view.
 func (s *Screen) Snapshot() (ScreenSnapshot, error) {
+	return s.snapshot(true)
+}
+
+// RenderSnapshot captures the styled HTML screen and metadata without formatting
+// plain text, cutting WASM work in half for live UI frame pushes.
+func (s *Screen) RenderSnapshot() (ScreenSnapshot, error) {
+	return s.snapshot(false)
+}
+
+func (s *Screen) snapshot(includePlain bool) (ScreenSnapshot, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return ScreenSnapshot{}, ErrClosed
 	}
 	ctx := context.Background()
-	plain, err := s.formatWithLocked(ctx, s.fmtPlain)
-	if err != nil {
-		return ScreenSnapshot{}, err
+	var plain string
+	if includePlain {
+		var err error
+		plain, err = s.formatWithLocked(ctx, s.fmtPlain)
+		if err != nil {
+			return ScreenSnapshot{}, err
+		}
 	}
 	html, err := s.formatWithLocked(ctx, s.fmtHTML)
 	if err != nil {

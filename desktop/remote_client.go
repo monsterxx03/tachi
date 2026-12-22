@@ -588,6 +588,46 @@ func (s *AgentService) RemoteListTerminals(hostID, sessionID string) ([]Terminal
 	return out.Terminals, ""
 }
 
+// RemoteWatchTerminal subscribes or unsubscribes the remote host's WebSocket
+// to live terminal frame pushes for (sessionID, name). Empty sessionID or name
+// unwatches.
+func (s *AgentService) RemoteWatchTerminal(hostID, sessionID, name string) string {
+	c := s.desk.liveRemoteConn(hostID)
+	if c == nil {
+		if sessionID == "" || name == "" {
+			return "ok"
+		}
+		host, err := s.desk.remoteHostByID(hostID)
+		if err != nil {
+			return remoteReason(err)
+		}
+		c, err = s.desk.remoteConnection(host)
+		if err != nil {
+			return remoteReason(err)
+		}
+	}
+	if err := c.watchTerminal(sessionID, name); err != nil {
+		return remoteReason(err)
+	}
+	return "ok"
+}
+
+// RemoteTerminalPlain returns only the clean plain text of one terminal on that
+// machine (fetched on demand for Copy and Quote-to-AI).
+func (s *AgentService) RemoteTerminalPlain(hostID, sessionID, name string) (string, string) {
+	e, _, why := s.remoteEndpoint(hostID)
+	if why != "" {
+		return "", why
+	}
+	var out struct {
+		Plain string `json:"plain"`
+	}
+	if err := e.call(context.Background(), http.MethodGet, terminalPath(sessionID, name, "/plain"), nil, &out); err != nil {
+		return "", remoteReason(err)
+	}
+	return out.Plain, ""
+}
+
 // RemoteTerminalSnapshot returns the live or archived screen of one terminal on that machine.
 func (s *AgentService) RemoteTerminalSnapshot(hostID, sessionID, name string) (*TerminalSnapshotVO, string) {
 	e, _, why := s.remoteEndpoint(hostID)
@@ -619,9 +659,15 @@ func (s *AgentService) RemoteStartShell(hostID, sessionID string) (StartShellRes
 	return StartShellResultVO{Name: out.Name}, ""
 }
 
-// RemoteWriteTerminal types bytes into a live terminal on that machine. The host applies the
-// same rule as locally: text typed by the reader goes straight in without a permission prompt.
+// RemoteWriteTerminal types bytes into a live terminal on that machine. Uses the
+// live WebSocket when connected (zero HTTP round-trip, matching mobile) and falls
+// back to HTTP POST otherwise.
 func (s *AgentService) RemoteWriteTerminal(hostID, sessionID, name, data string) string {
+	if c := s.desk.liveRemoteConn(hostID); c != nil {
+		if err := c.sendTerminalInput(sessionID, name, data); err == nil {
+			return "ok"
+		}
+	}
 	e, _, why := s.remoteEndpoint(hostID)
 	if why != "" {
 		return why

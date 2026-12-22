@@ -99,6 +99,8 @@ interface ChatPaneProps {
   loadCommands: MobileApi['loadCommands'];
   dismissNotice: MobileApi['dismissNotice'];
   sendTerminalInput: MobileApi['sendTerminalInput'];
+  watchTerminal: MobileApi['watchTerminal'];
+  subscribeTerminalEvents: MobileApi['subscribeTerminalEvents'];
   cronAction: MobileApi['cronAction'];
   decide: MobileApi['decide'];
   answer: MobileApi['answer'];
@@ -155,6 +157,8 @@ const ChatPane = memo(function ChatPane({
   loadCommands,
   dismissNotice,
   sendTerminalInput,
+  watchTerminal,
+  subscribeTerminalEvents,
   cronAction,
   decide,
   answer,
@@ -476,10 +480,11 @@ const ChatPane = memo(function ChatPane({
               sessionId={openId}
               entries={terminalEntries}
               loaded={terminalsLoaded}
-              terminalVersion={chat.terminalVersion}
               initialName={terminalTarget}
               onRefreshList={refreshTerminals}
               onSendInput={sendTerminalInput}
+              onWatchTerminal={watchTerminal}
+              onSubscribeTerminalEvents={subscribeTerminalEvents}
               onQuoteToChat={onQuoteFromTerminal}
               onClose={onCloseTerminal}
             />
@@ -495,10 +500,11 @@ const ChatPane = memo(function ChatPane({
         sessionId={openId}
         entries={terminalEntries}
         loaded={terminalsLoaded}
-        terminalVersion={chat.terminalVersion}
         initialName={terminalTarget}
         onRefreshList={refreshTerminals}
         onSendInput={sendTerminalInput}
+        onWatchTerminal={watchTerminal}
+        onSubscribeTerminalEvents={subscribeTerminalEvents}
         onQuoteToChat={onQuoteFromTerminal}
         onClose={onCloseTerminal}
       />
@@ -767,6 +773,8 @@ function Shell() {
     loadCommands: m.loadCommands,
     dismissNotice: m.dismissNotice,
     sendTerminalInput: m.sendTerminalInput,
+    watchTerminal: m.watchTerminal,
+    subscribeTerminalEvents: m.subscribeTerminalEvents,
     cronAction: m.cronAction,
     decide: m.decide,
     answer: m.answer,

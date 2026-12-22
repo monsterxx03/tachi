@@ -13,7 +13,7 @@ import { ArrowDown, Check, Copy, Lock, MessageSquarePlus, Plus, Shield, Square, 
 import {
   AgentService,
   type TerminalEntryVO,
-  type TerminalSnapshotVO,
+  type TerminalFrameVO,
 } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import { localTerminalBackend, type TerminalBackend } from './terminalapi'
 import { FindBar, FindButton, useFind } from './find'
@@ -52,10 +52,16 @@ const TERMINAL_PANEL_KEY_STEP = 24
 const MAX_AI_QUOTE_LINES = 120
 const MAX_AI_QUOTE_CHARS = 8000
 
-// Cache the last viewed entries/snapshot per session so closing and reopening
+interface CachedTerminalView {
+  frame: TerminalFrameVO
+  style: string
+  rows: string[]
+}
+
+// Cache the last viewed entries/frame per session so closing and reopening
 // the panel with Cmd+J paints the previous tabs and screen immediately instead
-// of flashing through an empty/loading state while RPCs resolve.
-const sessionPanelCache = new Map<string, { entries: TerminalEntryVO[]; snapshots: Map<string, TerminalSnapshotVO> }>()
+// of flashing through an empty/loading state while watch() resolves.
+const sessionPanelCache = new Map<string, { entries: TerminalEntryVO[]; frames: Map<string, CachedTerminalView> }>()
 
 function getCachedSession(sid: string) {
   if (!sid) return undefined
@@ -64,16 +70,16 @@ function getCachedSession(sid: string) {
 
 function setCachedEntries(sid: string, entries: TerminalEntryVO[]) {
   if (!sid) return
-  const cur = sessionPanelCache.get(sid) ?? { entries: [], snapshots: new Map() }
+  const cur = sessionPanelCache.get(sid) ?? { entries: [], frames: new Map() }
   cur.entries = entries
   sessionPanelCache.set(sid, cur)
 }
 
-function setCachedSnapshot(sid: string, name: string, snap: TerminalSnapshotVO | null) {
+function setCachedFrame(sid: string, name: string, view: CachedTerminalView | null) {
   if (!sid || !name) return
-  const cur = sessionPanelCache.get(sid) ?? { entries: [], snapshots: new Map() }
-  if (snap) cur.snapshots.set(name, snap)
-  else cur.snapshots.delete(name)
+  const cur = sessionPanelCache.get(sid) ?? { entries: [], frames: new Map() }
+  if (view) cur.frames.set(name, view)
+  else cur.frames.delete(name)
   sessionPanelCache.set(sid, cur)
 }
 const MIN_TERM_COLS = 20
@@ -105,7 +111,7 @@ function trimTerminalQuote(plain: string): string {
   return out
 }
 
-function terminalSourceLabel(snap: Pick<TerminalSnapshotVO, 'name' | 'kind' | 'dir'>): string {
+function terminalSourceLabel(snap: Pick<TerminalFrameVO, 'name' | 'kind' | 'dir'>): string {
   if (snap.kind === 'shell') {
     return snap.dir ? `辅助终端 ${snap.name} (${snap.dir})` : `辅助终端 ${snap.name}`
   }
@@ -177,32 +183,77 @@ function wrapRowCells(row: string): string {
   })
 }
 
-// libghostty-vt's HTML formatter wraps the rows in one or more top-level
-// <div style="font-family: monospace; white-space: pre;"> blocks. A block
-// boundary replaces the newline between rows (it is a row boundary, not a
-// visual break), so it must become '\n' before rows are split — otherwise the
-// next block's open tag leaks into a row, nests as an extra block box, and
-// pushes every row below it down by one line height (the cursor overlay is
-// placed by row index, so it drifts above the text).
-const ROOT_DIV_OPEN = '<div style="font-family: monospace; white-space: pre;">'
-const ROOT_DIV_BOUNDARY = `</div>${ROOT_DIV_OPEN}`
+// Strip HTML tags and decode entities from a single row when measuring progress
+// bar text width (only invoked when cursorX === 0).
+function stripRowHTML(row: string): string {
+  if (!row) return ''
+  return row
+    .replace(/<[^>]*>/g, '')
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)))
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&')
+}
 
-// Wrap each newline-delimited row of libghostty-vt's HTML output in a fixed-height
-// block row so fallback fonts (symbols, CJK, emoji) never alter row heights or
-// cause scrollback lines to peek above the top after Ctrl+L / clear.
-function formatTerminalRowsHTML(html: string): { html: string; rowCount: number } {
-  if (!html) return { html: '', rowCount: 0 }
-  const match = html.match(/^([\s\S]*?<\/style>)([\s\S]*)$/)
-  if (!match) return { html, rowCount: 0 }
-  const [, prefix, wrapped] = match
-  const openTag = wrapped.slice(0, ROOT_DIV_OPEN.length)
-  if (openTag !== ROOT_DIV_OPEN || !wrapped.endsWith('</div>')) return { html, rowCount: 0 }
-  const body = wrapped.slice(ROOT_DIV_OPEN.length, -'</div>'.length).split(ROOT_DIV_BOUNDARY).join('\n')
-  const parts = body.split('\n')
-  const rows = parts
-    .map((row) => `<div class="terminal-row">${row ? wrapRowCells(row) : '<br>'}</div>`)
-    .join('')
-  return { html: `${prefix}${ROOT_DIV_OPEN}${rows}</div>`, rowCount: parts.length }
+function renderRowInnerHTML(raw: string): string {
+  return raw ? wrapRowCells(raw) : '<br>'
+}
+
+function createRowElement(raw: string): HTMLDivElement {
+  const div = document.createElement('div')
+  div.className = 'terminal-row'
+  div.innerHTML = renderRowInnerHTML(raw)
+  return div
+}
+
+function paintAllRows(host: HTMLDivElement, rows: string[]) {
+  if (rows.length === 0) {
+    host.textContent = ''
+    return
+  }
+  const tpl = document.createElement('template')
+  let html = ''
+  for (let i = 0; i < rows.length; i++) {
+    html += `<div class="terminal-row">${renderRowInnerHTML(rows[i])}</div>`
+  }
+  tpl.innerHTML = html
+  host.replaceChildren(tpl.content)
+}
+
+function applyRowDiffToDOM(
+  host: HTMLDivElement,
+  dropTop: number,
+  totalRows: number,
+  patches: Array<{ i: number; h: string }> | null | undefined,
+) {
+  if (dropTop > 0) {
+    let n = Math.min(dropTop, host.childElementCount)
+    while (n > 0 && host.firstElementChild) {
+      host.removeChild(host.firstElementChild)
+      n--
+    }
+  }
+  while (host.childElementCount > totalRows && host.lastElementChild) {
+    host.removeChild(host.lastElementChild)
+  }
+  if (host.childElementCount < totalRows) {
+    const frag = document.createDocumentFragment()
+    for (let i = host.childElementCount; i < totalRows; i++) {
+      frag.appendChild(createRowElement(''))
+    }
+    host.appendChild(frag)
+  }
+  if (patches) {
+    for (const p of patches) {
+      const child = host.children[p.i] as HTMLDivElement | undefined
+      if (child) {
+        child.innerHTML = renderRowInnerHTML(p.h)
+      }
+    }
+  }
 }
 
 function statusLabel(entry: Pick<TerminalEntryVO, 'running' | 'waitingInput' | 'waitingReason' | 'status' | 'exitCode'>): string {
@@ -238,12 +289,13 @@ export const TerminalPanel = memo(function TerminalPanel({
 }) {
   const [entries, setEntries] = useState<TerminalEntryVO[]>(() => getCachedSession(sessionId)?.entries ?? [])
   const [listLoaded, setListLoaded] = useState(() => Boolean(getCachedSession(sessionId)))
-  const [snapshot, setSnapshot] = useState<TerminalSnapshotVO | null>(() => {
+  const initialCachedView = useMemo(() => {
     const cached = getCachedSession(sessionId)
-    if (!cached) return null
-    if (selectedName && cached.snapshots.has(selectedName)) return cached.snapshots.get(selectedName) ?? null
-    return null
-  })
+    if (!cached || !selectedName) return null
+    return cached.frames.get(selectedName) ?? null
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  const [snapshot, setSnapshot] = useState<TerminalFrameVO | null>(() => initialCachedView?.frame ?? null)
+  const [frameTick, setFrameTick] = useState(0)
   const [startingShell, setStartingShell] = useState(false)
   const [stopping, setStopping] = useState(false)
   const [copied, setCopied] = useState(false)
@@ -257,20 +309,34 @@ export const TerminalPanel = memo(function TerminalPanel({
   const panelRef = useRef<HTMLElement>(null)
   const tabstripRef = useRef<HTMLDivElement>(null)
   const screenRef = useRef<HTMLDivElement>(null)
+  const rowsHostRef = useRef<HTMLDivElement>(null)
+  const termStyleRef = useRef<HTMLStyleElement>(null)
   const rulerRef = useRef<HTMLSpanElement>(null)
   const termInputRef = useRef<HTMLTextAreaElement>(null)
   const composingRef = useRef(false)
   const stickBottomRef = useRef(true)
   const switchingTabRef = useRef(false)
-  const writeQueueRef = useRef<Promise<void>>(Promise.resolve())
+  // Row-level state mirrored in refs so incremental frames patch DOM nodes
+  // directly without re-rendering untouched scrollback lines.
+  const rowsRef = useRef<string[]>(initialCachedView?.rows ? initialCachedView.rows.slice() : [])
+  const styleRef = useRef<string>(initialCachedView?.style ?? '')
+  const frameVerRef = useRef<number>(0)
+  const domPaintedKeyRef = useRef<string>('')
+  const domNeedsFullPaintRef = useRef<boolean>(Boolean(initialCachedView))
+  // Leading-edge coalescing input queue: sends immediately when idle and merges
+  // rapid keystrokes that arrive while a write is in flight.
+  const pendingInputRef = useRef<{ sid: string; name: string; buf: string }>({ sid: '', name: '', buf: '' })
+  const inputInFlightRef = useRef(false)
   const lastResizedRef = useRef<{ name: string; cols: number; rows: number } | null>(null)
   const selectedNameRef = useRef(selectedName)
   selectedNameRef.current = selectedName
+  const sessionIdRef = useRef(sessionId)
+  sessionIdRef.current = sessionId
   const entriesRef = useRef(entries)
   entriesRef.current = entries
   const onSelectNameRef = useRef(onSelectName)
   onSelectNameRef.current = onSelectName
-  const snapReqRef = useRef(0)
+  const watchReqRef = useRef(0)
   const [dragging, setDragging] = useState(false)
   const [room, setRoom] = useState(panelRoom)
   const find = useFind(screenRef, '.terminal-html, .terminal-plain', !!snapshot)
@@ -562,23 +628,108 @@ export const TerminalPanel = memo(function TerminalPanel({
     }
   }, [backend])
 
-  const loadSnapshot = useCallback(async (sid: string, name: string) => {
-    const reqId = ++snapReqRef.current
+  const watchTerminalRef = useRef<(sid: string, name: string) => Promise<void>>(async () => {})
+
+  const applyFrame = useCallback((frame: TerminalFrameVO) => {
+    const sid = sessionIdRef.current
+    const curName = selectedNameRef.current
+    if (!sid || !curName || frame.name !== curName) return
+    if (frame.sessionId && frame.sessionId !== sid) return
+
+    const termKey = `${sid}\0${frame.name}`
+    const sameRenderedTerm = domPaintedKeyRef.current === termKey
+
+    if (!frame.full) {
+      if (frameVerRef.current === 0 || frame.baseVersion !== frameVerRef.current) {
+        // Missed a frame or just switched tabs — re-watch to receive a full sync frame.
+        void watchTerminalRef.current(sid, curName)
+        return
+      }
+    }
+
+    frameVerRef.current = frame.version
+
+    if (frame.style !== undefined && frame.style !== null) {
+      styleRef.current = frame.style
+      if (termStyleRef.current && termStyleRef.current.textContent !== frame.style) {
+        termStyleRef.current.textContent = frame.style
+      }
+    }
+
+    const host = rowsHostRef.current
+    if (frame.full) {
+      const nextRows = frame.rowHtml ? frame.rowHtml.slice() : []
+      rowsRef.current = nextRows
+      if (host) {
+        if (termStyleRef.current && termStyleRef.current.textContent !== styleRef.current) {
+          termStyleRef.current.textContent = styleRef.current
+        }
+        paintAllRows(host, nextRows)
+        domPaintedKeyRef.current = termKey
+        domNeedsFullPaintRef.current = false
+      } else {
+        domNeedsFullPaintRef.current = true
+      }
+    } else {
+      const dropTop = frame.dropTop || 0
+      const totalRows = frame.totalRows || 0
+      const curRows = rowsRef.current
+      if (dropTop > 0) curRows.splice(0, dropTop)
+      if (curRows.length > totalRows) curRows.length = totalRows
+      while (curRows.length < totalRows) curRows.push('')
+      if (frame.patches) {
+        for (const p of frame.patches) {
+          if (p.i >= 0 && p.i < curRows.length) curRows[p.i] = p.h
+        }
+      }
+      if (host && sameRenderedTerm && !domNeedsFullPaintRef.current) {
+        applyRowDiffToDOM(host, dropTop, totalRows, frame.patches)
+      } else if (host) {
+        if (termStyleRef.current && termStyleRef.current.textContent !== styleRef.current) {
+          termStyleRef.current.textContent = styleRef.current
+        }
+        paintAllRows(host, curRows)
+        domPaintedKeyRef.current = termKey
+        domNeedsFullPaintRef.current = false
+      } else {
+        domNeedsFullPaintRef.current = true
+      }
+    }
+
+    setCachedFrame(sid, frame.name, {
+      frame,
+      style: styleRef.current,
+      rows: rowsRef.current.slice(),
+    })
+    setSnapshot(frame)
+    setFrameTick((t) => t + 1)
+  }, [])
+
+  const watchTerminal = useCallback(async (sid: string, name: string) => {
+    const reqId = ++watchReqRef.current
     if (!sid || !name) {
       switchingTabRef.current = false
+      frameVerRef.current = 0
+      rowsRef.current = []
+      styleRef.current = ''
+      domPaintedKeyRef.current = ''
+      domNeedsFullPaintRef.current = false
+      backend.unwatch()
       setSnapshot(null)
       return
     }
     try {
-      const snap = await backend.snapshot(sid, name)
-      if (snapReqRef.current !== reqId) return
-      setCachedSnapshot(sid, name, snap ?? null)
-      setSnapshot(snap ?? null)
+      const initial = await backend.watch(sid, name)
+      if (watchReqRef.current !== reqId) return
+      if (initial) {
+        applyFrame(initial)
+      }
     } catch {
       switchingTabRef.current = false
       /* transient error */
     }
-  }, [backend])
+  }, [backend, applyFrame])
+  watchTerminalRef.current = watchTerminal
 
   // Initial load and reload on session switch only (never on tab switch).
   // Opening the terminal panel with no auxiliary terminal yet starts one by itself — the panel is
@@ -589,10 +740,25 @@ export const TerminalPanel = memo(function TerminalPanel({
     stickBottomRef.current = true
     switchingTabRef.current = true
     lastResizedRef.current = null
+    pendingInputRef.current = { sid: '', name: '', buf: '' }
     const cached = getCachedSession(sessionId)
     setEntries(cached?.entries ?? [])
     setListLoaded(Boolean(cached))
-    setSnapshot(selectedNameRef.current ? cached?.snapshots.get(selectedNameRef.current) ?? null : null)
+    const cachedView = selectedNameRef.current ? cached?.frames.get(selectedNameRef.current) ?? null : null
+    if (cachedView) {
+      rowsRef.current = cachedView.rows.slice()
+      styleRef.current = cachedView.style
+      frameVerRef.current = 0
+      domNeedsFullPaintRef.current = true
+      setSnapshot(cachedView.frame)
+    } else {
+      rowsRef.current = []
+      styleRef.current = ''
+      frameVerRef.current = 0
+      domPaintedKeyRef.current = ''
+      domNeedsFullPaintRef.current = false
+      setSnapshot(null)
+    }
     setInputErr('')
     let alive = true
     void (async () => {
@@ -602,41 +768,82 @@ export const TerminalPanel = memo(function TerminalPanel({
     return () => { alive = false }
   }, [sessionId, loadList])
 
-  // Load snapshot whenever the selected terminal changes, keeping the prior
-  // screen visible until the new snapshot arrives to avoid empty-state flashes.
+  // Watch the selected terminal so the backend pushes live row diffs; unwatch
+  // automatically when the panel closes or switches away.
   useEffect(() => {
     stickBottomRef.current = true
     switchingTabRef.current = true
     lastResizedRef.current = null
+    pendingInputRef.current = { sid: '', name: '', buf: '' }
+    frameVerRef.current = 0
     setInputErr('')
-    if (!selectedName) {
+    if (!sessionId || !selectedName) {
       switchingTabRef.current = false
+      rowsRef.current = []
+      styleRef.current = ''
+      domPaintedKeyRef.current = ''
+      domNeedsFullPaintRef.current = false
+      backend.unwatch()
       setSnapshot(null)
       return
     }
-    const cachedSnap = getCachedSession(sessionId)?.snapshots.get(selectedName)
-    if (cachedSnap) setSnapshot(cachedSnap)
-    void loadSnapshot(sessionId, selectedName)
-  }, [sessionId, selectedName, loadSnapshot])
-
-  // Live updates pushed from the backend (local events, or the remote machine's
-  // terminal_updated). The handler reads the latest render's state through a ref so the
-  // subscription does not churn on every output tick.
-  const liveEventRef = useRef<(sid: string, name: string, refreshOnly: boolean) => void>(() => {})
-  liveEventRef.current = (sid, name, refreshOnly) => {
-    if (!sessionId || (sid && sid !== sessionId)) return
-    void loadList(sessionId)
-    if (!refreshOnly && !selectedName) {
-      if (name) onSelectName(name)
-      return
+    const cachedView = getCachedSession(sessionId)?.frames.get(selectedName)
+    if (cachedView) {
+      rowsRef.current = cachedView.rows.slice()
+      styleRef.current = cachedView.style
+      domNeedsFullPaintRef.current = true
+      setSnapshot(cachedView.frame)
+      setFrameTick((t) => t + 1)
     }
-    if (selectedName && (refreshOnly || name === selectedName)) void loadSnapshot(sessionId, selectedName)
+    void watchTerminal(sessionId, selectedName)
+    return () => {
+      backend.unwatch()
+    }
+  }, [sessionId, selectedName, watchTerminal, backend])
+
+  // Live frames, close notices, and list changes pushed from the backend.
+  const eventHandlersRef = useRef({
+    onFrame: (_frame: TerminalFrameVO) => {},
+    onClosed: (_sid: string, _name: string) => {},
+    onListChanged: (_sid: string, _name: string) => {},
+    onRefresh: (_sid: string) => {},
+  })
+  eventHandlersRef.current = {
+    onFrame: (frame) => {
+      applyFrame(frame)
+    },
+    onClosed: (sid, name) => {
+      if (!sessionId || (sid && sid !== sessionId)) return
+      if (name && name === selectedName) {
+        frameVerRef.current = 0
+        rowsRef.current = []
+        setCachedFrame(sessionId, name, null)
+        setSnapshot(null)
+      }
+      void loadList(sessionId)
+    },
+    onListChanged: (sid, name) => {
+      if (!sessionId || (sid && sid !== sessionId)) return
+      void loadList(sessionId)
+      if (!selectedName && name) {
+        onSelectName(name)
+      }
+    },
+    onRefresh: (sid) => {
+      if (!sessionId || (sid && sid !== sessionId)) return
+      void loadList(sessionId)
+      if (selectedName) {
+        void watchTerminal(sessionId, selectedName)
+      }
+    },
   }
   useEffect(() => {
-    return backend.subscribe(
-      (sid, name) => liveEventRef.current(sid, name, false),
-      (sid) => liveEventRef.current(sid, '', true),
-    )
+    return backend.subscribe({
+      onFrame: (f) => eventHandlersRef.current.onFrame(f),
+      onClosed: (sid, name) => eventHandlersRef.current.onClosed(sid, name),
+      onListChanged: (sid, name) => eventHandlersRef.current.onListChanged(sid, name),
+      onRefresh: (sid) => eventHandlersRef.current.onRefresh(sid),
+    })
   }, [backend])
 
   // Measure monospace cell dimensions and available grid cols/rows whenever
@@ -710,19 +917,26 @@ export const TerminalPanel = memo(function TerminalPanel({
     const timer = window.setTimeout(async () => {
       lastResizedRef.current = { name: termName, cols: targetCols, rows: targetRows }
       try {
-        const res = await backend.resize(sessionId, termName, targetCols, targetRows)
-        if (res === 'ok') {
-          void loadSnapshot(sessionId, termName)
-        }
+        await backend.resize(sessionId, termName, targetCols, targetRows)
       } catch {
         /* ignore transient resize failures */
       }
     }, RESIZE_DEBOUNCE_MS)
     return () => window.clearTimeout(timer)
-  }, [sessionId, snapshot?.name, snapshot?.interactive, snapshot?.cols, snapshot?.rows, metrics.cols, metrics.rows, loadSnapshot, backend])
+  }, [sessionId, snapshot?.name, snapshot?.interactive, snapshot?.cols, snapshot?.rows, metrics.cols, metrics.rows, backend])
 
-  // Auto-scroll to bottom when new output arrives unless the user scrolled up.
+  // Paint initial/switched terminal rows once the host div mounts, and keep the
+  // viewport pinned to bottom unless the user scrolled up.
   useLayoutEffect(() => {
+    const host = rowsHostRef.current
+    if (host && snapshot && domNeedsFullPaintRef.current) {
+      if (termStyleRef.current && termStyleRef.current.textContent !== styleRef.current) {
+        termStyleRef.current.textContent = styleRef.current
+      }
+      paintAllRows(host, rowsRef.current)
+      domPaintedKeyRef.current = `${sessionId}\0${snapshot.name}`
+      domNeedsFullPaintRef.current = false
+    }
     const el = screenRef.current
     if (!el) return
     if (stickBottomRef.current) {
@@ -737,7 +951,7 @@ export const TerminalPanel = memo(function TerminalPanel({
         switchingTabRef.current = false
       })
     }
-  }, [snapshot?.name, snapshot?.html, snapshot?.plain, snapshot?.scrollbackRows, metrics.h, metrics.viewH])
+  }, [sessionId, snapshot, frameTick, metrics.h, metrics.viewH])
 
   // Auto-focus direct terminal input when the panel opens, switches to an
   // interactive terminal, or a terminal starts waiting for user input.
@@ -806,27 +1020,41 @@ export const TerminalPanel = memo(function TerminalPanel({
     }
   }, [shownWidth, onResizeCommit])
 
-  // Serialize writes in strict FIFO order so rapid typing never reorders bytes.
-  const sendRawInput = useCallback((data: string, refreshNow = false) => {
-    if (!sessionId || !snapshot?.name || !snapshot.interactive || !data) return Promise.resolve()
-    const sid = sessionId
-    const termName = snapshot.name
+  // Leading-edge coalescing input queue: sends immediately when idle (0ms delay),
+  // and merges any keystrokes typed while a write is in flight into the next batch.
+  const drainInput = useCallback(async () => {
+    if (inputInFlightRef.current) return
+    inputInFlightRef.current = true
+    try {
+      while (pendingInputRef.current.buf) {
+        const { sid, name, buf } = pendingInputRef.current
+        pendingInputRef.current.buf = ''
+        const res = await backend.write(sid, name, buf)
+        if (res && res !== 'ok') {
+          setInputErr(res)
+          pendingInputRef.current.buf = ''
+          break
+        }
+      }
+    } catch {
+      pendingInputRef.current.buf = ''
+    } finally {
+      inputInFlightRef.current = false
+    }
+  }, [backend])
+
+  const sendRawInput = useCallback((data: string) => {
+    if (!sessionId || !snapshot?.name || !snapshot.interactive || !data) return
     stickBottomRef.current = true
     setInputErr('')
-    const next = writeQueueRef.current.then(async () => {
-      const res = await backend.write(sid, termName, data)
-      if (res && res !== 'ok') {
-        setInputErr(res)
-        return
-      }
-      if (refreshNow) {
-        void loadSnapshot(sid, termName)
-        void loadList(sid)
-      }
-    })
-    writeQueueRef.current = next.catch(() => {})
-    return next
-  }, [sessionId, snapshot?.name, snapshot?.interactive, loadSnapshot, loadList, backend])
+    const cur = pendingInputRef.current
+    if (cur.sid === sessionId && cur.name === snapshot.name) {
+      cur.buf += data
+    } else {
+      pendingInputRef.current = { sid: sessionId, name: snapshot.name, buf: data }
+    }
+    void drainInput()
+  }, [sessionId, snapshot?.name, snapshot?.interactive, drainInput])
 
   // Direct typing handlers on the hidden <textarea> anchored at the terminal cursor.
   const handleTermKeyDown = useCallback((e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -966,12 +1194,8 @@ export const TerminalPanel = memo(function TerminalPanel({
   const handleTogglePrivacy = useCallback(async () => {
     if (!sessionId || !snapshot?.name || !snapshot.running) return
     const next = !snapshot.privacy
-    const res = await backend.privacy(sessionId, snapshot.name, next)
-    if (res === 'ok') {
-      void loadSnapshot(sessionId, snapshot.name)
-      void loadList(sessionId)
-    }
-  }, [sessionId, snapshot, loadSnapshot, loadList, backend])
+    await backend.privacy(sessionId, snapshot.name, next)
+  }, [sessionId, snapshot, backend])
 
   const handleNewShell = useCallback(async () => {
     if (!sessionId || startingShell) return
@@ -986,30 +1210,32 @@ export const TerminalPanel = memo(function TerminalPanel({
       if (res?.name) {
         onSelectName(res.name)
         await loadList(sessionId)
-        await loadSnapshot(sessionId, res.name)
         window.setTimeout(() => termInputRef.current?.focus({ preventScroll: true }), 30)
       }
     } finally {
       setStartingShell(false)
     }
-  }, [sessionId, startingShell, onSelectName, loadList, loadSnapshot, backend])
+  }, [sessionId, startingShell, onSelectName, loadList, backend])
   handleNewShellRef.current = handleNewShell
 
-  const handleSendToAI = useCallback(() => {
-    if (!snapshot || !onQuoteToComposer || snapshot.privacy || snapshot.echoOff) return
-    const text = trimTerminalQuote(snapshot.plain || '')
+  const handleSendToAI = useCallback(async () => {
+    if (!sessionId || !snapshot || !onQuoteToComposer || snapshot.privacy || snapshot.echoOff) return
+    const plain = await backend.plain(sessionId, snapshot.name).catch(() => '')
+    const text = trimTerminalQuote(plain)
     if (!text) return
     onQuoteToComposer(terminalSourceLabel(snapshot), text)
     setSentToAI(true)
     window.setTimeout(() => setSentToAI(false), 1500)
-  }, [snapshot, onQuoteToComposer])
+  }, [sessionId, snapshot, onQuoteToComposer, backend])
 
-  const handleCopyPlain = useCallback(() => {
-    if (!snapshot?.plain) return
-    copyText(snapshot.plain)
+  const handleCopyPlain = useCallback(async () => {
+    if (!sessionId || !snapshot?.name) return
+    const plain = await backend.plain(sessionId, snapshot.name).catch(() => '')
+    if (!plain) return
+    copyText(plain)
     setCopied(true)
     window.setTimeout(() => setCopied(false), 1500)
-  }, [snapshot?.plain])
+  }, [sessionId, snapshot?.name, backend])
 
   const handleStop = useCallback(async () => {
     if (!snapshot?.name || !snapshot.running || stopping) return
@@ -1019,9 +1245,8 @@ export const TerminalPanel = memo(function TerminalPanel({
     } finally {
       setStopping(false)
       void loadList(sessionId)
-      void loadSnapshot(sessionId, snapshot.name)
     }
-  }, [snapshot, stopping, onStopProcess, loadList, loadSnapshot, sessionId])
+  }, [snapshot, stopping, onStopProcess, loadList, sessionId])
 
   const handleDismiss = useCallback(async (name: string) => {
     if (!sessionId || !name) return
@@ -1030,7 +1255,7 @@ export const TerminalPanel = memo(function TerminalPanel({
     const oldIdx = entries.findIndex((e) => e.name === name)
     const nextList = entries.filter((e) => e.name !== name)
     setCachedEntries(sessionId, nextList)
-    setCachedSnapshot(sessionId, name, null)
+    setCachedFrame(sessionId, name, null)
     setEntries(nextList)
     if (selectedName === name) {
       if (nextList.length > 0) {
@@ -1043,13 +1268,8 @@ export const TerminalPanel = memo(function TerminalPanel({
     }
   }, [sessionId, entries, selectedName, onSelectName, backend])
 
-  const formatted = useMemo(
-    () => (snapshot?.html ? formatTerminalRowsHTML(snapshot.html) : { html: '', rowCount: 0 }),
-    [snapshot?.html],
-  )
-  const formattedHtml = formatted.html
-
-  const canSendToAI = !!(onQuoteToComposer && snapshot && trimTerminalQuote(snapshot.plain || ''))
+  const rowCount = snapshot?.totalRows ?? 0
+  const canSendToAI = !!(onQuoteToComposer && snapshot?.hasOutput)
   const sendBlockedByPrivacy = !!(snapshot?.privacy || snapshot?.echoOff)
 
   const showCursor = !!(
@@ -1063,7 +1283,7 @@ export const TerminalPanel = memo(function TerminalPanel({
   // the rows actually rendered above the cursor so a trimmed HTML can't push the
   // cursor overlay past the last row.
   const effectiveScrollback = snapshot
-    ? Math.max(0, Math.min(snapshot.scrollbackRows, formatted.rowCount > 0 ? formatted.rowCount - 1 - snapshot.cursorY : snapshot.scrollbackRows))
+    ? Math.max(0, Math.min(snapshot.scrollbackRows, rowCount > 0 ? rowCount - 1 - snapshot.cursorY : snapshot.scrollbackRows))
     : 0
   // A program that repaints its line in place (git push progress, curl, ...) writes
   // its text and then returns the cursor to column 0 with \r, waiting for the next
@@ -1072,10 +1292,11 @@ export const TerminalPanel = memo(function TerminalPanel({
   // Keep it at the end of the text it is about to redraw instead.
   const cursorCol = useMemo(() => {
     if (!snapshot || snapshot.cursorX !== 0) return snapshot?.cursorX ?? 0
-    const line = snapshot.plain.split('\n')[effectiveScrollback + snapshot.cursorY]
+    const rawRow = rowsRef.current[effectiveScrollback + snapshot.cursorY] || ''
+    const line = stripRowHTML(rawRow)
     if (!line || line.trim() === '') return 0
     return Math.min(lineDisplayWidth(line), Math.max(0, snapshot.cols - 1))
-  }, [snapshot, effectiveScrollback])
+  }, [snapshot, frameTick, effectiveScrollback])
   const cursorLeft = showCursor ? cursorCol * metrics.w : 0
   const cursorTop = showCursor ? (effectiveScrollback + snapshot.cursorY) * metrics.h : 0
   mouseGeomRef.current = {
@@ -1188,7 +1409,7 @@ export const TerminalPanel = memo(function TerminalPanel({
               {canSendToAI ? (
                 <button
                   className="terminal-icon-btn is-accent"
-                  onClick={handleSendToAI}
+                  onClick={() => void handleSendToAI()}
                   disabled={sendBlockedByPrivacy}
                   title={sendBlockedByPrivacy
                     ? '隐私保护或密码输入期间无法发给 AI'
@@ -1198,10 +1419,10 @@ export const TerminalPanel = memo(function TerminalPanel({
                   <Icon as={sentToAI ? Check : MessageSquarePlus} size={ICON_SM} />
                 </button>
               ) : null}
-              {snapshot.plain ? (
+              {snapshot.hasOutput ? (
                 <button
                   className="terminal-icon-btn"
-                  onClick={handleCopyPlain}
+                  onClick={() => void handleCopyPlain()}
                   title={copied ? '已复制' : '复制终端纯文本'}
                   aria-label="复制终端纯文本"
                 >
@@ -1324,14 +1545,10 @@ export const TerminalPanel = memo(function TerminalPanel({
                     onPaste={handleTermPaste}
                   />
                 ) : null}
-                {formattedHtml ? (
-                  <div
-                    className="terminal-html"
-                    dangerouslySetInnerHTML={{ __html: formattedHtml }}
-                  />
-                ) : (
-                  <pre className="terminal-plain">{snapshot.plain || '（暂无输出）'}</pre>
-                )}
+                <style ref={termStyleRef} />
+                <div className="terminal-html">
+                  <div ref={rowsHostRef} />
+                </div>
                 {showCursor ? (
                   <span
                     className={`terminal-cursor ${termFocused ? 'is-focused' : ''}`}

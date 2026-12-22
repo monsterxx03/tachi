@@ -80,10 +80,27 @@ func TestRemoteTerminalAgainstTheRealInterface(t *testing.T) {
 		return why == "" && snap != nil && snap.Privacy
 	}, 5*time.Second, 25*time.Millisecond)
 
-	// A refusal stays the protocol's own word (the panel turns terminal_failed into a sentence).
+	// Over HTTP fallback (before WS is connected), a refusal stays the protocol's own word.
 	require.Equal(t, "terminal_failed", svc.RemoteWriteTerminal("h1", s.ID, "nope", "x"))
 	if _, why := svc.RemoteTerminalSnapshot("h1", s.ID, "nope"); why != "no_terminal" {
 		t.Fatalf("snapshot of unknown terminal = %q, want no_terminal", why)
+	}
+
+	// RemoteWatchTerminal connects over WS and subscribes; RemoteWriteTerminal then
+	// travels over that live WS (zero HTTP round-trip).
+	require.Equal(t, "ok", svc.RemoteWatchTerminal("h1", s.ID, name))
+	require.Equal(t, "ok", svc.RemoteWriteTerminal("h1", s.ID, name, "ws-key"))
+	require.Eventually(t, func() bool {
+		b, err := os.ReadFile(outFile)
+		return err == nil && strings.Contains(string(b), "ws-key")
+	}, 5*time.Second, 25*time.Millisecond)
+	require.Equal(t, "ok", svc.RemoteWatchTerminal("h1", "", ""))
+
+	// RemoteTerminalPlain fetches clean plain text on demand.
+	_, plainWhy := svc.RemoteTerminalPlain("h1", s.ID, name)
+	require.Empty(t, plainWhy)
+	if _, why := svc.RemoteTerminalPlain("h1", s.ID, "nope"); why != "no_terminal" {
+		t.Fatalf("plain of unknown terminal = %q, want no_terminal", why)
 	}
 
 	// Stop removes a running auxiliary shell from the list; dismissing is idempotent; afterwards

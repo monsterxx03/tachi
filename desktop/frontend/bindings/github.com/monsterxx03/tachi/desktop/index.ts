@@ -105,6 +105,7 @@ export type {
     SettingsSchemaVO,
     StartShellResultVO,
     TerminalEntryVO,
+    TerminalFrameVO,
     TerminalSnapshotVO,
     ToolCallVo,
     TurnChangesVO,

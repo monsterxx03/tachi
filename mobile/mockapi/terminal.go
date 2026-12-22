@@ -36,7 +36,11 @@ type mockTerminal struct {
 	pending       string   // typed line buffer
 	history       []string
 	histIdx       int
+	version       uint64
+	prevRows      []string
 }
+
+const mockTermCSS = `.mock-g{color:#69be8c}.mock-a{color:#e2a556}.mock-c{color:#8cb4de}.mock-d{color:#9da5b4}`
 
 func (t *mockTerminal) entry() map[string]any {
 	return map[string]any{
@@ -60,31 +64,46 @@ func (t *mockTerminal) entry() map[string]any {
 	}
 }
 
-func (t *mockTerminal) snapshot() map[string]any {
+func (t *mockTerminal) plainText() string {
 	plain := strings.Join(t.lines, "\n")
 	if t.Running && t.Kind == "shell" {
 		plain += t.pending
 	}
-	var sb strings.Builder
-	sb.WriteString(`<style>.mock-g{color:#69be8c}.mock-a{color:#e2a556}.mock-c{color:#8cb4de}.mock-d{color:#9da5b4}</style><div class="mock-vt">`)
+	return plain
+}
+
+func (t *mockTerminal) styledRows() (plain string, rows []string) {
+	plain = t.plainText()
 	allLines := strings.Split(plain, "\n")
-	for _, line := range allLines {
+	rows = make([]string, len(allLines))
+	for i, line := range allLines {
 		esc := html.EscapeString(line)
 		switch {
 		case strings.Contains(line, "READY") || strings.Contains(line, "OK") || strings.Contains(line, "PASS"):
-			sb.WriteString(`<span class="mock-g">` + esc + "</span>\n")
+			rows[i] = `<span class="mock-g">` + esc + `</span>`
 		case strings.Contains(line, "Password:") || strings.Contains(line, "[sudo]"):
-			sb.WriteString(`<span class="mock-a">` + esc + "</span>\n")
+			rows[i] = `<span class="mock-a">` + esc + `</span>`
 		case strings.HasPrefix(line, "➜") || strings.HasPrefix(line, "$"):
-			sb.WriteString(`<span class="mock-c">` + esc + "</span>\n")
+			rows[i] = `<span class="mock-c">` + esc + `</span>`
 		default:
-			sb.WriteString(esc + "\n")
+			rows[i] = esc
 		}
+	}
+	return plain, rows
+}
+
+func (t *mockTerminal) snapshot() map[string]any {
+	plain, rows := t.styledRows()
+	var sb strings.Builder
+	sb.WriteString(`<style>` + mockTermCSS + `</style><div class="mock-vt">`)
+	for _, r := range rows {
+		sb.WriteString(r + "\n")
 	}
 	sb.WriteString(`</div>`)
 	out := t.entry()
 	out["cols"] = t.Cols
 	out["rows"] = t.Rows
+	allLines := strings.Split(plain, "\n")
 	lastLine := ""
 	if len(allLines) > 0 {
 		lastLine = allLines[len(allLines)-1]
@@ -96,6 +115,62 @@ func (t *mockTerminal) snapshot() map[string]any {
 	out["plain"] = plain
 	out["html"] = sb.String()
 	return out
+}
+
+func (t *mockTerminal) buildFrames(sessionID string) (full, diff map[string]any, ver uint64) {
+	plain, rows := t.styledRows()
+	allLines := strings.Split(plain, "\n")
+	lastLine := ""
+	if len(allLines) > 0 {
+		lastLine = allLines[len(allLines)-1]
+	}
+	prevVer := t.version
+	t.version++
+	ver = t.version
+
+	hasOutput := strings.TrimSpace(plain) != ""
+	makeBase := func() map[string]any {
+		out := t.entry()
+		out["sessionId"] = sessionID
+		out["cols"] = t.Cols
+		out["rows"] = t.Rows
+		out["cursorX"] = len([]rune(lastLine))
+		out["cursorY"] = max(0, len(allLines)-1)
+		out["cursorVisible"] = t.Running
+		out["scrollbackRows"] = 0
+		out["hasOutput"] = hasOutput
+		out["version"] = ver
+		out["totalRows"] = len(rows)
+		return out
+	}
+
+	full = makeBase()
+	full["full"] = true
+	full["style"] = mockTermCSS
+	full["rowHtml"] = append([]string(nil), rows...)
+
+	if prevVer == 0 || t.prevRows == nil {
+		t.prevRows = append([]string(nil), rows...)
+		return full, full, ver
+	}
+
+	patches := make([]map[string]any, 0)
+	for i, r := range rows {
+		if i >= len(t.prevRows) || t.prevRows[i] != r {
+			patches = append(patches, map[string]any{"i": i, "h": r})
+		}
+	}
+	t.prevRows = append([]string(nil), rows...)
+
+	if len(rows) > 8 && len(patches) > len(rows)/2 {
+		return full, full, ver
+	}
+	diff = makeBase()
+	diff["baseVersion"] = prevVer
+	if len(patches) > 0 {
+		diff["patches"] = patches
+	}
+	return full, diff, ver
 }
 
 func seedMockTerminals() map[string][]*mockTerminal {
@@ -168,7 +243,73 @@ func seedMockTerminals() map[string][]*mockTerminal {
 }
 
 func (s *Server) notifyTerminal(sessionID, name string) {
-	s.broadcast(sessionID, Event{Type: "terminal_updated", Name: name})
+	s.mu.Lock()
+	t := s.findMockTerminal(sessionID, name)
+	var full, diff map[string]any
+	var ver uint64
+	if t != nil {
+		full, diff, ver = t.buildFrames(sessionID)
+	}
+	targets := make([]*client, 0, len(s.clients))
+	for c := range s.clients {
+		targets = append(targets, c)
+	}
+	s.mu.Unlock()
+
+	if t == nil {
+		for _, c := range targets {
+			if ok, _ := c.watching(sessionID, name); ok {
+				c.setWatch("", "")
+				c.enqueueEvent(Event{Type: "term_closed", SessionID: sessionID, Name: name})
+			}
+		}
+		s.broadcast(sessionID, Event{Type: "terminals_changed", Name: name})
+		return
+	}
+
+	for _, c := range targets {
+		ok, lastVer := c.watching(sessionID, name)
+		if !ok {
+			continue
+		}
+		frame := full
+		if diff != nil && lastVer > 0 && lastVer == ver-1 {
+			frame = diff
+		}
+		c.setWatchVer(sessionID, name, ver)
+		c.enqueueEvent(Event{Type: "term_frame", Frame: frame})
+	}
+	s.broadcast(sessionID, Event{Type: "terminals_changed", Name: name})
+}
+
+func (s *Server) sendInitialMockTermFrame(c *client, sessionID, name string) {
+	s.mu.Lock()
+	t := s.findMockTerminal(sessionID, name)
+	if t == nil {
+		s.mu.Unlock()
+		c.setWatch("", "")
+		c.enqueueEvent(Event{Type: "term_closed", SessionID: sessionID, Name: name})
+		return
+	}
+	full, _, ver := t.buildFrames(sessionID)
+	s.mu.Unlock()
+	c.setWatchVer(sessionID, name, ver)
+	c.enqueueEvent(Event{Type: "term_frame", Frame: full})
+}
+
+func (s *Server) handleTerminalPlain(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	name := r.PathValue("name")
+	s.mu.Lock()
+	t := s.findMockTerminal(id, name)
+	if t == nil {
+		s.mu.Unlock()
+		fail(w, http.StatusNotFound, "no_terminal")
+		return
+	}
+	plain := t.plainText()
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"plain": plain})
 }
 
 func (s *Server) findMockTerminal(sessionID, name string) *mockTerminal {

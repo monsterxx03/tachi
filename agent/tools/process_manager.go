@@ -185,14 +185,14 @@ type ProcessManager struct {
 	onChange func()
 
 	// Optional libghostty-vt terminal backing (opted in by interactive UIs: desktop GUI and TUI).
-	fgTerms      sync.Map // map[string]*fgTerminal (in-flight foreground commands)
-	termMu       sync.Mutex
-	termEnabled  bool
-	termCols     uint16
-	termRows     uint16
-	onTermOutput func(name string)
-	termTimers   map[string]*time.Timer
-	termArchive  []*TerminalSnapshot
+	fgTerms        sync.Map // map[string]*fgTerminal (in-flight foreground commands)
+	termMu         sync.Mutex
+	termEnabled    bool
+	termCols       uint16
+	termRows       uint16
+	onTermOutput   func(name string)
+	termCoalescers map[string]*termvt.Coalescer
+	termArchive    []*TerminalSnapshot
 }
 
 // BindChange points the manager at the callback fired whenever the set of
@@ -573,4 +573,5 @@ func (pm *ProcessManager) KillAll() {
 	if changed {
 		pm.notifyChange()
 	}
+	pm.stopAllTerminalCoalescers()
 }

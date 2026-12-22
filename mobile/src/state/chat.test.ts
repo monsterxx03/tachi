@@ -295,10 +295,10 @@ describe('applyEvent —— 即时命令输出不因快照重读而消失', () =
     expect(st.notices[2].text).toBe('提交已停止');
   });
 
-  it('terminal_updated 会递增 terminalVersion，切会话归零', () => {
+  it('terminals_changed 会递增 terminalVersion，切会话归零', () => {
     let st = applyEvent(emptyChat, { type: 'snapshot', snapshot: snap() }, 'mobile').state;
     expect(st.terminalVersion).toBe(0);
-    st = applyEvent(st, { type: 'terminal_updated', name: 'dev-server' }, 'mobile').state;
+    st = applyEvent(st, { type: 'terminals_changed', name: 'dev-server' }, 'mobile').state;
     expect(st.terminalVersion).toBe(1);
     st = applyEvent(st, { type: 'snapshot', snapshot: snap() }, 'mobile').state;
     expect(st.terminalVersion).toBe(1);

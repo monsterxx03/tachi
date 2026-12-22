@@ -16,7 +16,7 @@ import { deviceLabel } from '../api/label';
 import { parseDeepLink } from '../api/link';
 import type { PickedFile } from '../api/pick';
 import { pairDiscovered } from '../api/discover';
-import type { AwakeState, CommandDef, Panels, PendingMessage, ProjectRef, SessionSummary, UploadedFile } from '../api/types';
+import type { AwakeState, CommandDef, Panels, PendingMessage, ProjectRef, SessionSummary, TerminalFrame, UploadedFile } from '../api/types';
 import { MobileSocket, type WsStatus } from '../api/ws';
 import { commandTitle, FALLBACK_MOBILE_COMMANDS, skipsLocalEcho } from '../ui/slash';
 import { displayOf } from './attach';
@@ -219,6 +219,13 @@ export interface MobileApi {
   dismissNotice: (id: string) => void;
   /** 发送终端按键（优先走 WebSocket，未就绪时自动回退 HTTP） */
   sendTerminalInput: (name: string, data: string) => Promise<boolean>;
+  /** 订阅或取消订阅指定终端的实时画面帧推送（传 null 退订） */
+  watchTerminal: (name: string | null) => boolean;
+  /** 监听当前连接的终端画面帧与关闭通知（不经过 chat state，避免打字触发聊天页重绘） */
+  subscribeTerminalEvents: (handlers: {
+    onFrame: (frame: TerminalFrame) => void;
+    onClosed: (sessionId: string, name: string) => void;
+  }) => () => void;
   /**
    * **当前这一台**的「保持唤醒」开关。null = 还没读到（没配对、那台电脑是旧版本，或者还没请求）。
    * 它是一台机器的值，和「打开着哪段对话」无关。
@@ -272,6 +279,9 @@ export function useMobile(): MobileApi {
   const [error, setError] = useState<string | null>(null);
 
   const socketRef = useRef<MobileSocket | null>(null);
+  const termListenersRef = useRef<
+    Set<{ onFrame: (frame: TerminalFrame) => void; onClosed: (sessionId: string, name: string) => void }>
+  >(new Set());
   // 事件回调里要读到最新的会话 id，用 ref 避开闭包
   const openIdRef = useRef<string | null>(null);
   openIdRef.current = openId;
@@ -710,6 +720,15 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
 
     const sock = new MobileSocket(pairing, {
       onEvent: (ev) => {
+        // 终端画面帧和关闭通知直接交给 TerminalView，不进 chat state，避免打字重绘聊天页。
+        if (ev.type === 'term_frame') {
+          for (const h of termListenersRef.current) h.onFrame(ev.frame);
+          return;
+        }
+        if (ev.type === 'term_closed') {
+          for (const h of termListenersRef.current) h.onClosed(ev.sessionId ?? '', ev.name);
+          return;
+        }
         // 文字先攒着。攒批只在「这一帧里全是文字」时是安全的：快照、工具边界、回合
         // 结束这些事件必须看见它们之前的全部文字，所以下面先 flush 再处理。
         if (ev.type === 'text' || ev.type === 'thinking') {
@@ -1781,6 +1800,26 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
     [pairing, openId],
   );
 
+  const watchTerminal = useCallback(
+    (name: string | null): boolean => {
+      if (!name || !openId) {
+        return socketRef.current?.watchTerminal(null, null) ?? false;
+      }
+      return socketRef.current?.watchTerminal(openId, name) ?? false;
+    },
+    [openId],
+  );
+
+  const subscribeTerminalEvents = useCallback(
+    (handlers: { onFrame: (frame: TerminalFrame) => void; onClosed: (sessionId: string, name: string) => void }) => {
+      termListenersRef.current.add(handlers);
+      return () => {
+        termListenersRef.current.delete(handlers);
+      };
+    },
+    [],
+  );
+
   /** 当前这一台的开关（其余代码用；详情页用 awakeOf 按 key 取） */
   const awake = useMemo(() => {
     const d = devices[activeDevice];
@@ -1864,6 +1903,8 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
     loadCommands,
     dismissNotice,
     sendTerminalInput,
+    watchTerminal,
+    subscribeTerminalEvents,
     awake,
     awakeOf,
     loadAwake,

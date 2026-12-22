@@ -348,6 +348,32 @@ export interface TerminalEntry {
   waitingReason?: string;
 }
 
+export interface TerminalRowPatch {
+  i: number;
+  h: string;
+}
+
+export interface TerminalFrame extends TerminalEntry {
+  sessionId?: string;
+  cols: number;
+  rows: number;
+  cursorX: number;
+  cursorY: number;
+  cursorVisible: boolean;
+  scrollbackRows: number;
+  mouseTracking?: boolean;
+  mouseAnyMotion?: boolean;
+  hasOutput?: boolean;
+  version: number;
+  baseVersion?: number;
+  full?: boolean;
+  style?: string | null;
+  dropTop?: number;
+  totalRows: number;
+  rowHtml?: string[] | null;
+  patches?: TerminalRowPatch[] | null;
+}
+
 export interface TerminalSnapshot extends TerminalEntry {
   cols: number;
   rows: number;
@@ -363,8 +389,12 @@ export interface TerminalSnapshot extends TerminalEntry {
 
 export type ServerEvent =
   | { type: 'snapshot'; snapshot: Snapshot }
-  /** 终端画面、等待输入状态或运行状态变了（按需重拉列表/快照） */
-  | { type: 'terminal_updated'; name: string }
+  /** 终端列表或标签元数据（等待输入、密码、隐私、标题、起停）变了 */
+  | { type: 'terminals_changed'; name?: string }
+  /** 当前正在订阅的终端的画面帧（全量或行级增量） */
+  | { type: 'term_frame'; frame: TerminalFrame }
+  /** 当前正在订阅的终端已结束或被关闭 */
+  | { type: 'term_closed'; sessionId?: string; name: string }
   /** 外部 ACP 代理的计划更新（update_steps / session plan 通知），内容为 SavePlan JSON 参数 */
   | { type: 'plan_updated'; args?: string }
   /**

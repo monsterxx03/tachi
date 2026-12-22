@@ -4802,6 +4802,18 @@ permissions:
 			},
 		},
 		//
+		// terminal-panel: 右侧终端面板（drivers/terminal-panel.js）。⌘J 自动起辅助终端、首帧推送、
+		// 打字后经增量帧局部更新（保留未改动行 DOM 节点引用），以及「发给 AI」按需拉纯文本。
+		{
+			name: "terminal-panel",
+			files: map[string]string{
+				"README.md": "# smoke\n\nterminal-panel scenario\n",
+			},
+			steps: []mockllm.Step{
+				{Reply: textStream("这一场不调模型。", 0)},
+			},
+		},
+		//
 		// bg-tasks: 状态栏后台任务按钮与面板（drivers/bg-tasks.js）。一轮里模型用 Bash background=true
 		// 启动一个后台命令，结束后命令继续在后台跑：窗口未经轮询、仅靠 agent:tasks_changed 就把按钮计数
 		// 抬到 1，点开面板看到名字与命令，点「停止」把它杀掉并回到空态。

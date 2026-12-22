@@ -270,6 +270,7 @@ func (m *mobileServer) handler() http.Handler {
 	mux.HandleFunc("GET /v1/sessions/{id}/plan", m.guard(m.handlePlan))
 	mux.HandleFunc("GET /v1/sessions/{id}/terminals", m.guard(m.handleTerminals))
 	mux.HandleFunc("POST /v1/sessions/{id}/terminals/shell", m.guard(m.handleStartShell))
+	mux.HandleFunc("GET /v1/sessions/{id}/terminals/{name}/plain", m.guard(m.handleTerminalPlain))
 	mux.HandleFunc("GET /v1/sessions/{id}/terminals/{name}", m.guard(m.handleTerminalSnapshot))
 	mux.HandleFunc("POST /v1/sessions/{id}/terminals/{name}/input", m.guard(m.handleTerminalInput))
 	mux.HandleFunc("POST /v1/sessions/{id}/terminals/{name}/resize", m.guard(m.handleTerminalResize))
@@ -465,6 +466,18 @@ type mobileConn struct {
 	lagged chan struct{}
 	gone   chan struct{}
 
+	// Isolated per-connection terminal frame slot: high-frequency terminal
+	// pushes overwrite pending state here instead of entering `out`, so a noisy
+	// terminal on a weak network can never fill the chat queue or trigger lagged.
+	termMu            sync.Mutex
+	termWatchSess     string
+	termWatchName     string
+	termLastSentVer   uint64
+	termPendingFull   *TerminalFrameVO
+	termPendingDiff   *TerminalFrameVO
+	termPendingClosed *termKey
+	termReady         chan struct{}
+
 	mu        sync.Mutex
 	sessionID string
 	closed    bool
@@ -473,11 +486,12 @@ type mobileConn struct {
 
 func newMobileConn(srv *mobileServer, ws *websocket.Conn) *mobileConn {
 	return &mobileConn{
-		srv:    srv,
-		ws:     ws,
-		out:    make(chan []byte, mobileQueue),
-		lagged: make(chan struct{}, 1),
-		gone:   make(chan struct{}),
+		srv:       srv,
+		ws:        ws,
+		out:       make(chan []byte, mobileQueue),
+		lagged:    make(chan struct{}, 1),
+		gone:      make(chan struct{}),
+		termReady: make(chan struct{}, 1),
 	}
 }
 
@@ -554,6 +568,164 @@ func (c *mobileConn) writeLoop() {
 				c.close()
 				return
 			}
+		case <-c.termReady:
+			b := c.popTermWrite()
+			if b == nil {
+				continue
+			}
+			if !c.write(b) {
+				c.close()
+				return
+			}
+		}
+	}
+}
+
+func (c *mobileConn) watchTerminal(sessionID, name string) {
+	c.termMu.Lock()
+	c.termWatchSess = sessionID
+	c.termWatchName = name
+	c.termLastSentVer = 0
+	c.termPendingFull = nil
+	c.termPendingDiff = nil
+	c.termPendingClosed = nil
+	c.termMu.Unlock()
+
+	if sessionID == "" || name == "" || c.srv == nil || c.srv.desk == nil {
+		return
+	}
+	full, _, ok := c.srv.desk.buildTerminalFramePair(sessionID, name, true)
+	if !ok || full == nil {
+		c.enqueueTermClosed(sessionID, name)
+		return
+	}
+	c.enqueueTermFrame(full, full)
+}
+
+func (c *mobileConn) unwatchTerminal() {
+	c.watchTerminal("", "")
+}
+
+func (c *mobileConn) isWatchingTerminal(sessionID, name string) bool {
+	if sessionID == "" || name == "" || c.isClosed() {
+		return false
+	}
+	c.termMu.Lock()
+	defer c.termMu.Unlock()
+	return c.termWatchSess == sessionID && c.termWatchName == name
+}
+
+func (c *mobileConn) enqueueTermFrame(full, diff *TerminalFrameVO) {
+	if c.isClosed() || full == nil {
+		return
+	}
+	c.termMu.Lock()
+	if c.termWatchSess != full.SessionID || c.termWatchName != full.Name {
+		c.termMu.Unlock()
+		return
+	}
+	c.termPendingFull = full
+	c.termPendingDiff = diff
+	c.termPendingClosed = nil
+	c.termMu.Unlock()
+	select {
+	case c.termReady <- struct{}{}:
+	default:
+	}
+}
+
+func (c *mobileConn) enqueueTermClosed(sessionID, name string) {
+	if c.isClosed() {
+		return
+	}
+	c.termMu.Lock()
+	if c.termWatchSess != sessionID || c.termWatchName != name {
+		c.termMu.Unlock()
+		return
+	}
+	c.termWatchSess = ""
+	c.termWatchName = ""
+	c.termLastSentVer = 0
+	c.termPendingFull = nil
+	c.termPendingDiff = nil
+	c.termPendingClosed = &termKey{sessionID: sessionID, name: name}
+	c.termMu.Unlock()
+	select {
+	case c.termReady <- struct{}{}:
+	default:
+	}
+}
+
+func (c *mobileConn) popTermWrite() []byte {
+	c.termMu.Lock()
+	if c.termPendingClosed != nil {
+		k := *c.termPendingClosed
+		c.termPendingClosed = nil
+		c.termMu.Unlock()
+		return mobileMarshal(map[string]any{
+			"type":      mobileEvTermClosed,
+			"sessionId": k.sessionID,
+			"name":      k.name,
+		})
+	}
+	full := c.termPendingFull
+	diff := c.termPendingDiff
+	c.termPendingFull = nil
+	c.termPendingDiff = nil
+	if full == nil {
+		c.termMu.Unlock()
+		return nil
+	}
+	chosen := full
+	if diff != nil && !diff.Full && c.termLastSentVer > 0 && diff.BaseVersion == c.termLastSentVer {
+		chosen = diff
+	}
+	c.termLastSentVer = chosen.Version
+	c.termMu.Unlock()
+	return mobileMarshal(map[string]any{
+		"type":  mobileEvTermFrame,
+		"frame": chosen,
+	})
+}
+
+func (m *mobileServer) hasTermWatcher(sessionID, name string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for c := range m.conns {
+		if c.isWatchingTerminal(sessionID, name) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *mobileServer) pushTermFrame(full, diff *TerminalFrameVO) {
+	if full == nil {
+		return
+	}
+	m.mu.Lock()
+	conns := make([]*mobileConn, 0, len(m.conns))
+	for c := range m.conns {
+		conns = append(conns, c)
+	}
+	m.mu.Unlock()
+	for _, c := range conns {
+		if c.isWatchingTerminal(full.SessionID, full.Name) {
+			c.enqueueTermFrame(full, diff)
+		}
+	}
+}
+
+func (m *mobileServer) notifyTermClosed(sessionID, name string) {
+	m.mu.Lock()
+	conns := make([]*mobileConn, 0, len(m.conns))
+	for c := range m.conns {
+		conns = append(conns, c)
+	}
+	m.mu.Unlock()
+	for _, c := range conns {
+		if c.isWatchingTerminal(sessionID, name) {
+			c.enqueueTermClosed(sessionID, name)
 		}
 	}
 }
@@ -684,6 +856,10 @@ func (c *mobileConn) readLoop(parent context.Context) {
 				svc := &AgentService{desk: c.srv.desk}
 				_ = svc.WriteSessionTerminal(msg.SessionID, msg.Name, msg.Data)
 			}
+		case mobileCmdTermWatch:
+			c.watchTerminal(msg.SessionID, msg.Name)
+		case mobileCmdTermUnwatch:
+			c.unwatchTerminal()
 		}
 	}
 }
@@ -698,6 +874,12 @@ func (c *mobileConn) readLoop(parent context.Context) {
 // running turn is a few dozen small events a second, all of them re-rendering a screen nobody
 // is looking at, which is exactly what makes a swipe in the list stutter.
 func (c *mobileConn) open(sessionID string) {
+	c.mu.Lock()
+	prev := c.sessionID
+	c.mu.Unlock()
+	if prev != sessionID {
+		c.unwatchTerminal()
+	}
 	c.subscribe(sessionID)
 	if sessionID == "" {
 		return

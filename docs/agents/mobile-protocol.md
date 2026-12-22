@@ -67,8 +67,9 @@
 | GET | `/v1/sessions/{id}/tree?path=<绝对路径>` | — | 一层目录的 `DirListing`（`path/root/label/entries/total/truncated/error`，条目是 `FileNodeVO`） |
 | GET | `/v1/sessions/{id}/terminals` | — | `{terminals: [TerminalEntry]}`，这段会话**活着的**终端（运行中的 AI 命令含等输入的，加上辅助终端） |
 | POST | `/v1/sessions/{id}/terminals/shell` | — | `{name}`，在这段会话的工作目录新开一个辅助终端 |
-| GET | `/v1/sessions/{id}/terminals/{name}` | — | `{terminal: TerminalSnapshot}`（不存在是 404 `no_terminal`） |
-| POST | `/v1/sessions/{id}/terminals/{name}/input` | `{data}` | `{ok: true}`，用户本人打进的字节直接放行（含密码、控制键） |
+| GET | `/v1/sessions/{id}/terminals/{name}/plain` | — | `{plain}`，按需拉取去样式的干净纯文本（复制 / 发给 AI 用；实时画面推帧不携带纯文本，不存在是 404 `no_terminal`） |
+| GET | `/v1/sessions/{id}/terminals/{name}` | — | `{terminal: TerminalSnapshot}`（完整带样式与纯文本快照，调试或兜底用；不存在是 404 `no_terminal`） |
+| POST | `/v1/sessions/{id}/terminals/{name}/input` | `{data}` | `{ok: true}`，HTTP 兜底输入（正常连着 WS 时优先走 `term_input`）；用户本人打进的字节直接放行（含密码、控制键） |
 | POST | `/v1/sessions/{id}/terminals/{name}/resize` | `{cols, rows}` | `{ok: true}` |
 | POST | `/v1/sessions/{id}/terminals/{name}/stop` | — | `{message}`，停掉运行中的 AI 任务或辅助终端（辅助终端不会给 AI 发提醒） |
 | DELETE | `/v1/sessions/{id}/terminals/{name}` | — | `{ok: true}`，关掉标签（还活着的辅助终端会被一起停掉） |
@@ -102,7 +103,7 @@
 - **`hostname` 是那台机器自己的名字**（`os.Hostname()`，见 `mobile_http.go`），它和 `name` 不是一回事：`name` 是产品名，每台安装都一样。「记住多台电脑」的手机拿它当默认显示名（去掉 macOS 的 `.local`），用户可以在手机上改名 —— **改名只在手机上生效，协议里没有写回它的端点**。
 - **`deviceId` 是那台机器稳定的身份**（`~/.tachi/machine.json`，随机、首次用到时生成）：手机可以记住好几台电脑，而会话 id 只在一台机器上有意义，所以推送的深链（`tachi://session/<id>?device=<deviceId>`）必须说清是哪一台。它和 `hostname` 不通用：名字会改、地址会变，这个值不变。老配对没有它，下次 ping 时手机把它补上。
 - **文件树按需一层一层读，和桌面同一份逻辑**（`desktop/filetree.go` 的 `listWorkspaceDir`）：`tree` 只列一个目录，路径必须落在会话的某个工作目录里 —— 不在里面是 `403 forbidden`（和预览同一种拒绝），相对路径或没带 `path` 是 `400 bad_request`；`.git` 不列，被 `.gitignore` 忽略的照列（带 `ignored` 规则，手机上灰显）。目录读不了（已被删 / 权限）是 `200` + `error` 一句：路径是被允许的，「读不了」和「不许看」不是一回事。点文件预览复用已有的 `GET /v1/sessions/{id}/preview?path=`，所以文件树本身不新增第二种读文件的权限。
-- **终端只列活着的，画面是完整一屏**：`GET .../terminals` 是运行中的 AI 命令（等输入的也算）加辅助终端；AI 任务一结束就自己消失，结束那屏只有 AI 读快照用，不进这份列表。`TerminalSnapshot` 同时带 `html`（带颜色的画面，给界面画）和 `plain`（去样式的干净文本，给复制 / 发给 AI）；每次拿的都是完整当前状态，不靠补发增量。`mouseTracking` / `mouseAnyMotion` 是程序当前是否在收鼠标事件，`mouse` 端点只在它为真时才有意义；坐标是 0 基格，`action` 0 按 / 1 松 / 2 移动，`button` 1 左 2 右 3 中 4 滚上 5 滚下，`mods` 是 shift=1 ctrl=2 alt=4 meta=8 位掩码，编码（X10/SGR/URxvt/SGR-Pixels）由宿主按程序开的模式决定。终端操作失败统一是 409 `terminal_failed`（终端已结束、没有会话等）。
+- **终端只列活着的，实时画面走显式订阅推帧**：`GET .../terminals` 是运行中的 AI 命令（等输入的也算）加辅助终端；AI 任务一结束就自己消失，结束那屏只有 AI 读快照用，不进这份列表。客户端真正打开某个终端时经 WS 发 `term_watch` 订阅，服务端立刻推一帧全量 `term_frame`，之后只推变动行与样式变化（带 `version`/`baseVersion`；版本号接不上就重发 `term_watch` 拿全量），离开或切走发 `term_unwatch`。实时推帧不带 `plain`，点击复制或发给 AI 时再按需调 `GET .../terminals/{name}/plain`。`mouseTracking` / `mouseAnyMotion` 是程序当前是否在收鼠标事件，`mouse` 端点只在它为真时才有意义；坐标是 0 基格，`action` 0 按 / 1 松 / 2 移动，`button` 1 左 2 右 3 中 4 滚上 5 滚下，`mods` 是 shift=1 ctrl=2 alt=4 meta=8 位掩码，编码（X10/SGR/URxvt/SGR-Pixels）由宿主按程序开的模式决定。终端操作失败统一是 409 `terminal_failed`（终端已结束、没有会话等）。
 - **附件端点不接受路径**：`attachmentId` 就是那次 `SendFile` 调用的 id，只回记录里反查，查不到就是 404。记录里的 `path` 可能是相对的，按那次调用所属会话的工作目录解析。这样「令牌 = 任意文件读取」这个洞从一开始就不存在。
 - **上传过的文件按名字取回来，同样不出这段会话的 `uploads/`**（`GET .../uploads/{name}`）：名字必须是一个路径元素、且文件确实在这段会话的 `uploads/` 里，否则 400 / 404 `no_such_file`。手机用它给气泡里自己发过的图片画缩略图、点开看大图；这和发送时按名字解析是同一条规则，令牌依旧读不到别处的文件。
 - **手机发文件是两步，而且第二步只认名字。** 上传（`POST .../files`）把字节写进**这段会话自己的目录**（`uploads/`，与 `pasted/` 并排：删会话一起删，绝不落进用户的工作区），回的是它存下来的 `name`、大小和 `kind`。发送时 `attachments` 递的就是那个 `name` —— 服务端只在**这段会话的 `uploads/` 里**按名字解析，递一个 `../../x` 或一个不存在的名字都是拒绝（`bad_request` / `no_such_upload`），不是跳过。所以令牌仍然不等于「读那台机器上任意文件」。
@@ -160,11 +161,16 @@
 手机 → {"type":"open","sessionId":"…"}
 服务端 → {"type":"snapshot", …}      ← 先给一份完整快照
 服务端 → {"type":"text", …}          ← 然后是增量
+手机 → {"type":"term_watch","sessionId":"…","name":"…"}   ← 打开/切到某个终端时订阅画面
+服务端 → {"type":"term_frame","frame":{full:true, …}}     ← 立刻推全量帧，之后只推变动行
+手机 → {"type":"term_input","sessionId":"…","name":"…","data":"…"} ← 低延迟按键直发
+手机 → {"type":"term_unwatch"}                            ← 离开终端页退订
 手机 → {"type":"ping"}               ← 每 20 秒
 服务端 → {"type":"pong"}
 ```
 
-- **一次只订阅一个会话**；第二次 `open` 替换订阅。`sessionId` 为**空串**表示「退订，我回列表了」：电脑停掉这条流、不回快照。少了这一步，读者离开的那段对话还在源源不断推过来（一轮在跑就是每秒几十条小事件），全落在一个没人看的画面上 —— 列表页划起来卡，源头往往在这儿。
+- **一次只订阅一个会话**；第二次 `open` 替换订阅，切会话同时自动清除终端画面订阅。`sessionId` 为**空串**表示「退订，我回列表了」：电脑停掉这条流、不回快照。少了这一步，读者离开的那段对话还在源源不断推过来（一轮在跑就是每秒几十条小事件），全落在一个没人看的画面上 —— 列表页划起来卡，源头往往在这儿。
+- **终端推帧与聊天队列隔离**：每条连接单独维护一个「最新待发终端画面槽位」，不占 256 条聊天事件队列。弱网发送跟不上时，新帧直接覆盖槽位并在跳版本时自动改推全量帧，绝不会把聊天连接顶断（`lagged`）。
 - `snapshot` 就是下面那个 `Snapshot`。
 - **只有订阅了某个会话的连接才收它的事件**；例外是 `ask_answered`（很小，且可能属于任何会话）。
 - 两分钟没有心跳就关连接（客户端切前台时重连）。
@@ -190,7 +196,9 @@
 | `usage` / `cost` | 见 `UsageInfo` | 会话金额、缓存命中 |
 | `ask` | `ask` | 新增一条等待（权限或提问） |
 | `ask_answered` | `toolId` | 一条等待已被回答 |
-| `terminal_updated` | `name` | 这段会话的某个终端有新输出、开始等输入或退出了；客户端重读列表和画面（只发给订阅了这段会话的连接） |
+| `terminals_changed` | `name?` | 这段会话的终端列表或标签元数据（起停、等待输入、密码、隐私、标题、前台进程）变了；普通打字回显不发（只发给订阅了这段会话的连接） |
+| `term_frame` | `frame` | 当前正在 `term_watch` 的终端画面帧（`TerminalFrame`：全量或行级增量，走独立防积压槽位） |
+| `term_closed` | `sessionId?`, `name` | 当前正在 `term_watch` 的终端已退出或关闭 |
 | `user_message` | `text`, `displayText`, `steer`, `origin` | **另一块屏**发来的用户消息 |
 | `session_prefs` | `provider`, `skipApproval`, `notifyOff` | 这段对话的模型 / 审批 / 推送开关被**某一块屏**改了（桌面或手机）；三个一起发 |
 | `sessions_changed` | — | 会话列表变了：任何一块屏新建 / 删除 / **重命名 / 置顶**了一段对话。**广播给每一条连接**（列表不属于某一段会话的流）；手机收到后要重读列表，并把**打开着的那段**的标题、项目、置顶一并修掉 |
@@ -267,6 +275,14 @@ TerminalEntry   { name, kind, dir?, command, status, running, interactive, exitC
                 kind ∈ task / shell；status ∈ running / exited / killed / error
                 running 且 waitingInput 时 waitingReason 是一句 WHY（等密码 / 等确认）；
                 echoOff 是检测到隐藏输入（密码自动掩码），privacy 是用户手动的「不让 AI 看」
+TerminalRowPatch { i, h }
+                i 是应用 dropTop 之后的 0 基行号，h 是该行的新 HTML 片段
+TerminalFrame   = TerminalEntry + { sessionId?, cols, rows, cursorX, cursorY, cursorVisible,
+                  scrollbackRows, mouseTracking?, mouseAnyMotion?, hasOutput?,
+                  version, baseVersion?, full?, style?, dropTop?, totalRows, rowHtml?, patches? }
+                full=true 时 rowHtml 带全部行、style 带纯 CSS；full=false 时校验 baseVersion 与本地
+                version 一致后依次裁掉顶部 dropTop 行、调整到 totalRows 行并应用 patches，style 仅在
+                样式表变化时出现；不含 plain，复制/发给 AI 按需走 GET .../terminals/{name}/plain
 TerminalSnapshot = TerminalEntry + { cols, rows, cursorX, cursorY, cursorVisible, scrollbackRows,
                   plain, html, mouseTracking?, mouseAnyMotion? }
                 html 是整屏带颜色的画面（界面照它画行）；plain 是去样式的干净文本

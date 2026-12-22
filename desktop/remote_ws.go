@@ -142,6 +142,16 @@ func (d *desktopApp) remoteConnection(host remoteHost) (*remoteConn, error) {
 	return c, nil
 }
 
+// liveRemoteConn returns the currently open connection for hostID, or nil if none.
+func (d *desktopApp) liveRemoteConn(hostID string) *remoteConn {
+	d.remoteMu.Lock()
+	defer d.remoteMu.Unlock()
+	if c := d.remoteConn; c != nil && c.hostID == hostID && !c.closed.Load() {
+		return c
+	}
+	return nil
+}
+
 // closeRemoteConn drops the live connection to one machine ("" = whichever is live). It is
 // deliberately silent: a reader who leaves the remote view does not need a "disconnected"
 // notice for a connection they asked to end.
@@ -254,6 +264,36 @@ func (c *remoteConn) writeJSON(v any) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	return c.ws.Write(ctx, websocket.MessageText, b)
+}
+
+// watchTerminal subscribes or unsubscribes this remote WebSocket to push frames
+// for one terminal. Passing empty sessionID or name sends term_unwatch.
+func (c *remoteConn) watchTerminal(sessionID, name string) error {
+	if c.closed.Load() {
+		return errors.New("连接已经断开")
+	}
+	if sessionID == "" || name == "" {
+		return c.writeJSON(map[string]any{"type": mobileCmdTermUnwatch})
+	}
+	return c.writeJSON(map[string]any{
+		"type":      mobileCmdTermWatch,
+		"sessionId": sessionID,
+		"name":      name,
+	})
+}
+
+// sendTerminalInput writes terminal keystrokes over the live WebSocket without
+// an HTTP round-trip.
+func (c *remoteConn) sendTerminalInput(sessionID, name, data string) error {
+	if c.closed.Load() {
+		return errors.New("连接已经断开")
+	}
+	return c.writeJSON(map[string]any{
+		"type":      mobileCmdTermInput,
+		"sessionId": sessionID,
+		"name":      name,
+		"data":      data,
+	})
 }
 
 // open subscribes to one session and waits for its snapshot. 一次只有一个 open 在飞：

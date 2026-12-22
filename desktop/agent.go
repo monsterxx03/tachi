@@ -165,6 +165,10 @@ type desktopApp struct {
 	// kept separate from agent ProcessManager so they never pollute AI task lists.
 	userTerms userTerminalStore
 
+	// termStream tracks per-terminal frame versions/diffs, list-change dedup,
+	// and desktop local terminal watch state (desktop/term_stream.go).
+	termStream termStreamHub
+
 	// delegator is this machine's sending side (peers + the delegated-task records), kept in
 	// step with the peers config leaf. Guarded by delegatorMu, NOT by mu, for the same reason
 	// cfgMu and storeMu are: a turn reads it as it starts, and it must never wait behind the

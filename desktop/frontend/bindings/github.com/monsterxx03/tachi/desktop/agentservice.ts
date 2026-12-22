@@ -412,6 +412,14 @@ export function GetState(): $CancellablePromise<$models.AgentState> {
 }
 
 /**
+ * GetTerminalPlain returns only the clean unwrapped plain text of terminal name
+ * without formatting HTML (used on demand for Copy and Quote-to-AI).
+ */
+export function GetTerminalPlain(id: string, name: string): $CancellablePromise<string> {
+    return $Call.ByID(1258907892, id, name);
+}
+
+/**
  * GetTerminalSnapshot returns the live or archived screen for terminal name in
  * session id, or nil if no such terminal exists.
  */
@@ -1073,6 +1081,14 @@ export function RemoteStopTerminal(hostID: string, sessionID: string, name: stri
 }
 
 /**
+ * RemoteTerminalPlain returns only the clean plain text of one terminal on that
+ * machine (fetched on demand for Copy and Quote-to-AI).
+ */
+export function RemoteTerminalPlain(hostID: string, sessionID: string, name: string): $CancellablePromise<[string, string]> {
+    return $Call.ByID(2706892374, hostID, sessionID, name);
+}
+
+/**
  * RemoteTerminalSnapshot returns the live or archived screen of one terminal on that machine.
  */
 export function RemoteTerminalSnapshot(hostID: string, sessionID: string, name: string): $CancellablePromise<[$models.TerminalSnapshotVO | null, string]> {
@@ -1098,8 +1114,18 @@ export function RemoteUploadImage(hostID: string, sessionID: string, mediaType: 
 }
 
 /**
- * RemoteWriteTerminal types bytes into a live terminal on that machine. The host applies the
- * same rule as locally: text typed by the reader goes straight in without a permission prompt.
+ * RemoteWatchTerminal subscribes or unsubscribes the remote host's WebSocket
+ * to live terminal frame pushes for (sessionID, name). Empty sessionID or name
+ * unwatches.
+ */
+export function RemoteWatchTerminal(hostID: string, sessionID: string, name: string): $CancellablePromise<string> {
+    return $Call.ByID(2257201701, hostID, sessionID, name);
+}
+
+/**
+ * RemoteWriteTerminal types bytes into a live terminal on that machine. Uses the
+ * live WebSocket when connected (zero HTTP round-trip, matching mobile) and falls
+ * back to HTTP POST otherwise.
  */
 export function RemoteWriteTerminal(hostID: string, sessionID: string, name: string, data: string): $CancellablePromise<string> {
     return $Call.ByID(1902793345, hostID, sessionID, name, data);
@@ -1826,6 +1852,15 @@ export function VoiceInputAvailable(): $CancellablePromise<boolean> {
  */
 export function WarmAgents(): $CancellablePromise<void> {
     return $Call.ByID(1270075915);
+}
+
+/**
+ * WatchSessionTerminal subscribes the local desktop panel to live frame pushes
+ * for terminal name in session id and returns the initial full frame immediately.
+ * Passing an empty id or name unsubscribes.
+ */
+export function WatchSessionTerminal(id: string, name: string): $CancellablePromise<$models.TerminalFrameVO | null> {
+    return $Call.ByID(1515947485, id, name);
 }
 
 /**

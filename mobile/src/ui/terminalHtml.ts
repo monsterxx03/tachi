@@ -105,24 +105,12 @@ export const TERMINAL_SHELL_HTML = `<!DOCTYPE html>
     var lastState = null;
     var lastScrolledUp = false;
     var scrollRaf = 0;
-    // 上一次画进去的行（按 HTML 片段比）。每次打字只重画变了的那几行 —— 整屏 innerHTML
-    // 整个换掉的话，回滚越长节点越多，iOS WebKit 来不及铺完就只剩底色，要点一下屏幕才重绘。
-    var lastRows = [];
     var lastStyle = null;
-    var lastPlain = null;
 
     function post(msg) {
       if (window.ReactNativeWebView) {
         window.ReactNativeWebView.postMessage(msg);
       }
-    }
-
-    function escapeHTML(s) {
-      return String(s)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
     }
 
     function isWideRune(cp) {
@@ -146,8 +134,6 @@ export const TERMINAL_SHELL_HTML = `<!DOCTYPE html>
       return isWideRune(cp) ? 2 : 1;
     }
 
-    // Pin every non-ASCII rune of a row to its grid column; see desktop
-    // terminal.tsx's wrapRowCells for why (fallback glyphs are wider than a cell).
     function cellSpan(content, cp) {
       var w = runeWidth(cp);
       if (w === 0) return content;
@@ -177,50 +163,54 @@ export const TERMINAL_SHELL_HTML = `<!DOCTYPE html>
       });
     }
 
-    // libghostty-vt's HTML formatter wraps the rows in one or more top-level
-    // divs. A block boundary replaces the newline between rows, so turn it back
-    // into a newline before splitting; a leftover root div would nest as a
-    // block box and push every row below it down a line (cursor drifts).
-    var ROOT_DIV_OPEN = '<div style="font-family: monospace; white-space: pre;">';
-    var ROOT_DIV_BOUNDARY = '</div>' + ROOT_DIV_OPEN;
-
-    // 把 libghostty 的整份 HTML 拆成 <style> 和一行一条的 HTML 片段；形状不认识时回 null，
-    // 调用方退回整段 innerHTML。
-    function splitTerminalHTML(html) {
-      if (!html) return null;
-      var m = html.match(/^([\\s\\S]*?<\\/style>)([\\s\\S]*)$/);
-      if (!m) return null;
-      var wrapped = m[2];
-      if (wrapped.slice(0, ROOT_DIV_OPEN.length) !== ROOT_DIV_OPEN || wrapped.slice(-6) !== '</div>') return null;
-      var body = wrapped.slice(ROOT_DIV_OPEN.length, wrapped.length - 6).split(ROOT_DIV_BOUNDARY).join('\\n');
-      var parts = body.split('\\n');
-      var rows = parts.map(function (row) {
-        return '<div class="terminal-row">' + (row ? wrapRowCells(row) : '<br>') + '</div>';
-      });
-      return { style: m[1], rows: rows };
+    function rowInner(raw) {
+      return raw ? wrapRowCells(raw) : '<br>';
     }
 
-    // 只换掉从第一条不同的行起往后的节点：打字回显通常只动最后一行。
-    function renderRows(rows) {
-      var n = Math.min(lastRows.length, rows.length);
-      var i = 0;
-      while (i < n && lastRows[i] === rows[i]) i++;
-      if (i === lastRows.length && rows.length === lastRows.length) return;
-      while (contentEl.childNodes.length > i) contentEl.removeChild(contentEl.lastChild);
-      var tail = rows.slice(i).join('');
-      if (tail) {
-        var tpl = document.createElement('template');
-        tpl.innerHTML = tail;
-        contentEl.appendChild(tpl.content);
+    function paintFullRows(rows) {
+      if (!rows || rows.length === 0) {
+        contentEl.innerHTML = '<div class="terminal-row">（暂无输出）</div>';
+        return;
       }
-      lastRows = rows;
+      var html = '';
+      for (var i = 0; i < rows.length; i++) {
+        html += '<div class="terminal-row">' + rowInner(rows[i]) + '</div>';
+      }
+      var tpl = document.createElement('template');
+      tpl.innerHTML = html;
+      contentEl.replaceChildren(tpl.content);
     }
 
-    function renderAll(html) {
-      contentEl.innerHTML = html;
-      lastRows = [];
-      lastStyle = null;
-      lastPlain = null;
+    function patchRows(dropTop, totalRows, patches) {
+      if (dropTop > 0) {
+        var n = Math.min(dropTop, contentEl.childElementCount);
+        while (n > 0 && contentEl.firstElementChild) {
+          contentEl.removeChild(contentEl.firstElementChild);
+          n--;
+        }
+      }
+      while (contentEl.childElementCount > totalRows && contentEl.lastElementChild) {
+        contentEl.removeChild(contentEl.lastElementChild);
+      }
+      if (contentEl.childElementCount < totalRows) {
+        var frag = document.createDocumentFragment();
+        for (var i = contentEl.childElementCount; i < totalRows; i++) {
+          var div = document.createElement('div');
+          div.className = 'terminal-row';
+          div.innerHTML = '<br>';
+          frag.appendChild(div);
+        }
+        contentEl.appendChild(frag);
+      }
+      if (patches) {
+        for (var j = 0; j < patches.length; j++) {
+          var p = patches[j];
+          var child = contentEl.children[p.i];
+          if (child) {
+            child.innerHTML = rowInner(p.h);
+          }
+        }
+      }
     }
 
     function measureCell() {
@@ -229,7 +219,6 @@ export const TERMINAL_SHELL_HTML = `<!DOCTYPE html>
       var cw = r.width / 10;
       var ch = r.height;
       if (cw <= 0 || ch <= 0) return null;
-      // Lock row height to the exact measured pixel height so cursor never drifts over long output.
       document.documentElement.style.setProperty('--row-h', ch + 'px');
       return { cw: cw, ch: ch };
     }
@@ -282,28 +271,14 @@ export const TERMINAL_SHELL_HTML = `<!DOCTYPE html>
       if (st.fontSize) {
         document.body.style.fontSize = st.fontSize + 'px';
       }
-      var split = st.html ? splitTerminalHTML(st.html) : null;
-      if (split) {
-        if (split.style !== lastStyle) {
-          // libghostty 的 style 段是整只 <style>…</style> 标签，塞进 <style> 元素的 textContent
-          // 必须是纯 CSS —— 原样塞进去会被当成文字，调色板的 class 一条都不生效（颜色全没了）。
-          var sm = split.style.match(/<style[^>]*>([\\s\\S]*?)<\\/style>/);
-          termStyleEl.textContent = sm ? sm[1] : split.style;
-          lastStyle = split.style;
-        }
-        if (lastPlain !== null) {
-          // 从纯文本换回有样式的画面：清掉旧的整段
-          contentEl.innerHTML = '';
-          lastRows = [];
-          lastPlain = null;
-        }
-        renderRows(split.rows);
+      if (st.style !== undefined && st.style !== null && st.style !== lastStyle) {
+        termStyleEl.textContent = st.style;
+        lastStyle = st.style;
+      }
+      if (st.full) {
+        paintFullRows(st.rowHtml || []);
       } else {
-        var plain = '<pre class="plain">' + escapeHTML(st.plain || '（暂无输出）') + '</pre>';
-        if (lastPlain !== plain) {
-          renderAll(plain);
-          lastPlain = plain;
-        }
+        patchRows(st.dropTop || 0, st.totalRows || 0, st.patches || null);
       }
       lastState = {
         showCursor: Boolean(st.showCursor),

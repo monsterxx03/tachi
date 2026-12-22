@@ -184,9 +184,16 @@ const (
 	// mobileEvOneOff reports a side-channel one-off run's lifecycle (today /commit) so the
 	// phone can display its final outcome without rendering the desktop's side panel.
 	mobileEvOneOff = "oneoff"
-	// mobileEvTerminalUpdated tells subscribed phones that a live terminal updated,
-	// started waiting for input, or exited. Phones re-read list/snapshot on demand.
-	mobileEvTerminalUpdated = "terminal_updated"
+	// mobileEvTerminalsChanged tells subscribed phones that the session's live
+	// terminal list or tab-bar metadata (waitingInput, echoOff, privacy, title,
+	// foreground, start/exit) changed. Normal typing echo never emits it.
+	mobileEvTerminalsChanged = "terminals_changed"
+	// mobileEvTermFrame pushes a full or row-diff screen frame to a connection
+	// actively watching that terminal (via term_watch).
+	mobileEvTermFrame = "term_frame"
+	// mobileEvTermClosed tells a connection watching a terminal that it exited
+	// or was dismissed.
+	mobileEvTermClosed = "term_closed"
 	// mobileEvPlanUpdated carries an external ACP plan update (update_steps / session plan
 	// notification) as SavePlan JSON args, mirroring desktop's agent:plan event.
 	mobileEvPlanUpdated  = "plan_updated"
@@ -225,11 +232,13 @@ const (
 	mobileAskKindQuestion   = "question"
 )
 
-// 手机 → 服务端：订阅一个会话、心跳、以及低延迟终端按键输入。
+// 手机 → 服务端：订阅一个会话、心跳、终端画面订阅以及低延迟终端按键输入。
 const (
-	mobileCmdOpen      = "open"
-	mobileCmdPing      = "ping"
-	mobileCmdTermInput = "term_input"
+	mobileCmdOpen        = "open"
+	mobileCmdPing        = "ping"
+	mobileCmdTermInput   = "term_input"
+	mobileCmdTermWatch   = "term_watch"
+	mobileCmdTermUnwatch = "term_unwatch"
 )
 
 // mobileToolResultLimit bounds a forwarded tool result. A ReadFile can carry tens of KB and the

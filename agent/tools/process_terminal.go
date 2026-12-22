@@ -76,7 +76,7 @@ const (
 	defaultTermCols        uint16 = 100
 	defaultTermRows        uint16 = 30
 	maxTerminalArchive            = 20
-	terminalOutputCoalesce        = 80 * time.Millisecond
+	terminalOutputCoalesce        = 40 * time.Millisecond
 	adoptedPollInterval           = 250 * time.Millisecond
 	postSubmitGrace               = 1500 * time.Millisecond
 	postSubmitRecheckDelay        = 300 * time.Millisecond
@@ -177,51 +177,60 @@ func (pm *ProcessManager) BindTerminalOutput(fn func(name string)) {
 	pm.termMu.Unlock()
 }
 
-// scheduleTerminalOutput coalesces bursts of terminal output into at most one
-// UI notification per terminalOutputCoalesce window (trailing edge preserved).
-func (pm *ProcessManager) scheduleTerminalOutput(name string) {
-	if pm == nil {
-		return
-	}
+func (pm *ProcessManager) terminalCoalescer(name string) *termvt.Coalescer {
 	pm.termMu.Lock()
+	defer pm.termMu.Unlock()
 	if pm.onTermOutput == nil {
-		pm.termMu.Unlock()
-		return
+		return nil
 	}
-	if pm.termTimers == nil {
-		pm.termTimers = make(map[string]*time.Timer)
+	if pm.termCoalescers == nil {
+		pm.termCoalescers = make(map[string]*termvt.Coalescer)
 	}
-	if _, pending := pm.termTimers[name]; pending {
-		pm.termMu.Unlock()
-		return
+	if c, ok := pm.termCoalescers[name]; ok {
+		return c
 	}
-	pm.termTimers[name] = time.AfterFunc(terminalOutputCoalesce, func() {
+	c := termvt.NewCoalescer(terminalOutputCoalesce, func() {
 		pm.termMu.Lock()
-		delete(pm.termTimers, name)
 		fn := pm.onTermOutput
 		pm.termMu.Unlock()
 		if fn != nil {
 			fn(name)
 		}
 	})
-	pm.termMu.Unlock()
+	pm.termCoalescers[name] = c
+	return c
 }
 
-// emitTerminalOutputNow cancels any pending coalesced timer for name and fires
-// the output callback immediately (used on exit/stop).
+func (pm *ProcessManager) stopAllTerminalCoalescers() {
+	pm.termMu.Lock()
+	all := pm.termCoalescers
+	pm.termCoalescers = nil
+	pm.termMu.Unlock()
+	for _, c := range all {
+		c.Stop()
+	}
+}
+
+// scheduleTerminalOutput fires immediately on the leading edge after idle and
+// coalesces bursts of terminal output into at most one notification per
+// terminalOutputCoalesce window (trailing edge preserved).
+func (pm *ProcessManager) scheduleTerminalOutput(name string) {
+	if pm == nil {
+		return
+	}
+	if c := pm.terminalCoalescer(name); c != nil {
+		c.Trigger()
+	}
+}
+
+// emitTerminalOutputNow bypasses any remaining cooldown and fires the output
+// callback serialized with any in-flight emission (used on exit/stop/privacy).
 func (pm *ProcessManager) emitTerminalOutputNow(name string) {
 	if pm == nil {
 		return
 	}
-	pm.termMu.Lock()
-	if t, ok := pm.termTimers[name]; ok {
-		t.Stop()
-		delete(pm.termTimers, name)
-	}
-	fn := pm.onTermOutput
-	pm.termMu.Unlock()
-	if fn != nil {
-		fn(name)
+	if c := pm.terminalCoalescer(name); c != nil {
+		c.TriggerNow()
 	}
 }
 
@@ -441,6 +450,88 @@ func (pm *ProcessManager) ListTerminalEntries() []TerminalEntry {
 	return append(running, archived...)
 }
 
+// TerminalPlain returns only the clean plain text of a live or archived
+// terminal without rendering HTML (for on-demand copy / quote-to-AI).
+func (pm *ProcessManager) TerminalPlain(name string) (string, bool) {
+	if pm == nil || name == "" {
+		return "", false
+	}
+	if v, ok := pm.fgTerms.Load(name); ok {
+		fg := v.(*fgTerminal)
+		if plain, err := fg.sess.PlainText(); err == nil {
+			return plain, true
+		}
+	}
+	if v, ok := pm.processes.Load(name); ok {
+		mp := v.(*ManagedProcess)
+		mp.snapMu.Lock()
+		final := mp.finalSnap
+		mp.snapMu.Unlock()
+		if final != nil {
+			return final.Plain, true
+		}
+		if mp.termSess != nil {
+			if plain, err := mp.termSess.PlainText(); err == nil {
+				return plain, true
+			}
+		}
+		if snap := buildAdoptedTerminalSnapshot(mp, psString(mp.status.Load()), int(mp.exitCode.Load()), time.Time{}); snap != nil {
+			return snap.Plain, true
+		}
+	}
+	pm.termMu.Lock()
+	defer pm.termMu.Unlock()
+	for i := len(pm.termArchive) - 1; i >= 0; i-- {
+		if pm.termArchive[i].Name == name {
+			return pm.termArchive[i].Plain, true
+		}
+	}
+	return "", false
+}
+
+// TerminalEntryByName returns the lightweight live entry for one running
+// terminal without rendering HTML, or false if not currently running.
+func (pm *ProcessManager) TerminalEntryByName(name string) (TerminalEntry, bool) {
+	if pm == nil || name == "" {
+		return TerminalEntry{}, false
+	}
+	if v, ok := pm.fgTerms.Load(name); ok {
+		fg := v.(*fgTerminal)
+		if fg.exposed.Load() {
+			return fg.entry(), true
+		}
+	}
+	if v, ok := pm.processes.Load(name); ok {
+		mp := v.(*ManagedProcess)
+		isRunning := mp.status.Load() == _psRunning
+		if !isRunning {
+			return TerminalEntry{}, false
+		}
+		entry := TerminalEntry{
+			Name:        mp.Name,
+			Command:     mp.Command,
+			Status:      psString(mp.status.Load()),
+			Running:     true,
+			Interactive: mp.termSess != nil,
+			ExitCode:    int(mp.exitCode.Load()),
+			StartedAt:   mp.StartedAt.Format(time.RFC3339),
+			Privacy:     mp.isPrivacyEnabled(),
+		}
+		if mp.termSess != nil {
+			if st, err := mp.termSess.LiveState(); err == nil && st.Running {
+				echoOff, waiting, reason := mp.evalInputState(st.EchoOff, st.Plain)
+				entry.EchoOff = echoOff
+				entry.WaitingInput = waiting
+				entry.WaitingReason = reason
+				entry.Title = st.Title
+				entry.Foreground = st.Foreground
+			}
+		}
+		return entry, true
+	}
+	return TerminalEntry{}, false
+}
+
 // TerminalSnapshot returns the live or archived terminal screen for name.
 func (pm *ProcessManager) TerminalSnapshot(name string) (*TerminalSnapshot, bool) {
 	if pm == nil || name == "" {
@@ -503,8 +594,6 @@ func (pm *ProcessManager) writeInputToSession(name string, sess *termvt.Session,
 	if submitted {
 		pm.emitTerminalOutputNow(name)
 		pm.schedulePostSubmitRecheck(name)
-	} else {
-		pm.scheduleTerminalOutput(name)
 	}
 	return nil
 }

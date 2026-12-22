@@ -54,8 +54,10 @@ type Event struct {
 	Question string `json:"question,omitempty"`
 	Line     string `json:"line,omitempty"`
 	Error    string `json:"error,omitempty"`
-	// Name 是 terminal_updated 变更的终端名。
-	Name string `json:"name,omitempty"`
+	// Name 是 terminals_changed / term_closed 变更的终端名；SessionID 用于 term_closed，Frame 用于 term_frame。
+	Name      string `json:"name,omitempty"`
+	SessionID string `json:"sessionId,omitempty"`
+	Frame     any    `json:"frame,omitempty"`
 }
 
 // 协议里的不变量：每条连接 256 条事件的缓冲，满了发 lagged 并断开
@@ -74,6 +76,9 @@ type client struct {
 	// 读的一方是 broadcast（拿着 s.mu 遍历连接）。两把锁的次序只有 s.mu → mu 一个方向
 	// —— subscribe 是在 readLoop 里调的，那时手里没有 s.mu，所以不会反过来。
 	sessionID string
+	watchSess string
+	watchName string
+	watchVer  uint64
 	mu        sync.Mutex
 
 	send   chan []byte
@@ -84,7 +89,37 @@ type client struct {
 // subscribe 替换这条连接的订阅（协议：一次只订阅一个会话，第二次 open 覆盖第一次）。
 func (c *client) subscribe(sessionID string) {
 	c.mu.Lock()
+	if c.sessionID != sessionID {
+		c.watchSess = ""
+		c.watchName = ""
+		c.watchVer = 0
+	}
 	c.sessionID = sessionID
+	c.mu.Unlock()
+}
+
+func (c *client) setWatch(sessionID, name string) {
+	c.mu.Lock()
+	c.watchSess = sessionID
+	c.watchName = name
+	c.watchVer = 0
+	c.mu.Unlock()
+}
+
+func (c *client) watching(sessionID, name string) (bool, uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.watchSess != sessionID || c.watchName != name || sessionID == "" || name == "" {
+		return false, 0
+	}
+	return true, c.watchVer
+}
+
+func (c *client) setWatchVer(sessionID, name string, ver uint64) {
+	c.mu.Lock()
+	if c.watchSess == sessionID && c.watchName == name {
+		c.watchVer = ver
+	}
 	c.mu.Unlock()
 }
 
@@ -209,6 +244,13 @@ func (c *client) readLoop() {
 			if msg.SessionID != "" && msg.Name != "" && msg.Data != "" {
 				c.srv.writeMockTerminalInput(msg.SessionID, msg.Name, msg.Data)
 			}
+		case "term_watch":
+			c.setWatch(msg.SessionID, msg.Name)
+			if msg.SessionID != "" && msg.Name != "" {
+				c.srv.sendInitialMockTermFrame(c, msg.SessionID, msg.Name)
+			}
+		case "term_unwatch":
+			c.setWatch("", "")
 		}
 	}
 }

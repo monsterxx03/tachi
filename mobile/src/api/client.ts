@@ -416,6 +416,13 @@ export const api = {
       `/v1/sessions/${encodeURIComponent(id)}/terminals/${encodeURIComponent(name)}`,
     ),
 
+  /** 按需拉取终端纯文本（仅复制 / 发给 AI 时调用，实时画面推送不携带纯文本） */
+  terminalPlain: (c: Pairing, id: string, name: string) =>
+    req<{ plain: string }>(
+      c,
+      `/v1/sessions/${encodeURIComponent(id)}/terminals/${encodeURIComponent(name)}/plain`,
+    ),
+
   startTerminalShell: (c: Pairing, id: string) =>
     req<{ name: string }>(c, `/v1/sessions/${encodeURIComponent(id)}/terminals/shell`, { method: 'POST' }),
 

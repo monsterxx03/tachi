@@ -10,6 +10,9 @@ import * as config$0 from "../config/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
 import * as linediff$0 from "../pkg/linediff/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as termvt$0 from "../pkg/termvt/models.js";
 
 /**
  * AgentMatchVO is one #a: completion match: a node this machine may delegate work to.
@@ -2402,6 +2405,48 @@ export interface TerminalEntryVO {
     "privacy"?: boolean;
     "waitingInput"?: boolean;
     "waitingReason"?: string;
+}
+
+/**
+ * TerminalFrameVO carries a full or incremental row-level screen update for a
+ * watched terminal. Plain text is intentionally omitted from live frames and
+ * fetched on demand via GetTerminalPlain / GET .../terminals/{name}/plain.
+ */
+export interface TerminalFrameVO {
+    "sessionId"?: string;
+    "name": string;
+    "kind": string;
+    "dir"?: string;
+    "command": string;
+    "status": string;
+    "running": boolean;
+    "interactive": boolean;
+    "exitCode": number;
+    "startedAt": string;
+    "finishedAt"?: string;
+    "title"?: string;
+    "foreground"?: string;
+    "cols": number;
+    "rows": number;
+    "cursorX": number;
+    "cursorY": number;
+    "cursorVisible": boolean;
+    "scrollbackRows": number;
+    "echoOff"?: boolean;
+    "privacy"?: boolean;
+    "waitingInput"?: boolean;
+    "waitingReason"?: string;
+    "mouseTracking"?: boolean;
+    "mouseAnyMotion"?: boolean;
+    "hasOutput"?: boolean;
+    "version": number;
+    "baseVersion"?: number;
+    "full"?: boolean;
+    "style"?: string | null;
+    "dropTop"?: number;
+    "totalRows": number;
+    "rowHtml"?: string[] | null;
+    "patches"?: termvt$0.RowPatch[] | null;
 }
 
 /**

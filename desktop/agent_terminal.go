@@ -23,8 +23,6 @@ import (
 )
 
 const (
-	terminalUpdatedEvent = "agent:terminal_updated"
-
 	defaultDesktopTermCols uint16 = 100
 	defaultDesktopTermRows uint16 = 30
 
@@ -143,6 +141,30 @@ func (s *AgentService) ListSessionTerminals(id string) []TerminalEntryVO {
 	return merged
 }
 
+// WatchSessionTerminal subscribes the local desktop panel to live frame pushes
+// for terminal name in session id and returns the initial full frame immediately.
+// Passing an empty id or name unsubscribes.
+func (s *AgentService) WatchSessionTerminal(id, name string) *TerminalFrameVO {
+	return s.desk.watchLocalTerminal(id, name)
+}
+
+// GetTerminalPlain returns only the clean unwrapped plain text of terminal name
+// without formatting HTML (used on demand for Copy and Quote-to-AI).
+func (s *AgentService) GetTerminalPlain(id, name string) string {
+	if name == "" {
+		return ""
+	}
+	if ut := s.desk.findUserShell(id, name); ut != nil {
+		return ut.plainText()
+	}
+	a, _ := s.desk.agentOf(id)
+	if a == nil || a.Config.ProcessManager == nil {
+		return ""
+	}
+	plain, _ := a.Config.ProcessManager.TerminalPlain(name)
+	return plain
+}
+
 // GetTerminalSnapshot returns the live or archived screen for terminal name in
 // session id, or nil if no such terminal exists.
 func (s *AgentService) GetTerminalSnapshot(id, name string) *TerminalSnapshotVO {
@@ -200,6 +222,7 @@ func (s *AgentService) ResizeSessionTerminal(id, name string, cols, rows int) st
 		if err := ut.sess.Resize(uint16(cols), uint16(rows)); err != nil {
 			return err.Error()
 		}
+		s.desk.emitUserTermUpdateNow(id, name)
 		return "ok"
 	}
 	a, _ := s.desk.agentOf(id)
@@ -209,6 +232,7 @@ func (s *AgentService) ResizeSessionTerminal(id, name string, cols, rows int) st
 	if err := a.Config.ProcessManager.ResizeTerminal(name, uint16(cols), uint16(rows)); err != nil {
 		return err.Error()
 	}
+	s.desk.handleTerminalUpdate(id, name)
 	return "ok"
 }
 
@@ -256,7 +280,6 @@ func (s *AgentService) WriteSessionTerminal(id, name, data string) string {
 		if _, err := ut.sess.WriteInput([]byte(data)); err != nil {
 			return err.Error()
 		}
-		s.desk.scheduleUserTermUpdate(id, name)
 		return "ok"
 	}
 	a, _ := s.desk.agentOf(id)
@@ -473,14 +496,7 @@ func (d *desktopApp) bindTerminalUpdates(a *agent.AIAgent, sm *session.Manager, 
 				sid = cur.ID
 			}
 		}
-		d.emit(terminalUpdatedEvent, map[string]any{
-			"sessionId": sid,
-			"name":      name,
-		})
-		d.mobileNotify(sid, map[string]any{
-			"type": mobileEvTerminalUpdated,
-			"name": name,
-		})
+		d.handleTerminalUpdate(sid, name)
 	})
 }
 

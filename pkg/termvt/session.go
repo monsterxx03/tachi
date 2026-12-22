@@ -3,6 +3,7 @@
 package termvt
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -307,9 +308,11 @@ func (s *Session) WriteInput(p []byte) (int, error) {
 	if closed {
 		return 0, ErrClosed
 	}
-	if len(p) == 1 && p[0] == 0x0c {
+	if bytes.IndexByte(p, 0x0c) >= 0 {
 		if alt, err := s.screen.IsAltScreen(); err == nil && !alt {
-			_ = s.screen.ClearScrollback()
+			if err := s.screen.ClearScrollback(); err == nil && s.onUpdate != nil {
+				s.onUpdate()
+			}
 		}
 	}
 	return s.ptmx.Write(p)
@@ -423,12 +426,33 @@ func (s *Session) LiveState() (LiveState, error) {
 	}, nil
 }
 
+// PlainText returns only the clean unwrapped plain text of the screen without
+// formatting HTML, used for on-demand copy and quote-to-AI actions.
+func (s *Session) PlainText() (string, error) {
+	return s.screen.PlainText()
+}
+
+// RenderSnapshot returns the styled HTML screen and metadata without formatting
+// plain text, cutting WASM work for live UI frame pushes.
+func (s *Session) RenderSnapshot() (Snapshot, error) {
+	sc, err := s.screen.RenderSnapshot()
+	if err != nil {
+		return Snapshot{}, err
+	}
+	return s.wrapSnapshot(sc), nil
+}
+
 // Snapshot returns the current screen state for both AI and desktop UI.
 func (s *Session) Snapshot() (Snapshot, error) {
 	sc, err := s.screen.Snapshot()
 	if err != nil {
 		return Snapshot{}, err
 	}
+	return s.wrapSnapshot(sc), nil
+}
+
+func (s *Session) wrapSnapshot(sc ScreenSnapshot) Snapshot {
+	running := s.running.Load()
 	return Snapshot{
 		Plain:          sc.Plain,
 		HTML:           sc.HTML,
@@ -439,11 +463,11 @@ func (s *Session) Snapshot() (Snapshot, error) {
 		Cols:           sc.Cols,
 		Rows:           sc.Rows,
 		EchoOff:        s.IsEchoOff(),
-		Running:        s.running.Load(),
+		Running:        running,
 		ExitCode:       int(s.exitCode.Load()),
-		MouseTracking:  s.running.Load() && sc.MouseTracking,
-		MouseAnyMotion: s.running.Load() && sc.MouseAnyMotion,
-	}, nil
+		MouseTracking:  running && sc.MouseTracking,
+		MouseAnyMotion: running && sc.MouseAnyMotion,
+	}
 }
 
 // Close terminates the running process group (if still alive), waits for I/O
