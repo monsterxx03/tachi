@@ -822,7 +822,7 @@ func runReviewCommand(c *commandRun) error {
 		return err
 	}
 
-	return orch.Run(func(spec cmds.RoundSpec) error {
+	err = orch.Run(func(spec cmds.RoundSpec) error {
 		forked := a.Fork(agent.ForkConfig{
 			Provider:      spec.Provider,
 			MaxIterations: ropts.MaxIterations,
@@ -857,6 +857,44 @@ func runReviewCommand(c *commandRun) error {
 		}
 		return roundErr
 	})
+	if err != nil {
+		return err
+	}
+	// Register the final round's report as a session artifact and leave the reminder in the
+	// conversation, so the next turn's model knows where the report is when asked about it —
+	// the same mechanism the TUI, ACP and channel frontends use.
+	if reports := orch.Reports(); len(reports) > 0 {
+		c.desk.registerReviewArtifact(c.id, orch.TotalRounds(), reports[len(reports)-1])
+	}
+	return nil
+}
+
+// registerReviewArtifact records a finished review's final report as a session artifact (so it
+// survives a restart) and appends the artifact reminder to the live conversation history (so the
+// very next turn sees it without a reload). Best-effort: a missing report is skipped and a write
+// failure is logged, never surfaced as a review error.
+func (d *desktopApp) registerReviewArtifact(id string, rounds int, report cmds.RoundReport) {
+	if !report.Saved || report.Path == "" {
+		return
+	}
+	ref := session.ArtifactRef{
+		Kind:  session.ArtifactKindReview,
+		Title: fmt.Sprintf("代码审查（%d 轮）", rounds),
+		Path:  report.Path,
+	}
+	if r := d.runOf(id); r != nil && r.sm != nil {
+		if err := r.sm.AppendArtifactTo(id, ref); err != nil {
+			logger.New("desktop").Warn(context.Background(), "review artifact: append failed", "session", id, "err", err)
+		}
+	} else {
+		logger.New("desktop").Warn(context.Background(), "review artifact: no session manager, not persisted", "session", id)
+	}
+	reminder := session.FormatArtifactReminder([]session.ArtifactRef{ref})
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if r := d.ownerOfLocked(id); r != nil {
+		r.history = append(r.history, llm.Message{Role: "user", Content: reminder})
+	}
 }
 
 // ---------------------------------------------------------------------------

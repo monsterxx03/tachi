@@ -10,9 +10,11 @@ import (
 	"time"
 
 	"github.com/monsterxx03/tachi/agent"
+	cmds "github.com/monsterxx03/tachi/agent/commands"
 	"github.com/monsterxx03/tachi/agent/skill"
 	"github.com/monsterxx03/tachi/agent/tools"
 	"github.com/monsterxx03/tachi/llm"
+	"github.com/monsterxx03/tachi/session"
 )
 
 // The dispatch contract: the frontend sends whatever the user typed after "/",
@@ -297,5 +299,66 @@ func TestRunSkillCommandListAndReload(t *testing.T) {
 	ev := <-events
 	if ev.Type != agent.AgentEventTextDelta || !strings.Contains(ev.TextDelta, "beta-skill") {
 		t.Errorf("runSkillCommand(list) emitted %+v, want text containing beta-skill", ev)
+	}
+}
+
+// A finished desktop /review leaves the report path in the conversation, the way the TUI, ACP
+// and channel frontends do: the reminder is persisted in the session store (so it survives a
+// restart) and appended to the live history (so the very next turn sees it). Without it, asking
+// the model "look at the review report" has no path to follow.
+func TestRegisterReviewArtifactLeavesReminderInHistoryAndStore(t *testing.T) {
+	dir := t.TempDir()
+	sm := newSessionManagerForTest(t, dir)
+	id := sm.Current().ID
+
+	reportPath := filepath.Join(dir, "report.md")
+	if err := os.WriteFile(reportPath, []byte("# report"), 0o644); err != nil {
+		t.Fatalf("write report: %v", err)
+	}
+
+	d := newTestApp()
+	d.mu.Lock()
+	r := d.getRun(id)
+	r.sm = sm
+	r.history = []llm.Message{{Role: "user", Content: "看看改动"}, {Role: "assistant", Content: "好"}}
+	d.mu.Unlock()
+
+	d.registerReviewArtifact(id, 2, cmds.RoundReport{Round: 2, Path: reportPath, Saved: true})
+
+	history := d.runHistory(id)
+	if len(history) != 3 {
+		t.Fatalf("history = %+v, want the reminder appended as a third message", history)
+	}
+	last := history[len(history)-1]
+	if last.Role != "user" || !strings.Contains(last.Content, reportPath) || !strings.Contains(last.Content, "代码审查（2 轮）") {
+		t.Errorf("appended reminder = %+v, want a user message naming the review report", last)
+	}
+
+	msgs, err := sm.LoadMessages()
+	if err != nil {
+		t.Fatalf("load messages: %v", err)
+	}
+	found := false
+	for _, m := range msgs {
+		if m.Type == session.MessageTypeReminder && strings.Contains(m.Content, reportPath) {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("persisted messages = %+v, want an artifact reminder carrying the report path", msgs)
+	}
+}
+
+// A review whose report never landed on disk must not leave a reminder pointing at nothing.
+func TestRegisterReviewArtifactSkipsMissingReport(t *testing.T) {
+	d := newTestApp()
+	d.mu.Lock()
+	r := d.getRun("s1")
+	r.history = []llm.Message{{Role: "user", Content: "看看改动"}}
+	d.mu.Unlock()
+
+	d.registerReviewArtifact("s1", 1, cmds.RoundReport{Round: 1, Path: "/nonexistent/report.md", Saved: false})
+	if got := d.runHistory("s1"); len(got) != 1 {
+		t.Errorf("history = %+v, want untouched when the report was not saved", got)
 	}
 }
