@@ -140,6 +140,8 @@ func TestApplicationMenuFreesTheFrontendKeys(t *testing.T) {
 		{"Cmd+K", "⌘K 会话搜索"},
 		{"Cmd+O", "⌘O 文件搜索"},
 		{"Cmd+B", "⌘B 折叠侧栏"},
+		{"Cmd+Shift+B", "⌘⇧B 内置浏览器面板"},
+		{"Cmd+J", "⌘J 终端面板"},
 		{"Cmd+/", "⌘/ 聚焦输入框"},
 		{"Cmd+,", "⌘, 打开设置"},
 		{"Cmd+Shift+H", "⌘⇧H 回退链"},

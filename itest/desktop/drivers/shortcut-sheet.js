@@ -39,7 +39,7 @@
   // （macOS 是 ⌘，别处是 Ctrl —— 见 harness 的 MOD），所以断言跟着它走，不跟着这个文件里的
   // 手势名走。
   const labels = kbdLabels()
-  for (const want of [smoke.MOD + ' N', smoke.MOD + ' ⇧ N', smoke.MOD + ' ⇧ ⌫']) {
+  for (const want of [smoke.MOD + ' N', smoke.MOD + ' ⇧ N', smoke.MOD + ' ⇧ ⌫', smoke.MOD + ' ⇧ B']) {
     smoke.check('表里列着 ' + want, labels.indexOf(want) >= 0, labels.join(' | '))
   }
 

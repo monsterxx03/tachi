@@ -47,7 +47,7 @@ export function shouldLetBrowserHandle(e: KeyboardEvent): boolean {
   }
   if (!IS_MAC && e.ctrlKey && !e.altKey && !e.metaKey) {
     const k = e.key.toLowerCase()
-    if (e.shiftKey && (k === 'c' || k === 'v' || k === 't' || e.code === 'BracketLeft' || e.code === 'BracketRight' || e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+    if (e.shiftKey && (k === 'b' || k === 'c' || k === 'v' || k === 't' || e.code === 'BracketLeft' || e.code === 'BracketRight' || e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
       return true
     }
     if (!e.shiftKey && e.code >= 'Digit1' && e.code <= 'Digit9') {

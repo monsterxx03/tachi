@@ -3148,7 +3148,12 @@ function App() {
       else if (e.key === '=' || e.key === '+') { e.preventDefault(); bumpFocusedFontSize(1, e.target) }
       else if (e.key === '-' || e.key === '_') { e.preventDefault(); bumpFocusedFontSize(-1, e.target) }
       else if (e.key === '0') { e.preventDefault(); resetFocusedFontSize(e.target) }
-      else if (e.key.toLowerCase() === 'b') { e.preventDefault(); setSidebarCollapsed((v) => !v) }
+      else if (e.key.toLowerCase() === 'b' && !e.shiftKey) { e.preventDefault(); setSidebarCollapsed((v) => !v) }
+      // ⌘⇧B toggles the right-side managed browser panel (pairs with ⌘B for sidebar, ⌘E for file tree, ⌘J for terminal).
+      else if (e.shiftKey && e.key.toLowerCase() === 'b') {
+        e.preventDefault()
+        setBrowserVisible(!browserOpen)
+      }
       // ⌘E is the file tree: the right column's navigator, and the way into the file view. It works in
       // the file view too (that is how a reader gets back to the tree without leaving what they are
       // reading) and on the settings page it does not, which is the `view === 'settings'` guard above.
@@ -3219,8 +3224,8 @@ function App() {
     return () => window.removeEventListener('keydown', onKey)
   }, [newChat, newChatLikeCurrent, askDeleteCurrent, jumpToAttention, shortcutsOpen, confirmDel, menu, rewindMenu, rewindCard, reminderModal, chain, openChain, currentId, allSessions,
     projectMenu, projectForm, confirmDelProject, editingProject, searchPalette, modelPalette, view,
-    // ⌘E and ⌘J carry their right-column states (both are toggles), so both halves are dependencies.
-    fileTreeOpen, setFileTreeVisible, terminalOpen, setTerminalVisible, waitingTerminal,
+    // ⌘E, ⌘J, and ⌘⇧B carry their right-column states (all are toggles), so both halves are dependencies.
+    fileTreeOpen, setFileTreeVisible, terminalOpen, setTerminalVisible, waitingTerminal, browserOpen, setBrowserVisible,
     // Listed because it is captured by value: availability arrives once, after mount, and a closure
     // from the first render would hold `false` forever (⌘⇧M would be a dead key). `composer` itself
     // is deliberately absent — every method this handler calls is a stable useCallback.
@@ -4162,8 +4167,8 @@ function App() {
               <button className={`sidebar-toggle browser-toggle no-drag ${browserOpen ? '' : 'is-collapsed'} ${browserWaiting ? 'is-waiting' : browserRunning ? 'has-live' : ''}`}
                 onClick={() => setBrowserVisible(!browserOpen)}
                 title={browserWaiting
-                  ? `浏览器${browserWaiting}`
-                  : browserOpen ? '收起浏览器面板' : browserRunning ? '展开浏览器面板（运行中）' : '展开浏览器面板'}>
+                  ? `浏览器${browserWaiting}（${MOD_KEY}⇧B）`
+                  : browserOpen ? `收起浏览器面板（${MOD_KEY}⇧B）` : browserRunning ? `展开浏览器面板（运行中 · ${MOD_KEY}⇧B）` : `展开浏览器面板（${MOD_KEY}⇧B）`}>
                 <Icon as={Globe} size={ICON_MD} />
               </button>
               <button className={`sidebar-toggle oneoff-toggle no-drag ${oneoffOpen ? '' : 'is-collapsed'}`}
@@ -4869,6 +4874,7 @@ function App() {
               <div className="shortcut-row"><kbd>{MOD_KEY} B</kbd><span>折叠 / 展开侧栏</span></div>
               <div className="shortcut-row"><kbd>{MOD_KEY} E</kbd><span>文件树（右侧的工作区目录；点一个文件就在会话这一列打开它）</span></div>
               <div className="shortcut-row"><kbd>{MOD_KEY} J</kbd><span>终端面板（右侧的后台命令实时画面）</span></div>
+              <div className="shortcut-row"><kbd>{MOD_KEY} ⇧ B</kbd><span>内置浏览器面板（展开 / 收起）</span></div>
               <div className="shortcut-row"><kbd>{IS_MAC ? `${MOD_KEY} T` : `${MOD_KEY} ⇧ T`}</kbd><span>在当前会话新建辅助终端标签（终端面板打开时生效）</span></div>
               <div className="shortcut-row"><kbd>{MOD_KEY} ⇧ [ / ]</kbd><span>切换上一个 / 下一个终端标签（焦点在终端内时也支持 {MOD_KEY} ⇧ ← / → 与 {MOD_KEY} 1~9）</span></div>
               <div className="shortcut-row"><kbd>{MOD_KEY} F / 点击</kbd><span>终端内查找；按住 {MOD_KEY} 点击链接打开浏览器，点击文件路径（支持 :行号）直达预览</span></div>
