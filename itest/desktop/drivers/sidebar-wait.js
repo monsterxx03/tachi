@@ -26,9 +26,11 @@
   smoke.type('.composer-input', '读一下那个文件')
   smoke.click('.send-btn')
 
+  const projActiveRow = () => smoke.q('.proj-rows:not(.is-busy) .session.active')
+
   // ── 展开着：标记在那一行上 ────────────────────────────────────────────────
   if (!(await smoke.waitFor('.perm-form', '权限确认卡出现', 30000))) return smoke.finish()
-  const rowDot = await smoke.waitFor('.session.active .wait-dot', '在等你的会话那一行出现标记')
+  const rowDot = await smoke.waitFor('.proj-rows:not(.is-busy) .session.active .wait-dot', '在等你的会话那一行出现标记')
   if (!rowDot) return smoke.finish()
   smoke.check('行上的标记说出在等什么（授权）', titleOf(rowDot).indexOf('等待你的授权') >= 0, titleOf(rowDot))
 
@@ -36,7 +38,7 @@
   const head = headOf(PROJECT)
   if (!head) return smoke.fail('项目的表头存在', '找不到 ' + PROJECT)
   smoke.click(head)
-  if (!(await smoke.waitFor(() => !smoke.q('.session.active'), '折叠后当前会话的行离开 DOM'))) return smoke.finish()
+  if (!(await smoke.waitFor(() => !projActiveRow(), '折叠后当前会话的行离开 DOM'))) return smoke.finish()
 
   const badge = await smoke.waitFor('.proj-head .proj-wait', '折叠的表头上出现等待标记')
   if (!badge) return smoke.finish()
@@ -66,7 +68,7 @@
   const head2 = headOf(PROJECT)
   if (!head2) return smoke.fail('项目的表头还在', '找不到 ' + PROJECT)
   smoke.click(head2)
-  const rowDot2 = await smoke.waitFor('.session.active .wait-dot', '展开后行上出现标记')
+  const rowDot2 = await smoke.waitFor('.proj-rows:not(.is-busy) .session.active .wait-dot', '展开后行上出现标记')
   if (!rowDot2) return smoke.finish()
   smoke.check('行上的标记说的是在等什么（回答）', titleOf(rowDot2).indexOf('等待你的回答') >= 0, titleOf(rowDot2))
   if (!(await smoke.waitFor(() => !smoke.q('.proj-head .proj-wait'), '展开后表头不再重复这件事'))) return smoke.finish()

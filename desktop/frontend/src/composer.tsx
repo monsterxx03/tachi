@@ -1768,6 +1768,13 @@ export function useComposer(deps: ComposerDeps) {
       : allCmdList.some((c) => c.name.toLowerCase() === cmdQuery.toLowerCase())
   )
   const cmdOpen = cmdQuery !== null && cmdDismissed !== cmdQuery && !cmdExact
+  // A dismissal belongs to the query it was pressed on: once the query moves anywhere else —
+  // including out of a slash draft altogether — it is forgotten, so coming back to the same text
+  // (most of all the empty query of a bare "/") opens the palette again. Without this a dismissal
+  // outlived its draft and the palette stayed silently shut until a session switch.
+  useEffect(() => {
+    if (cmdDismissed !== null && cmdDismissed !== cmdQuery) setCmdDismissed(null)
+  }, [cmdDismissed, cmdQuery])
 
   // The /commit workspace picker. It owns the text after "/commit " while the
   // session is multi-root: the complete tokens are the chosen roots, the
@@ -2051,7 +2058,7 @@ export function ComposerControls({ running, canSend, sendingNow, onSend, onStop,
 // value — so what is rendered and what is sent can never disagree. The <footer> around it
 // (and the status row that shares that footer) belongs to the caller.
 export function Composer({ api, running, cronRunning, onStop, onPageTurn, status }: { api: ComposerApi; running: boolean; cronRunning?: boolean; onStop: () => void; onPageTurn: (delta: number) => void; status?: ReactNode }) {
-  const { isEmpty, canSend, composerRef, composingRef, syncFromEditor, saveCurrentRange, syncAtRef, closeAt, at, setAt, acceptAt, cmdOpen, cmdMatches, cmdIdx, setCmdIdx, setCmdDismissed, cmdQuery, acceptCommand, commitOpen, commitItems, commitIdx, setCommitIdx, commitChoiceAt, toggleCommitChoice, dismissCommitPicker, pending, dropPending, editPending, clearPending, sendPendingNow, sendingNow, send, focusTranscript, inputStyle, startHeightDrag, onHeightKey, nudgeHeight, onPaste, pasteError, attachments, removeAttachment, voiceState, voiceAvailable, voiceNotice, slashHint, toggleVoice, inspected, setInspected, removeInspectedQuote } = api
+  const { input, isEmpty, canSend, composerRef, composingRef, syncFromEditor, saveCurrentRange, syncAtRef, closeAt, at, setAt, acceptAt, cmdOpen, cmdMatches, cmdIdx, setCmdIdx, setCmdDismissed, cmdQuery, acceptCommand, commitOpen, commitItems, commitIdx, setCommitIdx, commitChoiceAt, toggleCommitChoice, dismissCommitPicker, pending, dropPending, editPending, clearPending, sendPendingNow, sendingNow, send, focusTranscript, inputStyle, startHeightDrag, onHeightKey, nudgeHeight, onPaste, pasteError, attachments, removeAttachment, voiceState, voiceAvailable, voiceNotice, slashHint, toggleVoice, inspected, setInspected, removeInspectedQuote } = api
   const [composing, setComposing] = useState(false)
 
   // 斜杠补全打开时把系统输入法切到英文（和终端面板同一套原生切换 `SetInputMethod`），
@@ -2133,7 +2140,9 @@ export function Composer({ api, running, cronRunning, onStop, onPageTurn, status
               aria-label="发送消息给 Tachi"
               style={inputStyle}
               onFocus={() => {
-                void AgentService.SetInputMethod('zh').catch(() => {})
+                // Focus keeps the slash palette's promise: an open palette is typed in English
+                // even when focus arrives after the palette opened (click away and back).
+                void AgentService.SetInputMethod(cmdOpen ? 'en' : 'zh').catch(() => {})
               }}
               onInput={() => {
                 if (composingRef.current) return
@@ -2166,6 +2175,13 @@ export function Composer({ api, running, cronRunning, onStop, onPageTurn, status
               onKeyDown={(e) => {
                 const ime = composingRef.current || imeActive(e)
                 const editor = composerRef.current
+                // "/" is about to start a slash command: ask for English on the keydown itself
+                // instead of waiting for the cmdOpen effect after the render. The switch is
+                // asynchronous, so a fast next letter otherwise reaches the Chinese IME and gets
+                // composed — the query never sees the Latin the reader typed.
+                if (!ime && e.key === '/' && input === '') {
+                  void AgentService.SetInputMethod('en').catch(() => {})
+                }
                 // ⌃U / ⌃D page the transcript.
                 if (!ime && e.ctrlKey && (e.key === 'u' || e.key === 'd')) {
                   e.preventDefault()

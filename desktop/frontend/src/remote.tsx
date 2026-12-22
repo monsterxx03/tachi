@@ -1461,6 +1461,12 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
       : allCmdList.some((c) => c.name.toLowerCase() === cmdQuery.toLowerCase())
   )
   const cmdOpen = cmdQuery !== null && cmdDismissed !== cmdQuery && !cmdExact
+  // Same rule as the native composer: a dismissal belongs to the query it was pressed on and is
+  // forgotten as soon as the query moves elsewhere, so the empty query of a bare "/" does not
+  // stay shut after an Esc.
+  useEffect(() => {
+    if (cmdDismissed !== null && cmdDismissed !== cmdQuery) setCmdDismissed(null)
+  }, [cmdDismissed, cmdQuery])
   // Completing, not sending, is deliberate (the native composer's rule): "/comp" + Enter must not
   // run the wrong command. /model is the exception — it opens the model picker on Enter or click.
   const acceptRemoteCommand = useCallback((cmd?: CommandVO, immediate = false) => {

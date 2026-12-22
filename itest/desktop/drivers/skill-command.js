@@ -73,5 +73,21 @@
   smoke.check('/skill list 在对话里回显可用技能', !!listOut,
     smoke.allText('.chat .msg-assistant').slice(-1)[0] || '(空)')
 
+  // ── 5. Esc 关掉面板后，清空再输入 `/` 面板还能再打开 ────────────────────
+  // 按 Esc 的关闭只对当时那个查询有效：原先它一直记着（最明显的是只敲 `/` 时的空查询），
+  // 清空后重新输入 `/` 面板再也不弹。
+  smoke.type('.composer-input', '/')
+  const palFirst = await smoke.waitFor(() => (smoke.q('.at-picker') ? true : null), '输入 / 打开命令面板')
+  smoke.check('输入 / 打开命令面板', !!palFirst, smoke.text('.at-picker-head'))
+  smoke.key('.composer-input', 'Escape')
+  const palShut = await smoke.waitFor(() => (!smoke.q('.at-picker') ? true : null), 'Esc 关闭命令面板')
+  smoke.check('Esc 关闭命令面板', !!palShut, palShut ? '(无面板)' : smoke.text('.at-picker-head'))
+  smoke.type('.composer-input', '')
+  smoke.type('.composer-input', '/')
+  const palAgain = await smoke.waitFor(() => (smoke.q('.at-picker') ? true : null), '清空后重新输入 / 再次打开命令面板')
+  smoke.check('Esc 关掉后清空再输入 / 面板仍会打开', !!palAgain,
+    palAgain ? smoke.text('.at-picker-head') : '(面板没出现)')
+  smoke.type('.composer-input', '')
+
   smoke.finish()
 })()

@@ -667,9 +667,9 @@ export const LOOSE_LABEL = '无项目'
 export const LOOSE_GROUP_KEY = '__loose__'
 
 // BUSY_LABEL is the sidebar's word for its first group: the conversations that are working, parked
-// on the reader, or finished and not looked at yet — gathered across every project, so that a
-// reader with several projects busy at once has ONE place to look. The one on screen is not in it
-// (they are already in it; the status bar's 并行会话提醒 reads the same three buckets).
+// on the reader, or finished and not looked at yet — gathered across every project (including the
+// conversation currently on screen when it is busy), so that a reader with one or several projects
+// busy at once has ONE place to look.
 export const BUSY_LABEL = '进行中'
 
 // BUSY_GROUP_KEY is that group's key where a project id would otherwise go: the sidebar's Fragment

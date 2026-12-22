@@ -51,7 +51,8 @@
   // 断言的是「这层没画到它身上」，用 CSS 自己那个选择器来说：.session.is-unseen:not(.active)。
   // 拿 matches() 而不是复述底色像素值 —— 底色是设计的事，会变；而「未读的水洗排除当前行」是
   // 必须保持为真的那条。有人把 :not(.active) 去掉，这里就红。
-  const activeRow = smoke.q('.session.active')
+  const projActiveRow = () => smoke.q('.proj-rows:not(.is-busy) .session.active')
+  const activeRow = projActiveRow()
   const paintedUnseen = (row) => !!row && row.matches('.session.is-unseen:not(.active)')
   const otherUnseen = smoke.qa('.session.is-unseen:not(.active)')[0]
   smoke.check('当前会话那一行只留转圈，不叠「还没看过」那层水洗',
@@ -60,13 +61,13 @@
     'is-unseen=' + (activeRow && activeRow.classList.contains('is-unseen'))
       + ' · 命中未读水洗=' + paintedUnseen(activeRow)
       + ' · 底色=' + (activeRow && getComputedStyle(activeRow).backgroundColor))
-  const runningRowHeight = smoke.q('.session.active').getBoundingClientRect().height
+  const runningRowHeight = projActiveRow().getBoundingClientRect().height
 
   // ── 折叠它所在的那一组：行离开 DOM，标记录到表头上 ────────────────────────
   const head = headOf(PROJECT)
   if (!head) return smoke.fail('项目的表头存在', '找不到 ' + PROJECT)
   smoke.click(head)
-  if (!(await smoke.waitFor(() => !smoke.q('.session.active'), '折叠后当前会话的行离开 DOM'))) return smoke.finish()
+  if (!(await smoke.waitFor(() => !projActiveRow(), '折叠后当前会话的行离开 DOM'))) return smoke.finish()
 
   const badge = await smoke.waitFor('.proj-head .proj-run', '折叠的表头上出现「在跑」标记')
   if (!badge) return smoke.finish()
@@ -88,15 +89,15 @@
   const head2 = headOf(PROJECT)
   if (!head2) return smoke.fail('项目的表头还在', '找不到 ' + PROJECT)
   smoke.click(head2)
-  if (!(await smoke.waitFor(() => smoke.q('.session.active'), '展开后那一行回到 DOM'))) return smoke.finish()
-  smoke.check('展开之后行上也没有转圈', !smoke.q('.session.active .spin-dot'),
-    (smoke.q('.session.active') || {}).textContent)
+  if (!(await smoke.waitFor(() => projActiveRow(), '展开后那一行回到 DOM'))) return smoke.finish()
+  smoke.check('展开之后行上也没有转圈', !projActiveRow().querySelector('.spin-dot'),
+    (projActiveRow() || {}).textContent)
   smoke.check('这一轮的回复还在屏幕上（消失的是标记，不是那一轮）',
     smoke.text('.chat-content').indexOf('跑完了') >= 0, smoke.text('.chat-content').slice(-80))
 
   // 几何：转圈出现和消失都不许改变这一行的高度 —— 它只在 meta 行自己的盒子里，所以回合开始/结束
   // 不会让整列会话挪一下（这一条在转圈变大之后尤其容易破）。
-  const idleRowHeight = smoke.q('.session.active').getBoundingClientRect().height
+  const idleRowHeight = projActiveRow().getBoundingClientRect().height
   smoke.check('转圈出现与消失都没有改变行高（列表不会跟着挪）',
     Math.abs(idleRowHeight - runningRowHeight) < 0.5,
     '运行中 ' + runningRowHeight.toFixed(1) + 'px / 结束后 ' + idleRowHeight.toFixed(1) + 'px')

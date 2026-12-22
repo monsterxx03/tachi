@@ -1,10 +1,10 @@
 // sidebar-active — 侧栏顶部的「进行中」分组：跨项目把在跑 / 在等你 / 跑完没看的会话聚在一处。
 //
 // 这条 driver 钉的是「找得到」这件事，而不是某一行长什么样：
-//   * 成员与顺序：等你 → 在跑 → 没看；屏幕上的那个不在里面（你已经在它里面了）；
+//   * 成员与顺序：等你 → 在跑 → 没看；当前会话只要也在跑或在等，同样显示在里面；
 //   * 每一行带着它属于哪个项目 —— 行标题自己说不出来，而这一组的行来自所有项目；
 //   * 折叠时组头自己说里面有什么（与其它折叠组相同的三枚标记），展开时那些话由行自己说；
-//   * 点一行切过去，它就离开这一组；看过最后一个，整个分组消失（没有会话在进行中时它不占地方）。
+//   * 点一行切过去，它还在跑/在等就继续留在这一组里，等它结束才离开；看过最后一个，整个分组消失。
 //
 // 「在等你」那一行来自一次真的授权：切走之后那个会话仍然停在那里（sidebar-wait 钉的是标记
 // 本身，这里钉的是它出现在这一组里、并且排在在跑的那一行前面）。项目里那一轮由 mock 的 pause
@@ -23,11 +23,18 @@
   // ── 0. 启动时没有会话在进行中，所以没有这一组 ───────────────────────────────
   smoke.check('启动时没有「进行中」分组（没有会话在跑、在等或没看）', !busyHead(), heads())
 
-  // ── 1. 项目里的会话跑一轮长的，然后切到无项目桶里的新会话 ─────────────────
+  // ── 1. 项目里的会话跑一轮长的，当前会话在跑时也立即出现在「进行中」 ───────────
   const s1 = sessionId()
   smoke.type('.composer-input', '跑一轮长一点的')
   smoke.click('.send-btn')
   if (!(await smoke.waitFor('.session.active .spin-dot', '在跑的会话那一行出现转圈', 30000))) return smoke.finish()
+  const curBusyRow = await smoke.waitFor(
+    () => busyRows().find((r) => sidOf(r) === s1 && r.classList.contains('active')),
+    '当前会话在跑时也显示在「进行中」分组里', 5000)
+  if (!curBusyRow) return smoke.finish()
+  smoke.check('当前在跑的会话在「进行中」里带选中态和转圈',
+    !!curBusyRow.querySelector('.spin-dot') && smoke.text(busyHead().querySelector('.proj-count')) === '(1)',
+    rowDump())
 
   if (!smoke.click('.proj-head.is-loose .proj-add')) return smoke.fail('新建会话', '无项目桶的 ＋ 找不到')
   if (!(await smoke.waitFor(() => sessionId() !== s1, '切到新会话', 10000))) return smoke.finish()
@@ -61,7 +68,7 @@
     smoke.text(first.querySelector('.session-where')) === '无项目'
       && smoke.text(second.querySelector('.session-where')) === PROJECT,
     busyRows().map((r) => smoke.text(r.querySelector('.session-where'))).join(' | '))
-  smoke.check('屏幕上的那个会话不在这一组里（你已经在它里面）',
+  smoke.check('空闲的当前会话不在这一组里',
     busyRows().every((r) => sidOf(r) !== s3) && !smoke.q('.proj-rows.is-busy .session.active'),
     rowDump() + ' · 当前 ' + s3)
   smoke.check('项目组自己照旧在组头上说「在运行」（这一组没有取代它）',
@@ -91,26 +98,31 @@
   smoke.check('展开时那些话由行自己说（组头不再重复）',
     !busyHead().querySelector('.proj-wait') && !busyHead().querySelector('.proj-run'), smoke.text(busyHead()))
 
-  // ── 6. 点其中一行：切过去，它自己离开这一组 ───────────────────────────────
+  // ── 6. 点其中一行：切过去，它还在等确认，所以继续留在这一组里并高亮选中 ───────
   const waitRow = busyRows().find((r) => sidOf(r) === s2)
   if (!waitRow || !smoke.click(waitRow)) return smoke.fail('点「进行中」里在等你的那一行', rowDump())
   if (!(await smoke.waitFor(() => sessionId() === s2, '切到那个会话', 10000))) return smoke.finish()
-  const left = await smoke.waitFor(() => {
-    const r = busyRows()
-    return r.length === 1 && sidOf(r[0]) === s1 ? r[0] : null
-  }, '它离开这一组，只剩在跑的那一行', 5000)
-  if (!left) return smoke.finish()
-  smoke.check('切过去之后它不在「进行中」里了（你已经在它里面）', true)
-  smoke.check('数量跟着变成 (1)', smoke.text(busyHead().querySelector('.proj-count')) === '(1)', smoke.text(busyHead()))
+  const activeWait = await smoke.waitFor(() => {
+    const r = busyRows().find((x) => sidOf(x) === s2)
+    return r && r.classList.contains('active') ? r : null
+  }, '切过去后它仍在「进行中」里且变为选中态', 5000)
+  if (!activeWait) return smoke.finish()
+  smoke.check('切过去后在等确认的当前会话仍留在「进行中」且数量保持 (2)',
+    busyRows().length === 2 && smoke.text(busyHead().querySelector('.proj-count')) === '(2)',
+    rowDump())
 
   // ── 7. 答复它：这一轮跑完，它离开这一组；项目里那一轮也跑完了，而你在别处 → 留着 ──
   const allow = smoke.qa('.perm-form .btn').find((b) => b.textContent.trim().indexOf('允许一次') === 0)
   if (!allow) return smoke.fail('点「允许一次」', '按钮找不到')
   smoke.click(allow)
   if (!(await smoke.waitGone('.perm-form', '答复后确认卡消失', 30000))) return smoke.finish()
-  // 它就在屏幕上，所以它跑完也不算「还没看」—— 留到脚本结尾之前把这一轮等完，别让 mock 的
-  // 脚本停在半截。
+  // 它就在屏幕上，所以它跑完也不算「还没看」—— 跑完后离开「进行中」。
   if (!(await smoke.waitGone('.stop-btn', '这个会话的一轮跑完', 30000))) return smoke.finish()
+  const left = await smoke.waitFor(() => {
+    const r = busyRows()
+    return r.length === 1 && sidOf(r[0]) === s1 ? r[0] : null
+  }, '跑完后当前会话离开「进行中」，只剩项目里那一轮', 5000)
+  if (!left) return smoke.finish()
 
   const unseenRow = await smoke.waitFor(() => {
     const r = busyRows().find((x) => sidOf(x) === s1)

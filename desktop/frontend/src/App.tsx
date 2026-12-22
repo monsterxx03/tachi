@@ -3728,13 +3728,14 @@ function App() {
   // backend answers for it, which is the same path every other stale target takes.
   const menuSession = menu ? allSessions.find((s) => s.id === menu.sid) : undefined
 
-  const attention = useMemo(() => {
+  // Busy sessions across every project, INCLUDING the one currently on screen if it is waiting or
+  // running — so 「进行中」 always shows every active conversation in one place.
+  const busy = useMemo(() => {
     const projNames = new Map(projects.map((p) => [p.id, p.name]))
     const waiting: AttentionItem[] = []
     const unseenList: AttentionItem[] = []
     const running: AttentionItem[] = []
     for (const s of allSessions) {
-      if (s.id === currentId) continue
       const groupName = (s.projectId && projNames.get(s.projectId)) || LOOSE_LABEL
       const waitReason = waitingOf(s.id)
       if (waitReason) {
@@ -3746,19 +3747,23 @@ function App() {
       }
     }
     return { waiting, unseen: unseenList, running }
-  }, [allSessions, projects, currentId, waitingOf, unseen, runningSet])
+  }, [allSessions, projects, waitingOf, unseen, runningSet])
+
+  // Titlebar 「并行会话提醒」 only surfaces OTHER sessions (you are already looking at currentId).
+  const attention = useMemo(() => ({
+    waiting: busy.waiting.filter((i) => i.session.id !== currentId),
+    unseen: busy.unseen.filter((i) => i.session.id !== currentId),
+    running: busy.running.filter((i) => i.session.id !== currentId),
+  }), [busy, currentId])
 
   // The 「进行中」 group's rows, in the order they are shown: the ones parked on the reader first
   // (they are the only rows here that ask for something), then the ones still working, then the
   // ones that finished while the reader was elsewhere — each bucket in the list's own order (most
-  // recently updated first, which is what the buckets already are).
-  //
-  // The buckets are the status bar pill's own (`attention` above), not a second reading of the
-  // same three facts, so the group and the pill cannot disagree about who is waiting, who is
-  // working and who is unread. The session on screen is in none of them, by the same rule.
+  // recently updated first, which is what the buckets already are). Includes the current session
+  // whenever it is waiting or running.
   const busyItems = useMemo(
-    () => [...attention.waiting, ...attention.running, ...attention.unseen],
-    [attention])
+    () => [...busy.waiting, ...busy.running, ...busy.unseen],
+    [busy])
   // The same row window every other group gets: 「跑完没看」 accumulates (a scheduled task's
   // conversations finish in the background) exactly as the 无项目 bucket does.
   const busyShown = shownRows(BUSY_GROUP_KEY, busyItems)
@@ -3891,14 +3896,14 @@ function App() {
                     onClick={(e) => { e.stopPropagation(); setBusyOpen((v) => !v) }}>
                     <Caret open={busyOpen} />
                   </button>
-                  <span className="proj-name" title="在跑、在等你确认，或跑完了你还没看的会话（不含你正在看的这个）">{BUSY_LABEL}</span>
+                  <span className="proj-name" title="在跑、在等你确认，或跑完了你还没看的会话">{BUSY_LABEL}</span>
                   <span className="proj-count" title={`${busyItems.length} 个会话`}>({busyItems.length})</span>
                   {/* Folded, the rows that carry the marks are gone, so the header says what they
                       would have said: the same three chips every other folded group wears. */}
                   {busyOpen ? null : foldedMarks(
-                    attention.running.map((i) => i.session),
-                    attention.waiting.map((i) => i.session),
-                    attention.unseen.map((i) => i.session))}
+                    busy.running.map((i) => i.session),
+                    busy.waiting.map((i) => i.session),
+                    busy.unseen.map((i) => i.session))}
                 </div>
                 {busyOpen ? (
                   <div className="proj-rows is-busy">

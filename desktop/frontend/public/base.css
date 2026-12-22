@@ -69,10 +69,14 @@
   --sheen: rgba(255, 255, 255, 0.76);         /* subtle top edge inner highlight */
   --on-accent: #ffffff;
 
-  /* Active sidebar/rail selection card — soft elevated paper instead of loud full-bleed blue. */
+  /* Active sidebar/rail selection card — soft elevated warm-paper pill with crisp hairline ring. */
   --active-row-bg: rgba(255, 255, 255, 0.88);
-  --active-row-shadow: 0 1px 3px rgba(36, 28, 18, 0.08), 0 0 0 0.5px rgba(36, 28, 18, 0.07);
-  /* Native macOS source-list selection fill for the conversation sidebar: flat and calm, no card shadow. */
+  --active-row-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.92), 0 1px 2.5px rgba(36, 28, 18, 0.075), 0 0 0 0.5px rgba(36, 28, 18, 0.075);
+  /* Subtle frosted pill surface for the sidebar's primary 「新会话」 action button. */
+  --sidebar-btn-bg: rgba(255, 255, 255, 0.56);
+  --sidebar-btn-hover: rgba(255, 255, 255, 0.84);
+  --sidebar-btn-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.82), 0 1px 2px rgba(36, 28, 18, 0.045);
+  /* Native macOS source-list selection fill for secondary rails (settings / cron / remote / filetree). */
   --sidebar-active-bg: rgba(42, 34, 24, 0.088);
 
   /* Warm neutral ink veils for borders, washes and hover surfaces. */
@@ -213,10 +217,10 @@
      small to make out"). .caret uses this number for its box. */
   --caret-size: 11px;
 
-  /* Leading inset for a group's rows inside full-width sidebar items: 8px row padding + 14px icon/caret
-     slot + 8px gap = 30px, so every session title sits on the same vertical reading rail as every
+  /* Leading inset for a group's rows inside full-width sidebar items: 10px row padding + 14px icon/caret
+     slot + 8px gap = 32px, so every session title sits on the same vertical reading rail as every
      group name and sidebar action label while hover/active fills span the full row width. */
-  --group-indent: 30px;
+  --group-indent: 32px;
 
   /* Disclosure caret for borderless <select>s — stroke mirrors --text-faint. */
   --icon-caret: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.6 4.6 6 8l3.4-3.4' fill='none' stroke='%23656058' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
@@ -334,8 +338,11 @@
   --veil: rgba(255, 248, 236, 0.055);
   --sheen: rgba(255, 248, 236, 0.085);
 
-  --active-row-bg: rgba(255, 248, 236, 0.10);
-  --active-row-shadow: inset 0 0.5px 0 rgba(255, 250, 240, 0.11), 0 1px 3px rgba(0, 0, 0, 0.28);
+  --active-row-bg: rgba(255, 248, 236, 0.11);
+  --active-row-shadow: inset 0 0.5px 0 rgba(255, 250, 240, 0.13), 0 1px 3px rgba(0, 0, 0, 0.30), 0 0 0 0.5px rgba(255, 245, 230, 0.07);
+  --sidebar-btn-bg: rgba(255, 248, 236, 0.055);
+  --sidebar-btn-hover: rgba(255, 248, 236, 0.095);
+  --sidebar-btn-shadow: inset 0 0.5px 0 rgba(255, 250, 240, 0.09), 0 1px 2px rgba(0, 0, 0, 0.22);
   --sidebar-active-bg: rgba(255, 248, 236, 0.115);
 
   --border: rgba(255, 245, 230, 0.08);

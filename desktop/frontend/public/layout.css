@@ -17,7 +17,7 @@
   background: transparent;
   display: flex;
   flex-direction: column;
-  padding: 0 8px 10px;
+  padding: 0 10px 10px;
   overflow: hidden;
   transition: width 0.22s var(--ease), min-width 0.22s var(--ease), padding 0.22s var(--ease);
 }
@@ -49,11 +49,11 @@
 .rail-btn {
   display: grid;
   place-items: center;
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
   flex: none;
   border: none;
-  border-radius: var(--radius-sm);
+  border-radius: 8px;
   background: transparent;
   color: var(--text-dim);
   cursor: pointer;
@@ -1111,30 +1111,33 @@ body.is-resizing-y .jump-latest {
   padding-bottom: 4px;
 }
 
-/* One conversation. ONE line — full-width row pill with text aligned on the sidebar's 30px
+/* One conversation. ONE line — full-width row pill with text aligned on the sidebar's 32px
    reading rail (--group-indent), title in primary ink, quiet timestamp at the far right. */
 .session {
   position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 8px 6px var(--group-indent);
-  border-radius: var(--radius-sm);
+  padding: 7px 10px 7px var(--group-indent);
+  border-radius: 8px;
   cursor: pointer;
-  margin-bottom: 1px;
+  margin-bottom: 2px;
   line-height: 1.38;
-  transition: background 0.15s var(--ease);
+  transition: background 0.15s var(--ease), box-shadow 0.15s var(--ease);
 }
 .session:hover { background: var(--hover); }
-/* Active session: restrained flat macOS source-list selection fill without floating card shadow. */
+.session:hover .session-when { opacity: 0.92; }
+/* Active session: elevated warm-paper pill on the frosted rail (Bear / Apple Notes style) with a
+   crisp hairline ring and subtle top sheen. */
 .session.active {
-  background: var(--sidebar-active-bg);
-  box-shadow: none;
+  background: var(--active-row-bg);
+  box-shadow: var(--active-row-shadow);
 }
-.session.active:hover { background: var(--sidebar-active-bg); }
-.session.active .session-title { color: var(--text); font-weight: 500; }
+.session.active:hover { background: var(--active-row-bg); }
+.session.active .session-title { color: var(--text); font-weight: 560; }
+.session.active .session-where { color: var(--text-dim); opacity: 0.92; }
 .session.active .session-marks { color: var(--text-dim); }
-.session.active .session-when { opacity: 0.85; }
+.session.active .session-when { opacity: 0.9; }
 .session.active .session-pin,
 .session.active .session-cron { color: var(--accent-2); }
 .session.active .session-tag { color: var(--text-dim); border-color: var(--border-2); }
@@ -1146,27 +1149,29 @@ body.is-resizing-y .jump-latest {
    while the reader was elsewhere and which they have not opened since. This is the one case where
    nothing else on screen reports that work: the transcript belongs to another conversation, the
    spinner is a 14px detail in the meta line, and the menu bar only counts. So this row gets what no
-   other row has: a faint wash AND a 2px rail on the leading edge. The rail is safe to use here
-   because the selected row no longer wears one — two different bars on two different rows would have
+   other row has: a faint wash AND a 2.5px pill rail on the leading edge. The rail is safe to use here
+   because the selected row does not wear one — two different bars on two different rows would have
    meant one thing worn twice (see `.session.active` above). Which of the two states it is, the
    spinner says: the highlight outlives the turn, the spinner does not. */
 .session.is-unseen:not(.active) { background: var(--accent-softer); }
+.session.is-unseen:not(.active):hover { background: var(--accent-soft); }
 .session.is-unseen:not(.active)::before {
   content: "";
   position: absolute;
-  left: 0;
+  left: 2px;
   top: 50%;
   transform: translateY(-50%);
-  width: 2px;
-  height: 42%;
-  border-radius: 0 2px 2px 0;
-  background: var(--accent-line);
+  width: 2.5px;
+  height: 46%;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
 }
 .session-title {
   flex: 1 1 auto;
   min-width: 0;
-  font-size: var(--fs-ui);
-  font-weight: 400;
+  font-size: var(--fs-body);
+  font-weight: 420;
+  letter-spacing: -0.008em;
   color: var(--text);
   white-space: nowrap;
   overflow: hidden;
@@ -1182,11 +1187,12 @@ body.is-resizing-y .jump-latest {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
 }
 .session-where {
   font-size: var(--fs-meta);
   color: var(--text-faint);
+  opacity: 0.85;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1219,6 +1225,7 @@ body.is-resizing-y .jump-latest {
   color: var(--text-faint);
   opacity: 0.72;
   font-variant-numeric: tabular-nums;
+  transition: opacity 0.14s var(--ease);
 }
 
 /* ── Project groups (design §7.1) ────────────────────────────────────────── */
@@ -1228,53 +1235,65 @@ body.is-resizing-y .jump-latest {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 6px 2px 6px 8px;
+  padding: 6px 2px 8px 10px;
   margin-bottom: 2px;
 }
 .sidebar-brand {
-  font-size: var(--fs-ui);
-  font-weight: 600;
-  letter-spacing: -0.01em;
+  font-size: 15px;
+  font-weight: 660;
+  letter-spacing: -0.02em;
   color: var(--text);
 }
 .sidebar-search {
   display: grid;
   place-items: center;
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   border: none;
-  border-radius: var(--radius-sm);
+  border-radius: 7px;
   background: transparent;
   color: var(--text-dim);
   cursor: pointer;
-  transition: background 0.14s var(--ease), color 0.14s var(--ease), transform 0.08s var(--ease);
+  transition: background 0.14s var(--ease), color 0.14s var(--ease), box-shadow 0.14s var(--ease), transform 0.08s var(--ease);
 }
-.sidebar-search:hover { background: var(--hover); color: var(--text); }
+.sidebar-search:hover { background: var(--hover-2); color: var(--text); }
 .sidebar-search:active { transform: scale(0.94); }
 .sidebar-actions { display: flex; align-items: center; gap: 2px; }
-.sidebar-search.is-on { background: var(--accent-soft); color: var(--accent-2); }
+.sidebar-search.is-on {
+  background: var(--accent-soft);
+  color: var(--accent-2);
+  box-shadow: inset 0 0 0 1px var(--accent-line-soft);
+}
 
-/* 新会话: full-width action row sharing the sidebar's 8px icon rail and 30px text rail. */
+/* 新会话: tactile frosted hairline pill button sharing the sidebar's 10px icon rail and 32px text
+   rail, softer than .session.active so the selected row stays the list's focal point. */
 .new-chat {
   display: flex;
   align-items: center;
   gap: 8px;
   width: 100%;
-  margin: 0 0 8px;
-  padding: 6px 8px;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: transparent;
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--sidebar-btn-bg);
+  box-shadow: var(--sidebar-btn-shadow);
   color: var(--text);
   font-family: inherit;
-  font-size: var(--fs-ui);
-  font-weight: 500;
+  font-size: var(--fs-body);
+  font-weight: 550;
+  letter-spacing: -0.01em;
   text-align: left;
   cursor: pointer;
-  transition: background 0.15s var(--ease), color 0.15s var(--ease);
+  transition: background 0.15s var(--ease), border-color 0.15s var(--ease), box-shadow 0.15s var(--ease), transform 0.08s var(--ease);
 }
-.new-chat:hover { background: var(--hover); color: var(--text); }
-.new-chat svg { flex: none; color: var(--accent-2); }
+.new-chat:hover {
+  background: var(--sidebar-btn-hover);
+  border-color: var(--border-2);
+  color: var(--text);
+}
+.new-chat:active { transform: scale(0.985); }
+.new-chat svg { flex: none; color: var(--accent); }
 
 /* The sidebar's organising action, flush on the same left rail as every other sidebar control. */
 .new-project {
@@ -1282,13 +1301,14 @@ body.is-resizing-y .jump-latest {
   align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 6px 8px;
+  padding: 7px 10px;
   margin: 4px 0 0;
   background: transparent;
   border: none;
   color: var(--text-dim);
-  border-radius: var(--radius-sm);
-  font-size: var(--fs-ui);
+  border-radius: 8px;
+  font-size: var(--fs-body);
+  font-weight: 450;
   font-family: inherit;
   text-align: left;
   cursor: pointer;
@@ -1296,19 +1316,26 @@ body.is-resizing-y .jump-latest {
 }
 .new-project:hover { background: var(--hover); color: var(--text); }
 
-/* A macOS source-list section header: quiet secondary label so the conversation titles beneath
-   carry the primary visual weight. */
+/* A macOS source-list section header: refined secondary label (13px) so the 14px conversation
+   titles beneath carry the primary visual weight while project names remain crisp and legible. */
 .proj-head {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 5px 4px 5px 8px;
+  padding: 6px 6px 6px 10px;
   margin-top: 12px;
-  border-radius: var(--radius-sm);
+  border-radius: 8px;
   transition: background 0.15s var(--ease);
 }
 .session-list > .proj-head:first-child { margin-top: 2px; }
 .proj-head:hover { background: var(--hover); }
+.proj-head.is-busy .proj-name {
+  color: var(--accent-2);
+  font-weight: 600;
+}
+.proj-head.is-busy .proj-toggle { color: var(--accent-2); opacity: 0.8; }
+.proj-head.is-busy .proj-count { color: var(--accent-2); opacity: 0.72; }
+.proj-head.is-busy:hover .proj-count { opacity: 1; }
 .proj-toggle {
   border: none;
   background: transparent;
@@ -1328,9 +1355,9 @@ body.is-resizing-y .jump-latest {
 .proj-name {
   flex: 1;
   min-width: 0;
-  font-size: var(--fs-meta);
-  font-weight: 500;
-  letter-spacing: 0.01em;
+  font-size: var(--fs-ui);
+  font-weight: 580;
+  letter-spacing: 0.005em;
   color: var(--text-dim);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1338,13 +1365,14 @@ body.is-resizing-y .jump-latest {
   transition: color 0.15s var(--ease);
 }
 .proj-head:hover .proj-name { color: var(--text); }
+.proj-head.is-busy:hover .proj-name { color: var(--accent-2); }
 .proj-count {
   flex-shrink: 0;
   font-size: var(--fs-meta);
-  font-weight: 400;
+  font-weight: 450;
   font-variant-numeric: tabular-nums;
   color: var(--text-faint);
-  opacity: 0.55;
+  opacity: 0.58;
   transition: opacity 0.15s var(--ease);
 }
 .proj-head:hover .proj-count { opacity: 0.9; }
@@ -1438,15 +1466,15 @@ body.is-resizing-y .jump-latest {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   border: none;
   background: transparent;
   color: var(--text-faint);
   opacity: 0.55;
   font-size: var(--fs-ui);
   padding: 0;
-  border-radius: var(--radius-sm);
+  border-radius: 6px;
   cursor: pointer;
   font-family: inherit;
   transition: opacity 0.12s var(--ease), background 0.12s var(--ease), color 0.12s var(--ease);
@@ -1458,8 +1486,8 @@ body.is-resizing-y .jump-latest {
   flex: 1;
   min-width: 0;
   font-family: inherit;
-  font-size: var(--fs-meta);
-  font-weight: 500;
+  font-size: var(--fs-ui);
+  font-weight: 560;
   color: var(--text);
   background: var(--panel-solid);
   border: 1px solid var(--accent-line);
@@ -1470,7 +1498,7 @@ body.is-resizing-y .jump-latest {
 /* A refused rename (empty or duplicate name) is shown under its own header: the editor
    stays open, so the reason has to be attached to it rather than to a toast. */
 .proj-notice {
-  padding: 4px 8px 2px var(--group-indent);
+  padding: 4px 10px 2px var(--group-indent);
   font-size: var(--fs-meta);
   color: var(--red);
 }
@@ -1480,11 +1508,17 @@ body.is-resizing-y .jump-latest {
   margin-left: 0;
   margin-top: 2px;
 }
+/* The live 「进行中」 section separates gently from the project groups below with a hairline divider. */
+.proj-rows.is-busy {
+  padding-bottom: 8px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+}
 /* A project with no sessions yet: the header above is where the first one is created, so the
    group says so instead of looking broken (and instead of being hidden, which is worse). */
 .proj-empty {
-  padding: 5px 8px 4px var(--group-indent);
-  font-size: var(--fs-label);
+  padding: 6px 10px 4px var(--group-indent);
+  font-size: var(--fs-ui);
   color: var(--text-faint);
 }
 
@@ -1545,7 +1579,7 @@ body.is-resizing-y .jump-latest {
 /* A session kept only as the pre-compaction half of a chain: indented under its successor, and
    its own meta says so — the title alone cannot tell the two apart. */
 .session.is-compacted { padding-left: calc(var(--group-indent) + 12px); }
-.session.is-compacted .session-title { font-size: var(--fs-label); color: var(--text-dim); }
+.session.is-compacted .session-title { font-size: var(--fs-ui); color: var(--text-dim); }
 /* A state chip in the row's meta line (压缩前 / 只读 · 某台机器). One line, always: it is a label,
    not a sentence — the sentence is the row's tooltip. `flex: 0 1 auto` + ellipsis means a long node
    name gives way to the timestamp rather than wrapping the row to five lines (which is exactly what
@@ -1673,8 +1707,8 @@ body.is-resizing-y .jump-latest {
    (新建项目, 快捷对话, 设置) read as one column instead of three sizes of grey. */
 .sidebar-footer {
   border-top: 1px solid var(--border);
-  margin-top: 6px;
-  padding: 6px 0 0;
+  margin-top: 8px;
+  padding: 8px 0 0;
 }
 .sidebar-footer-row {
   display: flex;
@@ -1686,8 +1720,8 @@ body.is-resizing-y .jump-latest {
   min-width: 0;
 }
 .sidebar-rail .theme-toggle {
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
 }
 /* Real <button>s (keyboard reachable), styled flat into the footer. Entries
    whose feature does not exist yet are disabled rather than left as silent
@@ -1697,25 +1731,31 @@ body.is-resizing-y .jump-latest {
   align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 6px 8px;
+  padding: 7px 10px;
   border: none;
   background: transparent;
   font-family: inherit;
-  font-size: var(--fs-ui);
+  font-size: var(--fs-body);
+  font-weight: 450;
   text-align: left;
   color: var(--text-dim);
-  border-radius: var(--radius-sm);
+  border-radius: 8px;
   cursor: pointer;
-  transition: background 0.15s var(--ease), color 0.15s var(--ease);
+  transition: background 0.15s var(--ease), color 0.15s var(--ease), box-shadow 0.15s var(--ease);
 }
 .footer-item:hover { background: var(--hover); color: var(--text); }
 /* A footer switch that is ON: the quick conversations are being listed. It is a view, not a
    setting, so it reads as "this is showing" rather than as a saved preference. */
-.footer-item.is-on { color: var(--accent-2); background: var(--accent-soft); }
+.footer-item.is-on {
+  color: var(--accent-2);
+  background: var(--accent-soft);
+  font-weight: 540;
+  box-shadow: inset 0 0 0 1px var(--accent-line-soft);
+}
 .footer-item.is-on .footer-ico { color: var(--accent-2); }
 .footer-item:disabled { color: var(--text-faint); cursor: default; }
 .footer-item:disabled:hover { background: transparent; color: var(--text-faint); }
-.footer-ico { display: inline-flex; align-items: center; font-size: var(--fs-ui); }
+.footer-ico { display: inline-flex; align-items: center; font-size: var(--fs-body); }
 
 /* ── Main (macOS Inset Canvas) ───────────────────────────────────────────── */
 /* The content column is an inset warm-paper canvas floating on top of the frosted window shell
