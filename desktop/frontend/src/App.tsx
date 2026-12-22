@@ -4459,6 +4459,17 @@ function App() {
             sessionId={currentId}
             otherWaiting={otherBrowserWaiting}
             onSelectSession={(sid) => { void clickSession(sid) }}
+            onPickElement={!managedSession ? (source, text, image) => {
+              composer.insertQuote(source, text)
+              composer.focusInput()
+              if (image?.base64) {
+                void composer.attachImage(image.mediaType, image.base64).then((ok) => {
+                  flashAction(ok ? '已放入输入框（含元素截图）' : '已放入输入框（截图保存失败）')
+                })
+              } else {
+                flashAction('已放入输入框')
+              }
+            } : undefined}
             onClose={() => setBrowserVisible(false)}
           />
         ) : null}

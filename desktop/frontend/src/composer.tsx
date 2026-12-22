@@ -802,6 +802,26 @@ export function useComposer(deps: ComposerDeps) {
     setAttachments((prev) => prev.filter((_, i) => i !== index))
   }, [])
 
+  // attachImage stores a base64 image (e.g. a cropped element screenshot from the browser picker)
+  // through the same session-image route as pasted images and adds it to the draft strip.
+  const attachImage = useCallback(async (mediaType: string, base64Data: string): Promise<boolean> => {
+    if (!currentId || !base64Data) return false
+    try {
+      const res = await AgentService.SavePastedImage(currentId, mediaType || 'image/jpeg', base64Data)
+      const ref = res?.ref
+      const path = res?.path
+      if (ref && path) {
+        setAttachments((prev) => [...prev, { ref, path, name: baseName(path) }])
+        return true
+      }
+      setPasteError(res?.error || '元素截图没有存下来')
+      return false
+    } catch {
+      setPasteError('元素截图没有存下来')
+      return false
+    }
+  }, [currentId])
+
   // The notice is transient: it reports a paste that did not happen, and the reader either retries
   // (their screenshot is still on the clipboard) or moves on.
   useEffect(() => {
@@ -1854,7 +1874,7 @@ export function useComposer(deps: ComposerDeps) {
     // sending
     send, submit, answerSteer,
     // pasted/dropped images (the strip above the box; folded into the text at send)
-    onPaste, pasteError, attachments, removeAttachment,
+    onPaste, pasteError, attachments, attachImage, removeAttachment,
     // voice input (the microphone button; the backend owns the state, this reads it)
     voiceState, voiceAvailable, voiceNotice, toggleVoice,
     // transient composer hint (bare /commit in a multi-root session)

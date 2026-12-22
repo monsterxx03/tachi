@@ -88,6 +88,11 @@ func launchChrome(chromePath, dir string) (*exec.Cmd, <-chan error, string, erro
 		"--disable-default-apps",
 		"--disable-component-update",
 		"--disable-blink-features=AutomationControlled",
+		// Keep headless windows actively painting and handling input even when
+		// multiple scoped windows exist or the host window is backgrounded.
+		"--disable-backgrounding-occluded-windows",
+		"--disable-renderer-backgrounding",
+		"--disable-background-timer-throttling",
 		"--hide-scrollbars",
 		"--window-size=1280,800",
 		"about:blank",

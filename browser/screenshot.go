@@ -175,7 +175,10 @@ func (m *Manager) Screenshot(ctx context.Context, opts ScreenshotOptions) (*Scre
 	var res struct {
 		Data string `json:"data"`
 	}
-	if err := c.callContext(ctx, page.SessionID, "Page.captureScreenshot", params, &res); err != nil {
+	err = m.withScreencastPausedLocked(page, func() error {
+		return c.callContext(ctx, page.SessionID, "Page.captureScreenshot", params, &res)
+	})
+	if err != nil {
 		return nil, fmt.Errorf("capture screenshot: %w", err)
 	}
 	data, err := base64.StdEncoding.DecodeString(res.Data)

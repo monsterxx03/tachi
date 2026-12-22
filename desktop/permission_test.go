@@ -208,6 +208,43 @@ func TestAskPermissionAllowSessionFlipsTheSessionsPolicy(t *testing.T) {
 	}
 }
 
+// 「本会话都允许」也要活过重启：卡片上的这个答案和状态栏下拉的「无需审批」是同一个模式，所以它走
+// 同一条写记录的路（setSkipApprovalFor）。只翻 agent 上那个开关的话，进程一重启就丢，用户下次
+// 续这个会话又会被同一张卡片拦下来。
+func TestAskPermissionAllowSessionPersistsOntoTheRecord(t *testing.T) {
+	sm := newSessionManagerForTest(t, t.TempDir())
+	sid := sm.Current().ID
+	a := newPermissionTestAgent(t)
+	a.SetPermissionPolicy(permission.NewPolicy(permission.Rules{Ask: []string{"git push*"}}, permission.Rules{}))
+	d := newTestApp()
+	d.cfg = &config.Config{Language: "en"}
+	d.sm = sm
+	r := d.getRun(sid)
+	r.sm, r.agent = sm, a
+	d.activeID = sid
+	svc := &AgentService{desk: d}
+
+	out := make(chan askOutcome, 1)
+	go func() {
+		ok, err := d.askPermission(context.Background(), sid, a, "Bash", "call_1", askPrev, askArgs)
+		out <- askOutcome{approved: ok, err: err}
+	}()
+	waitAskRegistered(t, d, sid, "call_1", true)
+
+	if got := svc.AnswerPermission(sid, "call_1", permAllowSession); got != "ok" {
+		t.Fatalf("answer refused: %q", got)
+	}
+	if o := awaitAsk(t, out); !o.approved || o.err != nil {
+		t.Fatalf("allow_session = %+v, want approved", o)
+	}
+	if !mustLoad(t, sm, sid).SkipApproval {
+		t.Error("「本会话都允许」 did not reach the session record")
+	}
+	if !svc.GetSkipApproval() {
+		t.Error("the status bar would still say 「需要审批」 after the card's 「本会话都允许」")
+	}
+}
+
 // The switch is the SESSION's, i.e. the agent's own policy — a second conversation
 // must still be asked (each desktop session builds its own agent).
 func TestAskPermissionAllowSessionIsScopedToItsSession(t *testing.T) {

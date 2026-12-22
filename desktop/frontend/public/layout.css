@@ -2032,6 +2032,80 @@ body.is-resizing-y .jump-latest {
   color: var(--amber);
   font-weight: 600;
 }
+.browser-pick-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel-solid);
+  color: var(--text-dim);
+  font-size: var(--fs-xs, 11px);
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.14s var(--ease), border-color 0.14s var(--ease), color 0.14s var(--ease);
+}
+.browser-pick-btn:hover {
+  color: var(--text);
+  border-color: var(--accent-line-soft, var(--border));
+}
+.browser-pick-btn.is-on {
+  background: var(--accent-soft, rgba(47, 129, 247, 0.14));
+  border-color: var(--accent-2, #2f81f7);
+  color: var(--accent-2, #2f81f7);
+  font-weight: 600;
+}
+.browser-pick-banner {
+  background: var(--accent-soft, rgba(47, 129, 247, 0.1));
+  border-bottom-color: var(--accent-line-soft, var(--border));
+}
+.browser-pick-banner .browser-banner-tag {
+  background: var(--accent-2, #2f81f7);
+  color: #fff;
+}
+.browser-view.is-picking canvas {
+  cursor: crosshair;
+}
+.browser-pick-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 3;
+}
+.browser-pick-box {
+  position: absolute;
+  border: 2px solid var(--accent-2, #2f81f7);
+  background: rgba(47, 129, 247, 0.14);
+  border-radius: 3px;
+  box-sizing: border-box;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.75);
+}
+.browser-pick-label {
+  position: absolute;
+  left: -2px;
+  bottom: calc(100% + 4px);
+  max-width: 280px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(20, 24, 31, 0.9);
+  color: #fff;
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
+}
+.browser-pick-box.is-label-below .browser-pick-label {
+  bottom: auto;
+  top: calc(100% + 4px);
+}
 .browser-cue-layer {
   position: absolute;
   inset: 0;

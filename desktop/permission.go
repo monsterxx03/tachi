@@ -23,6 +23,7 @@ import (
 
 	"github.com/monsterxx03/tachi/agent"
 	"github.com/monsterxx03/tachi/agent/tools"
+	"github.com/monsterxx03/tachi/pkg/logger"
 	"github.com/monsterxx03/tachi/session"
 )
 
@@ -78,8 +79,10 @@ func permEventKind(toolName string) string {
 // The decisions the confirm card can send. `allow_session` is the frontends'
 // 「本会话全部允许」: it stops this session's ask rules from asking again, by flipping
 // the switch the policy owns (AllowAllAsksForSession) — the same one the TUI's `a`
-// flips. It is NOT a command memory: an agent's commands almost never repeat
-// verbatim, so remembering one of them would be a button that cannot deliver.
+// flips — AND writing the session record's SkipApproval, so the answer is the same
+// 「无需审批」 mode the status-bar dropdown shows and survives a restart. It is NOT
+// a command memory: an agent's commands almost never repeat verbatim, so remembering
+// one of them would be a button that cannot deliver.
 // Deny rules are untouched — the agent decides them before an ask is raised.
 const (
 	permAllowOnce    = "allow_once"
@@ -199,6 +202,14 @@ func (d *desktopApp) askPermission(ctx context.Context, sessionID string, a *age
 			// this handler, so its own session switch has to be flipped here.
 			if permEventKind(toolName) == kindMCPSearch {
 				a.AllowMCPSearchForSession()
+			} else {
+				// 答案要活过重启：写进会话记录的 SkipApproval（下拉框的那个「无需审批」），
+				// 重建 agent 时就是从这里读回来的。只写记录不翻 live 也不行——这里已经翻了。
+				// MCP 搜索那张卡不属于这个问题，它的答案住在自己的字段上（见上）。
+				if err := d.setSkipApprovalFor(sessionID, true); err != nil {
+					logger.New("desktop").Warn(ctx, "permission: allow_session 未能写入会话记录",
+						"session", sessionID, "error", err)
+				}
 			}
 		}
 		return decision != permDeny, nil
@@ -293,10 +304,9 @@ func bashCommandOf(args string) string {
 // agent's session-wide approval, derived from the record every time an agent is built for it (see
 // buildAgentForSession).
 //
-// It deliberately does NOT report a 「本会话全部允许」 answered on a card earlier in this process:
-// that answer is about the questions this session has already raised, it lives on the agent and
-// dies with the process. This control says what the session's MODE is, and the mode is what the
-// record holds, so what it shows is what a restart will do.
+// Both answers write this field: the status-bar dropdown, and 「本会话全部允许」 on a
+// permission card (askPermission → setSkipApprovalFor). They are the same mode, so
+// what the control shows is what a restart will do.
 func (s *AgentService) GetSkipApproval() bool {
 	return s.desk.skipApprovalFor(s.desk.currentID())
 }

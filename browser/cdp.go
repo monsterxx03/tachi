@@ -19,7 +19,18 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-const cdpCallTimeout = 30 * time.Second
+const (
+	cdpCallTimeout             = 30 * time.Second
+	cdpWriteTimeout            = 10 * time.Second
+	cdpScreencastAckTimeout    = 5 * time.Second
+	cdpScreencastAckQueueSize  = 16
+	minScreencastFrameInterval = 50 * time.Millisecond
+)
+
+type screencastAck struct {
+	sessionID string
+	frameID   int
+}
 
 // cdpMessage is one CDP wire message in either direction.
 type cdpMessage struct {
@@ -60,6 +71,7 @@ type cdpConn struct {
 	closeOnce sync.Once
 	closeErr  error
 
+	ackCh   chan screencastAck
 	onEvent func(sessionID, method string, params json.RawMessage)
 }
 
@@ -83,10 +95,56 @@ func dialCDPContext(ctx context.Context, wsURL string, handshakeTimeout time.Dur
 		ws:      ws,
 		pending: make(map[int64]chan *cdpMessage),
 		done:    make(chan struct{}),
+		ackCh:   make(chan screencastAck, cdpScreencastAckQueueSize),
 		onEvent: onEvent,
 	}
 	go c.readLoop()
+	go c.ackLoop()
 	return c, nil
+}
+
+// enqueueScreencastAck queues a Page.screencastFrameAck to be sent strictly in
+// FIFO order at most once per minScreencastFrameInterval. Never blocks readLoop.
+func (c *cdpConn) enqueueScreencastAck(sessionID string, frameID int) {
+	ack := screencastAck{sessionID: sessionID, frameID: frameID}
+	select {
+	case c.ackCh <- ack:
+	default:
+		// Queue saturated: drop the oldest queued ack so the latest frameID
+		// still gets acknowledged and Chrome does not stall waiting for an ack.
+		select {
+		case <-c.ackCh:
+		default:
+		}
+		select {
+		case c.ackCh <- ack:
+		default:
+		}
+	}
+}
+
+func (c *cdpConn) ackLoop() {
+	var nextAckAt time.Time
+	for {
+		select {
+		case <-c.done:
+			return
+		case ack := <-c.ackCh:
+			if wait := time.Until(nextAckAt); wait > 0 {
+				timer := time.NewTimer(wait)
+				select {
+				case <-timer.C:
+				case <-c.done:
+					timer.Stop()
+					return
+				}
+			}
+			actx, acancel := context.WithTimeout(context.Background(), cdpScreencastAckTimeout)
+			_ = c.callContext(actx, ack.sessionID, "Page.screencastFrameAck", map[string]any{"sessionId": ack.frameID}, nil)
+			acancel()
+			nextAckAt = time.Now().Add(minScreencastFrameInterval)
+		}
+	}
 }
 
 func (c *cdpConn) readLoop() {
@@ -152,13 +210,18 @@ func (c *cdpConn) callContext(ctx context.Context, sessionID, method string, par
 	c.pendingMu.Unlock()
 
 	c.writeMu.Lock()
+	_ = c.ws.SetWriteDeadline(time.Now().Add(cdpWriteTimeout))
 	err = c.ws.WriteMessage(websocket.TextMessage, payload)
 	c.writeMu.Unlock()
 	if err != nil {
 		c.pendingMu.Lock()
 		delete(c.pending, id)
 		c.pendingMu.Unlock()
-		return fmt.Errorf("cdp write %s: %w", method, err)
+		// gorilla/websocket caches the first write error permanently on Conn,
+		// so close the connection immediately to trigger Manager's <-c.done
+		// watchdog and allow subsequent operations to reconnect/relaunch.
+		c.close()
+		return fmt.Errorf("cdp write %s (connection closed): %w", method, err)
 	}
 
 	timer := time.NewTimer(cdpCallTimeout)

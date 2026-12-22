@@ -268,6 +268,12 @@ func (p *Page) lookupRef(ref string) (refTarget, error) {
 		}
 		return target, nil
 	}
+	if target, ok := p.pickedRefs[ref]; ok {
+		if target.SessionID == "" {
+			target.SessionID = p.SessionID
+		}
+		return target, nil
+	}
 	return refTarget{}, fmt.Errorf("unknown element ref %q — take a fresh BrowserSnapshot first", ref)
 }
 
@@ -749,11 +755,23 @@ func (p *Page) scrollAt(ctx context.Context, ref string, xPtr, yPtr *float64, di
 	return nil
 }
 
+const (
+	pointerCDPTimeout     = 2 * time.Second
+	inputCDPTimeout       = 5 * time.Second
+	wheelCDPTimeout       = 1200 * time.Millisecond
+	wheelFallbackCooldown = 10 * time.Second
+	wheelJSTimeout        = 1500 * time.Millisecond
+)
+
 func (p *Page) mouseMove(x, y float64) {
-	p.mouseMoveButtons(x, y, 0)
+	p.mouseMoveButtonsCtx(context.Background(), x, y, 0)
 }
 
 func (p *Page) mouseMoveButtons(x, y float64, buttons int) {
+	p.mouseMoveButtonsCtx(context.Background(), x, y, buttons)
+}
+
+func (p *Page) mouseMoveButtonsCtx(ctx context.Context, x, y float64, buttons int) {
 	c := p.conn()
 	if c == nil {
 		return
@@ -767,7 +785,11 @@ func (p *Page) mouseMoveButtons(x, y float64, buttons int) {
 	case buttons&4 != 0:
 		btn = "middle"
 	}
-	_ = c.call(p.SessionID, "Input.dispatchMouseEvent", map[string]any{
+	tctx, tcancel := context.WithTimeout(ctx, pointerCDPTimeout)
+	defer tcancel()
+	dctx, dcancel := p.withDialogCancel(tctx)
+	defer dcancel()
+	_ = c.callContext(dctx, p.SessionID, "Input.dispatchMouseEvent", map[string]any{
 		"type": "mouseMoved", "x": x, "y": y, "button": btn, "buttons": buttons,
 	}, nil)
 }
@@ -796,6 +818,10 @@ func (p *Page) mouseButtonAt(kind string, x, y float64, button string, count int
 }
 
 func (p *Page) mouseButtonFull(kind string, x, y float64, button string, count, buttons int) {
+	p.mouseButtonFullCtx(context.Background(), kind, x, y, button, count, buttons)
+}
+
+func (p *Page) mouseButtonFullCtx(ctx context.Context, kind string, x, y float64, button string, count, buttons int) {
 	c := p.conn()
 	if c == nil {
 		return
@@ -806,7 +832,9 @@ func (p *Page) mouseButtonFull(kind string, x, y float64, button string, count, 
 	if count <= 0 {
 		count = 1
 	}
-	dctx, dcancel := p.withDialogCancel(context.Background())
+	tctx, tcancel := context.WithTimeout(ctx, inputCDPTimeout)
+	defer tcancel()
+	dctx, dcancel := p.withDialogCancel(tctx)
 	defer dcancel()
 	_ = c.callContext(dctx, p.SessionID, "Input.dispatchMouseEvent", map[string]any{
 		"type": kind, "x": x, "y": y, "button": button, "buttons": buttons, "clickCount": count,
@@ -814,13 +842,157 @@ func (p *Page) mouseButtonFull(kind string, x, y float64, button string, count, 
 }
 
 func (p *Page) wheel(x, y, dx, dy float64) {
+	p.wheelCtx(context.Background(), x, y, dx, dy)
+}
+
+func (p *Page) wheelCtx(ctx context.Context, x, y, dx, dy float64) {
 	c := p.conn()
 	if c == nil {
 		return
 	}
-	_ = c.call(p.SessionID, "Input.dispatchMouseEvent", map[string]any{
+	p.mu.Lock()
+	useJS := time.Now().Before(p.wheelFallbackUntil)
+	p.mu.Unlock()
+	if useJS {
+		p.scrollAtPointJS(ctx, x, y, dx, dy)
+		return
+	}
+	tctx, tcancel := context.WithTimeout(ctx, wheelCDPTimeout)
+	defer tcancel()
+	dctx, dcancel := p.withDialogCancel(tctx)
+	defer dcancel()
+	err := c.callContext(dctx, p.SessionID, "Input.dispatchMouseEvent", map[string]any{
 		"type": "mouseWheel", "x": x, "y": y, "deltaX": dx, "deltaY": dy,
 	}, nil)
+	if err != nil && ctx.Err() == nil && !p.hasPendingDialog() {
+		// Chrome's --headless=new compositor can stall indefinitely on
+		// mouseWheel acks; temporarily fall back to DOM scrollBy so the panel
+		// stays smooth instead of blocking opMu for 30s.
+		//
+		// Tradeoff: the timed-out CDP mouseWheel was already written to the
+		// socket, so if Chrome was merely slow rather than wedged, that single
+		// event may still be applied late alongside the fallback scroll. We
+		// accept a possible one-time extra scroll on transition into cooldown
+		// rather than stalling all browser input for 30s.
+		p.mu.Lock()
+		p.wheelFallbackUntil = time.Now().Add(wheelFallbackCooldown)
+		p.mu.Unlock()
+		p.scrollAtPointJS(ctx, x, y, dx, dy)
+	}
+}
+
+func (p *Page) scrollAtPointJS(ctx context.Context, x, y, dx, dy float64) {
+	if ctx.Err() != nil {
+		return
+	}
+	c := p.conn()
+	if c == nil {
+		return
+	}
+	sctx, scancel := context.WithTimeout(ctx, wheelJSTimeout)
+	defer scancel()
+
+	sessionID := p.SessionID
+	curX, curY := x, y
+	var framesCollected bool
+	var childFrames []frameMeta
+
+	for depth := 0; depth < maxInspectFrameDepth; depth++ {
+		raw, err := p.evaluateInSessionCtx(sctx, sessionID, scrollAtPointExpr(curX, curY, dx, dy))
+		if err != nil || raw == "" {
+			return
+		}
+		var res struct {
+			CrossOrigin bool    `json:"crossOrigin"`
+			FrameLeft   float64 `json:"frameLeft"`
+			FrameTop    float64 `json:"frameTop"`
+			FrameSrc    string  `json:"frameSrc"`
+		}
+		if json.Unmarshal([]byte(raw), &res) != nil || !res.CrossOrigin {
+			return
+		}
+		if !p.hasFrameSessions() {
+			return
+		}
+		if !framesCollected {
+			_, _, childFrames = p.collectFrames()
+			framesCollected = true
+		}
+		child, ok := p.matchChildFrame(sctx, c, sessionID, curX, curY, res.FrameSrc, childFrames)
+		if !ok || child.SessionID == "" || child.SessionID == sessionID {
+			return
+		}
+		curX -= res.FrameLeft
+		curY -= res.FrameTop
+		sessionID = child.SessionID
+	}
+}
+
+func scrollAtPointExpr(x, y, dx, dy float64) string {
+	return fmt.Sprintf(`(function(px, py, dx, dy) {
+  function deepAt(doc, x, y) {
+    let el = doc.elementFromPoint(x, y);
+    let guard = 0;
+    while (el && el.shadowRoot && guard++ < 8) {
+      const inner = el.shadowRoot.elementFromPoint(x, y);
+      if (!inner || inner === el) break;
+      el = inner;
+    }
+    return el;
+  }
+  function canScrollY(el, win, d) {
+    if (!d || el.scrollHeight <= el.clientHeight + 1) return false;
+    const ov = win.getComputedStyle(el).overflowY;
+    if (ov !== 'auto' && ov !== 'scroll' && ov !== 'overlay') return false;
+    return d > 0 ? (el.scrollTop + el.clientHeight < el.scrollHeight - 1) : (el.scrollTop > 0);
+  }
+  function canScrollX(el, win, d) {
+    if (!d || el.scrollWidth <= el.clientWidth + 1) return false;
+    const ov = win.getComputedStyle(el).overflowX;
+    if (ov !== 'auto' && ov !== 'scroll' && ov !== 'overlay') return false;
+    return d > 0 ? (el.scrollLeft + el.clientWidth < el.scrollWidth - 1) : (el.scrollLeft > 0);
+  }
+  let doc = document;
+  let win = window;
+  let cx = px, cy = py, ox = 0, oy = 0;
+  let el = null;
+  for (let depth = 0; depth < 6; depth++) {
+    el = deepAt(doc, cx, cy);
+    if (!el) break;
+    const tag = (el.tagName || '').toLowerCase();
+    if (tag === 'iframe' || tag === 'frame') {
+      const r = el.getBoundingClientRect();
+      const cs = win.getComputedStyle(el);
+      const fl = r.left + (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.paddingLeft) || 0);
+      const ft = r.top + (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.paddingTop) || 0);
+      let subDoc = null;
+      try { subDoc = el.contentDocument; } catch (e) { subDoc = null; }
+      if (subDoc && subDoc.documentElement) {
+        ox += fl; oy += ft;
+        cx -= fl; cy -= ft;
+        doc = subDoc;
+        win = subDoc.defaultView || win;
+        continue;
+      }
+      return JSON.stringify({
+        crossOrigin: true,
+        frameLeft: fl + ox,
+        frameTop: ft + oy,
+        frameSrc: el.src || ''
+      });
+    }
+    break;
+  }
+  while (el && el !== doc.body && el !== doc.documentElement) {
+    if (canScrollY(el, win, dy) || canScrollX(el, win, dx)) {
+      el.scrollBy(dx, dy);
+      return JSON.stringify({crossOrigin: false, target: 'el'});
+    }
+    el = el.parentElement;
+  }
+  win.scrollBy(dx, dy);
+  return JSON.stringify({crossOrigin: false, target: 'window'});
+})(%g, %g, %g, %g)`, x, y, dx, dy)
 }
 
 func (p *Page) pressKey(name string) {

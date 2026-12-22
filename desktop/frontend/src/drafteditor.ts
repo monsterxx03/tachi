@@ -58,7 +58,9 @@ export function buildDraftModelText(segments: readonly DraftSegment[]): string {
     hasQuote = true
     const raw = seg.quote.text.trim()
     const multi = raw.includes('\n')
-    const head = seg.quote.source ? `引用文件 ${seg.quote.source}` : '引用对话'
+    const head = seg.quote.source
+      ? (seg.quote.source.startsWith('网页元素') ? `引用${seg.quote.source}` : `引用文件 ${seg.quote.source}`)
+      : '引用对话'
     parts.push(multi ? `[${head}：\n“${raw}”]` : `[${head}：“${raw}”]`)
   }
   const joined = parts.join('').trim()

@@ -250,3 +250,115 @@ func TestBrowserStreamServerTakeoverToggle(t *testing.T) {
 	}
 	waitTakeover(false)
 }
+
+func TestBrowserStreamServerInspectHoverAndPickWhenStopped(t *testing.T) {
+	mgr := browser.New(t.TempDir())
+	mgr.SetChromePath("/nonexistent-tachi-chrome-binary")
+	defer mgr.Close()
+
+	srv, err := newBrowserStreamServer(mgr)
+	if err != nil {
+		t.Fatalf("newBrowserStreamServer: %v", err)
+	}
+	defer srv.close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	ws, _, err := websocket.Dial(ctx, srv.url+"&scope=conv-a", nil)
+	if err != nil {
+		t.Fatalf("websocket.Dial: %v", err)
+	}
+	defer ws.Close(websocket.StatusNormalClosure, "")
+
+	if err := ws.Write(ctx, websocket.MessageText, []byte(`{"type":"inspect_hover","x":50,"y":50}`)); err != nil {
+		t.Fatalf("ws.Write inspect_hover: %v", err)
+	}
+	if err := ws.Write(ctx, websocket.MessageText, []byte(`{"type":"inspect_pick","x":50,"y":50}`)); err != nil {
+		t.Fatalf("ws.Write inspect_pick: %v", err)
+	}
+
+	gotHover := false
+	gotPickErr := false
+	for !gotHover || !gotPickErr {
+		typ, data, err := ws.Read(ctx)
+		if err != nil {
+			t.Fatalf("ws.Read (hover=%v pickErr=%v): %v", gotHover, gotPickErr, err)
+		}
+		if typ != websocket.MessageText {
+			continue
+		}
+		var msg struct {
+			Type    string                  `json:"type"`
+			Preview *browser.ElementPreview `json:"preview"`
+			Message string                  `json:"message"`
+		}
+		if json.Unmarshal(data, &msg) != nil {
+			continue
+		}
+		if msg.Type == "inspect_hover" && msg.Preview == nil {
+			gotHover = true
+		}
+		if msg.Type == "error" && strings.Contains(msg.Message, "browser is not running") {
+			gotPickErr = true
+		}
+	}
+}
+
+func TestBrowserInputQueueCoalescesWheel(t *testing.T) {
+	q := newBrowserInputQueue(nil, nil)
+	q.enqueue(browserInputMsg{Type: "mouse", Action: "wheel", X: 10, Y: 20, DeltaX: 5, DeltaY: 40})
+	q.enqueue(browserInputMsg{Type: "mouse", Action: "wheel", X: 12, Y: 24, DeltaX: -2, DeltaY: 60})
+	q.enqueue(browserInputMsg{Type: "mouse", Action: "wheel", X: 15, Y: 30, DeltaX: 0, DeltaY: 25})
+
+	if len(q.events) != 0 {
+		t.Fatalf("wheel events leaked into discrete queue: len=%d", len(q.events))
+	}
+	w := q.popWheel()
+	if w == nil {
+		t.Fatal("popWheel returned nil")
+	}
+	if w.X != 15 || w.Y != 30 || w.DeltaX != 3 || w.DeltaY != 125 {
+		t.Fatalf("coalesced wheel = %+v, want x=15 y=30 dx=3 dy=125", *w)
+	}
+}
+
+func TestBrowserWSConnHoverDoesNotCrowdReliablePick(t *testing.T) {
+	conn := &browserWSConn{
+		stateCh: make(chan browser.State, 1),
+		hoverCh: make(chan []byte, 1),
+		msgCh:   make(chan []byte, 1),
+		ackCh:   make(chan struct{}, 1),
+	}
+	// Flooding hover previews must overwrite hoverCh (latest wins) and never touch msgCh.
+	for i := 0; i < 10; i++ {
+		conn.pushHover(map[string]any{"type": "inspect_hover", "seq": i})
+	}
+	if len(conn.msgCh) != 0 {
+		t.Fatalf("hover previews leaked into msgCh: len=%d", len(conn.msgCh))
+	}
+	rawHover := <-conn.hoverCh
+	if !strings.Contains(string(rawHover), `"seq":9`) {
+		t.Fatalf("expected latest hover seq=9, got %s", rawHover)
+	}
+
+	// sendJSONReliable blocks until space opens instead of silently dropping.
+	conn.msgCh <- []byte(`{"type":"status"}`)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		conn.sendJSONReliable(ctx, map[string]any{"type": "inspect_pick", "ok": true})
+		close(done)
+	}()
+	// Drain the blocking slot so sendJSONReliable completes.
+	<-conn.msgCh
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("sendJSONReliable did not unblock after msgCh drained")
+	}
+	rawPick := <-conn.msgCh
+	if !strings.Contains(string(rawPick), `"type":"inspect_pick"`) {
+		t.Fatalf("unexpected msgCh payload: %s", rawPick)
+	}
+}

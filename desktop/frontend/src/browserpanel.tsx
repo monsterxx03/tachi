@@ -6,7 +6,7 @@
 // the page out at the panel's CSS size. State messages carry url/title/tabs.
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ArrowLeft, ArrowRight, Download, ExternalLink, FolderOpen, Hand, Link2, RotateCw, Volume2, VolumeX, X, Plus } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Download, ExternalLink, FolderOpen, Hand, Link2, RotateCw, SquareDashedMousePointer, Volume2, VolumeX, X, Plus } from 'lucide-react'
 import { AgentService } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import { Icon, ICON_SM, ICON_XS } from './icons'
 import { clampPanelWidth as clampSharedWidth, copyText, imeActive } from './lib'
@@ -24,6 +24,9 @@ const BROWSER_CHAT_MIN_WIDTH = 320
 const BROWSER_PANEL_KEY_STEP = 24
 const BROWSER_WIDTH_STORAGE_KEY = 'tachi.browserPanelWidth'
 const RESIZE_DEBOUNCE_MS = 100
+const INSPECT_HOVER_THROTTLE_MS = 60
+const INSPECT_PICK_TIMEOUT_MS = 10000
+const RAF_STALL_MS = 250
 const HEARTBEAT_INTERVAL_MS = 10000
 const HEARTBEAT_TIMEOUT_MS = 5000
 const CHROME_REMOTE_DEBUG_URL = 'chrome://inspect/#remote-debugging'
@@ -105,6 +108,39 @@ type RenderedCue = {
   toPx?: number
   toPy?: number
 }
+type ElementRect = {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+type ElementPreview = {
+  tag: string
+  label: string
+  rect: ElementRect
+  pageW?: number
+  pageH?: number
+}
+type PickedElement = {
+  ref?: string
+  label: string
+  source: string
+  summary: string
+  imageBase64?: string
+  imageMediaType?: string
+}
+type PickedElementImage = {
+  mediaType: string
+  base64: string
+}
+type RenderedHoverBox = {
+  left: number
+  top: number
+  width: number
+  height: number
+  label: string
+  labelBelow: boolean
+}
 
 function formatBytes(n: number): string {
   if (!Number.isFinite(n) || n <= 0) return '0 B'
@@ -148,11 +184,13 @@ export function BrowserPanel({
   sessionId,
   otherWaiting,
   onSelectSession,
+  onPickElement,
   onClose,
 }: {
   sessionId: string
   otherWaiting?: BrowserWaitingItem | null
   onSelectSession?: (sessionId: string) => void
+  onPickElement?: (source: string, text: string, image?: PickedElementImage) => void
   onClose: () => void
 }) {
   const [state, setState] = useState<BrowserState>({ running: false, mode: 'managed', muted: true, url: '', title: '', active: '', tabs: [] })
@@ -169,6 +207,9 @@ export function BrowserPanel({
   const [address, setAddress] = useState('')
   const [dialogInput, setDialogInput] = useState('')
   const [cues, setCues] = useState<RenderedCue[]>([])
+  const [pickMode, setPickMode] = useState(false)
+  const [picking, setPicking] = useState(false)
+  const [hoverBox, setHoverBox] = useState<RenderedHoverBox | null>(null)
   const [width, setWidth] = useState(loadStoredWidth)
   const [room, setRoom] = useState(panelRoom)
   const [dragging, setDragging] = useState(false)
@@ -179,9 +220,22 @@ export function BrowserPanel({
   const detachDragRef = useRef<(() => void) | null>(null)
   const sessionIdRef = useRef(sessionId)
   sessionIdRef.current = sessionId
+  const onPickElementRef = useRef(onPickElement)
+  onPickElementRef.current = onPickElement
+  const pickModeRef = useRef(false)
+  pickModeRef.current = pickMode
+  const pickingRef = useRef(false)
+  pickingRef.current = picking
+  const hoverInsideRef = useRef(false)
+  const hoverThrottleRef = useRef(0)
+  const pendingHoverRef = useRef<{ x: number; y: number } | null>(null)
+  const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const pickTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const modeRef = useRef<BrowserMode>('managed')
+  const runningRef = useRef(false)
   const pageSizeRef = useRef({ w: 0, h: 0 })
   modeRef.current = state.mode === 'attach' ? 'attach' : 'managed'
+  runningRef.current = state.running
   pageSizeRef.current = { w: state.pageWidth || 0, h: state.pageHeight || 0 }
 
   useLayoutEffect(() => {
@@ -215,8 +269,11 @@ export function BrowserPanel({
   const pendingFrame = useRef<ArrayBuffer | null>(null)
   const frameSeqRef = useRef(0)
   const rafRef = useRef(0)
+  const rafArmedAtRef = useRef(0)
   const pendingMove = useRef<{ x: number; y: number; buttons: number } | null>(null)
   const moveRaf = useRef(0)
+  const pendingWheel = useRef<{ x: number; y: number; deltaX: number; deltaY: number } | null>(null)
+  const wheelRaf = useRef(0)
   const pressedRef = useRef(false)
   const addressFocused = useRef(false)
   const lastUrlRef = useRef('')
@@ -228,7 +285,10 @@ export function BrowserPanel({
       mountedRef.current = false
       if (rafRef.current) cancelAnimationFrame(rafRef.current)
       if (moveRaf.current) cancelAnimationFrame(moveRaf.current)
+      if (wheelRaf.current) cancelAnimationFrame(wheelRaf.current)
       if (resizeTimerRef.current) clearTimeout(resizeTimerRef.current)
+      if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current)
+      if (pickTimerRef.current) clearTimeout(pickTimerRef.current)
     }
   }, [])
 
@@ -246,6 +306,28 @@ export function BrowserPanel({
     if (ctx) ctx.clearRect(0, 0, cv.width, cv.height)
   }, [])
 
+  const clearPickTimer = useCallback(() => {
+    if (pickTimerRef.current) {
+      clearTimeout(pickTimerRef.current)
+      pickTimerRef.current = undefined
+    }
+  }, [])
+
+  const exitPickMode = useCallback(() => {
+    pickModeRef.current = false
+    pickingRef.current = false
+    hoverInsideRef.current = false
+    pendingHoverRef.current = null
+    if (hoverTimerRef.current) {
+      clearTimeout(hoverTimerRef.current)
+      hoverTimerRef.current = undefined
+    }
+    clearPickTimer()
+    setPickMode(false)
+    setPicking(false)
+    setHoverBox(null)
+  }, [clearPickTimer])
+
   // Follow the active conversation without reconnecting the websocket: each
   // conversation owns its own tabs, so switching conversations switches the
   // panel's tab strip and live screencast to that conversation's active tab.
@@ -253,13 +335,14 @@ export function BrowserPanel({
   useEffect(() => {
     if (prevSessionRef.current === sessionId) return
     prevSessionRef.current = sessionId
+    exitPickMode()
     clearCanvas()
     setCues([])
     setErrorMsg('')
     setLoading(false)
     if (!addressFocused.current) setAddress('')
     send({ type: 'scope', scope: sessionId })
-  }, [clearCanvas, send, sessionId])
+  }, [clearCanvas, exitPickMode, send, sessionId])
 
   const flushViewport = useCallback(() => {
     const vp = viewportRef.current
@@ -391,6 +474,17 @@ export function BrowserPanel({
     }
   }, [])
 
+  const rectToOverlay = useCallback((rect: ElementRect, pageW?: number, pageH?: number) => {
+    const start = pageToOverlay(rect.x, rect.y, pageW, pageH)
+    const end = pageToOverlay(rect.x + rect.width, rect.y + rect.height, pageW, pageH)
+    if (!start || !end) return null
+    const left = Math.min(start.px, end.px)
+    const top = Math.min(start.py, end.py)
+    const width = Math.max(2, Math.abs(end.px - start.px))
+    const height = Math.max(2, Math.abs(end.py - start.py))
+    return { left, top, width, height, labelBelow: top < 24 }
+  }, [pageToOverlay])
+
   const pushCue = useCallback((cue: ActionCue) => {
     const start = pageToOverlay(cue.x, cue.y, cue.pageW, cue.pageH)
     if (!start) return
@@ -420,6 +514,7 @@ export function BrowserPanel({
   // keeps at most a small window of frames in flight.
   const paint = useCallback(() => {
     rafRef.current = 0
+    rafArmedAtRef.current = 0
     const buf = pendingFrame.current
     pendingFrame.current = null
     if (!buf) return
@@ -549,6 +644,8 @@ export function BrowserPanel({
                   type?: string
                   state?: BrowserState
                   cue?: ActionCue
+                  preview?: ElementPreview | null
+                  element?: PickedElement
                   starting?: boolean
                   loading?: boolean
                   message?: string
@@ -564,11 +661,36 @@ export function BrowserPanel({
                     setStarting(false)
                     setAttachNotReady(false)
                   }
+                  if (!st.running || nextTabs.length === 0) {
+                    exitPickMode()
+                  }
                   if (nextTabs.length === 0) clearCanvas()
                   lastUrlRef.current = st.url || ''
                   if (!addressFocused.current) setAddress(st.url || '')
                 } else if (msg.type === 'cue' && msg.cue) {
                   pushCue(msg.cue)
+                } else if (msg.type === 'inspect_hover') {
+                  if (!pickModeRef.current || !hoverInsideRef.current) return
+                  const pv = msg.preview
+                  if (!pv || !pv.rect || pv.rect.width <= 0 || pv.rect.height <= 0) {
+                    setHoverBox(null)
+                    return
+                  }
+                  const box = rectToOverlay(pv.rect, pv.pageW, pv.pageH)
+                  if (!box) {
+                    setHoverBox(null)
+                    return
+                  }
+                  setHoverBox({ ...box, label: pv.label || pv.tag })
+                } else if (msg.type === 'inspect_pick' && msg.element) {
+                  const el = msg.element
+                  exitPickMode()
+                  if (el.summary && onPickElementRef.current) {
+                    const img = el.imageBase64
+                      ? { mediaType: el.imageMediaType || 'image/jpeg', base64: el.imageBase64 }
+                      : undefined
+                    onPickElementRef.current(el.source || '网页元素', el.summary, img)
+                  }
                 } else if (msg.type === 'status') {
                   setStarting(!!msg.starting)
                   if (msg.starting) {
@@ -579,6 +701,11 @@ export function BrowserPanel({
                   setLoading(!!msg.loading)
                   if (msg.loading) setErrorMsg('')
                 } else if (msg.type === 'error' && msg.message) {
+                  if (pickingRef.current) {
+                    clearPickTimer()
+                    pickingRef.current = false
+                    setPicking(false)
+                  }
                   setErrorMsg(msg.message)
                   if (msg.code === 'attach_not_ready') setAttachNotReady(true)
                 } else if (msg.type === 'external_tabs') {
@@ -594,7 +721,20 @@ export function BrowserPanel({
             // in-flight credit stays balanced.
             if (pendingFrame.current) send({ type: 'ack' })
             pendingFrame.current = ev.data as ArrayBuffer
-            if (!rafRef.current) rafRef.current = requestAnimationFrame(paint)
+            if (rafRef.current) {
+              // Guard against WKWebView dropping/stalling a queued rAF across
+              // macOS sleep or space switches, which would otherwise lock out
+              // all future paints indefinitely.
+              if (rafArmedAtRef.current > 0 && Date.now() - rafArmedAtRef.current > RAF_STALL_MS) {
+                cancelAnimationFrame(rafRef.current)
+                rafRef.current = 0
+                rafArmedAtRef.current = 0
+                paint()
+              }
+            } else {
+              rafArmedAtRef.current = Date.now()
+              rafRef.current = requestAnimationFrame(paint)
+            }
           }
         })
         .catch(() => {
@@ -611,7 +751,29 @@ export function BrowserPanel({
       closeSocket(wsRef.current)
       wsRef.current = null
     }
-  }, [clearCanvas, flushViewport, paint, pushCue, send])
+  }, [clearCanvas, clearPickTimer, exitPickMode, flushViewport, paint, pushCue, rectToOverlay, send])
+
+  // Recover the screencast and flush any buffered frame when the window returns
+  // from background/sleep (WKWebView may have paused rAF or Chrome may have gone
+  // idle while occluded).
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return
+      if (pendingFrame.current) {
+        if (rafRef.current) {
+          cancelAnimationFrame(rafRef.current)
+          rafRef.current = 0
+          rafArmedAtRef.current = 0
+        }
+        paint()
+      }
+      if (runningRef.current) {
+        send({ type: 'refresh_stream' })
+      }
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => document.removeEventListener('visibilitychange', onVisible)
+  }, [paint, send])
 
   // Keep Chrome's viewport in step with the panel size (debounced during resize
   // so dragging the panel does not flood CDP with setDeviceMetricsOverride calls).
@@ -648,7 +810,26 @@ export function BrowserPanel({
       const shiftHorizontal = e.shiftKey && e.deltaX === 0 && e.deltaY !== 0
       const deltaX = shiftHorizontal ? e.deltaY : e.deltaX
       const deltaY = shiftHorizontal ? 0 : e.deltaY
-      send({ type: 'mouse', action: 'wheel', x, y, deltaX, deltaY })
+      if (pickModeRef.current) setHoverBox(null)
+      const prev = pendingWheel.current
+      if (prev) {
+        prev.x = x
+        prev.y = y
+        prev.deltaX += deltaX
+        prev.deltaY += deltaY
+      } else {
+        pendingWheel.current = { x, y, deltaX, deltaY }
+      }
+      if (!wheelRaf.current) {
+        wheelRaf.current = requestAnimationFrame(() => {
+          wheelRaf.current = 0
+          const w = pendingWheel.current
+          pendingWheel.current = null
+          if (w && (w.deltaX !== 0 || w.deltaY !== 0)) {
+            send({ type: 'mouse', action: 'wheel', x: w.x, y: w.y, deltaX: w.deltaX, deltaY: w.deltaY })
+          }
+        })
+      }
     }
     cv.addEventListener('wheel', onWheel, { passive: false })
     return () => cv.removeEventListener('wheel', onWheel)
@@ -666,11 +847,15 @@ export function BrowserPanel({
       if (e.key !== 'Escape' || e.defaultPrevented || imeActive(e)) return
       if (panelRef.current?.closest('[inert]')) return
       e.preventDefault()
+      if (pickModeRef.current) {
+        exitPickMode()
+        return
+      }
       onClose()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  }, [exitPickMode, onClose])
 
   const queueMouseMove = useCallback((clientX: number, clientY: number, buttons: number) => {
     const { x, y } = coords({ clientX, clientY })
@@ -684,12 +869,76 @@ export function BrowserPanel({
     })
   }, [coords, send])
 
+  const queueInspectHover = useCallback((clientX: number, clientY: number) => {
+    const { x, y } = coords({ clientX, clientY })
+    pendingHoverRef.current = { x, y }
+    const now = Date.now()
+    const elapsed = now - hoverThrottleRef.current
+    const flush = () => {
+      hoverTimerRef.current = undefined
+      if (!pickModeRef.current || !hoverInsideRef.current) return
+      const pt = pendingHoverRef.current
+      pendingHoverRef.current = null
+      if (!pt) return
+      hoverThrottleRef.current = Date.now()
+      send({ type: 'inspect_hover', x: pt.x, y: pt.y })
+    }
+    if (elapsed >= INSPECT_HOVER_THROTTLE_MS) {
+      if (hoverTimerRef.current) {
+        clearTimeout(hoverTimerRef.current)
+        hoverTimerRef.current = undefined
+      }
+      flush()
+    } else if (!hoverTimerRef.current) {
+      hoverTimerRef.current = setTimeout(flush, INSPECT_HOVER_THROTTLE_MS - elapsed)
+    }
+  }, [coords, send])
+
   const onMouseMove = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (pickModeRef.current) {
+      hoverInsideRef.current = true
+      queueInspectHover(e.clientX, e.clientY)
+      return
+    }
     if (pressedRef.current) return // window mousemove tracks active drags even past the canvas edge
     queueMouseMove(e.clientX, e.clientY, e.buttons)
-  }, [queueMouseMove])
+  }, [queueInspectHover, queueMouseMove])
+
+  const onMouseLeave = useCallback(() => {
+    if (!pickModeRef.current) return
+    hoverInsideRef.current = false
+    pendingHoverRef.current = null
+    if (hoverTimerRef.current) {
+      clearTimeout(hoverTimerRef.current)
+      hoverTimerRef.current = undefined
+    }
+    setHoverBox(null)
+  }, [])
 
   const onMouseDown = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (pickModeRef.current) {
+      e.preventDefault()
+      e.stopPropagation()
+      if (e.button === 2) {
+        exitPickMode()
+        return
+      }
+      if (e.button !== 0 || pickingRef.current) return
+      const { x, y } = coords(e)
+      pickingRef.current = true
+      setPicking(true)
+      setErrorMsg('')
+      clearPickTimer()
+      pickTimerRef.current = setTimeout(() => {
+        pickTimerRef.current = undefined
+        if (!mountedRef.current || !pickingRef.current) return
+        pickingRef.current = false
+        setPicking(false)
+        setErrorMsg('提取元素信息超时，请重试')
+      }, INSPECT_PICK_TIMEOUT_MS)
+      send({ type: 'inspect_pick', x, y })
+      return
+    }
     e.preventDefault()
     // Move the hidden IME textarea to the click point so the OS CJK candidate
     // popup appears near the clicked field instead of the top-left corner.
@@ -714,7 +963,7 @@ export function BrowserPanel({
       buttons: e.buttons,
       clickCount: e.detail || 1,
     })
-  }, [coords, focusIme, send])
+  }, [clearPickTimer, coords, exitPickMode, focusIme, send])
 
   // Track active drags and mouse release on the window, not just the canvas:
   // dragging a scrollbar/slider/selection slightly past the canvas edge must
@@ -870,6 +1119,7 @@ export function BrowserPanel({
 
   const switchMode = useCallback((nextMode: BrowserMode) => {
     if (nextMode === modeRef.current && state.running) return
+    exitPickMode()
     setImportOpen(false)
     setErrorMsg('')
     setAttachNotReady(false)
@@ -878,7 +1128,7 @@ export function BrowserPanel({
     setState((prev) => ({ ...prev, mode: nextMode, running: false, tabs: [], url: '', title: '' }))
     setStarting(true)
     send({ type: 'mode', mode: nextMode })
-  }, [clearCanvas, send, state.running])
+  }, [clearCanvas, exitPickMode, send, state.running])
 
   const copyInspectUrl = useCallback(() => {
     copyText(CHROME_REMOTE_DEBUG_URL)
@@ -971,6 +1221,25 @@ export function BrowserPanel({
             onChange={(e) => setAddress(e.target.value)}
           />
         </form>
+        {onPickElement && state.running && tabs.length > 0 ? (
+          <button
+            type="button"
+            className={`browser-pick-btn${pickMode ? ' is-on' : ''}`}
+            title={pickMode ? '点击网页元素发送给 AI（Esc 取消）' : '点选页面元素并发送给 AI'}
+            aria-pressed={pickMode}
+            onClick={() => {
+              if (pickMode) exitPickMode()
+              else {
+                setErrorMsg('')
+                setHoverBox(null)
+                setPickMode(true)
+              }
+            }}
+          >
+            <Icon as={SquareDashedMousePointer} size={ICON_XS} />
+            <span>{pickMode ? '取消选点' : '选元素'}</span>
+          </button>
+        ) : null}
         {state.running ? (
           <button
             type="button"
@@ -1061,7 +1330,7 @@ export function BrowserPanel({
           {tabs.map((tab) => (
             <div key={tab.id} className={`terminal-tab-wrap ${tab.active ? 'is-active' : ''}`}>
               <button role="tab" aria-selected={tab.active} className="terminal-tab"
-                onClick={() => send({ type: 'tab', action: 'select', id: tab.id })}
+                onClick={() => { exitPickMode(); send({ type: 'tab', action: 'select', id: tab.id }) }}
                 onMouseDown={(e) => {
                   if (e.button === 1) {
                     e.preventDefault()
@@ -1148,14 +1417,44 @@ export function BrowserPanel({
         </div>
       ) : null}
 
-      <div className={`browser-view${isAttach ? ' is-attach' : ''}`} ref={viewRef}>
+      {pickMode ? (
+        <div className="browser-banner browser-pick-banner" role="status">
+          <div className="browser-banner-body">
+            <span className="browser-banner-tag">点选元素</span>
+            <span className="browser-banner-text">
+              {picking ? '正在提取元素信息…' : '悬停预览区域，点击即可发送给 AI（Esc 或右键取消）'}
+            </span>
+          </div>
+          <div className="browser-banner-actions">
+            <button className="btn ghost" onClick={exitPickMode}>取消</button>
+          </div>
+        </div>
+      ) : null}
+
+      <div className={`browser-view${isAttach ? ' is-attach' : ''}${pickMode ? ' is-picking' : ''}`} ref={viewRef}>
         <canvas
           ref={canvasRef}
           className={isAttach ? 'is-attach' : undefined}
           onMouseMove={onMouseMove}
+          onMouseLeave={onMouseLeave}
           onMouseDown={onMouseDown}
           onContextMenu={(e) => e.preventDefault()}
         />
+        {pickMode && hoverBox ? (
+          <div className="browser-pick-layer" aria-hidden="true">
+            <div
+              className={`browser-pick-box${hoverBox.labelBelow ? ' is-label-below' : ''}`}
+              style={{
+                left: `${hoverBox.left}px`,
+                top: `${hoverBox.top}px`,
+                width: `${hoverBox.width}px`,
+                height: `${hoverBox.height}px`,
+              }}
+            >
+              {hoverBox.label ? <span className="browser-pick-label">{hoverBox.label}</span> : null}
+            </div>
+          </div>
+        ) : null}
         {cues.length > 0 ? (
           <div className="browser-cue-layer" aria-hidden="true">
             {cues.map((item) => (

@@ -39,6 +39,7 @@ const browserStateEventName = "agent:browser_state"
 
 const (
 	browserInputTimeout          = 30 * time.Second
+	browserInspectHoverTimeout   = 2 * time.Second
 	browserWSReadLimit           = 1 << 20 // input messages are small JSON; refuse huge ones
 	browserWriteTimeout          = 10 * time.Second
 	browserFrameMaxInFlight      = 2               // cap unacked frames in flight so slow webviews never fill TCP buffers
@@ -65,7 +66,8 @@ type browserWSConn struct {
 	id      int64
 	ws      *websocket.Conn
 	stateCh chan browser.State // size 1, latest state wins
-	msgCh   chan []byte        // small JSON control messages (status/loading/error/clipboard/pong)
+	hoverCh chan []byte        // size 1, latest inspect_hover preview wins (never crowds msgCh)
+	msgCh   chan []byte        // discrete JSON control messages (status/loading/error/clipboard/pong/inspect_pick)
 	ackCh   chan struct{}      // frame ack notifications from the panel
 
 	scopeMu sync.RWMutex
@@ -99,6 +101,25 @@ func (c *browserWSConn) pushState(st browser.State) {
 	}
 }
 
+func (c *browserWSConn) pushHover(v any) {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return
+	}
+	select {
+	case c.hoverCh <- data:
+	default:
+		select {
+		case <-c.hoverCh:
+		default:
+		}
+		select {
+		case c.hoverCh <- data:
+		default:
+		}
+	}
+}
+
 func (c *browserWSConn) sendJSON(v any) {
 	data, err := json.Marshal(v)
 	if err != nil {
@@ -107,6 +128,20 @@ func (c *browserWSConn) sendJSON(v any) {
 	select {
 	case c.msgCh <- data:
 	default:
+	}
+}
+
+// sendJSONReliable delivers a discrete response (such as an inspect_pick result)
+// without silent drop, cancelling only when ctx ends. Must not be called from
+// the WS read loop if msgCh could stall; inspect_pick runs in its own goroutine.
+func (c *browserWSConn) sendJSONReliable(ctx context.Context, v any) {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return
+	}
+	select {
+	case c.msgCh <- data:
+	case <-ctx.Done():
 	}
 }
 
@@ -229,20 +264,28 @@ func (s *browserStreamServer) unregister(c *browserWSConn) int {
 // loop so ws.Read never stalls waiting on browser.Manager's opMu. High-frequency
 // mouse moves are coalesced (latest wins) so a brief pause never builds a backlog.
 type browserInputQueue struct {
-	mgr    *browser.Manager
-	conn   *browserWSConn
-	events chan browserInputMsg
-	moveMu sync.Mutex
-	move   *browserInputMsg
-	moveCh chan struct{}
+	mgr     *browser.Manager
+	conn    *browserWSConn
+	events  chan browserInputMsg
+	moveMu  sync.Mutex
+	move    *browserInputMsg
+	moveCh  chan struct{}
+	wheelMu sync.Mutex
+	wheel   *browserInputMsg
+	wheelCh chan struct{}
+	hoverMu sync.Mutex
+	hover   *browserInputMsg
+	hoverCh chan struct{}
 }
 
 func newBrowserInputQueue(mgr *browser.Manager, conn *browserWSConn) *browserInputQueue {
 	return &browserInputQueue{
-		mgr:    mgr,
-		conn:   conn,
-		events: make(chan browserInputMsg, browserInputQueueSize),
-		moveCh: make(chan struct{}, 1),
+		mgr:     mgr,
+		conn:    conn,
+		events:  make(chan browserInputMsg, browserInputQueueSize),
+		moveCh:  make(chan struct{}, 1),
+		wheelCh: make(chan struct{}, 1),
+		hoverCh: make(chan struct{}, 1),
 	}
 }
 
@@ -254,6 +297,35 @@ func (q *browserInputQueue) enqueue(msg browserInputMsg) {
 		q.moveMu.Unlock()
 		select {
 		case q.moveCh <- struct{}{}:
+		default:
+		}
+		return
+	}
+	if msg.Type == "mouse" && msg.Action == "wheel" {
+		q.wheelMu.Lock()
+		if q.wheel == nil {
+			w := msg
+			q.wheel = &w
+		} else {
+			q.wheel.X = msg.X
+			q.wheel.Y = msg.Y
+			q.wheel.DeltaX += msg.DeltaX
+			q.wheel.DeltaY += msg.DeltaY
+		}
+		q.wheelMu.Unlock()
+		select {
+		case q.wheelCh <- struct{}{}:
+		default:
+		}
+		return
+	}
+	if msg.Type == "inspect_hover" {
+		h := msg
+		q.hoverMu.Lock()
+		q.hover = &h
+		q.hoverMu.Unlock()
+		select {
+		case q.hoverCh <- struct{}{}:
 		default:
 		}
 		return
@@ -273,14 +345,33 @@ func (q *browserInputQueue) popMove() *browserInputMsg {
 	return m
 }
 
+func (q *browserInputQueue) popWheel() *browserInputMsg {
+	q.wheelMu.Lock()
+	w := q.wheel
+	q.wheel = nil
+	q.wheelMu.Unlock()
+	return w
+}
+
+func (q *browserInputQueue) popHover() *browserInputMsg {
+	q.hoverMu.Lock()
+	h := q.hover
+	q.hover = nil
+	q.hoverMu.Unlock()
+	return h
+}
+
 func (q *browserInputQueue) run(ctx context.Context) {
 	for {
-		// Drain discrete events (clicks, keys, resize) ahead of coalesced moves.
+		if ctx.Err() != nil {
+			return
+		}
+		// Drain discrete events (clicks, keys, resize) ahead of coalesced moves/wheels/hovers.
 		select {
 		case <-ctx.Done():
 			return
 		case msg := <-q.events:
-			q.apply(msg)
+			q.apply(ctx, msg)
 			continue
 		default:
 		}
@@ -288,16 +379,29 @@ func (q *browserInputQueue) run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case msg := <-q.events:
-			q.apply(msg)
+			q.apply(ctx, msg)
+		case <-q.wheelCh:
+			if w := q.popWheel(); w != nil {
+				q.mgr.WheelContext(ctx, w.X, w.Y, w.DeltaX, w.DeltaY)
+			}
 		case <-q.moveCh:
 			if m := q.popMove(); m != nil {
-				q.mgr.MouseMoveButtons(m.X, m.Y, m.Buttons)
+				q.mgr.MouseMoveButtonsContext(ctx, m.X, m.Y, m.Buttons)
+			}
+		case <-q.hoverCh:
+			if h := q.popHover(); h != nil {
+				hctx, hcancel := context.WithTimeout(browser.WithScope(ctx, q.conn.getScope()), browserInspectHoverTimeout)
+				preview, _ := q.mgr.HoverElement(hctx, h.X, h.Y)
+				hcancel()
+				if ctx.Err() == nil {
+					q.conn.pushHover(map[string]any{"type": "inspect_hover", "preview": preview})
+				}
 			}
 		}
 	}
 }
 
-func (q *browserInputQueue) apply(msg browserInputMsg) {
+func (q *browserInputQueue) apply(ctx context.Context, msg browserInputMsg) {
 	m := q.mgr
 	switch msg.Type {
 	case "scope":
@@ -317,15 +421,15 @@ func (q *browserInputQueue) apply(msg browserInputMsg) {
 		switch msg.Action {
 		case "down":
 			q.popMove()
-			m.MouseMoveButtons(msg.X, msg.Y, 0)
-			m.MouseDownAt(msg.X, msg.Y, button, count, msg.Buttons)
+			m.MouseMoveButtonsContext(ctx, msg.X, msg.Y, 0)
+			m.MouseDownAtContext(ctx, msg.X, msg.Y, button, count, msg.Buttons)
 		case "up":
 			if mv := q.popMove(); mv != nil {
-				m.MouseMoveButtons(mv.X, mv.Y, mv.Buttons)
+				m.MouseMoveButtonsContext(ctx, mv.X, mv.Y, mv.Buttons)
 			}
-			m.MouseUpAt(msg.X, msg.Y, button, count, msg.Buttons)
+			m.MouseUpAtContext(ctx, msg.X, msg.Y, button, count, msg.Buttons)
 		case "wheel":
-			m.Wheel(msg.X, msg.Y, msg.DeltaX, msg.DeltaY)
+			m.WheelContext(ctx, msg.X, msg.Y, msg.DeltaX, msg.DeltaY)
 		}
 	case "key":
 		if len(msg.Modifiers) > 0 {
@@ -364,6 +468,7 @@ func (s *browserStreamServer) handleWS(w http.ResponseWriter, r *http.Request) {
 		id:      connID,
 		ws:      ws,
 		stateCh: make(chan browser.State, 1),
+		hoverCh: make(chan []byte, 1),
 		msgCh:   make(chan []byte, 32),
 		ackCh:   make(chan struct{}, 8),
 		scope:   initScope,
@@ -420,6 +525,10 @@ func (s *browserStreamServer) handleWS(w http.ResponseWriter, r *http.Request) {
 						return false
 					}
 				case payload := <-conn.msgCh:
+					if !writeMsg(websocket.MessageText, payload) {
+						return false
+					}
+				case payload := <-conn.hoverCh:
 					if !writeMsg(websocket.MessageText, payload) {
 						return false
 					}
@@ -481,6 +590,10 @@ func (s *browserStreamServer) handleWS(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			case payload := <-conn.msgCh:
+				if !writeMsg(websocket.MessageText, payload) {
+					return
+				}
+			case payload := <-conn.hoverCh:
 				if !writeMsg(websocket.MessageText, payload) {
 					return
 				}
@@ -595,7 +708,7 @@ func (s *browserStreamServer) handleWS(w http.ResponseWriter, r *http.Request) {
 
 // browserInputMsg is one JSON message from the browser panel.
 type browserInputMsg struct {
-	Type       string   `json:"type"`   // ping | ack | scope | mode | mute | takeover | reconnect | external_tabs | resize | mouse | key | text | copy | cut | nav | back | forward | reload | tab | handoff | dialog | download
+	Type       string   `json:"type"`   // ping | ack | scope | mode | mute | takeover | reconnect | refresh_stream | external_tabs | resize | mouse | key | text | copy | cut | inspect_hover | inspect_pick | nav | back | forward | reload | tab | handoff | dialog | download
 	Action     string   `json:"action"` // mouse: move/down/up/wheel; tab: new/select/close/claim; handoff: done/cancel; dialog: accept/dismiss; download: dismiss
 	Scope      string   `json:"scope"`
 	Mode       string   `json:"mode"`
@@ -662,6 +775,8 @@ func handleBrowserPanelInput(
 		}()
 	case "reconnect":
 		startBrowser()
+	case "refresh_stream":
+		go m.RefreshScreencast()
 	case "mute":
 		muted := msg.Muted
 		go func() {
@@ -704,8 +819,24 @@ func handleBrowserPanelInput(
 		if msg.Action == "dismiss" {
 			m.DismissDownload(msg.ID)
 		}
-	case "resize", "mouse", "key", "text", "copy", "cut":
+	case "resize", "mouse", "key", "text", "copy", "cut", "inspect_hover":
 		inputQ.enqueue(msg)
+	case "inspect_pick":
+		x, y, scope := msg.X, msg.Y, conn.getScope()
+		go func() {
+			pctx, pcancel := context.WithTimeout(browser.WithScope(parent, scope), browserInputTimeout)
+			defer pcancel()
+			el, err := m.PickElement(pctx, x, y)
+			if parent.Err() != nil {
+				return
+			}
+			if err != nil {
+				log.Warn(parent, "browser ws: inspect pick failed", "conn_id", conn.id, "err", err)
+				conn.sendJSONReliable(parent, map[string]any{"type": "error", "message": err.Error()})
+				return
+			}
+			conn.sendJSONReliable(parent, map[string]any{"type": "inspect_pick", "element": el})
+		}()
 	case "nav":
 		url, scope := msg.URL, conn.getScope()
 		runNav("nav", func(ctx context.Context) error {

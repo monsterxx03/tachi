@@ -352,8 +352,9 @@ export default function QuickChat({
   }, [running, sendText])
 
   // Three answers, the same three the window's card offers: once, for this conversation, never.
-  // 「本会话都允许」 is the AGENT's own session grant (AllowAllAsksForSession), not a rule written to
-  // a file — a 760px panel must never edit the policy it is being judged by.
+  // 「本会话都允许」 is the AGENT's own session grant (AllowAllAsksForSession) plus the session
+  // record's SkipApproval — the same 「无需审批」 mode the status bar shows, kept across a restart —
+  // not a rule written to a file: a 760px panel must never edit the policy it is being judged by.
   const answerPerm = (decision: 'allow_once' | 'allow_session' | 'deny') => {
     if (!perm) return
     AgentService.AnswerPermission(perm.sessionId, perm.toolId, decision)

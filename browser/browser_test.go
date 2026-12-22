@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 func TestFormatAXCompactTree(t *testing.T) {
@@ -2179,6 +2181,335 @@ func TestUserTakeoverPausesAgentAllowsUser(t *testing.T) {
 		t.Fatal("Act did not resume after user handed control back")
 	}
 }
+
+func TestFormatPickedSummaryAndSource(t *testing.T) {
+	if got := formatPickedSource("https://app.example.com:8443/dashboard"); got != "网页元素 · app.example.com:8443" {
+		t.Fatalf("formatPickedSource = %q", got)
+	}
+	if got := formatPickedSource(""); got != "网页元素" {
+		t.Fatalf("formatPickedSource empty = %q", got)
+	}
+	el := &PickedElement{
+		Ref:         "p1",
+		PageTitle:   "Console",
+		PageURL:     "https://app.example.com/settings",
+		Tag:         "button",
+		Label:       "button.primary「保存」",
+		Selector:    "button.primary",
+		Component:   "SaveButton (src/Settings.tsx:42)",
+		Text:        "保存",
+		LinkHref:    "https://app.example.com/save",
+		ContextText: "保存设置卡片",
+		Attrs:       map[string]string{"type": "submit", "data-testid": "save-btn"},
+		Styles:      map[string]string{"display": "inline-flex", "font-size": "14px", "color": "rgb(255, 255, 255)"},
+		HTML:        `<button type="submit" class="primary">保存</button>`,
+		Rect:        ElementRect{X: 20, Y: 40, Width: 96, Height: 36},
+	}
+	summary := formatPickedSummary(el)
+	for _, want := range []string{
+		"button.primary「保存」",
+		"页面: Console (https://app.example.com/settings)",
+		"引用: p1",
+		"选择器: button.primary",
+		"组件: SaveButton (src/Settings.tsx:42)",
+		"位置尺寸: x=20, y=40, 96×36",
+		"文本: 保存",
+		"链接: https://app.example.com/save",
+		"周边上下文: 保存设置卡片",
+		`data-testid="save-btn"`,
+		"font-size: 14px",
+		`HTML: <button type="submit"`,
+	} {
+		if !strings.Contains(summary, want) {
+			t.Errorf("summary missing %q:\n%s", want, summary)
+		}
+	}
+}
+
+func TestHoverAndPickElement(t *testing.T) {
+	if _, err := findChrome(); err != nil {
+		t.Skip("no local Chrome found")
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<!doctype html>
+<html><head><title>PickerTest</title><style>
+  body { margin: 0; padding: 0; }
+  #cta {
+    position: fixed; left: 40px; top: 30px; width: 140px; height: 44px;
+    background: rgb(37, 99, 235); color: rgb(255, 255, 255);
+    font-size: 15px; border-radius: 8px; border: none;
+  }
+  iframe {
+    position: fixed; left: 40px; top: 120px; width: 260px; height: 100px; border: 0;
+  }
+  .video-card {
+    position: fixed; left: 360px; top: 30px; width: 220px;
+  }
+  .video-card img {
+    display: block; width: 220px; height: 120px; background: #1e293b;
+  }
+</style></head>
+<body>
+  <button id="cta" data-testid="submit-cta" type="button" onclick="document.getElementById('status').textContent='clicked'">立即提交</button>
+  <div id="status">idle</div>
+  <article class="video-card">
+    <a class="cover-link" href="/video/BV1test"><img src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='220' height='120'><rect width='220' height='120' fill='%232563eb'/></svg>" alt="" onload="window.__noisyHandler && window.__noisyHandler(this)"></a>
+    <div class="video-title">测试视频标题演示</div>
+  </article>
+  <iframe src="/child"></iframe>
+</body></html>`))
+	})
+	mux.HandleFunc("/child", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<!doctype html>
+<html><body style="margin:0;padding:0;">
+  <button id="inner-btn" style="position:fixed;left:10px;top:10px;width:120px;height:36px;">子框按钮</button>
+</body></html>`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	m := New(t.TempDir())
+	defer m.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	scoped := WithScope(ctx, "conv-pick")
+
+	m.SetViewScope("conv-pick")
+	frames, unsub := m.SubscribeFramesOnly()
+	defer unsub()
+
+	m.SetViewport(800, 600, 1)
+	if _, err := m.Open(scoped, srv.URL, false); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	// Wait for at least one screencast frame so PickElement exercises in-memory cropping.
+	select {
+	case <-frames:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no initial screencast frame before PickElement")
+	}
+
+	// 1. Hover over the main-document button at (100, 50).
+	preview, err := m.HoverElement(scoped, 100, 50)
+	if err != nil {
+		t.Fatalf("HoverElement: %v", err)
+	}
+	if preview == nil {
+		t.Fatal("HoverElement returned nil preview")
+	}
+	if preview.Tag != "button" || !strings.Contains(preview.Label, "立即提交") {
+		t.Errorf("unexpected preview: %+v", preview)
+	}
+	if preview.Rect.X < 35 || preview.Rect.X > 45 || preview.Rect.Y < 25 || preview.Rect.Y > 35 || preview.Rect.Width < 130 {
+		t.Errorf("unexpected preview rect: %+v", preview.Rect)
+	}
+
+	// 2. Pick the button and verify extracted context + reusable ref.
+	picked, err := m.PickElement(scoped, 100, 50)
+	if err != nil {
+		t.Fatalf("PickElement: %v", err)
+	}
+	if picked.Tag != "button" || picked.Ref == "" {
+		t.Fatalf("unexpected picked element: %+v", picked)
+	}
+	if !strings.Contains(picked.Selector, "#cta") {
+		t.Errorf("selector = %q, want #cta", picked.Selector)
+	}
+	if picked.Attrs["data-testid"] != "submit-cta" {
+		t.Errorf("attrs = %+v, want data-testid=submit-cta", picked.Attrs)
+	}
+	if picked.Styles["font-size"] != "15px" || !strings.Contains(picked.Styles["background-color"], "37, 99, 235") {
+		t.Errorf("styles = %+v", picked.Styles)
+	}
+	if !strings.Contains(picked.Source, "网页元素") || !strings.Contains(picked.Summary, picked.Ref) {
+		t.Errorf("source=%q summary=%q", picked.Source, picked.Summary)
+	}
+	if picked.ImageBase64 == "" || picked.ImageMediaType != "image/jpeg" {
+		t.Errorf("expected cropped JPEG screenshot on picked element, got media=%q len=%d", picked.ImageMediaType, len(picked.ImageBase64))
+	}
+	if strings.Contains(picked.HTML, "onclick=") {
+		t.Errorf("expected inline event handler stripped from HTML, got %q", picked.HTML)
+	}
+
+	// 2b. Pick a textless cover <img> inside a video card: must include link href,
+	// enclosing card text, cropped screenshot, and strip noisy onload script.
+	coverPicked, err := m.PickElement(scoped, 450, 80)
+	if err != nil {
+		t.Fatalf("PickElement cover img: %v", err)
+	}
+	if coverPicked.Tag != "img" {
+		t.Fatalf("coverPicked.Tag = %q, want img", coverPicked.Tag)
+	}
+	if !strings.Contains(coverPicked.LinkHref, "/video/BV1test") {
+		t.Errorf("coverPicked.LinkHref = %q, want /video/BV1test", coverPicked.LinkHref)
+	}
+	if !strings.Contains(coverPicked.ContextText, "测试视频标题演示") {
+		t.Errorf("coverPicked.ContextText = %q, want 测试视频标题演示", coverPicked.ContextText)
+	}
+	if !strings.Contains(coverPicked.Label, "测试视频标题演示") {
+		t.Errorf("coverPicked.Label = %q, want fallback label with card title", coverPicked.Label)
+	}
+	if strings.Contains(coverPicked.HTML, "onload=") {
+		t.Errorf("expected onload stripped from cover HTML, got %q", coverPicked.HTML)
+	}
+	if coverPicked.ImageBase64 == "" {
+		t.Errorf("expected cropped screenshot for cover img")
+	}
+
+	// 3. The picked ref must work directly with BrowserAct even before any Snapshot.
+	if _, err := m.Act(WithAgent(scoped), []Action{{Type: "click", Ref: picked.Ref}}); err != nil {
+		t.Fatalf("Act on picked ref %s: %v", picked.Ref, err)
+	}
+	txt, err := m.Snapshot(scoped, detailStandard, "text", "")
+	if err != nil {
+		t.Fatalf("Snapshot text: %v", err)
+	}
+	if !strings.Contains(txt, "clicked") {
+		t.Fatalf("expected clicked status after acting on picked ref, got:\n%s", txt)
+	}
+
+	// 4. Hover & pick inside the embedded iframe (frame at 40,120; button at +10,+10 -> 100,145).
+	childPreview, err := m.HoverElement(scoped, 100, 145)
+	if err != nil {
+		t.Fatalf("HoverElement iframe: %v", err)
+	}
+	if childPreview == nil || childPreview.Tag != "button" || !strings.Contains(childPreview.Label, "子框按钮") {
+		t.Fatalf("unexpected iframe preview: %+v", childPreview)
+	}
+	if childPreview.Rect.X < 45 || childPreview.Rect.X > 55 || childPreview.Rect.Y < 125 || childPreview.Rect.Y > 135 {
+		t.Errorf("unexpected iframe preview rect (expected ~50,130): %+v", childPreview.Rect)
+	}
+	childPicked, err := m.PickElement(scoped, 100, 145)
+	if err != nil {
+		t.Fatalf("PickElement iframe: %v", err)
+	}
+	if childPicked.Tag != "button" || !strings.Contains(childPicked.Text, "子框按钮") || !strings.Contains(childPicked.FrameURL, "/child") {
+		t.Errorf("unexpected iframe picked element: %+v", childPicked)
+	}
+}
+
+func TestScreencastSurvivesScreenshotAndReopen(t *testing.T) {
+	if _, err := findChrome(); err != nil {
+		t.Skip("no local Chrome found")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<!doctype html><html><body style="margin:0;background:#1d4ed8;color:#fff;font-size:28px;padding:40px;">
+  <button id="toggle" onclick="document.body.style.background='#dc2626';document.getElementById('msg').textContent='changed'">Change</button>
+  <div id="msg">initial</div>
+</body></html>`))
+	}))
+	defer srv.Close()
+
+	m := New(t.TempDir())
+	defer m.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	scoped := WithScope(ctx, "conv-stream")
+
+	m.SetViewScope("conv-stream")
+	frames, unsub := m.SubscribeFramesOnly()
+	m.SetViewport(640, 480, 1)
+	if _, err := m.Open(scoped, srv.URL, false); err != nil {
+		unsub()
+		t.Fatalf("Open: %v", err)
+	}
+
+	waitFrame := func(ch <-chan []byte, label string) {
+		t.Helper()
+		select {
+		case f := <-ch:
+			if len(f) < 100 || f[0] != 0xFF || f[1] != 0xD8 {
+				t.Fatalf("%s: invalid jpeg len=%d", label, len(f))
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: timed out waiting for screencast frame", label)
+		}
+	}
+
+	waitFrame(frames, "initial open")
+
+	// Taking a CDP Screenshot while streaming must pause and cleanly resume screencast.
+	if _, err := m.Screenshot(scoped, ScreenshotOptions{}); err != nil {
+		unsub()
+		t.Fatalf("Screenshot: %v", err)
+	}
+	// Drain any buffered frame, mutate the page, and confirm fresh frames keep arriving.
+	for {
+		select {
+		case <-frames:
+			continue
+		default:
+		}
+		break
+	}
+	if _, err := m.Act(scoped, []Action{{Type: "click", X: ptrFloat(60), Y: ptrFloat(55)}}); err != nil {
+		unsub()
+		t.Fatalf("Act click: %v", err)
+	}
+	waitFrame(frames, "after Screenshot + page mutation")
+
+	// Closing and reopening the panel on a now-static page must still emit a fresh keyframe.
+	unsub()
+	frames2, unsub2 := m.SubscribeFramesOnly()
+	defer unsub2()
+	if err := m.EnsureStartedContext(ctx); err != nil {
+		t.Fatalf("EnsureStartedContext reopen: %v", err)
+	}
+	waitFrame(frames2, "reopen static page")
+}
+
+func TestCDPWriteErrorClosesConnection(t *testing.T) {
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer ws.Close()
+		for {
+			if _, _, err := ws.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	ws, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	// Construct cdpConn without starting readLoop so ONLY callContext's write
+	// error path can close conn.done.
+	conn := &cdpConn{
+		ws:      ws,
+		pending: make(map[int64]chan *cdpMessage),
+		done:    make(chan struct{}),
+		ackCh:   make(chan screencastAck, 1),
+	}
+	defer conn.close()
+
+	_ = ws.Close()
+	if err := conn.call("", "Browser.getVersion", nil, nil); err == nil {
+		t.Fatal("expected write error on closed socket")
+	} else if !strings.Contains(err.Error(), "connection closed") {
+		t.Fatalf("expected connection closed hint in err, got %v", err)
+	}
+	select {
+	case <-conn.done:
+	default:
+		t.Fatal("expected c.done to be closed immediately after write error")
+	}
+}
+
+func ptrFloat(v float64) *float64 { return &v }
 
 func refOf(t *testing.T, snap, linePrefix string) string {
 	t.Helper()

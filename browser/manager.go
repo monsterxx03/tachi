@@ -67,7 +67,11 @@ type Page struct {
 	frames            map[string]frameMeta
 	frameSessions     map[string]string // targetId/frameId -> child OOPIF sessionId
 	frameTargetBySess map[string]string // child OOPIF sessionId -> targetId/frameId
+	wheelFallbackUntil time.Time
 	refs              map[string]refTarget
+	pickedRefs        map[string]refTarget
+	pickedOrder       []string
+	pickSeq           int
 	lastSnapshot      string
 	pendingDialog     *DialogInfo
 	dialogOpened      chan struct{}
@@ -115,12 +119,13 @@ type Manager struct {
 	pendingMu      sync.Mutex
 	pendingTargets []pendingTarget
 
-	subMu       sync.Mutex
-	frameSubs   map[int]chan []byte
-	nextSubID   int
-	lastFrame   []byte
-	screencast  bool // whether the active page is currently streaming frames
-	lastFrameAt atomic.Int64 // UnixNano of last screencast frame for ack pacing
+	subMu            sync.Mutex
+	frameSubs        map[int]chan []byte
+	nextSubID        int
+	lastFrame        []byte
+	screencast       bool         // whether the active page is currently streaming frames
+	lastFrameAt      atomic.Int64 // UnixNano of last active-session screencast frame
+	lastStreamKickAt atomic.Int64 // UnixNano of last screencast refresh/kick for debouncing
 
 	stateSubsMu sync.RWMutex
 	stateSubs   []func(State)
@@ -515,10 +520,11 @@ func (m *Manager) closeLocked() {
 
 // --- event handling (read goroutine; never takes opMu) ---
 
-// minScreencastFrameInterval caps Chrome's screencast emission rate via CDP's
-// native screencastFrameAck backpressure (~20 fps max). Static/idle pages whose
-// frames arrive >50ms apart are still acked immediately with zero added latency.
-const minScreencastFrameInterval = 50 * time.Millisecond
+const (
+	screencastControlTimeout     = 3 * time.Second
+	minScreencastRefreshInterval = 1500 * time.Millisecond
+	postLoadFrameCheckDelay      = 400 * time.Millisecond
+)
 
 func (m *Manager) handleEvent(sessionID, method string, params json.RawMessage) {
 	switch method {
@@ -551,32 +557,24 @@ func (m *Manager) handleEvent(sessionID, method string, params json.RawMessage) 
 				}
 			}
 		}
-		if c := m.conn.Load(); c != nil {
-			now := time.Now().UnixNano()
-			prev := m.lastFrameAt.Swap(now)
-			var delay time.Duration
-			if prev > 0 {
-				if elapsed := time.Duration(now - prev); elapsed < minScreencastFrameInterval {
-					delay = minScreencastFrameInterval - elapsed
-				}
-			}
-			go func(conn *cdpConn, sid string, frameID int, wait time.Duration) {
-				if wait > 0 {
-					timer := time.NewTimer(wait)
-					select {
-					case <-timer.C:
-					case <-conn.done:
-						timer.Stop()
-						return
-					}
-				}
-				_ = conn.call(sid, "Page.screencastFrameAck", map[string]any{"sessionId": frameID}, nil)
-			}(c, sessionID, p.FrameID, delay)
-		}
 		// Ignore lingering frames from a tab that is no longer active so tab
-		// switches never flash an old tab's frame on the canvas.
+		// switches never flash an old tab's frame or pollute lastFrameAt. Still
+		// ack the frame so Chrome's per-target pending screencast state is never
+		// left wedged if this tab is reactivated later, and stop the zombie stream.
 		if !m.isActiveSession(sessionID) {
+			if c := m.conn.Load(); c != nil {
+				c.enqueueScreencastAck(sessionID, p.FrameID)
+				go func(conn *cdpConn, sid string) {
+					sctx, scancel := context.WithTimeout(context.Background(), screencastControlTimeout)
+					defer scancel()
+					_ = conn.callContext(sctx, sid, "Page.stopScreencast", nil, nil)
+				}(c, sessionID)
+			}
 			return
+		}
+		m.lastFrameAt.Store(time.Now().UnixNano())
+		if c := m.conn.Load(); c != nil {
+			c.enqueueScreencastAck(sessionID, p.FrameID)
 		}
 		if jpeg, err := base64.StdEncoding.DecodeString(p.Data); err == nil {
 			m.publishFrame(jpeg)
@@ -604,6 +602,9 @@ func (m *Manager) handleEvent(sessionID, method string, params json.RawMessage) 
 		m.refreshPageInfo(sessionID)
 	case "Page.loadEventFired":
 		m.refreshPageInfo(sessionID)
+		if m.isActiveSession(sessionID) && m.hasViewers() {
+			go m.ensureFrameAfterLoad(sessionID, m.lastFrameAt.Load())
+		}
 	case "Target.targetInfoChanged":
 		var p struct {
 			TargetInfo struct {
@@ -1046,8 +1047,10 @@ func (m *Manager) adoptTargetLocked(targetID, url, openerID, fallbackOwner strin
 	}
 	m.pagesMu.Unlock()
 	if display {
-		// Stop the previous tab's stream: with two screencasts running, the old tab's
-		// frames would keep overwriting the canvas with the wrong page.
+		// Bring the newly adopted page to the front of its headless window and
+		// stop the previous tab's stream so frames start immediately and the old
+		// tab never overwrites the canvas.
+		m.presentPageLocked(m.conn.Load(), page)
 		m.restartScreencastLocked(old, page)
 	}
 	return page
@@ -1427,7 +1430,10 @@ func (m *Manager) EnsureStartedContext(ctx context.Context) error {
 				m.presentPageLocked(m.conn.Load(), page)
 				m.restartScreencastLocked(old, page)
 			} else {
-				m.syncScreencastLocked(page)
+				// If a panel just reopened after unsub cleared lastFrame, force a
+				// stop+start so Chrome emits a fresh initial frame even on a static page.
+				force := m.cachedFrameForPage(page) == nil
+				m.startScreencastLocked(m.conn.Load(), page, force)
 			}
 		}
 	}
@@ -1731,7 +1737,9 @@ func (m *Manager) stopScreencastIfIdle() {
 		return
 	}
 	if page := m.activePageLocked(); page != nil {
-		_ = c.call(page.SessionID, "Page.stopScreencast", nil, nil)
+		sctx, scancel := context.WithTimeout(context.Background(), screencastControlTimeout)
+		_ = c.callContext(sctx, page.SessionID, "Page.stopScreencast", nil, nil)
+		scancel()
 		if m.attached.Load() {
 			m.setFocusEmulationLocked(c, page, false)
 			page.clearViewport(context.Background())
@@ -1776,45 +1784,70 @@ func screencastParams() map[string]any {
 	}
 }
 
-// syncScreencastLocked starts streaming on page if someone is watching, or
-// stops the previous page's stream. opMu held.
-func (m *Manager) syncScreencastLocked(page *Page) {
+// startScreencastLocked starts (or restarts when forceRestart is true)
+// Page.startScreencast on page. m.screencast is only marked true when
+// Page.startScreencast succeeds so a transient failure is retried instead of
+// leaving the panel permanently frozen. opMu held.
+func (m *Manager) startScreencastLocked(c *cdpConn, page *Page, forceRestart bool) {
 	if page == nil {
 		return
 	}
 	watch := m.hasViewers()
+	if !watch || c == nil {
+		m.subMu.Lock()
+		m.screencast = false
+		m.subMu.Unlock()
+		return
+	}
 	m.subMu.Lock()
 	already := m.screencast
-	if watch {
-		m.screencast = true
-	} else {
-		m.screencast = false
-	}
 	m.subMu.Unlock()
-	c := m.conn.Load()
-	if watch && !already && c != nil {
-		if m.viewportSet {
-			page.applyViewport(m.viewport)
-		}
-		_ = c.call(page.SessionID, "Page.startScreencast", screencastParams(), nil)
+	if already && !forceRestart {
+		return
 	}
+	if forceRestart {
+		sctx, scancel := context.WithTimeout(context.Background(), screencastControlTimeout)
+		_ = c.callContext(sctx, page.SessionID, "Page.stopScreencast", nil, nil)
+		scancel()
+	}
+	if m.viewportSet {
+		page.applyViewport(m.viewport)
+	}
+	sctx, scancel := context.WithTimeout(context.Background(), screencastControlTimeout)
+	err := c.callContext(sctx, page.SessionID, "Page.startScreencast", screencastParams(), nil)
+	scancel()
+	m.subMu.Lock()
+	m.screencast = err == nil && m.hasViewersLocked()
+	m.subMu.Unlock()
 }
 
-// restartScreencastLocked stops the previous screencast and starts one on the
-// newly active page (used after switching tabs).
+func (m *Manager) hasViewersLocked() bool {
+	return len(m.frameSubs) > 0
+}
+
+// syncScreencastLocked starts streaming on page if someone is watching and no
+// stream is marked active yet. opMu held.
+func (m *Manager) syncScreencastLocked(page *Page) {
+	m.startScreencastLocked(m.conn.Load(), page, false)
+}
+
+// restartScreencastLocked stops the previous screencast and starts a fresh one
+// on the newly active page (used after switching tabs).
 func (m *Manager) restartScreencastLocked(oldPage, newPage *Page) {
 	c := m.conn.Load()
 	if c == nil {
 		return
 	}
 	// The panel's viewport is per-page state in Chrome: a tab that sat inactive while the
-	// panel was resized still has the old size. Without re-applying it here the frames of a
-	// re-activated tab come back at the stale dimensions and look squashed on the canvas.
+	// panel was resized still has the old size. Re-apply it unconditionally (even when no
+	// frame viewer is attached yet) so switching back always lays out at the latest size.
 	if newPage != nil && m.viewportSet {
 		newPage.applyViewport(m.viewport)
 	}
 	if oldPage != nil && oldPage != newPage {
-		_ = c.call(oldPage.SessionID, "Page.stopScreencast", nil, nil)
+		sctx, scancel := context.WithTimeout(context.Background(), screencastControlTimeout)
+		_ = c.callContext(sctx, oldPage.SessionID, "Page.stopScreencast", nil, nil)
+		scancel()
 		if m.attached.Load() {
 			m.setFocusEmulationLocked(c, oldPage, false)
 			if oldPage.Claimed {
@@ -1826,11 +1859,121 @@ func (m *Manager) restartScreencastLocked(oldPage, newPage *Page) {
 	m.lastFrameAt.Store(0)
 	m.subMu.Lock()
 	m.lastFrame = nil
-	m.screencast = watch
+	m.screencast = false
 	m.subMu.Unlock()
 	if watch {
-		_ = c.call(newPage.SessionID, "Page.startScreencast", screencastParams(), nil)
+		// Always stop+start on tab activation/switch so Chrome resets any stale
+		// per-target screencast state and immediately emits a fresh keyframe.
+		m.startScreencastLocked(c, newPage, true)
 	}
+}
+
+// cachedFrameForPage returns the latest screencast JPEG bytes if page is the
+// currently active displayed tab.
+func (m *Manager) cachedFrameForPage(page *Page) []byte {
+	if page == nil || m.activePageLocked() != page {
+		return nil
+	}
+	m.subMu.Lock()
+	defer m.subMu.Unlock()
+	if len(m.lastFrame) == 0 {
+		return nil
+	}
+	return m.lastFrame
+}
+
+// withScreencastPausedLocked temporarily stops Page.startScreencast on page
+// around a Page.captureScreenshot call and restarts it afterwards. In Chrome
+// --headless=new, calling Page.captureScreenshot concurrently with an active
+// screencast can freeze or stall subsequent Page.screencastFrame events.
+// opMu held.
+func (m *Manager) withScreencastPausedLocked(page *Page, fn func() error) error {
+	c := m.conn.Load()
+	m.subMu.Lock()
+	wasStreaming := m.screencast && page != nil && m.activePageLocked() == page
+	m.subMu.Unlock()
+	if wasStreaming && c != nil {
+		sctx, scancel := context.WithTimeout(context.Background(), screencastControlTimeout)
+		_ = c.callContext(sctx, page.SessionID, "Page.stopScreencast", nil, nil)
+		scancel()
+		m.subMu.Lock()
+		m.screencast = false
+		m.subMu.Unlock()
+		defer func() {
+			if !m.alive() || !m.hasViewers() || m.activePageLocked() != page {
+				return
+			}
+			m.startScreencastLocked(m.conn.Load(), page, false)
+		}()
+	}
+	return fn()
+}
+
+// RefreshScreencast forces a debounced stop+present+start cycle on the active
+// displayed tab so Chrome pushes a fresh keyframe (e.g. after macOS wake or
+// window focus restore).
+func (m *Manager) RefreshScreencast() {
+	if !m.hasViewers() {
+		return
+	}
+	now := time.Now().UnixNano()
+	prev := m.lastStreamKickAt.Load()
+	if prev > 0 && time.Duration(now-prev) < minScreencastRefreshInterval {
+		return
+	}
+	if !m.lastStreamKickAt.CompareAndSwap(prev, now) {
+		return
+	}
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	if !m.alive() || !m.hasViewers() {
+		return
+	}
+	page := m.activePageLocked()
+	if page == nil {
+		return
+	}
+	c := m.conn.Load()
+	if c == nil {
+		return
+	}
+	m.presentPageLocked(c, page)
+	m.startScreencastLocked(c, page, true)
+}
+
+// ensureFrameAfterLoad verifies that an in-page navigation (such as clicking a
+// link) actually produced a screencast frame; if Chrome went silent after load,
+// it kicks the stream once.
+func (m *Manager) ensureFrameAfterLoad(sessionID string, frameAtLoad int64) {
+	time.Sleep(postLoadFrameCheckDelay)
+	if !m.isActiveSession(sessionID) || !m.hasViewers() {
+		return
+	}
+	if m.lastFrameAt.Load() != frameAtLoad {
+		return
+	}
+	m.RefreshScreencast()
+}
+
+// kickScreencastIfStale re-presents and restarts screencast on page when it is
+// displayed and watched, yet Chrome emitted zero frames during a navigation
+// (which can happen in --headless=new after a new window or cross-process swap
+// until a target activation / viewport / screencast kick forces a paint).
+func (m *Manager) kickScreencastIfStale(page *Page, frameBefore int64) {
+	if page == nil || !m.hasViewers() || m.lastFrameAt.Load() != frameBefore {
+		return
+	}
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	if !m.alive() || !m.hasViewers() || m.activePageLocked() != page || m.lastFrameAt.Load() != frameBefore {
+		return
+	}
+	c := m.conn.Load()
+	if c == nil {
+		return
+	}
+	m.presentPageLocked(c, page)
+	m.startScreencastLocked(c, page, true)
 }
 
 // --- high-level operations used by tools and the panel ---
@@ -1861,7 +2004,9 @@ func (m *Manager) Open(ctx context.Context, rawURL string, newTab bool) (State, 
 		page, err = m.ensurePageForScopeLocked(scope)
 	}
 	var ferr error
+	var frameBefore int64
 	if err == nil {
+		frameBefore = m.lastFrameAt.Load()
 		page.dismissBlockingDialog(ctx)
 		ferr = page.navigateStart(ctx, url)
 	}
@@ -1873,6 +2018,7 @@ func (m *Manager) Open(ctx context.Context, rawURL string, newTab bool) (State, 
 		return State{}, ferr
 	}
 	page.waitReady(ctx, 15*time.Second)
+	m.kickScreencastIfStale(page, frameBefore)
 	page.refreshInfo()
 	m.notifyState()
 	return m.StateForScope(scope), nil
@@ -1940,7 +2086,9 @@ func (m *Manager) Back(ctx context.Context) error {
 	scope := ScopeFromContext(ctx)
 	m.opMu.Lock()
 	page, err := m.ensurePageForScopeLocked(scope)
+	var frameBefore int64
 	if err == nil {
+		frameBefore = m.lastFrameAt.Load()
 		page.dismissBlockingDialog(ctx)
 		err = page.historyDeltaStart(ctx, -1)
 	}
@@ -1949,6 +2097,7 @@ func (m *Manager) Back(ctx context.Context) error {
 		return err
 	}
 	page.waitReady(ctx, 15*time.Second)
+	m.kickScreencastIfStale(page, frameBefore)
 	page.refreshInfo()
 	m.notifyState()
 	return nil
@@ -1962,7 +2111,9 @@ func (m *Manager) Forward(ctx context.Context) error {
 	scope := ScopeFromContext(ctx)
 	m.opMu.Lock()
 	page, err := m.ensurePageForScopeLocked(scope)
+	var frameBefore int64
 	if err == nil {
+		frameBefore = m.lastFrameAt.Load()
 		page.dismissBlockingDialog(ctx)
 		err = page.historyDeltaStart(ctx, 1)
 	}
@@ -1971,6 +2122,7 @@ func (m *Manager) Forward(ctx context.Context) error {
 		return err
 	}
 	page.waitReady(ctx, 15*time.Second)
+	m.kickScreencastIfStale(page, frameBefore)
 	page.refreshInfo()
 	m.notifyState()
 	return nil
@@ -1985,7 +2137,9 @@ func (m *Manager) Reload(ctx context.Context) error {
 	scope := ScopeFromContext(ctx)
 	m.opMu.Lock()
 	page, err := m.ensurePageForScopeLocked(scope)
+	var frameBefore int64
 	if err == nil {
+		frameBefore = m.lastFrameAt.Load()
 		page.dismissBlockingDialog(ctx)
 		err = page.reloadStart(ctx)
 	}
@@ -1994,6 +2148,7 @@ func (m *Manager) Reload(ctx context.Context) error {
 		return err
 	}
 	page.waitReady(ctx, 15*time.Second)
+	m.kickScreencastIfStale(page, frameBefore)
 	page.refreshInfo()
 	m.notifyState()
 	return nil
@@ -2335,6 +2490,7 @@ func (m *Manager) newTabForScopeLocked(scope, url string) (*Page, error) {
 	}
 	m.pagesMu.Unlock()
 	if display {
+		m.presentPageLocked(c, page)
 		m.restartScreencastLocked(old, page)
 	}
 	return page, nil
@@ -2447,7 +2603,12 @@ func (m *Manager) MouseMove(x, y float64) {
 
 // MouseMoveButtons dispatches a mouse move with the currently held buttons bitmask.
 func (m *Manager) MouseMoveButtons(x, y float64, buttons int) {
-	m.withPage(func(p *Page) { p.mouseMoveButtons(x, y, buttons) })
+	m.MouseMoveButtonsContext(context.Background(), x, y, buttons)
+}
+
+// MouseMoveButtonsContext dispatches a mouse move that cancels if ctx ends.
+func (m *Manager) MouseMoveButtonsContext(ctx context.Context, x, y float64, buttons int) {
+	m.withPage(func(p *Page) { p.mouseMoveButtonsCtx(ctx, x, y, buttons) })
 }
 
 // MouseDown / MouseUp dispatch a press/release at (x, y).
@@ -2456,7 +2617,11 @@ func (m *Manager) MouseDown(x, y float64, button string) {
 }
 
 func (m *Manager) MouseDownAt(x, y float64, button string, clickCount, buttons int) {
-	m.withPage(func(p *Page) { p.mouseButtonFull("mousePressed", x, y, button, clickCount, buttons) })
+	m.MouseDownAtContext(context.Background(), x, y, button, clickCount, buttons)
+}
+
+func (m *Manager) MouseDownAtContext(ctx context.Context, x, y float64, button string, clickCount, buttons int) {
+	m.withPage(func(p *Page) { p.mouseButtonFullCtx(ctx, "mousePressed", x, y, button, clickCount, buttons) })
 }
 
 func (m *Manager) MouseUp(x, y float64, button string) {
@@ -2464,12 +2629,22 @@ func (m *Manager) MouseUp(x, y float64, button string) {
 }
 
 func (m *Manager) MouseUpAt(x, y float64, button string, clickCount, buttons int) {
-	m.withPage(func(p *Page) { p.mouseButtonFull("mouseReleased", x, y, button, clickCount, buttons) })
+	m.MouseUpAtContext(context.Background(), x, y, button, clickCount, buttons)
+}
+
+func (m *Manager) MouseUpAtContext(ctx context.Context, x, y float64, button string, clickCount, buttons int) {
+	m.withPage(func(p *Page) { p.mouseButtonFullCtx(ctx, "mouseReleased", x, y, button, clickCount, buttons) })
 }
 
 // Wheel dispatches a scroll wheel at (x, y).
 func (m *Manager) Wheel(x, y, deltaX, deltaY float64) {
-	m.withPage(func(p *Page) { p.wheel(x, y, deltaX, deltaY) })
+	m.WheelContext(context.Background(), x, y, deltaX, deltaY)
+}
+
+// WheelContext dispatches a scroll wheel at (x, y) that cancels if ctx ends
+// and falls back to DOM scrolling if Chrome's mouseWheel compositor stalls.
+func (m *Manager) WheelContext(ctx context.Context, x, y, deltaX, deltaY float64) {
+	m.withPage(func(p *Page) { p.wheelCtx(ctx, x, y, deltaX, deltaY) })
 }
 
 // KeyPress dispatches a named key (Enter, Tab, Escape, Backspace, arrows…).

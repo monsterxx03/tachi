@@ -395,10 +395,9 @@ export function GetSettingsSchema(): $CancellablePromise<$models.SettingsSchemaV
  * agent's session-wide approval, derived from the record every time an agent is built for it (see
  * buildAgentForSession).
  * 
- * It deliberately does NOT report a 「本会话全部允许」 answered on a card earlier in this process:
- * that answer is about the questions this session has already raised, it lives on the agent and
- * dies with the process. This control says what the session's MODE is, and the mode is what the
- * record holds, so what it shows is what a restart will do.
+ * Both answers write this field: the status-bar dropdown, and 「本会话全部允许」 on a
+ * permission card (askPermission → setSkipApprovalFor). They are the same mode, so
+ * what the control shows is what a restart will do.
  */
 export function GetSkipApproval(): $CancellablePromise<boolean> {
     return $Call.ByID(3494597132);
