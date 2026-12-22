@@ -39,8 +39,8 @@ func ParseMode(s string) Mode {
 var ErrAttachNotReady = errors.New("未检测到已开启远程调试的本机 Chrome")
 
 const (
-	attachTCPProbeTimeout   = 500 * time.Millisecond
-	attachHandshakeTimeout  = 90 * time.Second
+	attachTCPProbeTimeout  = 500 * time.Millisecond
+	attachHandshakeTimeout = 90 * time.Second
 )
 
 type attachCandidate struct {

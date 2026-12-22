@@ -78,19 +78,6 @@ var stateProps = map[string]bool{
 	"readonly": true,
 }
 
-// formatAX turns a full AX tree into a compact indented text tree with
-// element refs (`[e12]`) assigned to interactive/named elements. refs maps the
-// assigned ref back to the element's backend DOM node id, which is what the
-// click/type actions resolve coordinates from.
-func formatAX(nodes []axNode, detail, query string) (string, map[string]int) {
-	text, targets := formatMultiFrameAX(nodes, "", "", nil, nil, detail, query)
-	refs := make(map[string]int, len(targets))
-	for k, v := range targets {
-		refs[k] = v.BackendDOMNodeID
-	}
-	return text, refs
-}
-
 type frameOwnerKey struct {
 	sessionID string
 	backendID int

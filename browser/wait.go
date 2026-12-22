@@ -51,7 +51,7 @@ func (m *Manager) Wait(ctx context.Context, opts WaitOptions) (string, error) {
 			// Do not count time the user spent in manual takeover against the wait timeout.
 			deadline = deadline.Add(time.Since(tPause))
 		}
-		ok, err := m.waitCheck(scope, opts)
+		ok, err := m.waitCheck(ctx, scope, opts)
 		if err == nil && ok {
 			return m.waitSatisfied(scope, opts), nil
 		}
@@ -75,7 +75,7 @@ func (m *Manager) Wait(ctx context.Context, opts WaitOptions) (string, error) {
 	}
 }
 
-func (m *Manager) waitCheck(scope string, opts WaitOptions) (bool, error) {
+func (m *Manager) waitCheck(ctx context.Context, scope string, opts WaitOptions) (bool, error) {
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
 	page, err := m.ensurePageForScopeLocked(scope)
@@ -83,7 +83,7 @@ func (m *Manager) waitCheck(scope string, opts WaitOptions) (bool, error) {
 		return false, err
 	}
 	if opts.Text != "" {
-		text, err := page.allVisibleText()
+		text, err := page.allVisibleText(ctx)
 		if err != nil {
 			return false, err
 		}
@@ -94,7 +94,7 @@ func (m *Manager) waitCheck(scope string, opts WaitOptions) (bool, error) {
 		}
 	}
 	if opts.URL != "" {
-		href, err := page.evaluate("location.href")
+		href, err := page.evaluateCtx(ctx, "location.href")
 		if err != nil {
 			return false, err
 		}

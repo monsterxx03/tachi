@@ -3649,18 +3649,22 @@ function App() {
   // with its own rows about who is waiting. Each chip jumps straight to one of the conversations it
   // counts, skipping the one on screen when there is another to go to — a jump that does not move
   // is a dead button.
+  // jumpToSession switches to the first conversation in `list` that is not the one on screen —
+  // a jump that does not move is a dead button. Shared by the folded group headers and the
+  // collapsed sidebar rail, which count the same set of conversations.
+  const jumpToSession = (list: SessionItem[]) => {
+    const target = list.find((s) => s.id !== currentId) || list[0]
+    if (target) void clickSession(target.id, target)
+  }
+
   const foldedMarks = (running: SessionItem[], waiting: SessionItem[], unseen: SessionItem[]) => {
-    const jump = (list: SessionItem[]) => {
-      const target = list.find((s) => s.id !== currentId) || list[0]
-      if (target) void clickSession(target.id, target)
-    }
     return (
       <>
         {running.length > 0 ? (
           <button type="button" className="proj-run"
             title={`在运行：${running.map((s) => s.title || '未命名会话').join('；')}（点击直接切过去）`}
             aria-label={`打开运行中的会话（${running.length} 个）`}
-            onClick={(e) => { e.stopPropagation(); jump(running) }}>
+            onClick={(e) => { e.stopPropagation(); jumpToSession(running) }}>
             <span className="spin-dot" />
             {running.length > 1 ? running.length : null}
           </button>
@@ -3669,7 +3673,7 @@ function App() {
           <button type="button" className="proj-wait"
             title={`在等你：${waiting.map((s) => `${s.title || '未命名会话'}（${waitingOf(s.id)}）`).join('；')}（点击直接切过去）`}
             aria-label={`打开等你确认的会话（${waiting.length} 个）`}
-            onClick={(e) => { e.stopPropagation(); jump(waiting) }}>
+            onClick={(e) => { e.stopPropagation(); jumpToSession(waiting) }}>
             {waiting.length}
           </button>
         ) : null}
@@ -3677,7 +3681,7 @@ function App() {
           <button type="button" className="proj-unseen"
             title={`还没看：${unseen.map((s) => s.title || '未命名会话').join('；')}（点击直接切过去）`}
             aria-label={`打开未读会话（${unseen.length} 个）`}
-            onClick={(e) => { e.stopPropagation(); jump(unseen) }}>
+            onClick={(e) => { e.stopPropagation(); jumpToSession(unseen) }}>
             {unseen.length}
           </button>
         ) : null}
@@ -3803,6 +3807,40 @@ function App() {
               aria-label="展开会话侧栏" title={`展开会话侧栏（${MOD_KEY}B）`}>
               <Icon as={PanelLeft} size={ICON_MD} />
             </button>
+            {/* Folded, the list and its 「进行中」 group leave layout — so the rail itself carries
+                what that group would have said: the number of conversations running, and the two
+                counts that ask something of the reader (waiting on you, finished unseen). Same
+                `busy` memo and the same click-to-jump rule as the folded group headers, so the
+                counts cannot disagree with what unfolding shows. */}
+            {busyItems.length > 0 ? (
+              <div className="rail-busy" aria-label="进行中的会话" role="group">
+                {busy.running.length > 0 ? (
+                  <button type="button" className="rail-busy-btn is-run"
+                    title={`在运行：${busy.running.map((i) => i.session.title || '未命名会话').join('；')}（点击直接切过去）`}
+                    aria-label={`打开运行中的会话（${busy.running.length} 个）`}
+                    onClick={() => jumpToSession(busy.running.map((i) => i.session))}>
+                    <span className="spin-dot" aria-hidden="true" />
+                    <span>{busy.running.length}</span>
+                  </button>
+                ) : null}
+                {busy.waiting.length > 0 ? (
+                  <button type="button" className="rail-busy-btn is-wait"
+                    title={`在等你：${busy.waiting.map((i) => `${i.session.title || '未命名会话'}（${waitingOf(i.session.id)}）`).join('；')}（点击直接切过去）`}
+                    aria-label={`打开等你确认的会话（${busy.waiting.length} 个）`}
+                    onClick={() => jumpToSession(busy.waiting.map((i) => i.session))}>
+                    {busy.waiting.length}
+                  </button>
+                ) : null}
+                {busy.unseen.length > 0 ? (
+                  <button type="button" className="rail-busy-btn is-unseen"
+                    title={`还没看：${busy.unseen.map((i) => i.session.title || '未命名会话').join('；')}（点击直接切过去）`}
+                    aria-label={`打开未读会话（${busy.unseen.length} 个）`}
+                    onClick={() => jumpToSession(busy.unseen.map((i) => i.session))}>
+                    {busy.unseen.length}
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
             <button className="rail-btn" onClick={openSessionPalette}
               aria-label="搜索会话" title={`搜索会话（${MOD_KEY}K）`}>
               <Icon as={Search} size={ICON_MD} />

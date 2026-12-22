@@ -7,6 +7,11 @@ import (
 	"strings"
 )
 
+const (
+	maxLinks      = 400
+	maxFormFields = 120
+)
+
 // ReadElement returns details of one element, resolved from a snapshot ref:
 // its tag, text, current value, link target and form state (checked, disabled,
 // dropdown options). It answers "what does this element actually show" without
@@ -16,25 +21,20 @@ func (m *Manager) ReadElement(ctx context.Context, ref string) (string, error) {
 	if ref == "" {
 		return "", fmt.Errorf("ref is required (e.g. e12 from the last BrowserSnapshot)")
 	}
-	if _, err := m.waitIfTakenOver(ctx); err != nil {
-		return "", err
-	}
-	scope := ScopeFromContext(ctx)
-	m.opMu.Lock()
-	defer m.opMu.Unlock()
-	page, err := m.ensurePageForScopeLocked(scope)
-	if err != nil {
-		return "", err
-	}
-	raw, err := page.callOnRef(ref, elementInfoFn)
-	if err != nil {
-		return "", err
-	}
-	var info elementInfo
-	if err := json.Unmarshal([]byte(raw), &info); err != nil {
-		return "", fmt.Errorf("read %s: unexpected result %q", ref, raw)
-	}
-	return formatElementInfo(ref, info), nil
+	var out string
+	err := m.withScopePage(ctx, func(page *Page) error {
+		raw, err := page.callOnRef(ctx, ref, elementInfoFn)
+		if err != nil {
+			return err
+		}
+		var info elementInfo
+		if err := decodeJSResult("read "+ref, raw, &info); err != nil {
+			return err
+		}
+		out = formatElementInfo(ref, info)
+		return nil
+	})
+	return out, err
 }
 
 const elementInfoFn = `function() {
@@ -116,61 +116,58 @@ func formatElementInfo(ref string, info elementInfo) string {
 // filtered by query. It is the cheap way to answer "what can I click through
 // to" without reading the whole tree.
 func (m *Manager) Links(ctx context.Context, detail, query string) (string, error) {
-	if _, err := m.waitIfTakenOver(ctx); err != nil {
-		return "", err
-	}
-	scope := ScopeFromContext(ctx)
-	m.opMu.Lock()
-	defer m.opMu.Unlock()
-	page, err := m.ensurePageForScopeLocked(scope)
-	if err != nil {
-		return "", err
-	}
-	raw, err := page.evaluate("(" + linksFn + ")()")
-	if err != nil {
-		return "", err
-	}
 	var links [][2]string
-	if err := json.Unmarshal([]byte(raw), &links); err != nil {
-		return "", fmt.Errorf("links: unexpected result %q", truncRunes(raw, 200))
-	}
-	// Also collect links inside cross-origin OOPIFs.
-	if _, _, children := page.collectFrames(); len(children) > 0 {
-		seenSess := map[string]bool{page.SessionID: true}
-		seenPair := make(map[string]bool, len(links))
-		for _, l := range links {
-			seenPair[l[0]+"\t"+l[1]] = true
+	err := m.withScopePage(ctx, func(page *Page) error {
+		expr := "(" + linksFn + ")()"
+		raw, err := page.evaluateCtx(ctx, expr)
+		if err != nil {
+			return err
 		}
-		for _, cf := range children {
-			if cf.SessionID == "" || seenSess[cf.SessionID] || len(links) >= 400 {
-				continue
-			}
-			seenSess[cf.SessionID] = true
-			subRaw, serr := page.evaluateInSession(cf.SessionID, "("+linksFn+")()")
-			if serr != nil {
-				continue
-			}
-			var sub [][2]string
-			if json.Unmarshal([]byte(subRaw), &sub) != nil {
-				continue
-			}
-			for _, l := range sub {
-				key := l[0] + "\t" + l[1]
-				if seenPair[key] {
-					continue
-				}
-				seenPair[key] = true
-				links = append(links, l)
-				if len(links) >= 400 {
-					break
-				}
-			}
+		if err := decodeJSResult("links", raw, &links); err != nil {
+			return err
 		}
+		// Also collect links inside cross-origin OOPIFs.
+		if _, _, children := page.collectFrames(); len(children) > 0 {
+			seenPair := make(map[string]bool, len(links))
+			for _, l := range links {
+				seenPair[l[0]+"\t"+l[1]] = true
+			}
+			page.forEachChildSession(children, func(cf frameMeta) bool {
+				if len(links) >= maxLinks {
+					return false
+				}
+				subRaw, serr := page.evaluateInSessionCtx(ctx, cf.SessionID, expr)
+				if serr != nil {
+					return true
+				}
+				var sub [][2]string
+				if json.Unmarshal([]byte(subRaw), &sub) != nil {
+					return true
+				}
+				for _, l := range sub {
+					key := l[0] + "\t" + l[1]
+					if seenPair[key] {
+						continue
+					}
+					seenPair[key] = true
+					links = append(links, l)
+					if len(links) >= maxLinks {
+						return false
+					}
+				}
+				return true
+			})
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
 	}
 	q := strings.ToLower(strings.TrimSpace(query))
-	limit := detailCharLimit(detail)
-	var b strings.Builder
-	count := 0
+	out := boundedLines{
+		limit: detailCharLimit(detail),
+		note:  "… (truncated; filter with query or use a bigger detail)",
+	}
 	for _, l := range links {
 		text, href := l[0], l[1]
 		if q != "" && !strings.Contains(strings.ToLower(text), q) && !strings.Contains(strings.ToLower(href), q) {
@@ -180,36 +177,26 @@ func (m *Manager) Links(ctx context.Context, detail, query string) (string, erro
 		if text != "" {
 			line = fmt.Sprintf("- %q -> %s", text, href)
 		}
-		if b.Len()+len(line)+1 > limit {
-			b.WriteString("… (truncated; filter with query or use a bigger detail)\n")
+		if !out.add(line) {
 			break
 		}
-		b.WriteString(line)
-		b.WriteByte('\n')
-		count++
 	}
-	if count == 0 {
+	if out.count == 0 {
 		if q != "" {
 			return fmt.Sprintf("(no links matching %q)", query), nil
 		}
 		return "(no links on this page)", nil
 	}
-	return strings.TrimRight(b.String(), "\n"), nil
+	return out.String(), nil
 }
 
-const linksFn = `function() {
+var linksFn = fmt.Sprintf(`function() {
   const out = [];
   const seen = new Set();
   const walk = (doc, depth) => {
-    if (!doc || depth > 4 || out.length >= 400) return;
+    if (!doc || depth > 4 || out.length >= %d) return;
     const win = doc.defaultView || window;
-    const isVisible = (el) => {
-      if (el.hidden) return false;
-      const cs = win.getComputedStyle(el);
-      if (cs.display === 'none' || cs.visibility === 'hidden') return false;
-      const r = el.getBoundingClientRect();
-      return r.width > 0 || r.height > 0;
-    };
+    %s
     for (const a of doc.querySelectorAll('a[href]')) {
       if (!isVisible(a)) continue;
       const href = a.href || '';
@@ -219,93 +206,76 @@ const linksFn = `function() {
       if (seen.has(line)) continue;
       seen.add(line);
       out.push([text.slice(0, 120), href]);
-      if (out.length >= 400) return;
+      if (out.length >= %d) return;
     }
-    for (const f of doc.querySelectorAll('iframe')) {
-      try {
-        const r = f.getBoundingClientRect();
-        if (r.width < 2 || r.height < 2) continue;
-        if (f.contentDocument) walk(f.contentDocument, depth + 1);
-      } catch (e) {}
-    }
+    %s
   };
   walk(document, 0);
   return JSON.stringify(out);
-}`
+}`, maxLinks, jsIsVisible, maxLinks, jsWalkSameOriginIframes)
 
 // FormFields lists the fillable controls on the page with their labels,
 // current values and state, so the model can see what a form already holds
 // before acting on it. Refs come from BrowserSnapshot.
 func (m *Manager) FormFields(ctx context.Context, detail string) (string, error) {
-	if _, err := m.waitIfTakenOver(ctx); err != nil {
-		return "", err
-	}
-	scope := ScopeFromContext(ctx)
-	m.opMu.Lock()
-	defer m.opMu.Unlock()
-	page, err := m.ensurePageForScopeLocked(scope)
-	if err != nil {
-		return "", err
-	}
-	raw, err := page.evaluate("(" + formFieldsFn + ")()")
-	if err != nil {
-		return "", err
-	}
 	var fields []formField
-	if err := json.Unmarshal([]byte(raw), &fields); err != nil {
-		return "", fmt.Errorf("forms: unexpected result %q", truncRunes(raw, 200))
-	}
-	// Also collect form fields inside cross-origin OOPIFs.
-	if _, _, children := page.collectFrames(); len(children) > 0 {
-		seenSess := map[string]bool{page.SessionID: true}
-		for _, cf := range children {
-			if cf.SessionID == "" || seenSess[cf.SessionID] || len(fields) >= 120 {
-				continue
-			}
-			seenSess[cf.SessionID] = true
-			subRaw, serr := page.evaluateInSession(cf.SessionID, "("+formFieldsFn+")()")
-			if serr != nil {
-				continue
-			}
-			var sub []formField
-			if json.Unmarshal([]byte(subRaw), &sub) != nil {
-				continue
-			}
-			fields = append(fields, sub...)
-			if len(fields) > 120 {
-				fields = fields[:120]
-			}
+	err := m.withScopePage(ctx, func(page *Page) error {
+		expr := "(" + formFieldsFn + ")()"
+		raw, err := page.evaluateCtx(ctx, expr)
+		if err != nil {
+			return err
 		}
+		if err := decodeJSResult("forms", raw, &fields); err != nil {
+			return err
+		}
+		// Also collect form fields inside cross-origin OOPIFs.
+		if _, _, children := page.collectFrames(); len(children) > 0 {
+			page.forEachChildSession(children, func(cf frameMeta) bool {
+				if len(fields) >= maxFormFields {
+					return false
+				}
+				subRaw, serr := page.evaluateInSessionCtx(ctx, cf.SessionID, expr)
+				if serr != nil {
+					return true
+				}
+				var sub []formField
+				if json.Unmarshal([]byte(subRaw), &sub) != nil {
+					return true
+				}
+				fields = append(fields, sub...)
+				if len(fields) > maxFormFields {
+					fields = fields[:maxFormFields]
+					return false
+				}
+				return true
+			})
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
 	}
 	if len(fields) == 0 {
 		return "(no form fields on this page)", nil
 	}
-	limit := detailCharLimit(detail)
-	var b strings.Builder
+	out := boundedLines{
+		limit: detailCharLimit(detail),
+		note:  "… (truncated; pass a bigger detail)",
+	}
 	for _, f := range fields {
-		line := f.format()
-		if b.Len()+len(line)+1 > limit {
-			b.WriteString("… (truncated; pass a bigger detail)\n")
+		if !out.add(f.format()) {
 			break
 		}
-		b.WriteString(line)
-		b.WriteByte('\n')
 	}
-	return strings.TrimRight(b.String(), "\n"), nil
+	return out.String(), nil
 }
 
-const formFieldsFn = `function() {
+var formFieldsFn = fmt.Sprintf(`function() {
   const out = [];
   const walk = (doc, depth) => {
-    if (!doc || depth > 4 || out.length >= 120) return;
+    if (!doc || depth > 4 || out.length >= %d) return;
     const win = doc.defaultView || window;
-    const isVisible = (el) => {
-      if (el.hidden) return false;
-      const cs = win.getComputedStyle(el);
-      if (cs.display === 'none' || cs.visibility === 'hidden') return false;
-      const r = el.getBoundingClientRect();
-      return r.width > 0 || r.height > 0;
-    };
+    %s
     const labelFor = (el) => {
       let l = el.getAttribute('aria-label') || el.getAttribute('placeholder') || '';
       if (!l && el.id) {
@@ -337,19 +307,13 @@ const formFieldsFn = `function() {
       }
       if (el.disabled) f.disabled = true;
       out.push(f);
-      if (out.length >= 120) return;
+      if (out.length >= %d) return;
     }
-    for (const f of doc.querySelectorAll('iframe')) {
-      try {
-        const r = f.getBoundingClientRect();
-        if (r.width < 2 || r.height < 2) continue;
-        if (f.contentDocument) walk(f.contentDocument, depth + 1);
-      } catch (e) {}
-    }
+    %s
   };
   walk(document, 0);
   return JSON.stringify(out);
-}`
+}`, maxFormFields, jsIsVisible, maxFormFields, jsWalkSameOriginIframes)
 
 type formField struct {
 	Tag      string   `json:"tag"`

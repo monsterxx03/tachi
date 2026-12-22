@@ -64,6 +64,52 @@
 /* The rail's active page (cron / remote / settings) reads the way the sidebar's own entry does. */
 .rail-btn.is-on { background: var(--accent-soft); color: var(--accent-2); }
 .rail-spacer { flex: 1; min-height: 6px; }
+/* Collapsed sidebar: the list (and its top 「进行中」 group with it) is out of layout, so the rail
+   carries the same counts as a compact stack of chips under the expand button — running (spinner
+   + number, always numbered: the reader asked for the count, not just “something is on”), waiting
+   on the reader (amber, same chip as .proj-wait), finished unseen (accent, same as .proj-unseen).
+   Clicking one jumps to that conversation, the same rule the folded group headers use. */
+.rail-busy {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  padding: 2px 0 6px;
+}
+.rail-busy-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 26px;
+  height: 22px;
+  padding: 0 4px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  font-family: inherit;
+  font-size: var(--fs-meta);
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.14s var(--ease);
+}
+.rail-busy-btn .spin-dot { margin: 0; }
+.rail-busy-btn.is-run { color: var(--accent-2); }
+.rail-busy-btn.is-run:hover { background: var(--accent-soft); }
+.rail-busy-btn.is-wait {
+  padding: 0 5px;
+  color: var(--amber);
+  border: 1px solid var(--amber);
+}
+.rail-busy-btn.is-wait:hover { background: var(--amber-wash); }
+.rail-busy-btn.is-unseen {
+  padding: 0 5px;
+  color: var(--accent-2);
+  border: 1px solid var(--accent-2);
+}
+.rail-busy-btn.is-unseen:hover { background: var(--accent-soft); }
 
 /* The sidebar's grab strip, along its right edge — inside it, because the sidebar clips its own
    overflow. Same bargain as the panel's handle: a real focusable separator (role=separator on the

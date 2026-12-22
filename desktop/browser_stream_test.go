@@ -313,9 +313,9 @@ func TestBrowserInputQueueCoalescesWheel(t *testing.T) {
 	if len(q.events) != 0 {
 		t.Fatalf("wheel events leaked into discrete queue: len=%d", len(q.events))
 	}
-	w := q.popWheel()
+	w := q.wheel.pop()
 	if w == nil {
-		t.Fatal("popWheel returned nil")
+		t.Fatal("wheel.pop returned nil")
 	}
 	if w.X != 15 || w.Y != 30 || w.DeltaX != 3 || w.DeltaY != 125 {
 		t.Fatalf("coalesced wheel = %+v, want x=15 y=30 dx=3 dy=125", *w)

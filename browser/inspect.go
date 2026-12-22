@@ -91,7 +91,7 @@ func (m *Manager) PickElement(ctx context.Context, x, y float64) (*PickedElement
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
 	if !m.alive() {
-		return nil, fmt.Errorf("browser is not running")
+		return nil, errBrowserNotRunning
 	}
 	page := m.activePageForScopeLocked(scope)
 	if page == nil {
@@ -104,7 +104,7 @@ func (p *Page) pageDimensions() (int, int) {
 	p.mu.Lock()
 	pw, ph := p.deviceWidth, p.deviceHeight
 	p.mu.Unlock()
-	if (pw <= 0 || ph <= 0) && p.m != nil && p.m.viewportSet {
+	if (pw <= 0 || ph <= 0) && p.m.viewportSet {
 		pw, ph = p.m.viewport.Width, p.m.viewport.Height
 	}
 	return pw, ph
@@ -146,57 +146,30 @@ type hoverProbeResult struct {
 }
 
 func (p *Page) hoverElementLocked(ctx context.Context, x, y float64) (*ElementPreview, error) {
-	c := p.conn()
-	if c == nil {
+	desc, err := p.descendFrames(ctx, x, y, hoverProbeExpr)
+	if err != nil || desc.raw == "" {
 		return nil, nil
 	}
-	sessionID := p.SessionID
-	curX, curY := x, y
-	var offX, offY float64
-	var framesCollected bool
-	var childFrames []frameMeta
-
-	for depth := 0; depth < maxInspectFrameDepth; depth++ {
-		raw, err := p.evaluateInSessionCtx(ctx, sessionID, hoverProbeExpr(curX, curY))
-		if err != nil || raw == "" {
-			return nil, nil
-		}
-		var res hoverProbeResult
-		if json.Unmarshal([]byte(raw), &res) != nil || !res.Found {
-			return nil, nil
-		}
-		if res.CrossOrigin && p.hasFrameSessions() {
-			if !framesCollected {
-				_, _, childFrames = p.collectFrames()
-				framesCollected = true
-			}
-			if child, ok := p.matchChildFrame(ctx, c, sessionID, curX, curY, res.FrameSrc, childFrames); ok && child.SessionID != "" && child.SessionID != sessionID {
-				offX += res.FrameLeft
-				offY += res.FrameTop
-				curX -= res.FrameLeft
-				curY -= res.FrameTop
-				sessionID = child.SessionID
-				continue
-			}
-		}
-		if res.Rect.Width <= 0 || res.Rect.Height <= 0 {
-			return nil, nil
-		}
-		pw, ph := p.pageDimensions()
-		return &ElementPreview{
-			Tag:   res.Tag,
-			Label: res.Label,
-			Rect: ElementRect{
-				X:      res.Rect.X + offX,
-				Y:      res.Rect.Y + offY,
-				Width:  res.Rect.Width,
-				Height: res.Rect.Height,
-			},
-			PageW: pw,
-			PageH: ph,
-		}, nil
+	var res hoverProbeResult
+	if json.Unmarshal([]byte(desc.raw), &res) != nil || !res.Found {
+		return nil, nil
 	}
-	return nil, nil
+	if res.Rect.Width <= 0 || res.Rect.Height <= 0 {
+		return nil, nil
+	}
+	pw, ph := p.pageDimensions()
+	return &ElementPreview{
+		Tag:   res.Tag,
+		Label: res.Label,
+		Rect: ElementRect{
+			X:      res.Rect.X + desc.offX,
+			Y:      res.Rect.Y + desc.offY,
+			Width:  res.Rect.Width,
+			Height: res.Rect.Height,
+		},
+		PageW: pw,
+		PageH: ph,
+	}, nil
 }
 
 type pickJSResult struct {
@@ -217,45 +190,18 @@ type pickJSResult struct {
 func (p *Page) pickElementLocked(ctx context.Context, x, y float64) (*PickedElement, error) {
 	c := p.conn()
 	if c == nil {
-		return nil, fmt.Errorf("browser is not running")
+		return nil, errBrowserNotRunning
 	}
-	sessionID := p.SessionID
-	p.mu.Lock()
-	frameID := p.mainFrameID
-	p.mu.Unlock()
-	curX, curY := x, y
-	var offX, offY float64
-	var frameURL string
-	var framesCollected bool
-	var childFrames []frameMeta
-
-	for depth := 0; depth < maxInspectFrameDepth; depth++ {
-		raw, err := p.evaluateInSessionCtx(ctx, sessionID, hoverProbeExpr(curX, curY))
-		if err != nil {
-			return nil, fmt.Errorf("inspect element: %w", err)
-		}
-		var probe hoverProbeResult
-		if json.Unmarshal([]byte(raw), &probe) != nil || !probe.Found {
-			return nil, fmt.Errorf("no element found at (%.0f, %.0f)", x, y)
-		}
-		if probe.CrossOrigin && p.hasFrameSessions() {
-			if !framesCollected {
-				_, _, childFrames = p.collectFrames()
-				framesCollected = true
-			}
-			if child, ok := p.matchChildFrame(ctx, c, sessionID, curX, curY, probe.FrameSrc, childFrames); ok && child.SessionID != "" && child.SessionID != sessionID {
-				offX += probe.FrameLeft
-				offY += probe.FrameTop
-				curX -= probe.FrameLeft
-				curY -= probe.FrameTop
-				sessionID = child.SessionID
-				frameID = child.ID
-				frameURL = child.URL
-				continue
-			}
-		}
-		break
+	desc, err := p.descendFrames(ctx, x, y, hoverProbeExpr)
+	if err != nil {
+		return nil, fmt.Errorf("inspect element: %w", err)
 	}
+	var probe hoverProbeResult
+	if json.Unmarshal([]byte(desc.raw), &probe) != nil || !probe.Found {
+		return nil, fmt.Errorf("no element found at (%.0f, %.0f)", x, y)
+	}
+	sessionID, frameID, frameURL := desc.sessionID, desc.frameID, desc.frameURL
+	curX, curY, offX, offY := desc.curX, desc.curY, desc.offX, desc.offY
 
 	objectID, err := p.resolveElementObjectAt(ctx, c, sessionID, curX, curY)
 	if err != nil || objectID == "" {
@@ -354,76 +300,37 @@ func (p *Page) capturePickedClipLocked(ctx context.Context, c *cdpConn, rect Ele
 	if c == nil || rect.Width < 4 || rect.Height < 4 {
 		return ""
 	}
-	if p.m != nil {
-		if b64 := p.cropFromCachedFrame(rect); b64 != "" {
-			return b64
-		}
+	if b64 := p.cropFromCachedFrame(rect); b64 != "" {
+		return b64
 	}
-	var metrics struct {
-		CSSVisualViewport struct {
-			PageX        float64 `json:"pageX"`
-			PageY        float64 `json:"pageY"`
-			ClientWidth  float64 `json:"clientWidth"`
-			ClientHeight float64 `json:"clientHeight"`
-		} `json:"cssVisualViewport"`
-		VisualViewport struct {
-			PageX        float64 `json:"pageX"`
-			PageY        float64 `json:"pageY"`
-			ClientWidth  float64 `json:"clientWidth"`
-			ClientHeight float64 `json:"clientHeight"`
-		} `json:"visualViewport"`
-	}
-	if err := c.callContext(ctx, p.SessionID, "Page.getLayoutMetrics", nil, &metrics); err != nil {
+	metrics, err := p.getLayoutMetrics(ctx)
+	if err != nil {
 		return ""
 	}
-	vp := metrics.CSSVisualViewport
-	if vp.ClientWidth <= 0 || vp.ClientHeight <= 0 {
-		vp = metrics.VisualViewport
-	}
-	if vp.ClientWidth <= 0 || vp.ClientHeight <= 0 {
+	pageX, pageY, vpW, vpH, ok := metrics.visualViewport()
+	if !ok {
 		return ""
 	}
-	x0 := math.Max(0, rect.X-pickScreenshotPaddingCSS)
-	y0 := math.Max(0, rect.Y-pickScreenshotPaddingCSS)
-	x1 := math.Min(vp.ClientWidth, rect.X+rect.Width+pickScreenshotPaddingCSS)
-	y1 := math.Min(vp.ClientHeight, rect.Y+rect.Height+pickScreenshotPaddingCSS)
-	w := x1 - x0
-	h := y1 - y0
-	if w < 8 || h < 8 {
+	x0, y0, w, h, ok := paddedClip(rect, vpW, vpH)
+	if !ok {
 		return ""
-	}
-	if w > pickScreenshotMaxWidthCSS {
-		cx := x0 + w/2
-		w = pickScreenshotMaxWidthCSS
-		x0 = math.Max(0, math.Min(vp.ClientWidth-w, cx-w/2))
-	}
-	if h > pickScreenshotMaxHeightCSS {
-		cy := y0 + h/2
-		h = pickScreenshotMaxHeightCSS
-		y0 = math.Max(0, math.Min(vp.ClientHeight-h, cy-h/2))
 	}
 	var res struct {
 		Data string `json:"data"`
 	}
-	call := func() error {
+	err = p.m.withScreencastPausedLocked(p, func() error {
 		return c.callContext(ctx, p.SessionID, "Page.captureScreenshot", map[string]any{
 			"format":  "jpeg",
 			"quality": pickScreenshotQuality,
 			"clip": map[string]any{
-				"x":      vp.PageX + x0,
-				"y":      vp.PageY + y0,
+				"x":      pageX + x0,
+				"y":      pageY + y0,
 				"width":  w,
 				"height": h,
 				"scale":  1,
 			},
 		}, &res)
-	}
-	var err error
-	if p.m != nil {
-		err = p.m.withScreencastPausedLocked(p, call)
-	} else {
-		err = call()
-	}
+	})
 	if err != nil {
 		return ""
 	}
@@ -457,23 +364,9 @@ func (p *Page) cropFromCachedFrame(rect ElementRect) string {
 		return ""
 	}
 	pageW, pageH := float64(pw), float64(ph)
-	x0 := math.Max(0, rect.X-pickScreenshotPaddingCSS)
-	y0 := math.Max(0, rect.Y-pickScreenshotPaddingCSS)
-	x1 := math.Min(pageW, rect.X+rect.Width+pickScreenshotPaddingCSS)
-	y1 := math.Min(pageH, rect.Y+rect.Height+pickScreenshotPaddingCSS)
-	w, h := x1-x0, y1-y0
-	if w < 8 || h < 8 {
+	x0, y0, w, h, ok := paddedClip(rect, pageW, pageH)
+	if !ok {
 		return ""
-	}
-	if w > pickScreenshotMaxWidthCSS {
-		cx := x0 + w/2
-		w = pickScreenshotMaxWidthCSS
-		x0 = math.Max(0, math.Min(pageW-w, cx-w/2))
-	}
-	if h > pickScreenshotMaxHeightCSS {
-		cy := y0 + h/2
-		h = pickScreenshotMaxHeightCSS
-		y0 = math.Max(0, math.Min(pageH-h, cy-h/2))
 	}
 	sx, sy := imgW/pageW, imgH/pageH
 	cropRect := image.Rect(
@@ -495,47 +388,13 @@ func (p *Page) cropFromCachedFrame(rect ElementRect) string {
 func (p *Page) evaluateInSessionCtx(ctx context.Context, sessionID, expr string) (string, error) {
 	c := p.conn()
 	if c == nil {
-		return "", fmt.Errorf("browser is not running")
+		return "", errBrowserNotRunning
 	}
-	var res struct {
-		Result struct {
-			Value string `json:"value"`
-		} `json:"result"`
-		ExceptionDetails *struct {
-			Text string `json:"text"`
-		} `json:"exceptionDetails"`
-	}
-	if err := c.callContext(ctx, sessionID, "Runtime.evaluate", map[string]any{
-		"expression":    expr,
-		"returnByValue": true,
-	}, &res); err != nil {
-		return "", err
-	}
-	if res.ExceptionDetails != nil {
-		return "", fmt.Errorf("script error: %s", res.ExceptionDetails.Text)
-	}
-	return res.Result.Value, nil
+	return c.evalValue(ctx, sessionID, expr)
 }
 
 func (p *Page) resolveElementObjectAt(ctx context.Context, c *cdpConn, sessionID string, x, y float64) (string, error) {
-	var res struct {
-		Result struct {
-			ObjectID string `json:"objectId"`
-		} `json:"result"`
-		ExceptionDetails *struct {
-			Text string `json:"text"`
-		} `json:"exceptionDetails"`
-	}
-	if err := c.callContext(ctx, sessionID, "Runtime.evaluate", map[string]any{
-		"expression":    resolveElementExpr(x, y),
-		"returnByValue": false,
-	}, &res); err != nil {
-		return "", err
-	}
-	if res.ExceptionDetails != nil {
-		return "", fmt.Errorf("script error: %s", res.ExceptionDetails.Text)
-	}
-	return res.Result.ObjectID, nil
+	return c.evalObject(ctx, sessionID, resolveElementExpr(x, y))
 }
 
 func (p *Page) matchChildFrame(ctx context.Context, c *cdpConn, parentSession string, x, y float64, frameSrc string, children []frameMeta) (frameMeta, bool) {
@@ -668,16 +527,7 @@ func formatPickedSummary(el *PickedElement) string {
 
 func hoverProbeExpr(x, y float64) string {
 	return fmt.Sprintf(`(function(px, py) {
-  function deepAt(doc, x, y) {
-    let el = doc.elementFromPoint(x, y);
-    let guard = 0;
-    while (el && el.shadowRoot && guard++ < 8) {
-      const inner = el.shadowRoot.elementFromPoint(x, y);
-      if (!inner || inner === el) break;
-      el = inner;
-    }
-    return el;
-  }
+  %s
   function shortLabel(el) {
     const tag = (el.tagName || '').toLowerCase();
     let head = tag;
@@ -736,21 +586,12 @@ func hoverProbeExpr(x, y float64) string {
     label: shortLabel(el),
     rect: {x: r.left + ox, y: r.top + oy, width: r.width, height: r.height}
   });
-})(%g, %g)`, x, y)
+})(%g, %g)`, jsDeepAt, x, y)
 }
 
 func resolveElementExpr(x, y float64) string {
 	return fmt.Sprintf(`(function(px, py) {
-  function deepAt(doc, x, y) {
-    let el = doc.elementFromPoint(x, y);
-    let guard = 0;
-    while (el && el.shadowRoot && guard++ < 8) {
-      const inner = el.shadowRoot.elementFromPoint(x, y);
-      if (!inner || inner === el) break;
-      el = inner;
-    }
-    return el;
-  }
+  %s
   let doc = document;
   let cx = px, cy = py;
   let el = null;
@@ -774,7 +615,7 @@ func resolveElementExpr(x, y float64) string {
     break;
   }
   return el;
-})(%g, %g)`, x, y)
+})(%g, %g)`, jsDeepAt, x, y)
 }
 
 const pickElementDetailsFn = `function() {

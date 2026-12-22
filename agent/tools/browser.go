@@ -58,13 +58,23 @@ func (t BrowserOpenTool) Properties() map[string]PropertySchema {
 func (t BrowserOpenTool) Required() []string { return []string{"url"} }
 func (t BrowserOpenTool) Parallel() bool     { return false }
 
+func decodeBrowserArgs[T any](args string, out *T) error {
+	if strings.TrimSpace(args) == "" {
+		return nil
+	}
+	if err := json.Unmarshal([]byte(args), out); err != nil {
+		return fmt.Errorf("invalid arguments: %w", err)
+	}
+	return nil
+}
+
 func (t BrowserOpenTool) ExecuteContext(ctx context.Context, args string) (string, error) {
 	var in struct {
 		URL    string `json:"url"`
 		NewTab bool   `json:"new_tab"`
 	}
-	if err := json.Unmarshal([]byte(args), &in); err != nil {
-		return "", fmt.Errorf("invalid args: %w", err)
+	if err := decodeBrowserArgs(args, &in); err != nil {
+		return "", err
 	}
 	bctx := browserCtx(ctx)
 	m := browser.Default()
@@ -136,10 +146,8 @@ func (t BrowserSnapshotTool) ExecuteContext(ctx context.Context, args string) (s
 		Ref      string `json:"ref"`
 		FullPage bool   `json:"full_page"`
 	}
-	if strings.TrimSpace(args) != "" {
-		if err := json.Unmarshal([]byte(args), &in); err != nil {
-			return "", fmt.Errorf("invalid args: %w", err)
-		}
+	if err := decodeBrowserArgs(args, &in); err != nil {
+		return "", err
 	}
 	bctx := browserCtx(ctx)
 	m := browser.Default()
@@ -263,10 +271,8 @@ func (t BrowserWaitTool) ExecuteContext(ctx context.Context, args string) (strin
 		URL     string  `json:"url"`
 		Timeout float64 `json:"timeout"`
 	}
-	if strings.TrimSpace(args) != "" {
-		if err := json.Unmarshal([]byte(args), &in); err != nil {
-			return "", fmt.Errorf("invalid args: %w", err)
-		}
+	if err := decodeBrowserArgs(args, &in); err != nil {
+		return "", err
 	}
 	bctx := browserCtx(ctx)
 	if in.Handoff {
@@ -340,8 +346,8 @@ func (t BrowserActTool) ExecuteContext(ctx context.Context, args string) (string
 	var in struct {
 		Actions []browser.Action `json:"actions"`
 	}
-	if err := json.Unmarshal([]byte(args), &in); err != nil {
-		return "", fmt.Errorf("invalid args: %w", err)
+	if err := decodeBrowserArgs(args, &in); err != nil {
+		return "", err
 	}
 	return browser.Default().Act(browserCtx(ctx), in.Actions)
 }
@@ -376,10 +382,8 @@ func (t BrowserTabsTool) ExecuteContext(ctx context.Context, args string) (strin
 		Action string `json:"action"`
 		TabID  string `json:"tab_id"`
 	}
-	if strings.TrimSpace(args) != "" {
-		if err := json.Unmarshal([]byte(args), &in); err != nil {
-			return "", fmt.Errorf("invalid args: %w", err)
-		}
+	if err := decodeBrowserArgs(args, &in); err != nil {
+		return "", err
 	}
 	bctx := browserCtx(ctx)
 	m := browser.Default()

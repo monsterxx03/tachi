@@ -5,11 +5,16 @@
 // and keyboard input are sent back as JSON messages, plus resize so Chrome lays
 // the page out at the panel's CSS size. State messages carry url/title/tabs.
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowLeft, ArrowRight, Download, ExternalLink, FolderOpen, Hand, Link2, RotateCw, SquareDashedMousePointer, Volume2, VolumeX, X, Plus } from 'lucide-react'
+import type {
+  DownloadInfo,
+  State as GeneratedBrowserState,
+  Tab as TabInfo,
+} from '../bindings/github.com/monsterxx03/tachi/browser/models'
 import { AgentService } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import { Icon, ICON_SM, ICON_XS } from './icons'
-import { clampPanelWidth as clampSharedWidth, copyText, imeActive } from './lib'
+import { clampPanelWidth as clampSharedWidth, copyText, fmtBytes, imeActive } from './lib'
 import { IS_MAC, isMod } from './platform'
 
 // Width bounds for the right-side browser panel. Unlike narrow reader panels
@@ -33,7 +38,6 @@ const CHROME_REMOTE_DEBUG_URL = 'chrome://inspect/#remote-debugging'
 
 const clampPanelWidth = (px: number, room: number) => clampSharedWidth(px, room, BROWSER_PANEL_MIN_WIDTH)
 function panelRoom(): number {
-  if (typeof window === 'undefined') return BROWSER_PANEL_MAX_WIDTH
   const sidebar = document.querySelector('.sidebar')
   const used = sidebar ? sidebar.getBoundingClientRect().width : 0
   const content = window.innerWidth - used
@@ -52,10 +56,8 @@ function storeWidth(px: number) {
   try { localStorage.setItem(BROWSER_WIDTH_STORAGE_KEY, String(px)) } catch { /* best effort */ }
 }
 
-type TabInfo = { id: string; title: string; url: string; active: boolean; owner?: string; claimed?: boolean }
 type BrowserMode = 'managed' | 'attach'
-type HandoffState = { active: boolean; prompt: string }
-type DialogInfo = { type: string; message: string; defaultPrompt?: string; url?: string }
+type ConnPhase = 'connecting' | 'open' | 'reconnecting'
 export type BrowserWaitingItem = {
   scope: string
   sessionId?: string
@@ -63,33 +65,11 @@ export type BrowserWaitingItem = {
   kind: string
   prompt: string
 }
-type DownloadInfo = {
-  id: string
-  filename: string
-  url: string
-  path?: string
-  state: string
-  receivedBytes: number
-  totalBytes: number
-}
-type BrowserState = {
-  running: boolean
+type BrowserState = Omit<GeneratedBrowserState, 'mode' | 'muted'> & {
   mode?: BrowserMode
   muted?: boolean
-  userTakeover?: boolean
-  scope?: string
-  url: string
-  title: string
-  active: string
-  pageWidth?: number
-  pageHeight?: number
-  tabs: TabInfo[] | null
-  handoff?: HandoffState | null
-  dialog?: DialogInfo | null
-  downloads?: DownloadInfo[] | null
 }
 type ActionCue = {
-  scope?: string
   kind: string
   x: number
   y: number
@@ -122,8 +102,6 @@ type ElementPreview = {
   pageH?: number
 }
 type PickedElement = {
-  ref?: string
-  label: string
   source: string
   summary: string
   imageBase64?: string
@@ -141,13 +119,41 @@ type RenderedHoverBox = {
   label: string
   labelBelow: boolean
 }
-
-function formatBytes(n: number): string {
-  if (!Number.isFinite(n) || n <= 0) return '0 B'
-  if (n < 1024) return `${Math.round(n)} B`
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
-  return `${(n / (1024 * 1024)).toFixed(1)} MB`
+type PickState = {
+  on: boolean
+  picking: boolean
+  box: RenderedHoverBox | null
 }
+type ImportDrawerState = {
+  open: boolean
+  loading: boolean
+  tabs: TabInfo[]
+}
+type ServerMessage = {
+  type?: string
+  state?: BrowserState
+  cue?: ActionCue
+  preview?: ElementPreview | null
+  element?: PickedElement
+  starting?: boolean
+  loading?: boolean
+  message?: string
+  code?: string
+  text?: string
+  tabs?: TabInfo[]
+}
+
+const INITIAL_BROWSER_STATE: BrowserState = {
+  running: false,
+  mode: 'managed',
+  muted: true,
+  url: '',
+  title: '',
+  active: '',
+  tabs: [],
+}
+const IDLE_PICK: PickState = { on: false, picking: false, box: null }
+const CLOSED_IMPORT: ImportDrawerState = { open: false, loading: false, tabs: [] }
 
 function dialogTypeLabel(typ: string): string {
   if (typ === 'prompt') return '网页输入'
@@ -180,6 +186,494 @@ function isHttpURL(u: string): boolean {
   return /^https?:\/\//i.test(u)
 }
 
+// Compute the letterboxed drawing rect for object-fit: contain inside a canvas box.
+function containRect(boxW: number, boxH: number, srcW: number, srcH: number) {
+  const scale = Math.min(boxW / srcW, boxH / srcH)
+  const drawW = srcW * scale
+  const drawH = srcH * scale
+  return { drawW, drawH, offX: (boxW - drawW) / 2, offY: (boxH - drawH) / 2 }
+}
+
+function useLatest<T>(value: T) {
+  const ref = useRef(value)
+  ref.current = value
+  return ref
+}
+
+// Manages JPEG frame decoding, canvas painting, ack-once accounting, and rAF
+// stall recovery (WKWebView can drop queued rAF callbacks across sleep/spaces).
+function useFramePainter(
+  canvasRef: React.RefObject<HTMLCanvasElement | null>,
+  mountedRef: React.RefObject<boolean>,
+  send: (msg: Record<string, unknown>) => void,
+) {
+  const pendingFrame = useRef<ArrayBuffer | null>(null)
+  const frameSeqRef = useRef(0)
+  const rafRef = useRef(0)
+  const rafArmedAtRef = useRef(0)
+
+  const cancelRaf = useCallback(() => {
+    if (rafRef.current) {
+      cancelAnimationFrame(rafRef.current)
+      rafRef.current = 0
+      rafArmedAtRef.current = 0
+    }
+  }, [])
+
+  const clearCanvas = useCallback(() => {
+    pendingFrame.current = null
+    frameSeqRef.current++
+    const cv = canvasRef.current
+    if (!cv) return
+    const ctx = cv.getContext('2d')
+    if (ctx) ctx.clearRect(0, 0, cv.width, cv.height)
+  }, [canvasRef])
+
+  const paint = useCallback(() => {
+    rafRef.current = 0
+    rafArmedAtRef.current = 0
+    const buf = pendingFrame.current
+    pendingFrame.current = null
+    if (!buf) return
+    const cv = canvasRef.current
+    if (!cv) {
+      send({ type: 'ack' })
+      return
+    }
+    const seq = ++frameSeqRef.current
+    createImageBitmap(new Blob([buf], { type: 'image/jpeg' }))
+      .then((bmp) => {
+        if (!mountedRef.current || seq !== frameSeqRef.current) {
+          bmp.close()
+          return
+        }
+        const target = canvasRef.current
+        if (!target) {
+          bmp.close()
+          return
+        }
+        if (target.width !== bmp.width) target.width = bmp.width
+        if (target.height !== bmp.height) target.height = bmp.height
+        const ctx = target.getContext('2d')
+        if (ctx) ctx.drawImage(bmp, 0, 0)
+        bmp.close()
+      })
+      .catch(() => { /* a broken frame is skipped; the next one repaints */ })
+      .finally(() => { send({ type: 'ack' }) })
+  }, [canvasRef, mountedRef, send])
+
+  const enqueueFrame = useCallback((buf: ArrayBuffer) => {
+    // If an unpainted frame is being superseded, ack it so the server's
+    // in-flight credit stays balanced.
+    if (pendingFrame.current) send({ type: 'ack' })
+    pendingFrame.current = buf
+    if (rafRef.current) {
+      if (rafArmedAtRef.current > 0 && Date.now() - rafArmedAtRef.current > RAF_STALL_MS) {
+        cancelRaf()
+        paint()
+      }
+    } else {
+      rafArmedAtRef.current = Date.now()
+      rafRef.current = requestAnimationFrame(paint)
+    }
+  }, [cancelRaf, paint, send])
+
+  const flushPending = useCallback(() => {
+    if (!pendingFrame.current) return
+    cancelRaf()
+    paint()
+  }, [cancelRaf, paint])
+
+  useEffect(() => () => cancelRaf(), [cancelRaf])
+
+  return { clearCanvas, enqueueFrame, flushPending }
+}
+
+// Single-socket loopback WebSocket with heartbeat ping/pong and auto-reconnect.
+// Handlers are read through a ref so changing UI callbacks never forces a reconnect.
+function useBrowserSocket(
+  wsRef: React.MutableRefObject<WebSocket | null>,
+  sessionIdRef: React.RefObject<string>,
+  handlers: {
+    onOpen: () => void
+    onDisconnect: () => void
+    onReconnectScheduled: () => void
+    onMessage: (msg: ServerMessage) => void
+    onFrame: (buf: ArrayBuffer) => void
+  },
+) {
+  const handlersRef = useLatest(handlers)
+
+  useEffect(() => {
+    let closed = false
+    let connectSeq = 0
+    let retry: ReturnType<typeof setTimeout> | undefined
+    let heartbeat: ReturnType<typeof setInterval> | undefined
+    let pongTimeout: ReturnType<typeof setTimeout> | undefined
+
+    const clearHeartbeat = () => {
+      if (heartbeat) { clearInterval(heartbeat); heartbeat = undefined }
+      if (pongTimeout) { clearTimeout(pongTimeout); pongTimeout = undefined }
+    }
+
+    const noteActivity = () => {
+      if (pongTimeout) { clearTimeout(pongTimeout); pongTimeout = undefined }
+    }
+
+    const closeSocket = (sock: WebSocket | null) => {
+      if (!sock) return
+      sock.onopen = null
+      sock.onclose = null
+      sock.onmessage = null
+      sock.onerror = null
+      try { sock.close() } catch { /* ignore */ }
+    }
+
+    const scheduleReconnect = () => {
+      if (closed || retry) return
+      handlersRef.current.onReconnectScheduled()
+      retry = setTimeout(() => {
+        retry = undefined
+        connect()
+      }, 1000)
+    }
+
+    const dropSocket = (ws: WebSocket) => {
+      clearHeartbeat()
+      if (wsRef.current === ws) {
+        closeSocket(ws)
+        wsRef.current = null
+      }
+      handlersRef.current.onDisconnect()
+      scheduleReconnect()
+    }
+
+    const connect = () => {
+      if (closed) return
+      const seq = ++connectSeq
+      AgentService.BrowserStreamURL()
+        .then((url) => {
+          if (closed || seq !== connectSeq) return
+          // Guarantee at most one live socket per panel instance.
+          if (wsRef.current) {
+            closeSocket(wsRef.current)
+            wsRef.current = null
+          }
+          clearHeartbeat()
+          const scopedURL = sessionIdRef.current
+            ? `${url}&scope=${encodeURIComponent(sessionIdRef.current)}`
+            : url
+          const ws = new WebSocket(scopedURL)
+          ws.binaryType = 'arraybuffer'
+          wsRef.current = ws
+          ws.onopen = () => {
+            if (closed || wsRef.current !== ws) {
+              closeSocket(ws)
+              return
+            }
+            handlersRef.current.onOpen()
+            // Periodic ping catches a silently dead/half-open loopback socket
+            // before WebKit fires onclose.
+            heartbeat = setInterval(() => {
+              if (ws.readyState !== WebSocket.OPEN) return
+              try { ws.send(JSON.stringify({ type: 'ping' })) } catch { return }
+              noteActivity()
+              pongTimeout = setTimeout(() => {
+                pongTimeout = undefined
+                if (wsRef.current === ws) dropSocket(ws)
+              }, HEARTBEAT_TIMEOUT_MS)
+            }, HEARTBEAT_INTERVAL_MS)
+          }
+          ws.onclose = () => {
+            if (wsRef.current === ws) dropSocket(ws)
+          }
+          ws.onmessage = (ev) => {
+            noteActivity()
+            if (typeof ev.data === 'string') {
+              try {
+                handlersRef.current.onMessage(JSON.parse(ev.data) as ServerMessage)
+              } catch { /* ignore malformed message */ }
+              return
+            }
+            handlersRef.current.onFrame(ev.data as ArrayBuffer)
+          }
+        })
+        .catch(() => {
+          scheduleReconnect()
+        })
+    }
+    connect()
+
+    return () => {
+      closed = true
+      connectSeq++
+      clearHeartbeat()
+      if (retry) clearTimeout(retry)
+      closeSocket(wsRef.current)
+      wsRef.current = null
+    }
+  }, [handlersRef, sessionIdRef, wsRef])
+}
+
+function BrowserBanner({
+  className,
+  role = 'status',
+  ariaLabel,
+  tag,
+  text,
+  extra,
+  actions,
+}: {
+  className?: string
+  role?: 'status' | 'alertdialog'
+  ariaLabel?: string
+  tag: string
+  text: string
+  extra?: ReactNode
+  actions?: ReactNode
+}) {
+  return (
+    <div className={`browser-banner${className ? ` ${className}` : ''}`} role={role} aria-label={ariaLabel}>
+      <div className="browser-banner-body">
+        <span className="browser-banner-tag">{tag}</span>
+        <span className="browser-banner-text">{text}</span>
+      </div>
+      {extra}
+      {actions ? <div className="browser-banner-actions">{actions}</div> : null}
+    </div>
+  )
+}
+
+function BrowserImportDrawer({
+  drawer,
+  onRefresh,
+  onClose,
+  onClaim,
+}: {
+  drawer: ImportDrawerState
+  onRefresh: () => void
+  onClose: () => void
+  onClaim: (tabId: string) => void
+}) {
+  return (
+    <div className="browser-import-drawer" role="region" aria-label="导入本机 Chrome 标签页">
+      <div className="browser-import-header">
+        <span>选择日常 Chrome 里已打开的标签页加入当前对话</span>
+        <div className="browser-import-header-actions">
+          <button type="button" className="terminal-icon-btn" title="刷新列表" aria-label="刷新列表" onClick={onRefresh}>
+            <Icon as={RotateCw} size={ICON_XS} className={drawer.loading ? 'browser-spin' : undefined} />
+          </button>
+          <button type="button" className="terminal-icon-btn" title="关闭" aria-label="关闭" onClick={onClose}>
+            <Icon as={X} size={ICON_XS} />
+          </button>
+        </div>
+      </div>
+      {drawer.loading ? (
+        <div className="browser-import-empty">正在读取本机 Chrome 标签页…</div>
+      ) : drawer.tabs.length === 0 ? (
+        <div className="browser-import-empty">没有可导入的网页标签（或已全部加入对话）</div>
+      ) : (
+        <div className="browser-import-list">
+          {drawer.tabs.map((t) => (
+            <button key={t.id} type="button" className="browser-import-item"
+              title={t.url} onClick={() => onClaim(t.id)}>
+              <span className="browser-import-title">{t.title || t.url}</span>
+              <span className="browser-import-url">{t.url}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function BrowserTabStrip({
+  tabs,
+  onSelect,
+  onCloseTab,
+}: {
+  tabs: TabInfo[]
+  onSelect: (id: string) => void
+  onCloseTab: (id: string) => void
+}) {
+  return (
+    <div className="terminal-tabstrip browser-tabstrip" role="tablist" aria-label="浏览器标签">
+      {tabs.map((tab) => (
+        <div key={tab.id} className={`terminal-tab-wrap ${tab.active ? 'is-active' : ''}`}>
+          <button role="tab" aria-selected={tab.active} className="terminal-tab"
+            onClick={() => onSelect(tab.id)}
+            onMouseDown={(e) => {
+              if (e.button === 1) {
+                e.preventDefault()
+                onCloseTab(tab.id)
+              }
+            }}
+            title={tab.title || tab.url}>
+            <span className="terminal-tab-name">{tab.title || tab.url || '未命名'}</span>
+          </button>
+          <button className="terminal-tab-close"
+            title={tab.claimed ? '从当前对话移出（保留原网页）' : '关闭标签'}
+            aria-label={tab.claimed ? '从当前对话移出' : '关闭标签'}
+            onClick={() => onCloseTab(tab.id)}>
+            <Icon as={X} size={ICON_XS} />
+          </button>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function BrowserPlaceholder({
+  conn,
+  starting,
+  running,
+  tabCount,
+  isAttach,
+  attachNotReady,
+  errorMsg,
+  copiedInspectUrl,
+  onCopyInspectUrl,
+  onRestart,
+  onSwitchManaged,
+  onOpenImport,
+}: {
+  conn: ConnPhase
+  starting: boolean
+  running: boolean
+  tabCount: number
+  isAttach: boolean
+  attachNotReady: boolean
+  errorMsg: string
+  copiedInspectUrl: boolean
+  onCopyInspectUrl: () => void
+  onRestart: () => void
+  onSwitchManaged: () => void
+  onOpenImport: () => void
+}) {
+  if (conn !== 'open') {
+    return (
+      <div className="browser-placeholder">
+        {conn === 'reconnecting' ? '连接已断开，正在重连…' : '正在连接浏览器…'}
+      </div>
+    )
+  }
+  if (starting) {
+    return (
+      <div className="browser-placeholder">
+        <div>{isAttach ? '正在连接本机 Chrome…' : '正在启动内置浏览器…'}</div>
+        {isAttach ? (
+          <>
+            <div className="browser-placeholder-hint">如果 Chrome 弹出了「允许远程调试」，请点「允许」</div>
+            <button className="btn ghost" onClick={onSwitchManaged}>切回独立浏览器</button>
+          </>
+        ) : null}
+      </div>
+    )
+  }
+  if (!running) {
+    if (isAttach) {
+      return (
+        <div className="browser-placeholder browser-attach-guide">
+          <div className="browser-attach-title">未连接到本机 Chrome</div>
+          <ol className="browser-attach-steps">
+            <li>在你日常 Chrome 地址栏打开 <code>{CHROME_REMOTE_DEBUG_URL}</code>，勾选「允许远程调试」</li>
+            <li>点击下方「重新连接」，Chrome 弹出确认框时点「允许」</li>
+          </ol>
+          {errorMsg && !attachNotReady ? (
+            <div className="browser-placeholder-err">{errorMsg}</div>
+          ) : null}
+          <div className="browser-attach-actions">
+            <button className="btn ghost" onClick={onCopyInspectUrl}>
+              {copiedInspectUrl ? '已复制地址' : '复制设置页地址'}
+            </button>
+            <button className="btn" onClick={onRestart}>重新连接</button>
+            <button className="btn ghost" onClick={onSwitchManaged}>切回独立浏览器</button>
+          </div>
+        </div>
+      )
+    }
+    return (
+      <div className="browser-placeholder">
+        {errorMsg ? (
+          <div className="browser-placeholder-err">{errorMsg}</div>
+        ) : (
+          <div>内置浏览器已停止</div>
+        )}
+        <button className="btn ghost" onClick={onRestart}>重新启动</button>
+      </div>
+    )
+  }
+  if (tabCount === 0) {
+    return (
+      <div className="browser-placeholder">
+        <div>{isAttach ? '已连接本机 Chrome，当前对话还没有标签页' : '当前对话还没有打开网页'}</div>
+        <div className="browser-placeholder-hint">
+          {isAttach ? '在上方输入网址、等 AI 打开，或直接导入你已打开的标签页' : '在上方输入网址，或等 AI 打开页面'}
+        </div>
+        {isAttach ? (
+          <button className="btn ghost" onClick={onOpenImport}>导入日常 Chrome 标签页</button>
+        ) : null}
+      </div>
+    )
+  }
+  return null
+}
+
+function BrowserDownloadsBar({
+  downloads,
+  onDismiss,
+}: {
+  downloads: DownloadInfo[]
+  onDismiss: (id: string) => void
+}) {
+  return (
+    <div className="browser-downloads" aria-label="下载列表">
+      {downloads.slice(0, 4).map((dl) => {
+        const done = dl.state === 'completed'
+        const canceled = dl.state === 'canceled'
+        const pct = dl.totalBytes > 0 ? Math.min(100, Math.round((dl.receivedBytes / dl.totalBytes) * 100)) : null
+        const statusText = done
+          ? (dl.totalBytes > 0 ? fmtBytes(dl.totalBytes) : '已完成')
+          : canceled
+            ? '已取消'
+            : pct !== null ? `${pct}%` : fmtBytes(dl.receivedBytes)
+        return (
+          <div key={dl.id} className={`browser-dl-item${done ? ' is-done' : ''}${canceled ? ' is-canceled' : ''}`}>
+            <Icon as={Download} size={ICON_XS} />
+            <button
+              className="browser-dl-name"
+              disabled={!done || !dl.path}
+              title={dl.path || dl.filename}
+              onClick={() => { if (dl.path) AgentService.OpenPath(dl.path).catch(() => {}) }}
+            >
+              {dl.filename}
+            </button>
+            <span className="browser-dl-meta">{statusText}</span>
+            {done && dl.path ? (
+              <button
+                className="terminal-icon-btn"
+                title="在文件夹中显示"
+                aria-label="在文件夹中显示"
+                onClick={() => AgentService.RevealPath(dl.path!).catch(() => {})}
+              >
+                <Icon as={FolderOpen} size={ICON_XS} />
+              </button>
+            ) : null}
+            <button
+              className="terminal-icon-btn"
+              title="隐藏此条"
+              aria-label="隐藏此条"
+              onClick={() => onDismiss(dl.id)}
+            >
+              <Icon as={X} size={ICON_XS} />
+            </button>
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
 export function BrowserPanel({
   sessionId,
   otherWaiting,
@@ -193,50 +687,52 @@ export function BrowserPanel({
   onPickElement?: (source: string, text: string, image?: PickedElementImage) => void
   onClose: () => void
 }) {
-  const [state, setState] = useState<BrowserState>({ running: false, mode: 'managed', muted: true, url: '', title: '', active: '', tabs: [] })
-  const [connected, setConnected] = useState(false)
-  const [reconnecting, setReconnecting] = useState(false)
+  const [state, setState] = useState<BrowserState>(INITIAL_BROWSER_STATE)
+  const [conn, setConn] = useState<ConnPhase>('connecting')
   const [starting, setStarting] = useState(false)
   const [loading, setLoading] = useState(false)
   const [errorMsg, setErrorMsg] = useState('')
   const [attachNotReady, setAttachNotReady] = useState(false)
   const [copiedInspectUrl, setCopiedInspectUrl] = useState(false)
-  const [importOpen, setImportOpen] = useState(false)
-  const [importLoading, setImportLoading] = useState(false)
-  const [externalTabs, setExternalTabs] = useState<TabInfo[]>([])
+  const [importDrawer, setImportDrawer] = useState<ImportDrawerState>(CLOSED_IMPORT)
   const [address, setAddress] = useState('')
-  const [dialogInput, setDialogInput] = useState('')
   const [cues, setCues] = useState<RenderedCue[]>([])
-  const [pickMode, setPickMode] = useState(false)
-  const [picking, setPicking] = useState(false)
-  const [hoverBox, setHoverBox] = useState<RenderedHoverBox | null>(null)
+  const [pick, setPick] = useState<PickState>(IDLE_PICK)
   const [width, setWidth] = useState(loadStoredWidth)
   const [room, setRoom] = useState(panelRoom)
   const [dragging, setDragging] = useState(false)
   const shownWidth = clampPanelWidth(width, room)
+
   const panelRef = useRef<HTMLElement | null>(null)
   const draggingRef = useRef(false)
   const dragPxRef = useRef<number | null>(null)
   const detachDragRef = useRef<(() => void) | null>(null)
-  const sessionIdRef = useRef(sessionId)
-  sessionIdRef.current = sessionId
-  const onPickElementRef = useRef(onPickElement)
-  onPickElementRef.current = onPickElement
-  const pickModeRef = useRef(false)
-  pickModeRef.current = pickMode
-  const pickingRef = useRef(false)
-  pickingRef.current = picking
+  const wsRef = useRef<WebSocket | null>(null)
+  const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const viewRef = useRef<HTMLDivElement | null>(null)
+  const imeRef = useRef<HTMLTextAreaElement | null>(null)
+  const addressRef = useRef<HTMLInputElement | null>(null)
+  const dialogInputRef = useRef<HTMLInputElement | null>(null)
+  const viewportRef = useRef({ w: 0, h: 0, dpr: 0, dirty: false })
+  const resizeTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const pendingMove = useRef<{ x: number; y: number; buttons: number } | null>(null)
+  const moveRaf = useRef(0)
+  const pendingWheel = useRef<{ x: number; y: number; deltaX: number; deltaY: number } | null>(null)
+  const wheelRaf = useRef(0)
+  const pressedRef = useRef(false)
+  const addressFocused = useRef(false)
+  const mountedRef = useRef(true)
   const hoverInsideRef = useRef(false)
   const hoverThrottleRef = useRef(0)
   const pendingHoverRef = useRef<{ x: number; y: number } | null>(null)
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const pickTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  const modeRef = useRef<BrowserMode>('managed')
-  const runningRef = useRef(false)
-  const pageSizeRef = useRef({ w: 0, h: 0 })
-  modeRef.current = state.mode === 'attach' ? 'attach' : 'managed'
-  runningRef.current = state.running
-  pageSizeRef.current = { w: state.pageWidth || 0, h: state.pageHeight || 0 }
+
+  const stateRef = useLatest(state)
+  const sessionIdRef = useLatest(sessionId)
+  const onPickElementRef = useLatest(onPickElement)
+  const pickRef = useLatest(pick)
+  const importDrawerRef = useLatest(importDrawer)
 
   useLayoutEffect(() => {
     if (dragPxRef.current !== null && panelRef.current) {
@@ -258,32 +754,10 @@ export function BrowserPanel({
 
   useEffect(() => () => detachDragRef.current?.(), [])
 
-  const wsRef = useRef<WebSocket | null>(null)
-  const canvasRef = useRef<HTMLCanvasElement | null>(null)
-  const viewRef = useRef<HTMLDivElement | null>(null)
-  const imeRef = useRef<HTMLTextAreaElement | null>(null)
-  const addressRef = useRef<HTMLInputElement | null>(null)
-  const viewportRef = useRef({ w: 0, h: 0, dpr: 0 })
-  const lastSentViewport = useRef({ w: 0, h: 0, dpr: 0 })
-  const resizeTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  const pendingFrame = useRef<ArrayBuffer | null>(null)
-  const frameSeqRef = useRef(0)
-  const rafRef = useRef(0)
-  const rafArmedAtRef = useRef(0)
-  const pendingMove = useRef<{ x: number; y: number; buttons: number } | null>(null)
-  const moveRaf = useRef(0)
-  const pendingWheel = useRef<{ x: number; y: number; deltaX: number; deltaY: number } | null>(null)
-  const wheelRaf = useRef(0)
-  const pressedRef = useRef(false)
-  const addressFocused = useRef(false)
-  const lastUrlRef = useRef('')
-  const mountedRef = useRef(true)
-
   useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
-      if (rafRef.current) cancelAnimationFrame(rafRef.current)
       if (moveRaf.current) cancelAnimationFrame(moveRaf.current)
       if (wheelRaf.current) cancelAnimationFrame(wheelRaf.current)
       if (resizeTimerRef.current) clearTimeout(resizeTimerRef.current)
@@ -297,14 +771,7 @@ export function BrowserPanel({
     if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg))
   }, [])
 
-  const clearCanvas = useCallback(() => {
-    pendingFrame.current = null
-    frameSeqRef.current++
-    const cv = canvasRef.current
-    if (!cv) return
-    const ctx = cv.getContext('2d')
-    if (ctx) ctx.clearRect(0, 0, cv.width, cv.height)
-  }, [])
+  const { clearCanvas, enqueueFrame, flushPending } = useFramePainter(canvasRef, mountedRef, send)
 
   const clearPickTimer = useCallback(() => {
     if (pickTimerRef.current) {
@@ -314,8 +781,6 @@ export function BrowserPanel({
   }, [])
 
   const exitPickMode = useCallback(() => {
-    pickModeRef.current = false
-    pickingRef.current = false
     hoverInsideRef.current = false
     pendingHoverRef.current = null
     if (hoverTimerRef.current) {
@@ -323,10 +788,9 @@ export function BrowserPanel({
       hoverTimerRef.current = undefined
     }
     clearPickTimer()
-    setPickMode(false)
-    setPicking(false)
-    setHoverBox(null)
-  }, [clearPickTimer])
+    pickRef.current = IDLE_PICK
+    setPick(IDLE_PICK)
+  }, [clearPickTimer, pickRef])
 
   // Follow the active conversation without reconnecting the websocket: each
   // conversation owns its own tabs, so switching conversations switches the
@@ -346,12 +810,10 @@ export function BrowserPanel({
 
   const flushViewport = useCallback(() => {
     const vp = viewportRef.current
-    if (vp.w <= 0 || vp.h <= 0) return
-    const prev = lastSentViewport.current
-    if (prev.w === vp.w && prev.h === vp.h && prev.dpr === vp.dpr) return
+    if (!vp.dirty || vp.w <= 0 || vp.h <= 0) return
     const ws = wsRef.current
     if (!ws || ws.readyState !== WebSocket.OPEN) return
-    lastSentViewport.current = { ...vp }
+    vp.dirty = false
     ws.send(JSON.stringify({ type: 'resize', width: vp.w, height: vp.h, dpr: vp.dpr || 1 }))
   }, [])
 
@@ -399,18 +861,12 @@ export function BrowserPanel({
   }, [flushViewport])
 
   const onResizerKey = useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
-    const maxW = panelRoom()
-    if (e.key === 'ArrowLeft') {
-      e.preventDefault()
-      const w = clampPanelWidth(shownWidth + BROWSER_PANEL_KEY_STEP, maxW)
-      setWidth(w)
-      storeWidth(w)
-    } else if (e.key === 'ArrowRight') {
-      e.preventDefault()
-      const w = clampPanelWidth(shownWidth - BROWSER_PANEL_KEY_STEP, maxW)
-      setWidth(w)
-      storeWidth(w)
-    }
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+    e.preventDefault()
+    const delta = e.key === 'ArrowLeft' ? BROWSER_PANEL_KEY_STEP : -BROWSER_PANEL_KEY_STEP
+    const w = clampPanelWidth(shownWidth + delta, panelRoom())
+    setWidth(w)
+    storeWidth(w)
   }, [shownWidth])
 
   const coords = useCallback((e: { clientX: number; clientY: number }) => {
@@ -418,30 +874,21 @@ export function BrowserPanel({
     if (!cv) return { x: 0, y: 0 }
     const rect = cv.getBoundingClientRect()
     if (rect.width <= 0 || rect.height <= 0) return { x: 0, y: 0 }
-    if (modeRef.current === 'attach' && cv.width > 0 && cv.height > 0) {
-      // Attach mode renders the real Chrome tab with object-fit: contain so we
-      // never distort the user's real Chrome window; map through the drawn rect
-      // onto Chrome's reported CSS viewport size.
-      const scale = Math.min(rect.width / cv.width, rect.height / cv.height)
-      const drawW = cv.width * scale
-      const drawH = cv.height * scale
-      const offX = (rect.width - drawW) / 2
-      const offY = (rect.height - drawH) / 2
+    const st = stateRef.current
+    if (st.mode === 'attach' && cv.width > 0 && cv.height > 0) {
+      const { drawW, drawH, offX, offY } = containRect(rect.width, rect.height, cv.width, cv.height)
       const nx = Math.max(0, Math.min(1, (e.clientX - rect.left - offX) / drawW))
       const ny = Math.max(0, Math.min(1, (e.clientY - rect.top - offY) / drawH))
-      const pw = pageSizeRef.current.w || cv.width
-      const ph = pageSizeRef.current.h || cv.height
-      return { x: nx * pw, y: ny * ph }
+      return { x: nx * (st.pageWidth || cv.width), y: ny * (st.pageHeight || cv.height) }
     }
     const vp = viewportRef.current
     const sx = vp.w > 0 ? vp.w / rect.width : 1
     const sy = vp.h > 0 ? vp.h / rect.height : 1
     return { x: (e.clientX - rect.left) * sx, y: (e.clientY - rect.top) * sy }
-  }, [])
+  }, [stateRef])
 
   // Inverse of coords(): maps CSS page coordinates from an AI ActionCue into
-  // pixel offsets inside .browser-view so the highlight ring lands exactly
-  // where the AI clicked or dragged.
+  // pixel offsets inside .browser-view so overlays land exactly on the target.
   const pageToOverlay = useCallback((x: number, y: number, pageW?: number, pageH?: number) => {
     const cv = canvasRef.current
     const view = viewRef.current
@@ -451,28 +898,19 @@ export function BrowserPanel({
     if (rect.width <= 0 || rect.height <= 0) return null
     const baseLeft = rect.left - vrect.left
     const baseTop = rect.top - vrect.top
-    if (modeRef.current === 'attach' && cv.width > 0 && cv.height > 0) {
-      const scale = Math.min(rect.width / cv.width, rect.height / cv.height)
-      const drawW = cv.width * scale
-      const drawH = cv.height * scale
-      const offX = (rect.width - drawW) / 2
-      const offY = (rect.height - drawH) / 2
-      const pw = pageW || pageSizeRef.current.w || cv.width
-      const ph = pageH || pageSizeRef.current.h || cv.height
+    const st = stateRef.current
+    if (st.mode === 'attach' && cv.width > 0 && cv.height > 0) {
+      const { drawW, drawH, offX, offY } = containRect(rect.width, rect.height, cv.width, cv.height)
+      const pw = pageW || st.pageWidth || cv.width
+      const ph = pageH || st.pageHeight || cv.height
       if (pw <= 0 || ph <= 0) return null
-      return {
-        px: baseLeft + offX + (x / pw) * drawW,
-        py: baseTop + offY + (y / ph) * drawH,
-      }
+      return { px: baseLeft + offX + (x / pw) * drawW, py: baseTop + offY + (y / ph) * drawH }
     }
     const pw = pageW || viewportRef.current.w || rect.width
     const ph = pageH || viewportRef.current.h || rect.height
     if (pw <= 0 || ph <= 0) return null
-    return {
-      px: baseLeft + (x / pw) * rect.width,
-      py: baseTop + (y / ph) * rect.height,
-    }
-  }, [])
+    return { px: baseLeft + (x / pw) * rect.width, py: baseTop + (y / ph) * rect.height }
+  }, [stateRef])
 
   const rectToOverlay = useCallback((rect: ElementRect, pageW?: number, pageH?: number) => {
     const start = pageToOverlay(rect.x, rect.y, pageW, pageH)
@@ -480,9 +918,13 @@ export function BrowserPanel({
     if (!start || !end) return null
     const left = Math.min(start.px, end.px)
     const top = Math.min(start.py, end.py)
-    const width = Math.max(2, Math.abs(end.px - start.px))
-    const height = Math.max(2, Math.abs(end.py - start.py))
-    return { left, top, width, height, labelBelow: top < 24 }
+    return {
+      left,
+      top,
+      width: Math.max(2, Math.abs(end.px - start.px)),
+      height: Math.max(2, Math.abs(end.py - start.py)),
+      labelBelow: top < 24,
+    }
   }, [pageToOverlay])
 
   const pushCue = useCallback((cue: ActionCue) => {
@@ -507,251 +949,97 @@ export function BrowserPanel({
     }, ttl)
   }, [pageToOverlay])
 
-  // Paint the latest received frame on the canvas (one draw per animation frame).
-  // Resizing the canvas backing store right before drawImage avoids the white
-  // flash that clearing cv.width/cv.height inside ResizeObserver causes.
-  // Every received frame is acknowledged once painted (or skipped) so the server
-  // keeps at most a small window of frames in flight.
-  const paint = useCallback(() => {
-    rafRef.current = 0
-    rafArmedAtRef.current = 0
-    const buf = pendingFrame.current
-    pendingFrame.current = null
-    if (!buf) return
-    const cv = canvasRef.current
-    if (!cv) {
-      send({ type: 'ack' })
-      return
-    }
-    const seq = ++frameSeqRef.current
-    createImageBitmap(new Blob([buf], { type: 'image/jpeg' }))
-      .then((bmp) => {
-        if (!mountedRef.current || seq !== frameSeqRef.current) {
-          bmp.close()
+  const handleServerMessage = useCallback((msg: ServerMessage) => {
+    switch (msg.type) {
+      case 'state': {
+        if (!msg.state) return
+        const st = msg.state
+        const nextTabs = st.tabs || []
+        setState({ ...st, tabs: nextTabs })
+        if (st.running) {
+          setStarting(false)
+          setAttachNotReady(false)
+        }
+        if (!st.running || nextTabs.length === 0) exitPickMode()
+        if (nextTabs.length === 0) clearCanvas()
+        if (!addressFocused.current) setAddress(st.url || '')
+        return
+      }
+      case 'cue':
+        if (msg.cue) pushCue(msg.cue)
+        return
+      case 'inspect_hover': {
+        if (!pickRef.current.on || !hoverInsideRef.current) return
+        const pv = msg.preview
+        if (!pv || !pv.rect || pv.rect.width <= 0 || pv.rect.height <= 0) {
+          setPick((prev) => (prev.box ? { ...prev, box: null } : prev))
           return
         }
-        const target = canvasRef.current
-        if (!target) {
-          bmp.close()
-          return
+        const box = rectToOverlay(pv.rect, pv.pageW, pv.pageH)
+        setPick((prev) => (prev.on ? { ...prev, box: box ? { ...box, label: pv.label || pv.tag } : null } : prev))
+        return
+      }
+      case 'inspect_pick': {
+        const el = msg.element
+        if (!el) return
+        exitPickMode()
+        if (el.summary && onPickElementRef.current) {
+          const img = el.imageBase64
+            ? { mediaType: el.imageMediaType || 'image/jpeg', base64: el.imageBase64 }
+            : undefined
+          onPickElementRef.current(el.source || '网页元素', el.summary, img)
         }
-        if (target.width !== bmp.width) target.width = bmp.width
-        if (target.height !== bmp.height) target.height = bmp.height
-        const ctx = target.getContext('2d')
-        if (ctx) ctx.drawImage(bmp, 0, 0)
-        bmp.close()
-      })
-      .catch(() => { /* a broken frame is skipped; the next one repaints */ })
-      .finally(() => { send({ type: 'ack' }) })
-  }, [send])
-
-  // Connect the websocket with a single-socket guard, heartbeat ping/pong to
-  // detect half-open stalls, and automatic reconnect while the panel is open.
-  useEffect(() => {
-    let closed = false
-    let connectSeq = 0
-    let retry: ReturnType<typeof setTimeout> | undefined
-    let heartbeat: ReturnType<typeof setInterval> | undefined
-    let pongTimeout: ReturnType<typeof setTimeout> | undefined
-
-    const clearHeartbeat = () => {
-      if (heartbeat) { clearInterval(heartbeat); heartbeat = undefined }
-      if (pongTimeout) { clearTimeout(pongTimeout); pongTimeout = undefined }
+        return
+      }
+      case 'status':
+        setStarting(!!msg.starting)
+        if (msg.starting) {
+          setErrorMsg('')
+          setAttachNotReady(false)
+        }
+        return
+      case 'loading':
+        setLoading(!!msg.loading)
+        if (msg.loading) setErrorMsg('')
+        return
+      case 'error':
+        if (!msg.message) return
+        if (pickRef.current.picking) {
+          clearPickTimer()
+          pickRef.current = { ...pickRef.current, picking: false }
+          setPick((prev) => (prev.picking ? { ...prev, picking: false } : prev))
+        }
+        // Always clear external_tabs loading on error so the drawer never spins forever.
+        setImportDrawer((prev) => (prev.loading ? { ...prev, loading: false } : prev))
+        setErrorMsg(msg.message)
+        if (msg.code === 'attach_not_ready') setAttachNotReady(true)
+        return
+      case 'external_tabs':
+        setImportDrawer((prev) => ({ ...prev, loading: false, tabs: Array.isArray(msg.tabs) ? msg.tabs : [] }))
+        return
+      case 'clipboard':
+        if (msg.text) copyText(msg.text)
+        return
     }
+  }, [clearCanvas, clearPickTimer, exitPickMode, onPickElementRef, pickRef, pushCue, rectToOverlay])
 
-    const closeSocket = (sock: WebSocket | null) => {
-      if (!sock) return
-      sock.onopen = null
-      sock.onclose = null
-      sock.onmessage = null
-      sock.onerror = null
-      try { sock.close() } catch { /* ignore */ }
-    }
-
-    const scheduleReconnect = () => {
-      if (closed || retry) return
-      setReconnecting(true)
-      retry = setTimeout(() => {
-        retry = undefined
-        connect()
-      }, 1000)
-    }
-
-    const connect = () => {
-      if (closed) return
-      const seq = ++connectSeq
-      AgentService.BrowserStreamURL()
-        .then((url) => {
-          if (closed || seq !== connectSeq) return
-          // Guarantee at most one live socket per panel instance.
-          if (wsRef.current) {
-            closeSocket(wsRef.current)
-            wsRef.current = null
-          }
-          clearHeartbeat()
-          const scopedURL = sessionIdRef.current
-            ? `${url}&scope=${encodeURIComponent(sessionIdRef.current)}`
-            : url
-          const ws = new WebSocket(scopedURL)
-          ws.binaryType = 'arraybuffer'
-          wsRef.current = ws
-          ws.onopen = () => {
-            if (closed || wsRef.current !== ws) {
-              closeSocket(ws)
-              return
-            }
-            setConnected(true)
-            setReconnecting(false)
-            setErrorMsg('')
-            lastSentViewport.current = { w: 0, h: 0, dpr: 0 }
-            // The first ResizeObserver callback usually runs before the socket is
-            // open and `send` drops messages then — resend the current viewport or
-            // Chrome stays at its launch size and clicks land at wrong coordinates.
-            flushViewport()
-            // Periodic ping catches a silently dead/half-open loopback socket
-            // before WebKit fires onclose.
-            heartbeat = setInterval(() => {
-              if (ws.readyState !== WebSocket.OPEN) return
-              try { ws.send(JSON.stringify({ type: 'ping' })) } catch { return }
-              if (pongTimeout) clearTimeout(pongTimeout)
-              pongTimeout = setTimeout(() => {
-                pongTimeout = undefined
-                if (wsRef.current !== ws) return
-                clearHeartbeat()
-                closeSocket(ws)
-                wsRef.current = null
-                setConnected(false)
-                setLoading(false)
-                scheduleReconnect()
-              }, HEARTBEAT_TIMEOUT_MS)
-            }, HEARTBEAT_INTERVAL_MS)
-          }
-          ws.onclose = () => {
-            clearHeartbeat()
-            setConnected(false)
-            setLoading(false)
-            if (wsRef.current === ws) wsRef.current = null
-            scheduleReconnect()
-          }
-          ws.onmessage = (ev) => {
-            if (pongTimeout) {
-              clearTimeout(pongTimeout)
-              pongTimeout = undefined
-            }
-            if (typeof ev.data === 'string') {
-              try {
-                const msg = JSON.parse(ev.data) as {
-                  type?: string
-                  state?: BrowserState
-                  cue?: ActionCue
-                  preview?: ElementPreview | null
-                  element?: PickedElement
-                  starting?: boolean
-                  loading?: boolean
-                  message?: string
-                  code?: string
-                  text?: string
-                  tabs?: TabInfo[]
-                }
-                if (msg.type === 'state' && msg.state) {
-                  const st = msg.state
-                  const nextTabs = st.tabs || []
-                  setState({ ...st, tabs: nextTabs })
-                  if (st.running) {
-                    setStarting(false)
-                    setAttachNotReady(false)
-                  }
-                  if (!st.running || nextTabs.length === 0) {
-                    exitPickMode()
-                  }
-                  if (nextTabs.length === 0) clearCanvas()
-                  lastUrlRef.current = st.url || ''
-                  if (!addressFocused.current) setAddress(st.url || '')
-                } else if (msg.type === 'cue' && msg.cue) {
-                  pushCue(msg.cue)
-                } else if (msg.type === 'inspect_hover') {
-                  if (!pickModeRef.current || !hoverInsideRef.current) return
-                  const pv = msg.preview
-                  if (!pv || !pv.rect || pv.rect.width <= 0 || pv.rect.height <= 0) {
-                    setHoverBox(null)
-                    return
-                  }
-                  const box = rectToOverlay(pv.rect, pv.pageW, pv.pageH)
-                  if (!box) {
-                    setHoverBox(null)
-                    return
-                  }
-                  setHoverBox({ ...box, label: pv.label || pv.tag })
-                } else if (msg.type === 'inspect_pick' && msg.element) {
-                  const el = msg.element
-                  exitPickMode()
-                  if (el.summary && onPickElementRef.current) {
-                    const img = el.imageBase64
-                      ? { mediaType: el.imageMediaType || 'image/jpeg', base64: el.imageBase64 }
-                      : undefined
-                    onPickElementRef.current(el.source || '网页元素', el.summary, img)
-                  }
-                } else if (msg.type === 'status') {
-                  setStarting(!!msg.starting)
-                  if (msg.starting) {
-                    setErrorMsg('')
-                    setAttachNotReady(false)
-                  }
-                } else if (msg.type === 'loading') {
-                  setLoading(!!msg.loading)
-                  if (msg.loading) setErrorMsg('')
-                } else if (msg.type === 'error' && msg.message) {
-                  if (pickingRef.current) {
-                    clearPickTimer()
-                    pickingRef.current = false
-                    setPicking(false)
-                  }
-                  setErrorMsg(msg.message)
-                  if (msg.code === 'attach_not_ready') setAttachNotReady(true)
-                } else if (msg.type === 'external_tabs') {
-                  setImportLoading(false)
-                  setExternalTabs(Array.isArray(msg.tabs) ? msg.tabs : [])
-                } else if (msg.type === 'clipboard' && msg.text) {
-                  copyText(msg.text)
-                }
-              } catch { /* ignore malformed message */ }
-              return
-            }
-            // If an unpainted frame is being superseded, ack it so the server's
-            // in-flight credit stays balanced.
-            if (pendingFrame.current) send({ type: 'ack' })
-            pendingFrame.current = ev.data as ArrayBuffer
-            if (rafRef.current) {
-              // Guard against WKWebView dropping/stalling a queued rAF across
-              // macOS sleep or space switches, which would otherwise lock out
-              // all future paints indefinitely.
-              if (rafArmedAtRef.current > 0 && Date.now() - rafArmedAtRef.current > RAF_STALL_MS) {
-                cancelAnimationFrame(rafRef.current)
-                rafRef.current = 0
-                rafArmedAtRef.current = 0
-                paint()
-              }
-            } else {
-              rafArmedAtRef.current = Date.now()
-              rafRef.current = requestAnimationFrame(paint)
-            }
-          }
-        })
-        .catch(() => {
-          scheduleReconnect()
-        })
-    }
-    connect()
-
-    return () => {
-      closed = true
-      connectSeq++
-      clearHeartbeat()
-      if (retry) clearTimeout(retry)
-      closeSocket(wsRef.current)
-      wsRef.current = null
-    }
-  }, [clearCanvas, clearPickTimer, exitPickMode, flushViewport, paint, pushCue, rectToOverlay, send])
+  useBrowserSocket(wsRef, sessionIdRef, {
+    onOpen: () => {
+      setConn('open')
+      setErrorMsg('')
+      viewportRef.current.dirty = true
+      // Resend the current viewport on (re)connect or Chrome stays at its launch size.
+      flushViewport()
+    },
+    onDisconnect: () => {
+      setConn('reconnecting')
+      setLoading(false)
+      setImportDrawer((prev) => (prev.loading ? { ...prev, loading: false } : prev))
+    },
+    onReconnectScheduled: () => setConn('reconnecting'),
+    onMessage: handleServerMessage,
+    onFrame: enqueueFrame,
+  })
 
   // Recover the screencast and flush any buffered frame when the window returns
   // from background/sleep (WKWebView may have paused rAF or Chrome may have gone
@@ -759,21 +1047,12 @@ export function BrowserPanel({
   useEffect(() => {
     const onVisible = () => {
       if (document.visibilityState !== 'visible') return
-      if (pendingFrame.current) {
-        if (rafRef.current) {
-          cancelAnimationFrame(rafRef.current)
-          rafRef.current = 0
-          rafArmedAtRef.current = 0
-        }
-        paint()
-      }
-      if (runningRef.current) {
-        send({ type: 'refresh_stream' })
-      }
+      flushPending()
+      if (stateRef.current.running) send({ type: 'refresh_stream' })
     }
     document.addEventListener('visibilitychange', onVisible)
     return () => document.removeEventListener('visibilitychange', onVisible)
-  }, [paint, send])
+  }, [flushPending, send, stateRef])
 
   // Keep Chrome's viewport in step with the panel size (debounced during resize
   // so dragging the panel does not flood CDP with setDeviceMetricsOverride calls).
@@ -787,7 +1066,7 @@ export function BrowserPanel({
       const dpr = window.devicePixelRatio || 1
       const prev = viewportRef.current
       if (prev.w === w && prev.h === h && prev.dpr === dpr) return
-      viewportRef.current = { w, h, dpr }
+      viewportRef.current = { w, h, dpr, dirty: true }
       if (draggingRef.current) return
       if (resizeTimerRef.current) clearTimeout(resizeTimerRef.current)
       resizeTimerRef.current = setTimeout(() => {
@@ -810,7 +1089,7 @@ export function BrowserPanel({
       const shiftHorizontal = e.shiftKey && e.deltaX === 0 && e.deltaY !== 0
       const deltaX = shiftHorizontal ? e.deltaY : e.deltaX
       const deltaY = shiftHorizontal ? 0 : e.deltaY
-      if (pickModeRef.current) setHoverBox(null)
+      if (pickRef.current.on) setPick((prev) => (prev.box ? { ...prev, box: null } : prev))
       const prev = pendingWheel.current
       if (prev) {
         prev.x = x
@@ -833,21 +1112,19 @@ export function BrowserPanel({
     }
     cv.addEventListener('wheel', onWheel, { passive: false })
     return () => cv.removeEventListener('wheel', onWheel)
-  }, [coords, send])
+  }, [coords, pickRef, send])
 
   const focusIme = useCallback(() => {
     imeRef.current?.focus({ preventScroll: true })
   }, [])
 
-  // Esc closes the panel when nothing inside claimed it (mirroring TerminalPanel:
-  // when the canvas has focus, Escape goes to the webpage; when the address bar
-  // has focus, Escape reverts the URL and blurs it).
+  // Esc closes the panel when nothing inside claimed it (mirroring TerminalPanel).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented || imeActive(e)) return
       if (panelRef.current?.closest('[inert]')) return
       e.preventDefault()
-      if (pickModeRef.current) {
+      if (pickRef.current.on) {
         exitPickMode()
         return
       }
@@ -855,7 +1132,7 @@ export function BrowserPanel({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [exitPickMode, onClose])
+  }, [exitPickMode, onClose, pickRef])
 
   const queueMouseMove = useCallback((clientX: number, clientY: number, buttons: number) => {
     const { x, y } = coords({ clientX, clientY })
@@ -872,11 +1149,10 @@ export function BrowserPanel({
   const queueInspectHover = useCallback((clientX: number, clientY: number) => {
     const { x, y } = coords({ clientX, clientY })
     pendingHoverRef.current = { x, y }
-    const now = Date.now()
-    const elapsed = now - hoverThrottleRef.current
+    const elapsed = Date.now() - hoverThrottleRef.current
     const flush = () => {
       hoverTimerRef.current = undefined
-      if (!pickModeRef.current || !hoverInsideRef.current) return
+      if (!pickRef.current.on || !hoverInsideRef.current) return
       const pt = pendingHoverRef.current
       pendingHoverRef.current = null
       if (!pt) return
@@ -892,48 +1168,61 @@ export function BrowserPanel({
     } else if (!hoverTimerRef.current) {
       hoverTimerRef.current = setTimeout(flush, INSPECT_HOVER_THROTTLE_MS - elapsed)
     }
-  }, [coords, send])
+  }, [coords, pickRef, send])
 
   const onMouseMove = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (pickModeRef.current) {
+    if (pickRef.current.on) {
       hoverInsideRef.current = true
       queueInspectHover(e.clientX, e.clientY)
       return
     }
     if (pressedRef.current) return // window mousemove tracks active drags even past the canvas edge
     queueMouseMove(e.clientX, e.clientY, e.buttons)
-  }, [queueInspectHover, queueMouseMove])
+  }, [pickRef, queueInspectHover, queueMouseMove])
 
   const onMouseLeave = useCallback(() => {
-    if (!pickModeRef.current) return
+    if (!pickRef.current.on) return
     hoverInsideRef.current = false
     pendingHoverRef.current = null
     if (hoverTimerRef.current) {
       clearTimeout(hoverTimerRef.current)
       hoverTimerRef.current = undefined
     }
-    setHoverBox(null)
-  }, [])
+    setPick((prev) => (prev.box ? { ...prev, box: null } : prev))
+  }, [pickRef])
+
+  const sendPointerButton = useCallback((action: 'down' | 'up', e: { clientX: number; clientY: number; button: number; buttons: number; detail: number }) => {
+    const { x, y } = coords(e)
+    send({
+      type: 'mouse',
+      action,
+      x,
+      y,
+      button: buttonName(e.button),
+      buttons: e.buttons,
+      clickCount: e.detail || 1,
+    })
+  }, [coords, send])
 
   const onMouseDown = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (pickModeRef.current) {
+    if (pickRef.current.on) {
       e.preventDefault()
       e.stopPropagation()
       if (e.button === 2) {
         exitPickMode()
         return
       }
-      if (e.button !== 0 || pickingRef.current) return
+      if (e.button !== 0 || pickRef.current.picking) return
       const { x, y } = coords(e)
-      pickingRef.current = true
-      setPicking(true)
+      pickRef.current = { ...pickRef.current, picking: true }
+      setPick((prev) => ({ ...prev, picking: true }))
       setErrorMsg('')
       clearPickTimer()
       pickTimerRef.current = setTimeout(() => {
         pickTimerRef.current = undefined
-        if (!mountedRef.current || !pickingRef.current) return
-        pickingRef.current = false
-        setPicking(false)
+        if (!mountedRef.current || !pickRef.current.picking) return
+        pickRef.current = { ...pickRef.current, picking: false }
+        setPick((prev) => ({ ...prev, picking: false }))
         setErrorMsg('提取元素信息超时，请重试')
       }, INSPECT_PICK_TIMEOUT_MS)
       send({ type: 'inspect_pick', x, y })
@@ -946,24 +1235,13 @@ export function BrowserPanel({
     const ime = imeRef.current
     if (view && ime) {
       const vr = view.getBoundingClientRect()
-      const left = Math.max(0, Math.min(vr.width - 2, e.clientX - vr.left))
-      const top = Math.max(0, Math.min(vr.height - 2, e.clientY - vr.top))
-      ime.style.left = `${left}px`
-      ime.style.top = `${top}px`
+      ime.style.left = `${Math.max(0, Math.min(vr.width - 2, e.clientX - vr.left))}px`
+      ime.style.top = `${Math.max(0, Math.min(vr.height - 2, e.clientY - vr.top))}px`
     }
     focusIme()
-    const { x, y } = coords(e)
     pressedRef.current = true
-    send({
-      type: 'mouse',
-      action: 'down',
-      x,
-      y,
-      button: buttonName(e.button),
-      buttons: e.buttons,
-      clickCount: e.detail || 1,
-    })
-  }, [clearPickTimer, coords, exitPickMode, focusIme, send])
+    sendPointerButton('down', e)
+  }, [clearPickTimer, coords, exitPickMode, focusIme, pickRef, send, sendPointerButton])
 
   // Track active drags and mouse release on the window, not just the canvas:
   // dragging a scrollbar/slider/selection slightly past the canvas edge must
@@ -983,16 +1261,7 @@ export function BrowserPanel({
       const pending = pendingMove.current
       pendingMove.current = null
       if (pending) send({ type: 'mouse', action: 'move', x: pending.x, y: pending.y, buttons: pending.buttons })
-      const { x, y } = coords(e)
-      send({
-        type: 'mouse',
-        action: 'up',
-        x,
-        y,
-        button: buttonName(e.button),
-        buttons: e.buttons,
-        clickCount: e.detail || 1,
-      })
+      sendPointerButton('up', e)
     }
     window.addEventListener('mousemove', onWindowMove)
     window.addEventListener('mouseup', onWindowUp)
@@ -1000,7 +1269,7 @@ export function BrowserPanel({
       window.removeEventListener('mousemove', onWindowMove)
       window.removeEventListener('mouseup', onWindowUp)
     }
-  }, [coords, queueMouseMove, send])
+  }, [queueMouseMove, send, sendPointerButton])
 
   const onPanelKeyDown = useCallback((e: React.KeyboardEvent<HTMLElement>) => {
     if (imeActive(e.nativeEvent) || !isMod(e)) return
@@ -1022,47 +1291,20 @@ export function BrowserPanel({
     const modKey = IS_MAC ? 'cmd' : 'ctrl'
     if (isMod(e)) {
       const k = e.key.toLowerCase()
-      if (k === 'c') {
-        e.preventDefault()
-        e.stopPropagation()
-        send({ type: 'copy' })
-        return
+      const modActions: Record<string, Record<string, unknown>> = {
+        c: { type: 'copy' },
+        x: { type: 'cut' },
+        a: { type: 'key', key: 'a', modifiers: [modKey] },
+        z: { type: 'key', key: 'z', modifiers: e.shiftKey ? [modKey, 'shift'] : [modKey] },
+        y: { type: 'key', key: 'y', modifiers: [modKey] },
+        '[': { type: 'back' },
+        ']': { type: 'forward' },
       }
-      if (k === 'x') {
+      const action = modActions[k]
+      if (action) {
         e.preventDefault()
         e.stopPropagation()
-        send({ type: 'cut' })
-        return
-      }
-      if (k === 'a') {
-        e.preventDefault()
-        e.stopPropagation()
-        send({ type: 'key', key: 'a', modifiers: [modKey] })
-        return
-      }
-      if (k === 'z') {
-        e.preventDefault()
-        e.stopPropagation()
-        send({ type: 'key', key: 'z', modifiers: e.shiftKey ? [modKey, 'shift'] : [modKey] })
-        return
-      }
-      if (k === 'y') {
-        e.preventDefault()
-        e.stopPropagation()
-        send({ type: 'key', key: 'y', modifiers: [modKey] })
-        return
-      }
-      if (e.key === '[') {
-        e.preventDefault()
-        e.stopPropagation()
-        send({ type: 'back' })
-        return
-      }
-      if (e.key === ']') {
-        e.preventDefault()
-        e.stopPropagation()
-        send({ type: 'forward' })
-        return
+        send(action)
       }
       // Let Cmd/Ctrl+V fall through to native onPaste, and app shortcuts (Cmd+K, Cmd+B, …) bubble.
       return
@@ -1100,15 +1342,16 @@ export function BrowserPanel({
   const onAddressKeyDown = useCallback((e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Escape' && !imeActive(e.nativeEvent)) {
       e.preventDefault()
-      setAddress(lastUrlRef.current)
+      setAddress(stateRef.current.url || '')
       addressRef.current?.blur()
     }
-  }, [])
+  }, [stateRef])
 
+  const canOpenExternal = isHttpURL(state.url)
   const openExternal = useCallback(() => {
-    if (!isHttpURL(state.url)) return
+    if (!canOpenExternal) return
     AgentService.OpenURL(state.url).catch(() => {})
-  }, [state.url])
+  }, [canOpenExternal, state.url])
 
   const restartBrowser = useCallback(() => {
     setErrorMsg('')
@@ -1118,9 +1361,10 @@ export function BrowserPanel({
   }, [send])
 
   const switchMode = useCallback((nextMode: BrowserMode) => {
-    if (nextMode === modeRef.current && state.running) return
+    const curMode = stateRef.current.mode === 'attach' ? 'attach' : 'managed'
+    if (nextMode === curMode && stateRef.current.running) return
     exitPickMode()
-    setImportOpen(false)
+    setImportDrawer((prev) => (prev.open ? { ...prev, open: false, loading: false } : prev))
     setErrorMsg('')
     setAttachNotReady(false)
     setCues([])
@@ -1128,7 +1372,7 @@ export function BrowserPanel({
     setState((prev) => ({ ...prev, mode: nextMode, running: false, tabs: [], url: '', title: '' }))
     setStarting(true)
     send({ type: 'mode', mode: nextMode })
-  }, [clearCanvas, exitPickMode, send, state.running])
+  }, [clearCanvas, exitPickMode, send, stateRef])
 
   const copyInspectUrl = useCallback(() => {
     copyText(CHROME_REMOTE_DEBUG_URL)
@@ -1138,43 +1382,56 @@ export function BrowserPanel({
     }, 1800)
   }, [])
 
-  const openImportMenu = useCallback(() => {
-    setImportOpen((open) => {
-      const next = !open
-      if (next) {
-        setImportLoading(true)
-        send({ type: 'external_tabs' })
-      }
-      return next
-    })
-  }, [send])
-
   const refreshExternalTabs = useCallback(() => {
-    setImportLoading(true)
+    const ws = wsRef.current
+    if (!ws || ws.readyState !== WebSocket.OPEN) return
+    setImportDrawer((prev) => ({ ...prev, loading: true }))
     send({ type: 'external_tabs' })
   }, [send])
 
+  const openImportMenu = useCallback(() => {
+    const nextOpen = !importDrawerRef.current.open
+    if (!nextOpen) {
+      setImportDrawer((prev) => ({ ...prev, open: false, loading: false }))
+      return
+    }
+    const wsOpen = wsRef.current?.readyState === WebSocket.OPEN
+    setImportDrawer((prev) => ({ ...prev, open: true, loading: wsOpen }))
+    if (wsOpen) send({ type: 'external_tabs' })
+  }, [importDrawerRef, send])
+
+  const closeImportMenu = useCallback(() => {
+    setImportDrawer((prev) => ({ ...prev, open: false, loading: false }))
+  }, [])
+
   const claimExternalTab = useCallback((tabId: string) => {
-    setImportOpen(false)
+    setImportDrawer((prev) => ({ ...prev, open: false, loading: false }))
     send({ type: 'tab', action: 'claim', id: tabId })
   }, [send])
 
-  const dialogKey = state.dialog ? `${state.dialog.type}:${state.dialog.message}:${state.dialog.defaultPrompt || ''}` : ''
-  useEffect(() => {
-    setDialogInput(state.dialog?.defaultPrompt || '')
-  }, [dialogKey])
+  const dialogKey = state.dialog
+    ? `${state.dialog.type}:${state.dialog.message}:${state.dialog.defaultPrompt || ''}`
+    : ''
 
   const submitDialog = useCallback((accept: boolean) => {
     send({
       type: 'dialog',
       action: accept ? 'accept' : 'dismiss',
-      ...(accept && state.dialog?.type === 'prompt' ? { text: dialogInput } : {}),
+      ...(accept && state.dialog?.type === 'prompt' ? { text: dialogInputRef.current?.value ?? '' } : {}),
     })
-  }, [dialogInput, send, state.dialog?.type])
+  }, [send, state.dialog?.type])
+
+  const selectTab = useCallback((id: string) => {
+    exitPickMode()
+    send({ type: 'tab', action: 'select', id })
+  }, [exitPickMode, send])
+
+  const closeTab = useCallback((id: string) => {
+    send({ type: 'tab', action: 'close', id })
+  }, [send])
 
   const tabs = state.tabs || []
   const downloads = state.downloads || []
-  const canOpenExternal = isHttpURL(state.url)
   const isAttach = state.mode === 'attach'
   const isMuted = state.muted !== false
   const isTakenOver = !!(state.userTakeover || state.handoff?.active)
@@ -1224,20 +1481,19 @@ export function BrowserPanel({
         {onPickElement && state.running && tabs.length > 0 ? (
           <button
             type="button"
-            className={`browser-pick-btn${pickMode ? ' is-on' : ''}`}
-            title={pickMode ? '点击网页元素发送给 AI（Esc 取消）' : '点选页面元素并发送给 AI'}
-            aria-pressed={pickMode}
+            className={`browser-pick-btn${pick.on ? ' is-on' : ''}`}
+            title={pick.on ? '点击网页元素发送给 AI（Esc 取消）' : '点选页面元素并发送给 AI'}
+            aria-pressed={pick.on}
             onClick={() => {
-              if (pickMode) exitPickMode()
+              if (pick.on) exitPickMode()
               else {
                 setErrorMsg('')
-                setHoverBox(null)
-                setPickMode(true)
+                setPick({ on: true, picking: false, box: null })
               }
             }}
           >
             <Icon as={SquareDashedMousePointer} size={ICON_XS} />
-            <span>{pickMode ? '取消选点' : '选元素'}</span>
+            <span>{pick.on ? '取消选点' : '选元素'}</span>
           </button>
         ) : null}
         {state.running ? (
@@ -1268,7 +1524,7 @@ export function BrowserPanel({
           <span className="browser-mode-label">本机</span>
         </button>
         {isAttach && state.running ? (
-          <button className={`terminal-icon-btn${importOpen ? ' is-active' : ''}`}
+          <button className={`terminal-icon-btn${importDrawer.open ? ' is-active' : ''}`}
             title="导入日常 Chrome 中已打开的标签页" aria-label="导入已有标签页"
             onClick={openImportMenu}>
             <Icon as={Link2} size={ICON_SM} />
@@ -1294,144 +1550,90 @@ export function BrowserPanel({
         </button>
       </div>
 
-      {importOpen && isAttach && state.running ? (
-        <div className="browser-import-drawer" role="region" aria-label="导入本机 Chrome 标签页">
-          <div className="browser-import-header">
-            <span>选择日常 Chrome 里已打开的标签页加入当前对话</span>
-            <div className="browser-import-header-actions">
-              <button type="button" className="terminal-icon-btn" title="刷新列表" aria-label="刷新列表" onClick={refreshExternalTabs}>
-                <Icon as={RotateCw} size={ICON_XS} className={importLoading ? 'browser-spin' : undefined} />
-              </button>
-              <button type="button" className="terminal-icon-btn" title="关闭" aria-label="关闭" onClick={() => setImportOpen(false)}>
-                <Icon as={X} size={ICON_XS} />
-              </button>
-            </div>
-          </div>
-          {importLoading ? (
-            <div className="browser-import-empty">正在读取本机 Chrome 标签页…</div>
-          ) : externalTabs.length === 0 ? (
-            <div className="browser-import-empty">没有可导入的网页标签（或已全部加入对话）</div>
-          ) : (
-            <div className="browser-import-list">
-              {externalTabs.map((t) => (
-                <button key={t.id} type="button" className="browser-import-item"
-                  title={t.url} onClick={() => claimExternalTab(t.id)}>
-                  <span className="browser-import-title">{t.title || t.url}</span>
-                  <span className="browser-import-url">{t.url}</span>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
+      {importDrawer.open && isAttach && state.running ? (
+        <BrowserImportDrawer
+          drawer={importDrawer}
+          onRefresh={refreshExternalTabs}
+          onClose={closeImportMenu}
+          onClaim={claimExternalTab}
+        />
       ) : null}
 
       {tabs.length > 1 ? (
-        <div className="terminal-tabstrip browser-tabstrip" role="tablist" aria-label="浏览器标签">
-          {tabs.map((tab) => (
-            <div key={tab.id} className={`terminal-tab-wrap ${tab.active ? 'is-active' : ''}`}>
-              <button role="tab" aria-selected={tab.active} className="terminal-tab"
-                onClick={() => { exitPickMode(); send({ type: 'tab', action: 'select', id: tab.id }) }}
-                onMouseDown={(e) => {
-                  if (e.button === 1) {
-                    e.preventDefault()
-                    send({ type: 'tab', action: 'close', id: tab.id })
-                  }
-                }}
-                title={tab.title || tab.url}>
-                <span className="terminal-tab-name">{tab.title || tab.url || '未命名'}</span>
-              </button>
-              <button className="terminal-tab-close"
-                title={tab.claimed ? '从当前对话移出（保留原网页）' : '关闭标签'}
-                aria-label={tab.claimed ? '从当前对话移出' : '关闭标签'}
-                onClick={() => send({ type: 'tab', action: 'close', id: tab.id })}>
-                <Icon as={X} size={ICON_XS} />
-              </button>
-            </div>
-          ))}
-        </div>
+        <BrowserTabStrip tabs={tabs} onSelect={selectTab} onCloseTab={closeTab} />
       ) : null}
 
       {otherWaiting ? (
-        <div className="browser-banner browser-other-waiting" role="status">
-          <div className="browser-banner-body">
-            <span className="browser-banner-tag">其他对话等待</span>
-            <span className="browser-banner-text">
-              {otherWaiting.sessionTitle ? `「${otherWaiting.sessionTitle}」` : ''}
-              {otherWaiting.prompt || '等待浏览器操作'}
-            </span>
-          </div>
-          {otherWaiting.sessionId && onSelectSession ? (
-            <div className="browser-banner-actions">
-              <button className="btn" onClick={() => onSelectSession(otherWaiting.sessionId!)}>切换处理</button>
-            </div>
-          ) : null}
-        </div>
+        <BrowserBanner
+          tag="其他对话等待"
+          text={`${otherWaiting.sessionTitle ? `「${otherWaiting.sessionTitle}」` : ''}${otherWaiting.prompt || '等待浏览器操作'}`}
+          actions={otherWaiting.sessionId && onSelectSession ? (
+            <button className="btn" onClick={() => onSelectSession(otherWaiting.sessionId!)}>切换处理</button>
+          ) : undefined}
+        />
       ) : null}
 
       {state.handoff?.active ? (
-        <div className="browser-banner browser-handoff" role="status">
-          <div className="browser-banner-body">
-            <span className="browser-banner-tag">等待你操作</span>
-            <span className="browser-banner-text">{state.handoff.prompt}</span>
-          </div>
-          <div className="browser-banner-actions">
-            <button className="btn" onClick={() => send({ type: 'handoff', action: 'done' })}>已完成，继续</button>
-            <button className="btn ghost" onClick={() => send({ type: 'handoff', action: 'cancel' })}>取消</button>
-          </div>
-        </div>
+        <BrowserBanner
+          className="browser-handoff"
+          tag="等待你操作"
+          text={state.handoff.prompt}
+          actions={(
+            <>
+              <button className="btn" onClick={() => send({ type: 'handoff', action: 'done' })}>已完成，继续</button>
+              <button className="btn ghost" onClick={() => send({ type: 'handoff', action: 'cancel' })}>取消</button>
+            </>
+          )}
+        />
       ) : state.userTakeover ? (
-        <div className="browser-banner browser-handoff" role="status">
-          <div className="browser-banner-body">
-            <span className="browser-banner-tag">你已接管</span>
-            <span className="browser-banner-text">AI 已暂停操作浏览器，你可以手动操作，完成后交还继续</span>
-          </div>
-          <div className="browser-banner-actions">
-            <button className="btn" onClick={() => send({ type: 'takeover', active: false })}>交还给 AI</button>
-          </div>
-        </div>
+        <BrowserBanner
+          className="browser-handoff"
+          tag="你已接管"
+          text="AI 已暂停操作浏览器，你可以手动操作，完成后交还继续"
+          actions={<button className="btn" onClick={() => send({ type: 'takeover', active: false })}>交还给 AI</button>}
+        />
       ) : null}
 
       {state.dialog ? (
-        <div className="browser-banner browser-dialog" role="alertdialog" aria-label={dialogTypeLabel(state.dialog.type)}>
-          <div className="browser-banner-body">
-            <span className="browser-banner-tag">{dialogTypeLabel(state.dialog.type)}</span>
-            <span className="browser-banner-text">{state.dialog.message || '页面请求确认'}</span>
-          </div>
-          {state.dialog.type === 'prompt' ? (
+        <BrowserBanner
+          className="browser-dialog"
+          role="alertdialog"
+          ariaLabel={dialogTypeLabel(state.dialog.type)}
+          tag={dialogTypeLabel(state.dialog.type)}
+          text={state.dialog.message || '页面请求确认'}
+          extra={state.dialog.type === 'prompt' ? (
             <input
+              key={dialogKey}
+              ref={dialogInputRef}
               className="browser-dialog-input"
-              value={dialogInput}
+              defaultValue={state.dialog.defaultPrompt || ''}
               autoFocus
-              onChange={(e) => setDialogInput(e.target.value)}
               onKeyDown={(e) => {
                 if (imeActive(e.nativeEvent)) return
                 if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); submitDialog(true) }
                 else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); submitDialog(false) }
               }}
             />
-          ) : null}
-          <div className="browser-banner-actions">
-            <button className="btn" onClick={() => submitDialog(true)}>确定</button>
-            <button className="btn ghost" onClick={() => submitDialog(false)}>取消</button>
-          </div>
-        </div>
+          ) : undefined}
+          actions={(
+            <>
+              <button className="btn" onClick={() => submitDialog(true)}>确定</button>
+              <button className="btn ghost" onClick={() => submitDialog(false)}>取消</button>
+            </>
+          )}
+        />
       ) : null}
 
-      {pickMode ? (
-        <div className="browser-banner browser-pick-banner" role="status">
-          <div className="browser-banner-body">
-            <span className="browser-banner-tag">点选元素</span>
-            <span className="browser-banner-text">
-              {picking ? '正在提取元素信息…' : '悬停预览区域，点击即可发送给 AI（Esc 或右键取消）'}
-            </span>
-          </div>
-          <div className="browser-banner-actions">
-            <button className="btn ghost" onClick={exitPickMode}>取消</button>
-          </div>
-        </div>
+      {pick.on ? (
+        <BrowserBanner
+          className="browser-pick-banner"
+          tag="点选元素"
+          text={pick.picking ? '正在提取元素信息…' : '悬停预览区域，点击即可发送给 AI（Esc 或右键取消）'}
+          actions={<button className="btn ghost" onClick={exitPickMode}>取消</button>}
+        />
       ) : null}
 
-      <div className={`browser-view${isAttach ? ' is-attach' : ''}${pickMode ? ' is-picking' : ''}`} ref={viewRef}>
+      <div className={`browser-view${isAttach ? ' is-attach' : ''}${pick.on ? ' is-picking' : ''}`} ref={viewRef}>
         <canvas
           ref={canvasRef}
           className={isAttach ? 'is-attach' : undefined}
@@ -1440,18 +1642,18 @@ export function BrowserPanel({
           onMouseDown={onMouseDown}
           onContextMenu={(e) => e.preventDefault()}
         />
-        {pickMode && hoverBox ? (
+        {pick.on && pick.box ? (
           <div className="browser-pick-layer" aria-hidden="true">
             <div
-              className={`browser-pick-box${hoverBox.labelBelow ? ' is-label-below' : ''}`}
+              className={`browser-pick-box${pick.box.labelBelow ? ' is-label-below' : ''}`}
               style={{
-                left: `${hoverBox.left}px`,
-                top: `${hoverBox.top}px`,
-                width: `${hoverBox.width}px`,
-                height: `${hoverBox.height}px`,
+                left: `${pick.box.left}px`,
+                top: `${pick.box.top}px`,
+                width: `${pick.box.width}px`,
+                height: `${pick.box.height}px`,
               }}
             >
-              {hoverBox.label ? <span className="browser-pick-label">{hoverBox.label}</span> : null}
+              {pick.box.label ? <span className="browser-pick-label">{pick.box.label}</span> : null}
             </div>
           </div>
         ) : null}
@@ -1519,105 +1721,27 @@ export function BrowserPanel({
             </button>
           </div>
         ) : null}
-        {!connected ? (
-          <div className="browser-placeholder">{reconnecting ? '连接已断开，正在重连…' : '正在连接浏览器…'}</div>
-        ) : starting ? (
-          <div className="browser-placeholder">
-            <div>{isAttach ? '正在连接本机 Chrome…' : '正在启动内置浏览器…'}</div>
-            {isAttach ? (
-              <>
-                <div className="browser-placeholder-hint">如果 Chrome 弹出了「允许远程调试」，请点「允许」</div>
-                <button className="btn ghost" onClick={() => switchMode('managed')}>切回独立浏览器</button>
-              </>
-            ) : null}
-          </div>
-        ) : !state.running ? (
-          isAttach ? (
-            <div className="browser-placeholder browser-attach-guide">
-              <div className="browser-attach-title">未连接到本机 Chrome</div>
-              <ol className="browser-attach-steps">
-                <li>在你日常 Chrome 地址栏打开 <code>{CHROME_REMOTE_DEBUG_URL}</code>，勾选「允许远程调试」</li>
-                <li>点击下方「重新连接」，Chrome 弹出确认框时点「允许」</li>
-              </ol>
-              {errorMsg && !attachNotReady ? (
-                <div className="browser-placeholder-err">{errorMsg}</div>
-              ) : null}
-              <div className="browser-attach-actions">
-                <button className="btn ghost" onClick={copyInspectUrl}>
-                  {copiedInspectUrl ? '已复制地址' : '复制设置页地址'}
-                </button>
-                <button className="btn" onClick={restartBrowser}>重新连接</button>
-                <button className="btn ghost" onClick={() => switchMode('managed')}>切回独立浏览器</button>
-              </div>
-            </div>
-          ) : (
-            <div className="browser-placeholder">
-              {errorMsg ? (
-                <div className="browser-placeholder-err">{errorMsg}</div>
-              ) : (
-                <div>内置浏览器已停止</div>
-              )}
-              <button className="btn ghost" onClick={restartBrowser}>重新启动</button>
-            </div>
-          )
-        ) : tabs.length === 0 ? (
-          <div className="browser-placeholder">
-            <div>{isAttach ? '已连接本机 Chrome，当前对话还没有标签页' : '当前对话还没有打开网页'}</div>
-            <div className="browser-placeholder-hint">
-              {isAttach ? '在上方输入网址、等 AI 打开，或直接导入你已打开的标签页' : '在上方输入网址，或等 AI 打开页面'}
-            </div>
-            {isAttach ? (
-              <button className="btn ghost" onClick={openImportMenu}>导入日常 Chrome 标签页</button>
-            ) : null}
-          </div>
-        ) : null}
+        <BrowserPlaceholder
+          conn={conn}
+          starting={starting}
+          running={state.running}
+          tabCount={tabs.length}
+          isAttach={isAttach}
+          attachNotReady={attachNotReady}
+          errorMsg={errorMsg}
+          copiedInspectUrl={copiedInspectUrl}
+          onCopyInspectUrl={copyInspectUrl}
+          onRestart={restartBrowser}
+          onSwitchManaged={() => switchMode('managed')}
+          onOpenImport={openImportMenu}
+        />
       </div>
 
       {downloads.length > 0 ? (
-        <div className="browser-downloads" aria-label="下载列表">
-          {downloads.slice(0, 4).map((dl) => {
-            const done = dl.state === 'completed'
-            const canceled = dl.state === 'canceled'
-            const pct = dl.totalBytes > 0 ? Math.min(100, Math.round((dl.receivedBytes / dl.totalBytes) * 100)) : null
-            const statusText = done
-              ? (dl.totalBytes > 0 ? formatBytes(dl.totalBytes) : '已完成')
-              : canceled
-                ? '已取消'
-                : pct !== null ? `${pct}%` : formatBytes(dl.receivedBytes)
-            return (
-              <div key={dl.id} className={`browser-dl-item${done ? ' is-done' : ''}${canceled ? ' is-canceled' : ''}`}>
-                <Icon as={Download} size={ICON_XS} />
-                <button
-                  className="browser-dl-name"
-                  disabled={!done || !dl.path}
-                  title={dl.path || dl.filename}
-                  onClick={() => { if (dl.path) AgentService.OpenPath(dl.path).catch(() => {}) }}
-                >
-                  {dl.filename}
-                </button>
-                <span className="browser-dl-meta">{statusText}</span>
-                {done && dl.path ? (
-                  <button
-                    className="terminal-icon-btn"
-                    title="在文件夹中显示"
-                    aria-label="在文件夹中显示"
-                    onClick={() => AgentService.RevealPath(dl.path!).catch(() => {})}
-                  >
-                    <Icon as={FolderOpen} size={ICON_XS} />
-                  </button>
-                ) : null}
-                <button
-                  className="terminal-icon-btn"
-                  title="隐藏此条"
-                  aria-label="隐藏此条"
-                  onClick={() => send({ type: 'download', action: 'dismiss', id: dl.id })}
-                >
-                  <Icon as={X} size={ICON_XS} />
-                </button>
-              </div>
-            )
-          })}
-        </div>
+        <BrowserDownloadsBar
+          downloads={downloads}
+          onDismiss={(id) => send({ type: 'download', action: 'dismiss', id })}
+        />
       ) : null}
     </aside>
   )

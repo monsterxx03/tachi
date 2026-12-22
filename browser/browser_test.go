@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -25,7 +26,7 @@ func TestFormatAXCompactTree(t *testing.T) {
 		{NodeID: "3", Role: axValue{"textbox"}, Name: axValue{"Search"}, Value: axValue{"abc"}, BackendDOMNodeID: 200},
 		{NodeID: "4", Role: axValue{"StaticText"}, Name: axValue{"hello world"}},
 	}
-	got, refs := formatAX(nodes, detailStandard, "")
+	got, refs := formatMultiFrameAX(nodes, "", "", nil, nil, detailStandard, "")
 	wantLines := []string{
 		`page "Demo"`,
 		`- button "Run" [disabled] [e1]`,
@@ -36,7 +37,7 @@ func TestFormatAXCompactTree(t *testing.T) {
 			t.Errorf("snapshot missing %q; got:\n%s", w, got)
 		}
 	}
-	if refs["e1"] != 100 || refs["e2"] != 200 {
+	if refs["e1"].BackendDOMNodeID != 100 || refs["e2"].BackendDOMNodeID != 200 {
 		t.Errorf("refs = %v, want e1->100 e2->200", refs)
 	}
 }
@@ -53,7 +54,7 @@ func TestFormatAXNoiseReduction(t *testing.T) {
 		{NodeID: "8", Role: axValue{"StaticText"}, Name: axValue{"\ue619"}},
 		{NodeID: "9", Role: axValue{"StaticText"}, Name: axValue{"补充说明"}},
 	}
-	got, refs := formatAX(nodes, detailStandard, "")
+	got, refs := formatMultiFrameAX(nodes, "", "", nil, nil, detailStandard, "")
 	if strings.Contains(got, "LayoutTable") {
 		t.Errorf("LayoutTable wrappers should be skipped, got:\n%s", got)
 	}
@@ -69,7 +70,7 @@ func TestFormatAXNoiseReduction(t *testing.T) {
 	if !strings.Contains(got, "text: 补充说明") {
 		t.Errorf("distinct child text must be preserved, got:\n%s", got)
 	}
-	if refs["e1"] != 10 || refs["e2"] != 20 {
+	if refs["e1"].BackendDOMNodeID != 10 || refs["e2"].BackendDOMNodeID != 20 {
 		t.Errorf("refs = %v, want e1->10 e2->20", refs)
 	}
 }
@@ -1558,15 +1559,13 @@ func TestAttachModeLifecycleAndClaim(t *testing.T) {
 	if err != nil {
 		t.Fatalf("launch external chrome: %v", err)
 	}
-	defer func() {
-		_ = extCmd.Process.Kill()
-		<-extExit
-	}()
 	extConn, err := dialCDP(extWS, nil)
 	if err != nil {
+		_ = extCmd.Process.Kill()
+		<-extExit
 		t.Fatalf("dial external chrome: %v", err)
 	}
-	defer extConn.close()
+	defer closeExternalChrome(extConn, extCmd, extExit)
 
 	var userTarget struct {
 		TargetID string `json:"targetId"`
@@ -1702,15 +1701,13 @@ func TestAttachClaimKeepsUserTabInFront(t *testing.T) {
 	if err != nil {
 		t.Fatalf("launch external chrome: %v", err)
 	}
-	defer func() {
-		_ = extCmd.Process.Kill()
-		<-extExit
-	}()
 	extConn, err := dialCDP(extWS, nil)
 	if err != nil {
+		_ = extCmd.Process.Kill()
+		<-extExit
 		t.Fatalf("dial external chrome: %v", err)
 	}
-	defer extConn.close()
+	defer closeExternalChrome(extConn, extCmd, extExit)
 
 	var userTab, claimedTab struct {
 		TargetID string `json:"targetId"`
@@ -1969,6 +1966,27 @@ func TestIframeSnapshotAndInteract(t *testing.T) {
 	}
 }
 
+// closeExternalChrome shuts down a test-launched Chrome cleanly via CDP
+// Browser.close so its storage/renderer subprocesses finish exiting before
+// t.TempDir() removes the profile directory (SIGKILL alone races on Linux).
+func closeExternalChrome(conn *cdpConn, cmd *exec.Cmd, exitCh <-chan error) {
+	if conn != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = conn.callContext(ctx, "", "Browser.close", nil, nil)
+		cancel()
+		conn.close()
+	}
+	if cmd == nil {
+		return
+	}
+	select {
+	case <-exitCh:
+	case <-time.After(2 * time.Second):
+		_ = cmd.Process.Kill()
+		<-exitCh
+	}
+}
+
 // TestCoordinateClickRightClickDragAndActionCues verifies coordinate-based
 // click, rightclick, dblclick, drag, HiDPI 1:1 screenshot CSS coordinates, and
 // ActionCue notifications for agent actions.
@@ -1978,9 +1996,12 @@ func TestCoordinateClickRightClickDragAndActionCues(t *testing.T) {
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		// user-select:none mirrors real drawing/drag pads: on Linux Blink,
+		// dblclick selects an empty div range and the next mousedown+move then
+		// triggers native HTML5 dragstart, swallowing mouseup.
 		_, _ = w.Write([]byte(`<html><head><title>CanvasCoords</title></head>
 <body style="margin:0;padding:0;">
-  <div id="pad" style="position:fixed;left:40px;top:40px;width:480px;height:280px;background:#eef;"></div>
+  <div id="pad" style="position:fixed;left:40px;top:40px;width:480px;height:280px;background:#eef;user-select:none;"></div>
   <div id="log" style="position:fixed;left:0;top:330px;"></div>
   <script>
     const pad = document.getElementById('pad');

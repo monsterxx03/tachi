@@ -3,6 +3,7 @@ package browser
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -13,21 +14,21 @@ import (
 type Action struct {
 	Type      string   `json:"type"` // click | dblclick | rightclick | hover | drag | type | press | scroll | select | check | uncheck | upload | dialog | back | forward | reload
 	Ref       string   `json:"ref,omitempty"`
-	ToRef     string   `json:"to_ref,omitempty"`    // drag destination element ref
-	X         *float64 `json:"x,omitempty"`         // CSS viewport X coordinate (alternative to ref; drag start X)
-	Y         *float64 `json:"y,omitempty"`         // CSS viewport Y coordinate (alternative to ref; drag start Y)
-	ToX       *float64 `json:"to_x,omitempty"`      // drag destination CSS viewport X
-	ToY       *float64 `json:"to_y,omitempty"`      // drag destination CSS viewport Y
-	Button    string   `json:"button,omitempty"`    // click: left (default) | right | middle
-	Steps     int      `json:"steps,omitempty"`     // drag: interpolation steps (default 12)
+	ToRef     string   `json:"to_ref,omitempty"` // drag destination element ref
+	X         *float64 `json:"x,omitempty"`      // CSS viewport X coordinate (alternative to ref; drag start X)
+	Y         *float64 `json:"y,omitempty"`      // CSS viewport Y coordinate (alternative to ref; drag start Y)
+	ToX       *float64 `json:"to_x,omitempty"`   // drag destination CSS viewport X
+	ToY       *float64 `json:"to_y,omitempty"`   // drag destination CSS viewport Y
+	Button    string   `json:"button,omitempty"` // click: left (default) | right | middle
+	Steps     int      `json:"steps,omitempty"`  // drag: interpolation steps (default 12)
 	Text      string   `json:"text,omitempty"`
 	Key       string   `json:"key,omitempty"`
 	Modifiers []string `json:"modifiers,omitempty"` // press only: cmd/ctrl/shift/alt
 	Direction string   `json:"direction,omitempty"` // up | down | left | right
 	Amount    float64  `json:"amount,omitempty"`
-	Value     string   `json:"value,omitempty"` // select: option value
-	Label     string   `json:"label,omitempty"` // select: option text
-	Files     []string `json:"files,omitempty"` // upload: absolute paths on this machine
+	Value     string   `json:"value,omitempty"`  // select: option value
+	Label     string   `json:"label,omitempty"`  // select: option text
+	Files     []string `json:"files,omitempty"`  // upload: absolute paths on this machine
 	Accept    *bool    `json:"accept,omitempty"` // dialog: true=OK, false=Cancel
 }
 
@@ -133,28 +134,7 @@ func (p *Page) evaluate(expr string) (string, error) {
 }
 
 func (p *Page) evaluateCtx(ctx context.Context, expr string) (string, error) {
-	c := p.conn()
-	if c == nil {
-		return "", fmt.Errorf("browser is not running")
-	}
-	var res struct {
-		Result struct {
-			Value string `json:"value"`
-		} `json:"result"`
-		ExceptionDetails *struct {
-			Text string `json:"text"`
-		} `json:"exceptionDetails"`
-	}
-	if err := c.callContext(ctx, p.SessionID, "Runtime.evaluate", map[string]any{
-		"expression":    expr,
-		"returnByValue": true,
-	}, &res); err != nil {
-		return "", err
-	}
-	if res.ExceptionDetails != nil {
-		return "", fmt.Errorf("script error: %s", res.ExceptionDetails.Text)
-	}
-	return res.Result.Value, nil
+	return p.evaluateInSessionCtx(ctx, p.SessionID, expr)
 }
 
 // waitReady polls document.readyState until it is complete, the budget runs
@@ -208,28 +188,10 @@ func (p *Page) refreshInfo() {
 	p.mu.Unlock()
 }
 
-func (p *Page) innerText() (string, error) {
-	return p.allVisibleText()
-}
-
-func (p *Page) axNodes() ([]axNode, error) {
-	c := p.conn()
-	if c == nil {
-		return nil, fmt.Errorf("browser is not running")
-	}
-	var res struct {
-		Nodes []axNode `json:"nodes"`
-	}
-	if err := c.call(p.SessionID, "Accessibility.getFullAXTree", nil, &res); err != nil {
-		return nil, err
-	}
-	return res.Nodes, nil
-}
-
 func (p *Page) snapshot(detail, query string) (string, map[string]refTarget, error) {
 	c := p.conn()
 	if c == nil {
-		return "", nil, fmt.Errorf("browser is not running")
+		return "", nil, errBrowserNotRunning
 	}
 	mainID, _, childMetas := p.collectFrames()
 	mainNodes, err := p.axNodesForFrame(c, p.SessionID, mainID, false)
@@ -277,9 +239,9 @@ func (p *Page) lookupRef(ref string) (refTarget, error) {
 	return refTarget{}, fmt.Errorf("unknown element ref %q — take a fresh BrowserSnapshot first", ref)
 }
 
-func (p *Page) resolvePoint(ref string, x, y *float64) (float64, float64, error) {
+func (p *Page) resolvePoint(ctx context.Context, ref string, x, y *float64) (float64, float64, error) {
 	if strings.TrimSpace(ref) != "" {
-		return p.centerOfRef(strings.TrimSpace(ref))
+		return p.centerOfRef(ctx, strings.TrimSpace(ref))
 	}
 	if x != nil && y != nil {
 		return *x, *y, nil
@@ -302,7 +264,7 @@ func (p *Page) doAction(ctx context.Context, a Action) error {
 		return p.dragTarget(ctx, a)
 	case "type":
 		if strings.TrimSpace(a.Ref) != "" || (a.X != nil && a.Y != nil) {
-			x, y, err := p.resolvePoint(a.Ref, a.X, a.Y)
+			x, y, err := p.resolvePoint(ctx, a.Ref, a.X, a.Y)
 			if err != nil {
 				return err
 			}
@@ -321,7 +283,7 @@ func (p *Page) doAction(ctx context.Context, a Action) error {
 		return nil
 	case "scroll":
 		if strings.TrimSpace(a.Ref) != "" && strings.TrimSpace(a.Direction) == "" {
-			x, y, err := p.centerOfRef(strings.TrimSpace(a.Ref))
+			x, y, err := p.centerOfRef(ctx, strings.TrimSpace(a.Ref))
 			if err == nil {
 				p.emitCue(ctx, "scroll", "滚动", x, y, 0, 0)
 			}
@@ -366,7 +328,7 @@ func (p *Page) settle(ctx context.Context) {
 // Center, not top edge: scrollIntoViewIfNeeded aligns the element to the top,
 // where a fixed site header covers it and the click lands on the header instead
 // of the element.
-func (p *Page) centerOfRef(ref string) (float64, float64, error) {
+func (p *Page) centerOfRef(ctx context.Context, ref string) (float64, float64, error) {
 	if ref == "" {
 		return 0, 0, fmt.Errorf("ref is required (take a fresh BrowserSnapshot first)")
 	}
@@ -376,7 +338,7 @@ func (p *Page) centerOfRef(ref string) (float64, float64, error) {
 	}
 	c := p.conn()
 	if c == nil {
-		return 0, 0, fmt.Errorf("browser is not running")
+		return 0, 0, errBrowserNotRunning
 	}
 
 	// Scroll ancestor iframes into view first and compute their cumulative
@@ -384,17 +346,11 @@ func (p *Page) centerOfRef(ref string) (float64, float64, error) {
 	offX, offY := p.frameViewportOffset(c, target.FrameID, true)
 	inChildFrame := len(p.ancestorFrames(target.FrameID)) > 0
 
-	var resolved struct {
-		Object struct {
-			ObjectID string `json:"objectId"`
-		} `json:"object"`
-	}
-	if c.call(target.SessionID, "DOM.resolveNode", map[string]any{"backendNodeId": target.BackendDOMNodeID}, &resolved) == nil && resolved.Object.ObjectID != "" {
-		defer func() {
-			_ = c.call(target.SessionID, "Runtime.releaseObject", map[string]any{"objectId": resolved.Object.ObjectID}, nil)
-		}()
-		_ = c.call(target.SessionID, "Runtime.callFunctionOn", map[string]any{
-			"objectId":            resolved.Object.ObjectID,
+	var foundPt [2]float64
+	var gotPt bool
+	if err := p.withNodeObject(ctx, target.SessionID, target.BackendDOMNodeID, func(c *cdpConn, objectID string) error {
+		_ = c.callContext(ctx, target.SessionID, "Runtime.callFunctionOn", map[string]any{
+			"objectId":            objectID,
 			"functionDeclaration": "function(){ const el = this.scrollIntoView ? this : this.parentElement; if (el && el.scrollIntoView) el.scrollIntoView({block:'center', inline:'center', behavior:'instant'}); }",
 			"returnByValue":       true,
 		}, nil)
@@ -410,25 +366,31 @@ func (p *Page) centerOfRef(ref string) (float64, float64, error) {
 				Value string `json:"value"`
 			} `json:"result"`
 		}
-		if c.call(target.SessionID, "Runtime.callFunctionOn", map[string]any{
-			"objectId":            resolved.Object.ObjectID,
+		if c.callContext(ctx, target.SessionID, "Runtime.callFunctionOn", map[string]any{
+			"objectId":            objectID,
 			"functionDeclaration": "function(){ const el = this.getBoundingClientRect ? this : this.parentElement; if (!el || !el.getBoundingClientRect) return ''; const r = el.getBoundingClientRect(); if (r.width <= 0 || r.height <= 0) return ''; return JSON.stringify([r.left + r.width/2, r.top + r.height/2]); }",
 			"returnByValue":       true,
 		}, &rectRes) == nil && rectRes.Result.Value != "" {
-			var pt [2]float64
-			if json.Unmarshal([]byte(rectRes.Result.Value), &pt) == nil {
-				return pt[0] + offX, pt[1] + offY, nil
+			if json.Unmarshal([]byte(rectRes.Result.Value), &foundPt) == nil {
+				gotPt = true
 			}
 		}
-	} else {
-		_ = c.call(target.SessionID, "DOM.scrollIntoViewIfNeeded", map[string]any{"backendNodeId": target.BackendDOMNodeID}, nil)
+		return nil
+	}); err != nil {
+		if ctx.Err() != nil {
+			return 0, 0, ctx.Err()
+		}
+		_ = c.callContext(ctx, target.SessionID, "DOM.scrollIntoViewIfNeeded", map[string]any{"backendNodeId": target.BackendDOMNodeID}, nil)
+	}
+	if gotPt {
+		return foundPt[0] + offX, foundPt[1] + offY, nil
 	}
 	var box struct {
 		Model struct {
 			Border []float64 `json:"border"`
 		} `json:"model"`
 	}
-	if err := c.call(target.SessionID, "DOM.getBoxModel", map[string]any{"backendNodeId": target.BackendDOMNodeID}, &box); err == nil && len(box.Model.Border) >= 8 {
+	if err := c.callContext(ctx, target.SessionID, "DOM.getBoxModel", map[string]any{"backendNodeId": target.BackendDOMNodeID}, &box); err == nil && len(box.Model.Border) >= 8 {
 		q := box.Model.Border
 		cx, cy := (q[0]+q[2]+q[4]+q[6])/4, (q[1]+q[3]+q[5]+q[7])/4
 		if target.SessionID != p.SessionID {
@@ -442,60 +404,46 @@ func (p *Page) centerOfRef(ref string) (float64, float64, error) {
 
 // callOnRef resolves an element ref to a remote object in its owning CDP
 // session (main page or OOPIF) and runs fnDecl with `this` bound to it.
-func (p *Page) callOnRef(ref, fnDecl string, args ...any) (string, error) {
+func (p *Page) callOnRef(ctx context.Context, ref, fnDecl string, args ...any) (string, error) {
 	target, err := p.lookupRef(ref)
 	if err != nil {
 		return "", err
 	}
-	c := p.conn()
-	if c == nil {
-		return "", fmt.Errorf("browser is not running")
-	}
-	var resolved struct {
-		Object struct {
-			ObjectID string `json:"objectId"`
-		} `json:"object"`
-	}
-	if err := c.call(target.SessionID, "DOM.resolveNode", map[string]any{"backendNodeId": target.BackendDOMNodeID}, &resolved); err != nil {
+	var out string
+	err = p.withNodeObject(ctx, target.SessionID, target.BackendDOMNodeID, func(c *cdpConn, objectID string) error {
+		arguments := make([]map[string]any, 0, len(args))
+		for _, a := range args {
+			arguments = append(arguments, map[string]any{"value": a})
+		}
+		var res cdpEvalValueResult
+		params := map[string]any{
+			"objectId":            objectID,
+			"functionDeclaration": fnDecl,
+			"returnByValue":       true,
+		}
+		if len(arguments) > 0 {
+			params["arguments"] = arguments
+		}
+		if err := c.callContext(ctx, target.SessionID, "Runtime.callFunctionOn", params, &res); err != nil {
+			return err
+		}
+		if res.ExceptionDetails != nil {
+			return fmt.Errorf("script error: %s", res.ExceptionDetails.Text)
+		}
+		out = res.Result.Value
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, errBrowserNotRunning) || ctx.Err() != nil || strings.HasPrefix(err.Error(), "script error:") {
+			return "", err
+		}
 		return "", fmt.Errorf("element %s is gone (take a fresh BrowserSnapshot): %w", ref, err)
 	}
-	if resolved.Object.ObjectID == "" {
-		return "", fmt.Errorf("element %s is gone (take a fresh BrowserSnapshot)", ref)
-	}
-	defer func() {
-		_ = c.call(target.SessionID, "Runtime.releaseObject", map[string]any{"objectId": resolved.Object.ObjectID}, nil)
-	}()
-	arguments := make([]map[string]any, 0, len(args))
-	for _, a := range args {
-		arguments = append(arguments, map[string]any{"value": a})
-	}
-	var res struct {
-		Result struct {
-			Value string `json:"value"`
-		} `json:"result"`
-		ExceptionDetails *struct {
-			Text string `json:"text"`
-		} `json:"exceptionDetails"`
-	}
-	params := map[string]any{
-		"objectId":            resolved.Object.ObjectID,
-		"functionDeclaration": fnDecl,
-		"returnByValue":       true,
-	}
-	if len(arguments) > 0 {
-		params["arguments"] = arguments
-	}
-	if err := c.call(target.SessionID, "Runtime.callFunctionOn", params, &res); err != nil {
-		return "", err
-	}
-	if res.ExceptionDetails != nil {
-		return "", fmt.Errorf("script error: %s", res.ExceptionDetails.Text)
-	}
-	return res.Result.Value, nil
+	return out, nil
 }
 
 func (p *Page) clickTarget(ctx context.Context, ref string, xPtr, yPtr *float64, button string) error {
-	x, y, err := p.resolvePoint(ref, xPtr, yPtr)
+	x, y, err := p.resolvePoint(ctx, ref, xPtr, yPtr)
 	if err != nil {
 		return err
 	}
@@ -521,7 +469,7 @@ func (p *Page) clickTarget(ctx context.Context, ref string, xPtr, yPtr *float64,
 }
 
 func (p *Page) doubleClickTarget(ctx context.Context, ref string, xPtr, yPtr *float64) error {
-	x, y, err := p.resolvePoint(ref, xPtr, yPtr)
+	x, y, err := p.resolvePoint(ctx, ref, xPtr, yPtr)
 	if err != nil {
 		return err
 	}
@@ -536,7 +484,7 @@ func (p *Page) doubleClickTarget(ctx context.Context, ref string, xPtr, yPtr *fl
 }
 
 func (p *Page) hoverTarget(ctx context.Context, ref string, xPtr, yPtr *float64) error {
-	x, y, err := p.resolvePoint(ref, xPtr, yPtr)
+	x, y, err := p.resolvePoint(ctx, ref, xPtr, yPtr)
 	if err != nil {
 		return err
 	}
@@ -548,11 +496,11 @@ func (p *Page) hoverTarget(ctx context.Context, ref string, xPtr, yPtr *float64)
 }
 
 func (p *Page) dragTarget(ctx context.Context, a Action) error {
-	x1, y1, err := p.resolvePoint(a.Ref, a.X, a.Y)
+	x1, y1, err := p.resolvePoint(ctx, a.Ref, a.X, a.Y)
 	if err != nil {
 		return fmt.Errorf("drag start: %w", err)
 	}
-	x2, y2, err := p.resolvePoint(a.ToRef, a.ToX, a.ToY)
+	x2, y2, err := p.resolvePoint(ctx, a.ToRef, a.ToX, a.ToY)
 	if err != nil {
 		return fmt.Errorf("drag destination (to_ref or to_x/to_y): %w", err)
 	}
@@ -607,7 +555,7 @@ func (p *Page) selectRef(ctx context.Context, ref, value, label string) error {
 	if value == "" && label == "" {
 		return fmt.Errorf("select requires value or label (the option's value or visible text)")
 	}
-	out, err := p.callOnRef(ref, selectOptionFn, value, label)
+	out, err := p.callOnRef(ctx, ref, selectOptionFn, value, label)
 	if err != nil {
 		return err
 	}
@@ -634,7 +582,7 @@ const controlStateFn = `function() {
 }`
 
 func (p *Page) checkRef(ctx context.Context, ref string, want bool) error {
-	out, err := p.callOnRef(ref, controlStateFn)
+	out, err := p.callOnRef(ctx, ref, controlStateFn)
 	if err != nil {
 		return err
 	}
@@ -643,8 +591,8 @@ func (p *Page) checkRef(ctx context.Context, ref string, want bool) error {
 		Type    string `json:"type"`
 		Checked bool   `json:"checked"`
 	}
-	if err := json.Unmarshal([]byte(out), &st); err != nil {
-		return fmt.Errorf("check %s: unexpected result %q", ref, out)
+	if err := decodeJSResult("check "+ref, out, &st); err != nil {
+		return err
 	}
 	if st.Tag != "input" || (st.Type != "checkbox" && st.Type != "radio") {
 		return fmt.Errorf("element %s is not a checkbox or radio button", ref)
@@ -655,7 +603,7 @@ func (p *Page) checkRef(ctx context.Context, ref string, want bool) error {
 	if !want && st.Type == "radio" {
 		return fmt.Errorf("element %s is a radio button and cannot be unchecked; choose another option instead", ref)
 	}
-	x, y, err := p.centerOfRef(ref)
+	x, y, err := p.centerOfRef(ctx, ref)
 	if err != nil {
 		return err
 	}
@@ -680,7 +628,7 @@ func (p *Page) uploadRef(ctx context.Context, ref string, files []string) error 
 			return fmt.Errorf("upload %s: is a directory", f)
 		}
 	}
-	out, err := p.callOnRef(ref, controlStateFn)
+	out, err := p.callOnRef(ctx, ref, controlStateFn)
 	if err != nil {
 		return err
 	}
@@ -697,9 +645,9 @@ func (p *Page) uploadRef(ctx context.Context, ref string, files []string) error 
 	}
 	c := p.conn()
 	if c == nil {
-		return fmt.Errorf("browser is not running")
+		return errBrowserNotRunning
 	}
-	if err := c.call(target.SessionID, "DOM.setFileInputFiles", map[string]any{
+	if err := c.callContext(ctx, target.SessionID, "DOM.setFileInputFiles", map[string]any{
 		"files": files, "backendNodeId": target.BackendDOMNodeID,
 	}, nil); err != nil {
 		return fmt.Errorf("upload %s: %w", ref, err)
@@ -729,13 +677,13 @@ func (p *Page) scrollAt(ctx context.Context, ref string, xPtr, yPtr *float64, di
 	if xPtr != nil && yPtr != nil {
 		sx, sy = *xPtr, *yPtr
 	} else if strings.TrimSpace(ref) != "" {
-		cx, cy, err := p.centerOfRef(strings.TrimSpace(ref))
+		cx, cy, err := p.centerOfRef(ctx, strings.TrimSpace(ref))
 		if err != nil {
 			return err
 		}
 		sx, sy = cx, cy
 	} else {
-		raw, err := p.evaluate("JSON.stringify({w: innerWidth, h: innerHeight})")
+		raw, err := p.evaluateCtx(ctx, "JSON.stringify({w: innerWidth, h: innerHeight})")
 		if err != nil {
 			return err
 		}
@@ -885,61 +833,16 @@ func (p *Page) scrollAtPointJS(ctx context.Context, x, y, dx, dy float64) {
 	if ctx.Err() != nil {
 		return
 	}
-	c := p.conn()
-	if c == nil {
-		return
-	}
 	sctx, scancel := context.WithTimeout(ctx, wheelJSTimeout)
 	defer scancel()
-
-	sessionID := p.SessionID
-	curX, curY := x, y
-	var framesCollected bool
-	var childFrames []frameMeta
-
-	for depth := 0; depth < maxInspectFrameDepth; depth++ {
-		raw, err := p.evaluateInSessionCtx(sctx, sessionID, scrollAtPointExpr(curX, curY, dx, dy))
-		if err != nil || raw == "" {
-			return
-		}
-		var res struct {
-			CrossOrigin bool    `json:"crossOrigin"`
-			FrameLeft   float64 `json:"frameLeft"`
-			FrameTop    float64 `json:"frameTop"`
-			FrameSrc    string  `json:"frameSrc"`
-		}
-		if json.Unmarshal([]byte(raw), &res) != nil || !res.CrossOrigin {
-			return
-		}
-		if !p.hasFrameSessions() {
-			return
-		}
-		if !framesCollected {
-			_, _, childFrames = p.collectFrames()
-			framesCollected = true
-		}
-		child, ok := p.matchChildFrame(sctx, c, sessionID, curX, curY, res.FrameSrc, childFrames)
-		if !ok || child.SessionID == "" || child.SessionID == sessionID {
-			return
-		}
-		curX -= res.FrameLeft
-		curY -= res.FrameTop
-		sessionID = child.SessionID
-	}
+	_, _ = p.descendFrames(sctx, x, y, func(cx, cy float64) string {
+		return scrollAtPointExpr(cx, cy, dx, dy)
+	})
 }
 
 func scrollAtPointExpr(x, y, dx, dy float64) string {
 	return fmt.Sprintf(`(function(px, py, dx, dy) {
-  function deepAt(doc, x, y) {
-    let el = doc.elementFromPoint(x, y);
-    let guard = 0;
-    while (el && el.shadowRoot && guard++ < 8) {
-      const inner = el.shadowRoot.elementFromPoint(x, y);
-      if (!inner || inner === el) break;
-      el = inner;
-    }
-    return el;
-  }
+  %s
   function canScrollY(el, win, d) {
     if (!d || el.scrollHeight <= el.clientHeight + 1) return false;
     const ov = win.getComputedStyle(el).overflowY;
@@ -992,7 +895,7 @@ func scrollAtPointExpr(x, y, dx, dy float64) string {
   }
   win.scrollBy(dx, dy);
   return JSON.stringify({crossOrigin: false, target: 'window'});
-})(%g, %g, %g, %g)`, x, y, dx, dy)
+})(%g, %g, %g, %g)`, jsDeepAt, x, y, dx, dy)
 }
 
 func (p *Page) pressKey(name string) {

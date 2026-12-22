@@ -74,6 +74,27 @@
   smoke.check('项目组自己照旧在组头上说「在运行」（这一组没有取代它）',
     !!smoke.q('.proj-head:not(.is-busy) .proj-run'), heads())
 
+  // ── 3b. 折叠侧栏：列表和「进行中」分组都藏起来，入口栏自己报数 ─────────────
+  const railBtn = (cls) => smoke.q('.sidebar-rail .rail-busy-btn.' + cls)
+  const railTitle = (cls) => { const b = railBtn(cls); return (b && b.getAttribute('title')) || '' }
+  if (!smoke.click('.titlebar .sidebar-toggle')) return smoke.fail('折叠侧栏', '标题栏里的折叠按钮找不到')
+  if (!(await smoke.waitFor('.sidebar.collapsed', '侧栏折起来', 4000))) return smoke.finish()
+  if (!(await smoke.waitFor(() => (railBtn('is-run') && railBtn('is-wait') ? true : null),
+    '入口栏出现「在跑」与「在等你」的计数', 4000))) return smoke.finish()
+  smoke.check('入口栏报在跑的数量为 1', smoke.text(railBtn('is-run')) === '1', smoke.text(railBtn('is-run')))
+  smoke.check('入口栏报在等的数量为 1，且没有「还没看」那枚',
+    smoke.text(railBtn('is-wait')) === '1' && !railBtn('is-unseen'),
+    smoke.text(railBtn('is-wait')) + ' / unseen=' + !!railBtn('is-unseen'))
+  smoke.check('入口栏的两枚计数各自点出是哪个会话、在等什么',
+    railTitle('is-run').indexOf('冒烟会话') >= 0 && railTitle('is-wait').indexOf('等待你的授权') >= 0,
+    railTitle('is-run') + ' | ' + railTitle('is-wait'))
+  const railBox = railBtn('is-run').getBoundingClientRect()
+  smoke.check('入口栏的计数真的画出来了（在 44px 的入口栏内）',
+    railBox.width > 0 && railBox.height > 0 && railBox.left >= 0 && railBox.right <= 44,
+    `${railBox.width.toFixed(1)}×${railBox.height.toFixed(1)} left=${railBox.left.toFixed(1)} right=${railBox.right.toFixed(1)}`)
+  if (!smoke.click('.sidebar-rail .rail-expand')) return smoke.fail('展开侧栏', '入口栏的展开按钮找不到')
+  if (!(await smoke.waitFor(() => !smoke.q('.sidebar.collapsed'), '侧栏展开回去', 4000))) return smoke.finish()
+
   // ── 4. 这一行不承载重命名（标题编辑器只属于它自己项目组里的那一行）───────────
   second.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 60, clientY: 200 }))
   const items = await smoke.waitFor(() => (smoke.q('.ctx-menu') ? smoke.allText('.ctx-item') : null), '概览行的右键菜单出现', 5000)
@@ -133,6 +154,21 @@
     unseenRow.classList.contains('is-unseen') && !unseenRow.querySelector('.spin-dot'), unseenRow.className)
   smoke.check('此时这一组里只剩它一行',
     busyRows().length === 1 && smoke.text(busyHead().querySelector('.proj-count')) === '(1)', rowDump())
+
+  // ── 7b. 折叠侧栏：那一行是「还没看」，入口栏也只报这一枚 ─────────────────
+  if (!smoke.click('.titlebar .sidebar-toggle')) return smoke.fail('折叠侧栏', '标题栏里的折叠按钮找不到')
+  if (!(await smoke.waitFor('.sidebar.collapsed', '侧栏折起来', 4000))) return smoke.finish()
+  if (!(await smoke.waitFor(() => smoke.q('.sidebar-rail .rail-busy-btn.is-unseen'),
+    '入口栏出现「还没看」的计数', 4000))) return smoke.finish()
+  const unseenChip = smoke.q('.sidebar-rail .rail-busy-btn.is-unseen')
+  smoke.check('入口栏报「还没看」为 1，且在跑 / 在等两枚都没了',
+    smoke.text(unseenChip) === '1' && !smoke.q('.sidebar-rail .rail-busy-btn.is-run')
+      && !smoke.q('.sidebar-rail .rail-busy-btn.is-wait'), smoke.text(unseenChip))
+  smoke.check('入口栏的「还没看」点出是哪个会话',
+    (unseenChip.getAttribute('title') || '').indexOf('冒烟会话') >= 0,
+    unseenChip.getAttribute('title') || '')
+  if (!smoke.click('.sidebar-rail .rail-expand')) return smoke.fail('展开侧栏', '入口栏的展开按钮找不到')
+  if (!(await smoke.waitFor(() => !smoke.q('.sidebar.collapsed'), '侧栏展开回去', 4000))) return smoke.finish()
 
   // ── 8. 看它：清零，而这一组里再没有别人 → 整个分组消失 ─────────────────────
   const lastRow = busyRows().find((r) => sidOf(r) === s1)

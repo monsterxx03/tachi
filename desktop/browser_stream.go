@@ -86,19 +86,25 @@ func (c *browserWSConn) setScope(s string) {
 	c.scopeMu.Unlock()
 }
 
-func (c *browserWSConn) pushState(st browser.State) {
+// sendLatest delivers v on a 1-buffered channel, dropping any older unread
+// value so the consumer always sees the freshest snapshot.
+func sendLatest[T any](ch chan T, v T) {
 	select {
-	case c.stateCh <- st:
+	case ch <- v:
 	default:
 		select {
-		case <-c.stateCh:
+		case <-ch:
 		default:
 		}
 		select {
-		case c.stateCh <- st:
+		case ch <- v:
 		default:
 		}
 	}
+}
+
+func (c *browserWSConn) pushState(st browser.State) {
+	sendLatest(c.stateCh, st)
 }
 
 func (c *browserWSConn) pushHover(v any) {
@@ -106,18 +112,7 @@ func (c *browserWSConn) pushHover(v any) {
 	if err != nil {
 		return
 	}
-	select {
-	case c.hoverCh <- data:
-	default:
-		select {
-		case <-c.hoverCh:
-		default:
-		}
-		select {
-		case c.hoverCh <- data:
-		default:
-		}
-	}
+	sendLatest(c.hoverCh, data)
 }
 
 func (c *browserWSConn) sendJSON(v any) {
@@ -260,74 +255,90 @@ func (s *browserStreamServer) unregister(c *browserWSConn) int {
 	return n
 }
 
+// latestSlot holds a single coalesced latest-value message plus a 1-buffered
+// wakeup signal so high-frequency pointer streams never build a backlog.
+type latestSlot[T any] struct {
+	mu  sync.Mutex
+	val *T
+	ch  chan struct{}
+}
+
+func newLatestSlot[T any]() latestSlot[T] {
+	return latestSlot[T]{ch: make(chan struct{}, 1)}
+}
+
+func (s *latestSlot[T]) set(v T) {
+	s.mu.Lock()
+	s.val = &v
+	s.mu.Unlock()
+	select {
+	case s.ch <- struct{}{}:
+	default:
+	}
+}
+
+func (s *latestSlot[T]) merge(fn func(cur *T) T) {
+	s.mu.Lock()
+	next := fn(s.val)
+	s.val = &next
+	s.mu.Unlock()
+	select {
+	case s.ch <- struct{}{}:
+	default:
+	}
+}
+
+func (s *latestSlot[T]) pop() *T {
+	s.mu.Lock()
+	v := s.val
+	s.val = nil
+	s.mu.Unlock()
+	return v
+}
+
 // browserInputQueue serializes pointer/keyboard/resize messages off the WS read
 // loop so ws.Read never stalls waiting on browser.Manager's opMu. High-frequency
 // mouse moves are coalesced (latest wins) so a brief pause never builds a backlog.
 type browserInputQueue struct {
-	mgr     *browser.Manager
-	conn    *browserWSConn
-	events  chan browserInputMsg
-	moveMu  sync.Mutex
-	move    *browserInputMsg
-	moveCh  chan struct{}
-	wheelMu sync.Mutex
-	wheel   *browserInputMsg
-	wheelCh chan struct{}
-	hoverMu sync.Mutex
-	hover   *browserInputMsg
-	hoverCh chan struct{}
+	mgr    *browser.Manager
+	conn   *browserWSConn
+	events chan browserInputMsg
+	move   latestSlot[browserInputMsg]
+	wheel  latestSlot[browserInputMsg]
+	hover  latestSlot[browserInputMsg]
 }
 
 func newBrowserInputQueue(mgr *browser.Manager, conn *browserWSConn) *browserInputQueue {
 	return &browserInputQueue{
-		mgr:     mgr,
-		conn:    conn,
-		events:  make(chan browserInputMsg, browserInputQueueSize),
-		moveCh:  make(chan struct{}, 1),
-		wheelCh: make(chan struct{}, 1),
-		hoverCh: make(chan struct{}, 1),
+		mgr:    mgr,
+		conn:   conn,
+		events: make(chan browserInputMsg, browserInputQueueSize),
+		move:   newLatestSlot[browserInputMsg](),
+		wheel:  newLatestSlot[browserInputMsg](),
+		hover:  newLatestSlot[browserInputMsg](),
 	}
 }
 
 func (q *browserInputQueue) enqueue(msg browserInputMsg) {
-	if msg.Type == "mouse" && msg.Action == "move" {
-		m := msg
-		q.moveMu.Lock()
-		q.move = &m
-		q.moveMu.Unlock()
-		select {
-		case q.moveCh <- struct{}{}:
-		default:
-		}
+	switch {
+	case msg.Type == "mouse" && msg.Action == "move":
+		q.move.set(msg)
 		return
-	}
-	if msg.Type == "mouse" && msg.Action == "wheel" {
-		q.wheelMu.Lock()
-		if q.wheel == nil {
-			w := msg
-			q.wheel = &w
-		} else {
-			q.wheel.X = msg.X
-			q.wheel.Y = msg.Y
-			q.wheel.DeltaX += msg.DeltaX
-			q.wheel.DeltaY += msg.DeltaY
-		}
-		q.wheelMu.Unlock()
-		select {
-		case q.wheelCh <- struct{}{}:
-		default:
-		}
+	case msg.Type == "mouse" && msg.Action == "wheel":
+		q.wheel.merge(func(cur *browserInputMsg) browserInputMsg {
+			if cur == nil {
+				return msg
+			}
+			merged := *cur
+			merged.X = msg.X
+			merged.Y = msg.Y
+			merged.DeltaX += msg.DeltaX
+			merged.DeltaY += msg.DeltaY
+			return merged
+		})
 		return
-	}
-	if msg.Type == "inspect_hover" {
-		h := msg
-		q.hoverMu.Lock()
-		q.hover = &h
-		q.hoverMu.Unlock()
-		select {
-		case q.hoverCh <- struct{}{}:
-		default:
-		}
+	case msg.Type == "inspect_hover":
+		q.hover.set(msg)
 		return
 	}
 	select {
@@ -335,30 +346,6 @@ func (q *browserInputQueue) enqueue(msg browserInputMsg) {
 	default:
 		// Drop rather than stalling ws.Read if the queue is saturated.
 	}
-}
-
-func (q *browserInputQueue) popMove() *browserInputMsg {
-	q.moveMu.Lock()
-	m := q.move
-	q.move = nil
-	q.moveMu.Unlock()
-	return m
-}
-
-func (q *browserInputQueue) popWheel() *browserInputMsg {
-	q.wheelMu.Lock()
-	w := q.wheel
-	q.wheel = nil
-	q.wheelMu.Unlock()
-	return w
-}
-
-func (q *browserInputQueue) popHover() *browserInputMsg {
-	q.hoverMu.Lock()
-	h := q.hover
-	q.hover = nil
-	q.hoverMu.Unlock()
-	return h
 }
 
 func (q *browserInputQueue) run(ctx context.Context) {
@@ -380,16 +367,16 @@ func (q *browserInputQueue) run(ctx context.Context) {
 			return
 		case msg := <-q.events:
 			q.apply(ctx, msg)
-		case <-q.wheelCh:
-			if w := q.popWheel(); w != nil {
+		case <-q.wheel.ch:
+			if w := q.wheel.pop(); w != nil {
 				q.mgr.WheelContext(ctx, w.X, w.Y, w.DeltaX, w.DeltaY)
 			}
-		case <-q.moveCh:
-			if m := q.popMove(); m != nil {
+		case <-q.move.ch:
+			if m := q.move.pop(); m != nil {
 				q.mgr.MouseMoveButtonsContext(ctx, m.X, m.Y, m.Buttons)
 			}
-		case <-q.hoverCh:
-			if h := q.popHover(); h != nil {
+		case <-q.hover.ch:
+			if h := q.hover.pop(); h != nil {
 				hctx, hcancel := context.WithTimeout(browser.WithScope(ctx, q.conn.getScope()), browserInspectHoverTimeout)
 				preview, _ := q.mgr.HoverElement(hctx, h.X, h.Y)
 				hcancel()
@@ -420,11 +407,11 @@ func (q *browserInputQueue) apply(ctx context.Context, msg browserInputMsg) {
 		}
 		switch msg.Action {
 		case "down":
-			q.popMove()
+			q.move.pop()
 			m.MouseMoveButtonsContext(ctx, msg.X, msg.Y, 0)
 			m.MouseDownAtContext(ctx, msg.X, msg.Y, button, count, msg.Buttons)
 		case "up":
-			if mv := q.popMove(); mv != nil {
+			if mv := q.move.pop(); mv != nil {
 				m.MouseMoveButtonsContext(ctx, mv.X, mv.Y, mv.Buttons)
 			}
 			m.MouseUpAtContext(ctx, msg.X, msg.Y, button, count, msg.Buttons)
@@ -691,6 +678,18 @@ func (s *browserStreamServer) handleWS(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 
+	panel := &browserPanelSession{
+		ctx:          ctx,
+		mgr:          s.mgr,
+		resolveScope: s.resolve,
+		persistMode:  s.persistMode,
+		conn:         conn,
+		inputQ:       inputQ,
+		startBrowser: startBrowser,
+		runNav:       runNav,
+		log:          log,
+	}
+
 	// Reader: dispatches every message without blocking on browser.Manager's opMu
 	// so heartbeats, frame acks, tab switches and closes always land immediately.
 	for {
@@ -702,7 +701,7 @@ func (s *browserStreamServer) handleWS(w http.ResponseWriter, r *http.Request) {
 		if typ != websocket.MessageText {
 			continue
 		}
-		handleBrowserPanelInput(ctx, s.mgr, s.resolve, s.persistMode, conn, inputQ, startBrowser, runNav, log, data)
+		panel.handleInput(data)
 	}
 }
 
@@ -731,18 +730,20 @@ type browserInputMsg struct {
 	ID         string   `json:"id"`
 }
 
-func handleBrowserPanelInput(
-	parent context.Context,
-	m *browser.Manager,
-	resolveScope func(string) string,
-	persistMode func(browser.Mode),
-	conn *browserWSConn,
-	inputQ *browserInputQueue,
-	startBrowser func(),
-	runNav func(string, func(context.Context) error),
-	log *logger.Logger,
-	data []byte,
-) {
+type browserPanelSession struct {
+	ctx          context.Context
+	mgr          *browser.Manager
+	resolveScope func(string) string
+	persistMode  func(browser.Mode)
+	conn         *browserWSConn
+	inputQ       *browserInputQueue
+	startBrowser func()
+	runNav       func(string, func(context.Context) error)
+	log          *logger.Logger
+}
+
+func (p *browserPanelSession) handleInput(data []byte) {
+	parent, m, conn := p.ctx, p.mgr, p.conn
 	var msg browserInputMsg
 	if json.Unmarshal(data, &msg) != nil {
 		return
@@ -754,27 +755,27 @@ func handleBrowserPanelInput(
 		conn.notifyAck()
 	case "scope":
 		resolved := strings.TrimSpace(msg.Scope)
-		if resolveScope != nil {
-			resolved = resolveScope(resolved)
+		if p.resolveScope != nil {
+			resolved = p.resolveScope(resolved)
 		}
 		conn.setScope(resolved)
 		conn.pushState(m.StateForScope(resolved))
 		msg.Scope = resolved
-		inputQ.enqueue(msg)
+		p.inputQ.enqueue(msg)
 	case "mode":
 		mode := browser.ParseMode(msg.Mode)
 		go func() {
 			m.SetMode(mode)
-			if persistMode != nil {
-				persistMode(mode)
+			if p.persistMode != nil {
+				p.persistMode(mode)
 			}
 			if parent.Err() != nil {
 				return
 			}
-			startBrowser()
+			p.startBrowser()
 		}()
 	case "reconnect":
-		startBrowser()
+		p.startBrowser()
 	case "refresh_stream":
 		go m.RefreshScreencast()
 	case "mute":
@@ -811,7 +812,7 @@ func handleBrowserPanelInput(
 			dctx, dcancel := context.WithTimeout(browser.WithScope(parent, scope), browserInputTimeout)
 			defer dcancel()
 			if err := m.HandleDialog(dctx, accept, text); err != nil && parent.Err() == nil {
-				log.Warn(parent, "browser ws: dialog action failed", "conn_id", conn.id, "accept", accept, "err", err)
+				p.log.Warn(parent, "browser ws: dialog action failed", "conn_id", conn.id, "accept", accept, "err", err)
 				conn.sendJSON(map[string]any{"type": "error", "message": err.Error()})
 			}
 		}()
@@ -820,7 +821,7 @@ func handleBrowserPanelInput(
 			m.DismissDownload(msg.ID)
 		}
 	case "resize", "mouse", "key", "text", "copy", "cut", "inspect_hover":
-		inputQ.enqueue(msg)
+		p.inputQ.enqueue(msg)
 	case "inspect_pick":
 		x, y, scope := msg.X, msg.Y, conn.getScope()
 		go func() {
@@ -831,7 +832,7 @@ func handleBrowserPanelInput(
 				return
 			}
 			if err != nil {
-				log.Warn(parent, "browser ws: inspect pick failed", "conn_id", conn.id, "err", err)
+				p.log.Warn(parent, "browser ws: inspect pick failed", "conn_id", conn.id, "err", err)
 				conn.sendJSONReliable(parent, map[string]any{"type": "error", "message": err.Error()})
 				return
 			}
@@ -839,23 +840,23 @@ func handleBrowserPanelInput(
 		}()
 	case "nav":
 		url, scope := msg.URL, conn.getScope()
-		runNav("nav", func(ctx context.Context) error {
+		p.runNav("nav", func(ctx context.Context) error {
 			_, err := m.Open(browser.WithScope(ctx, scope), url, false)
 			return err
 		})
 	case "back":
 		scope := conn.getScope()
-		runNav("back", func(ctx context.Context) error {
+		p.runNav("back", func(ctx context.Context) error {
 			return m.Back(browser.WithScope(ctx, scope))
 		})
 	case "forward":
 		scope := conn.getScope()
-		runNav("forward", func(ctx context.Context) error {
+		p.runNav("forward", func(ctx context.Context) error {
 			return m.Forward(browser.WithScope(ctx, scope))
 		})
 	case "reload":
 		scope := conn.getScope()
-		runNav("reload", func(ctx context.Context) error {
+		p.runNav("reload", func(ctx context.Context) error {
 			return m.Reload(browser.WithScope(ctx, scope))
 		})
 	case "tab":
@@ -877,10 +878,10 @@ func handleBrowserPanelInput(
 			}
 			dur := time.Since(t0)
 			if err != nil && parent.Err() == nil {
-				log.Warn(parent, "browser ws: tab action failed", "conn_id", conn.id, "action", action, "tab_id", id, "duration", dur.Round(time.Millisecond).String(), "err", err)
+				p.log.Warn(parent, "browser ws: tab action failed", "conn_id", conn.id, "action", action, "tab_id", id, "duration", dur.Round(time.Millisecond).String(), "err", err)
 				conn.sendJSON(map[string]any{"type": "error", "message": err.Error()})
 			} else if dur >= browserSlowOpLogThreshold {
-				log.Info(parent, "browser ws: slow tab action", "conn_id", conn.id, "action", action, "tab_id", id, "duration", dur.Round(time.Millisecond).String())
+				p.log.Info(parent, "browser ws: slow tab action", "conn_id", conn.id, "action", action, "tab_id", id, "duration", dur.Round(time.Millisecond).String())
 			}
 		}()
 	}

@@ -1,6 +1,7 @@
 package browser
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -275,22 +276,6 @@ func (p *Page) frameElementBox(c *cdpConn, parentSession string, backendID int) 
 	if c == nil || parentSession == "" || backendID <= 0 {
 		return 0, 0, 0, 0, false
 	}
-	var resolved struct {
-		Object struct {
-			ObjectID string `json:"objectId"`
-		} `json:"object"`
-	}
-	if err := c.call(parentSession, "DOM.resolveNode", map[string]any{"backendNodeId": backendID}, &resolved); err != nil || resolved.Object.ObjectID == "" {
-		return 0, 0, 0, 0, false
-	}
-	defer func() {
-		_ = c.call(parentSession, "Runtime.releaseObject", map[string]any{"objectId": resolved.Object.ObjectID}, nil)
-	}()
-	var res struct {
-		Result struct {
-			Value string `json:"value"`
-		} `json:"result"`
-	}
 	const fn = `function(){
 		if (!this || !this.getBoundingClientRect) return '';
 		const r = this.getBoundingClientRect();
@@ -302,15 +287,23 @@ func (p *Page) frameElementBox(c *cdpConn, parentSession string, backendID int) 
 		const pt = parseFloat(cs.paddingTop) || 0;
 		return JSON.stringify([r.left + bl + pl, r.top + bt + pt, r.width, r.height]);
 	}`
-	if err := c.call(parentSession, "Runtime.callFunctionOn", map[string]any{
-		"objectId":            resolved.Object.ObjectID,
-		"functionDeclaration": fn,
-		"returnByValue":       true,
-	}, &res); err != nil || res.Result.Value == "" {
-		return 0, 0, 0, 0, false
-	}
 	var box [4]float64
-	if json.Unmarshal([]byte(res.Result.Value), &box) != nil {
+	err := p.withNodeObject(context.Background(), parentSession, backendID, func(c *cdpConn, objectID string) error {
+		var res struct {
+			Result struct {
+				Value string `json:"value"`
+			} `json:"result"`
+		}
+		if err := c.call(parentSession, "Runtime.callFunctionOn", map[string]any{
+			"objectId":            objectID,
+			"functionDeclaration": fn,
+			"returnByValue":       true,
+		}, &res); err != nil || res.Result.Value == "" {
+			return fmt.Errorf("frame box unavailable")
+		}
+		return json.Unmarshal([]byte(res.Result.Value), &box)
+	})
+	if err != nil {
 		return 0, 0, 0, 0, false
 	}
 	return box[0], box[1], box[2], box[3], true
@@ -440,52 +433,25 @@ func frameLabel(meta frameMeta) string {
 
 // evaluateInSession evaluates expr in sessionID and returns its string value.
 func (p *Page) evaluateInSession(sessionID, expr string) (string, error) {
-	c := p.conn()
-	if c == nil {
-		return "", fmt.Errorf("browser is not running")
-	}
-	var res struct {
-		Result struct {
-			Value string `json:"value"`
-		} `json:"result"`
-		ExceptionDetails *struct {
-			Text string `json:"text"`
-		} `json:"exceptionDetails"`
-	}
-	if err := c.call(sessionID, "Runtime.evaluate", map[string]any{
-		"expression":    expr,
-		"returnByValue": true,
-	}, &res); err != nil {
-		return "", err
-	}
-	if res.ExceptionDetails != nil {
-		return "", fmt.Errorf("script error: %s", res.ExceptionDetails.Text)
-	}
-	return res.Result.Value, nil
+	return p.evaluateInSessionCtx(context.Background(), sessionID, expr)
 }
 
-// allVisibleText returns visible text from the top-level document plus any
-// visible same-origin and cross-origin child iframes.
-func (p *Page) allVisibleText() (string, error) {
-	const textWithSameOriginFramesJS = `(function(){
+var textWithSameOriginFramesJS = fmt.Sprintf(`(function(){
 		const parts = [];
 		const walk = (doc, depth) => {
 			if (!doc || depth > 4) return;
 			const t = doc.body ? (doc.body.innerText || '').trim() : '';
 			if (t) parts.push(t);
-			for (const f of doc.querySelectorAll('iframe')) {
-				try {
-					const r = f.getBoundingClientRect();
-					if (r.width < 2 || r.height < 2) continue;
-					if (f.contentDocument) walk(f.contentDocument, depth + 1);
-				} catch (e) {}
-			}
+			%s
 		};
 		walk(document, 0);
 		return parts.join('\n\n');
-	})()`
+	})()`, jsWalkSameOriginIframes)
 
-	mainText, err := p.evaluate(textWithSameOriginFramesJS)
+// allVisibleText returns visible text from the top-level document plus any
+// visible same-origin and cross-origin child iframes.
+func (p *Page) allVisibleText(ctx context.Context) (string, error) {
+	mainText, err := p.evaluateCtx(ctx, textWithSameOriginFramesJS)
 	if err != nil {
 		return "", err
 	}
@@ -497,20 +463,16 @@ func (p *Page) allVisibleText() (string, error) {
 	if strings.TrimSpace(mainText) != "" {
 		b.WriteString(mainText)
 	}
-	seenSess := map[string]bool{p.SessionID: true}
-	for _, cf := range children {
-		if cf.SessionID == "" || seenSess[cf.SessionID] {
-			continue
-		}
-		seenSess[cf.SessionID] = true
-		sub, err := p.evaluateInSession(cf.SessionID, textWithSameOriginFramesJS)
+	p.forEachChildSession(children, func(cf frameMeta) bool {
+		sub, err := p.evaluateInSessionCtx(ctx, cf.SessionID, textWithSameOriginFramesJS)
 		if err != nil || strings.TrimSpace(sub) == "" {
-			continue
+			return true
 		}
 		if b.Len() > 0 {
 			b.WriteString("\n\n")
 		}
 		fmt.Fprintf(&b, "[iframe %s]\n%s", frameLabel(cf), strings.TrimSpace(sub))
-	}
+		return true
+	})
 	return b.String(), nil
 }
