@@ -501,7 +501,7 @@ func (m *Manager) closeLocked() {
 		exited := false
 		if exitCh != nil {
 			select {
-			case <-exitCh:
+			case <-exitCh: //nolint:errcheck // only that it exited matters, not its exit error
 				exited = true
 			case <-time.After(2 * time.Second):
 			}
@@ -510,7 +510,7 @@ func (m *Manager) closeLocked() {
 			_ = cmd.Process.Kill()
 			if exitCh != nil {
 				select {
-				case <-exitCh:
+				case <-exitCh: //nolint:errcheck // the exit error is irrelevant: we killed it
 				case <-time.After(1 * time.Second):
 				}
 			}

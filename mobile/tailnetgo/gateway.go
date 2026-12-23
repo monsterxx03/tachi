@@ -58,14 +58,14 @@ func startGateway(dial dialFunc) (*gateway, error) {
 		ForceAttemptHTTP2: false,
 	}
 	proxy := &httputil.ReverseProxy{
-		// Director (not Rewrite): the handler has already rewritten URL.Path to the
-		// target's path and stashed the target in the context; all that is left is to
-		// point the outgoing request at the tailnet destination.
-		Director: func(req *http.Request) {
-			target, _ := req.Context().Value(targetKey{}).(string)
-			req.URL.Scheme = "http"
-			req.URL.Host = target
-			req.Host = target
+		// Rewrite (not the deprecated Director): the handler has already rewritten
+		// URL.Path to the target's path and stashed the destination in the context;
+		// all that is left is to point the outgoing request at the tailnet host.
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			target, _ := pr.In.Context().Value(targetKey{}).(string)
+			pr.Out.URL.Scheme = "http"
+			pr.Out.URL.Host = target
+			pr.Out.Host = target
 		},
 		Transport: tr,
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {

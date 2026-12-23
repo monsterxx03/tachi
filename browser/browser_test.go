@@ -1890,8 +1890,7 @@ func TestIframeSnapshotAndInteract(t *testing.T) {
 	// cross-site (triggering real OOPIF site isolation).
 	crossURL := strings.Replace(crossSrv.URL, "127.0.0.1", "localhost", 1)
 
-	var mainSrv *httptest.Server
-	mainSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mainSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		if r.URL.Path == "/same" {
 			_, _ = w.Write([]byte(`<html><head><title>SameFrame</title></head>

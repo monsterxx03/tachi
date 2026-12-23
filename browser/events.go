@@ -215,7 +215,9 @@ func (m *Manager) handleEvent(sessionID, method string, params json.RawMessage) 
 				v.(*Page).recordDialogNote(fmt.Sprintf("alert: %q", truncRunes(p.Message, 200)))
 			}
 			if c := m.conn.Load(); c != nil {
-				go c.call(sessionID, "Page.handleJavaScriptDialog", map[string]any{"accept": true}, nil)
+				go func() {
+					_ = c.call(sessionID, "Page.handleJavaScriptDialog", map[string]any{"accept": true}, nil)
+				}()
 			}
 			return
 		}

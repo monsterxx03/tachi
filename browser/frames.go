@@ -431,11 +431,6 @@ func frameLabel(meta frameMeta) string {
 	return "embedded frame"
 }
 
-// evaluateInSession evaluates expr in sessionID and returns its string value.
-func (p *Page) evaluateInSession(sessionID, expr string) (string, error) {
-	return p.evaluateInSessionCtx(context.Background(), sessionID, expr)
-}
-
 var textWithSameOriginFramesJS = fmt.Sprintf(`(function(){
 		const parts = [];
 		const walk = (doc, depth) => {
