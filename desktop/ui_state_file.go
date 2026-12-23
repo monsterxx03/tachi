@@ -64,8 +64,10 @@ type uiState struct {
 	// derived from the room there is, and the setter refuses a hand-edited value no layout could
 	// honour (validFileTreeWidth, filetree.go).
 	FileTreeWidth int `json:"fileTreeWidth,omitempty"`
-	// TerminalPanelWidth is the right-side terminal panel width in CSS pixels (0 = default).
-	TerminalPanelWidth int `json:"terminalPanelWidth,omitempty"`
+	// WidePanelWidth is the shared width of the right-side wide panels (the built-in browser and
+	// the terminal) in CSS pixels (0 = default). ONE value on purpose: switching between the two
+	// must not move the column edge.
+	WidePanelWidth int `json:"widePanelWidth,omitempty"`
 	// TerminalFontSize is the terminal grid's font size in CSS pixels (0 = never touched, use the
 	// stylesheet's default 12px). Same bargain as ReadingFontScale: the webview owns the live
 	// value (and the boot script paints it before first frame), while desktop_ui.json keeps the

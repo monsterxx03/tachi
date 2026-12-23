@@ -14,20 +14,9 @@ import type {
 } from '../bindings/github.com/monsterxx03/tachi/browser/models'
 import { AgentService } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import { Icon, ICON_SM, ICON_XS } from './icons'
-import { clampPanelWidth as clampSharedWidth, copyText, fmtBytes, imeActive, widePanelRoom } from './lib'
+import { clampPanelWidth as clampSharedWidth, copyText, fmtBytes, imeActive, widePanelRoom, WIDE_PANEL_KEY_STEP, WIDE_PANEL_MIN_WIDTH } from './lib'
 import { IS_MAC, isMod } from './platform'
 
-// Width bounds for the right-side browser panel. Unlike narrow reader panels
-// (file tree / preview), real web pages often need more than half the window,
-// so the browser panel only reserves a compact minimum width for the chat
-// column instead of locking to 50% / 560px (which leaves zero drag room at the
-// default 1200px window size).
-const BROWSER_PANEL_DEFAULT_WIDTH = 560
-const BROWSER_PANEL_MIN_WIDTH = 320
-const BROWSER_PANEL_MAX_WIDTH = 1600
-const BROWSER_CHAT_MIN_WIDTH = 320
-const BROWSER_PANEL_KEY_STEP = 24
-const BROWSER_WIDTH_STORAGE_KEY = 'tachi.browserPanelWidth'
 const RESIZE_DEBOUNCE_MS = 100
 const INSPECT_HOVER_THROTTLE_MS = 60
 const INSPECT_PICK_TIMEOUT_MS = 10000
@@ -36,20 +25,8 @@ const HEARTBEAT_INTERVAL_MS = 10000
 const HEARTBEAT_TIMEOUT_MS = 5000
 const CHROME_REMOTE_DEBUG_URL = 'chrome://inspect/#remote-debugging'
 
-const clampPanelWidth = (px: number, room: number) => clampSharedWidth(px, room, BROWSER_PANEL_MIN_WIDTH)
-const panelRoom = () => widePanelRoom(BROWSER_PANEL_MIN_WIDTH, BROWSER_PANEL_MAX_WIDTH, BROWSER_CHAT_MIN_WIDTH)
-
-function loadStoredWidth(): number {
-  try {
-    const raw = Number(localStorage.getItem(BROWSER_WIDTH_STORAGE_KEY))
-    if (Number.isFinite(raw) && raw >= BROWSER_PANEL_MIN_WIDTH && raw <= BROWSER_PANEL_MAX_WIDTH) return raw
-  } catch { /* an unreadable preference just means the default */ }
-  return BROWSER_PANEL_DEFAULT_WIDTH
-}
-
-function storeWidth(px: number) {
-  try { localStorage.setItem(BROWSER_WIDTH_STORAGE_KEY, String(px)) } catch { /* best effort */ }
-}
+const clampPanelWidth = (px: number, room: number) => clampSharedWidth(px, room, WIDE_PANEL_MIN_WIDTH)
+const panelRoom = () => widePanelRoom()
 
 type BrowserMode = 'managed' | 'attach'
 type ConnPhase = 'connecting' | 'open' | 'reconnecting'
@@ -672,12 +649,17 @@ function BrowserDownloadsBar({
 export function BrowserPanel({
   sessionId,
   otherWaiting,
+  width,
+  onResizeCommit,
   onSelectSession,
   onPickElement,
   onClose,
 }: {
   sessionId: string
   otherWaiting?: BrowserWaitingItem | null
+  /** The shared wide-panel width (App persists it; the browser and the terminal keep the same one). */
+  width: number
+  onResizeCommit: (px: number) => void
   onSelectSession?: (sessionId: string) => void
   onPickElement?: (source: string, text: string, image?: PickedElementImage) => void
   onClose: () => void
@@ -693,7 +675,6 @@ export function BrowserPanel({
   const [address, setAddress] = useState('')
   const [cues, setCues] = useState<RenderedCue[]>([])
   const [pick, setPick] = useState<PickState>(IDLE_PICK)
-  const [width, setWidth] = useState(loadStoredWidth)
   const [room, setRoom] = useState(panelRoom)
   const [dragging, setDragging] = useState(false)
   const shownWidth = clampPanelWidth(width, room)
@@ -843,9 +824,7 @@ export function BrowserPanel({
     const onUp = () => {
       detach()
       setDragging(false)
-      const w = Math.round(latest)
-      setWidth(w)
-      storeWidth(w)
+      onResizeCommit(Math.round(latest))
       // Send one resize to Chrome now that the drag has settled.
       requestAnimationFrame(() => flushViewport())
     }
@@ -853,16 +832,14 @@ export function BrowserPanel({
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
     window.addEventListener('pointercancel', onUp)
-  }, [flushViewport])
+  }, [flushViewport, onResizeCommit])
 
   const onResizerKey = useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
     e.preventDefault()
-    const delta = e.key === 'ArrowLeft' ? BROWSER_PANEL_KEY_STEP : -BROWSER_PANEL_KEY_STEP
-    const w = clampPanelWidth(shownWidth + delta, panelRoom())
-    setWidth(w)
-    storeWidth(w)
-  }, [shownWidth])
+    const delta = e.key === 'ArrowLeft' ? WIDE_PANEL_KEY_STEP : -WIDE_PANEL_KEY_STEP
+    onResizeCommit(clampPanelWidth(shownWidth + delta, panelRoom()))
+  }, [shownWidth, onResizeCommit])
 
   const coords = useCallback((e: { clientX: number; clientY: number }) => {
     const cv = canvasRef.current

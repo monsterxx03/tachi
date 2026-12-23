@@ -19,7 +19,7 @@ import type {
   CommandVO, CronJobVO, RemoteAgentsVO, RemoteAskVO, RemoteAttachmentVO, RemoteContextPartVO, RemoteCronRowVO, RemoteHostVO, RemoteMCPRowVO, RemoteMessageVO, RemotePanelsVO, RemoteProviderVO, RemoteSessionVO, RemoteSnapshotVO, RemoteUploadVO,
 } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import type { Question } from '../bindings/github.com/monsterxx03/tachi/agent/tools'
-import { actOnKey, buildTurns, copyText, fmtCredit, fmtDur, fmtShare, fmtTime, humanize, imeActive, parsePlanArgs, tpsTier } from './lib'
+import { actOnKey, buildTurns, copyText, fmtCredit, fmtDur, fmtShare, fmtTime, humanize, imeActive, parsePlanArgs, tpsTier, WIDE_PANEL_DEFAULT_WIDTH, WIDE_PANEL_MIN_WIDTH } from './lib'
 import { IS_MAC, MOD_KEY, isMod } from './platform'
 import type { Message, PermissionDecision, PermissionRequest } from './types'
 import type { SessionMessage } from './types'
@@ -33,7 +33,7 @@ import { clampMenu, usePopoverPosition } from './popover'
 import { TurnPart } from './parts'
 import { appendPartDelta, finishNotice, finishToolPart, processLiveText, pushPart, turnView, updateToolPart, type IndexedPart } from './transcript'
 import { Icon, ICON_MD, ICON_SM, ICON_XS } from './icons'
-import { TerminalPanel, TERMINAL_PANEL_DEFAULT_WIDTH, TERMINAL_PANEL_MIN_WIDTH } from './terminal'
+import { TerminalPanel } from './terminal'
 import { remoteTerminalBackend } from './terminalapi'
 import { buildDraftModelText } from './drafteditor'
 import { MarkdownBlock } from './markdown'
@@ -513,9 +513,9 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
   const [terminalWidth, setTerminalWidth] = useState(() => {
     try {
       const saved = Number(localStorage.getItem(TERMINAL_WIDTH_KEY))
-      if (saved >= TERMINAL_PANEL_MIN_WIDTH) return saved
+      if (saved >= WIDE_PANEL_MIN_WIDTH) return saved
     } catch { /* private mode: default width */ }
-    return TERMINAL_PANEL_DEFAULT_WIDTH
+    return WIDE_PANEL_DEFAULT_WIDTH
   })
   const [waitingTerminal, setWaitingTerminal] = useState<{ name: string; reason: string } | null>(null)
   const [hasLiveTerminal, setHasLiveTerminal] = useState(false)

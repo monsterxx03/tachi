@@ -10,7 +10,7 @@ import {
   type PermissionRequest,
   type SessionItem,
 } from './types'
-import { buildTurns, copyText, cronMarkLabel, fmtCredit, fmtDur, fmtRowWhen, fmtTime, imeActive, parsePlanArgs, planAllDone, planToInlineData, tpsTier, actOnKey, sessionGroups, sessionGroupKey, rewindTargetForMessage, latestSessionOf, newestOf, looseMembers, nextSessionAfter, LOOSE_LABEL, LOOSE_GROUP_KEY, BUSY_LABEL, BUSY_GROUP_KEY, managedLabel, managedChip, managedReadOnlyNote, type InlinePlanData, type SessionRow, type SessionGroup } from './lib'
+import { buildTurns, copyText, cronMarkLabel, fmtCredit, fmtDur, fmtRowWhen, fmtTime, imeActive, parsePlanArgs, planAllDone, planToInlineData, tpsTier, actOnKey, sessionGroups, sessionGroupKey, rewindTargetForMessage, latestSessionOf, newestOf, looseMembers, nextSessionAfter, LOOSE_LABEL, LOOSE_GROUP_KEY, BUSY_LABEL, BUSY_GROUP_KEY, managedLabel, managedChip, managedReadOnlyNote, WIDE_PANEL_DEFAULT_WIDTH, type InlinePlanData, type SessionRow, type SessionGroup } from './lib'
 import { lastAssistantIndex, savedPlanPart, turnView, answerTextOf, processLiveText, type IndexedPart } from './transcript'
 import {
   AttentionPill, ContextMeter, CacheRing, ProcessStrip, UserBubble, TurnMenu, MCPPanel, AgentsPanel, AskForm, PermissionForm,
@@ -26,7 +26,7 @@ import { MarkdownBlock, UserImageStrip } from './markdown'
 import { TurnDiffOverlay } from './diff'
 import { CronPage, CronPanel } from './cron'
 import { TasksPanel, taskKey } from './tasks'
-import { TerminalPanel, TERMINAL_PANEL_DEFAULT_WIDTH } from './terminal'
+import { TerminalPanel } from './terminal'
 import { BrowserPanel, type BrowserWaitingItem } from './browserpanel'
 import { OneOffPanel, useOneOffs, oneOffRunLabel, oneOffRunningLabel, ONE_OFF_PANEL_DEFAULT_WIDTH, type OneOffFocus } from './oneoff'
 import { FileTreePanel, FILE_TREE_DEFAULT_WIDTH } from './filetree'
@@ -1215,7 +1215,9 @@ function App() {
   // the preview hands the slot back to it. `null` = no preview.
   const [preview, setPreview] = useState<PreviewTarget | null>(null)
   const [previewWidth, setPreviewWidth] = useState(PREVIEW_PANEL_DEFAULT_WIDTH)
-  const [terminalWidth, setTerminalWidth] = useState(TERMINAL_PANEL_DEFAULT_WIDTH)
+  // The right-side wide panels (built-in browser and terminal) share ONE width: switching
+  // between them must not move the column edge. Persisted in desktop_ui.json (widePanelWidth).
+  const [widePanelWidth, setWidePanelWidth] = useState(WIDE_PANEL_DEFAULT_WIDTH)
   // Per-session terminal tab memory: switching to another conversation and back lands on the
   // tab the reader was on instead of the first one. The selected name is derived from the
   // current session, so a session switch repaints with its remembered tab in the same render.
@@ -1266,7 +1268,7 @@ function App() {
         // the UI, so this only settles what a hand-edited file asked for.
         if (st?.fileTreeOpen) { setFileTreeOpen(true); setOneoffOpen(false) }
         if (st?.fileTreeWidth) setFileTreeWidth(st.fileTreeWidth)
-        if (st?.terminalPanelWidth) setTerminalWidth(st.terminalPanelWidth)
+        if (st?.widePanelWidth) setWidePanelWidth(st.widePanelWidth)
         if (st?.filePreviewPanelWidth) setPreviewWidth(st.filePreviewPanelWidth)
       })
       .catch(() => { /* an unreadable preference just means the defaults */ })
@@ -1326,9 +1328,9 @@ function App() {
       AgentService.SetOneOffPanelOpen(false).catch(() => {})
     }
   }, [setSelectedTerminal])
-  const commitTerminalWidth = useCallback((px: number) => {
-    setTerminalWidth(px)
-    AgentService.SetTerminalPanelWidth(px).catch(() => {})
+  const commitWidePanelWidth = useCallback((px: number) => {
+    setWidePanelWidth(px)
+    AgentService.SetWidePanelWidth(px).catch(() => {})
   }, [])
   const commitPreviewWidth = useCallback((px: number) => {
     setPreviewWidth(px)
@@ -4508,6 +4510,8 @@ function App() {
           <BrowserPanel
             sessionId={currentId}
             otherWaiting={otherBrowserWaiting}
+            width={widePanelWidth}
+            onResizeCommit={commitWidePanelWidth}
             onSelectSession={(sid) => { void clickSession(sid) }}
             onPickElement={!managedSession ? (source, text, image) => {
               composer.insertQuote(source, text)
@@ -4541,8 +4545,8 @@ function App() {
             sessionId={currentId}
             selectedName={selectedTerminal}
             onSelectName={setSelectedTerminal}
-            width={terminalWidth}
-            onResizeCommit={commitTerminalWidth}
+            width={widePanelWidth}
+            onResizeCommit={commitWidePanelWidth}
             onStopProcess={async (name) => {
               if (!currentId) return
               await AgentService.StopSessionTerminal(currentId, name)

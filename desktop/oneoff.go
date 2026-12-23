@@ -421,9 +421,10 @@ type UIStateVO struct {
 	// 0 means "never changed".
 	ReadingFontScale int `json:"readingFontScale,omitempty"`
 	// FileTreeOpen / FileTreeWidth are the file-tree column's half of the same preferences.
-	FileTreeOpen       bool `json:"fileTreeOpen"`
-	FileTreeWidth      int  `json:"fileTreeWidth,omitempty"`
-	TerminalPanelWidth int  `json:"terminalPanelWidth,omitempty"`
+	FileTreeOpen  bool `json:"fileTreeOpen"`
+	FileTreeWidth int  `json:"fileTreeWidth,omitempty"`
+	// WidePanelWidth is the shared width of the right-side browser/terminal panels; 0 means "never dragged".
+	WidePanelWidth int `json:"widePanelWidth,omitempty"`
 	// TerminalFontSize is the terminal grid's font size in CSS pixels; 0 means "never changed".
 	TerminalFontSize int `json:"terminalFontSize,omitempty"`
 	// FilePreviewPanelWidth is the right-hand file preview column's width; 0 means "never dragged".
@@ -439,7 +440,7 @@ func (s *AgentService) GetUIState() UIStateVO {
 		ReadingFontScale:      st.ReadingFontScale,
 		FileTreeOpen:          st.FileTreeOpen,
 		FileTreeWidth:         st.FileTreeWidth,
-		TerminalPanelWidth:    st.TerminalPanelWidth,
+		WidePanelWidth:        st.WidePanelWidth,
 		TerminalFontSize:      st.TerminalFontSize,
 		FilePreviewPanelWidth: st.FilePreviewPanelWidth,
 	}

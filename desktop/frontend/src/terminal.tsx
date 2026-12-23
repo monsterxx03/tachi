@@ -18,7 +18,7 @@ import {
 import { localTerminalBackend, type TerminalBackend } from './terminalapi'
 import { FindBar, FindButton, useFind } from './find'
 import { Icon, ICON_SM, ICON_XS } from './icons'
-import { clampPanelWidth as clampSharedWidth, copyText, imeActive, widePanelRoom } from './lib'
+import { clampPanelWidth as clampSharedWidth, copyText, imeActive, widePanelRoom, WIDE_PANEL_KEY_STEP, WIDE_PANEL_MIN_WIDTH } from './lib'
 import { IS_MAC, isMod, MOD_KEY } from './platform'
 import { SelectionAsk } from './selask'
 import { keyEventToTerminalBytes, normalizeTerminalPaste, shouldLetBrowserHandle } from './termkeys'
@@ -44,14 +44,6 @@ const MOUSE_MOD_ALT = 4
 const MOUSE_MOD_SUPER = 8
 const WHEEL_STEP_PX = 40
 
-// Width bounds mirrored by desktop/agent_terminal.go (terminalPanelMinWidth / MaxWidth).
-// Uses the same wide-panel rule as the built-in browser: up to 1600px, reserving a
-// compact 320px floor for the chat column instead of capping at 50% / 560px.
-export const TERMINAL_PANEL_DEFAULT_WIDTH = 440
-export const TERMINAL_PANEL_MIN_WIDTH = 320
-const TERMINAL_PANEL_MAX_WIDTH = 1600
-const TERMINAL_CHAT_MIN_WIDTH = 320
-const TERMINAL_PANEL_KEY_STEP = 24
 const MAX_AI_QUOTE_LINES = 120
 const MAX_AI_QUOTE_CHARS = 8000
 
@@ -99,8 +91,8 @@ interface CellMetrics {
   viewH: number
 }
 
-const panelRoom = () => widePanelRoom(TERMINAL_PANEL_MIN_WIDTH, TERMINAL_PANEL_MAX_WIDTH, TERMINAL_CHAT_MIN_WIDTH)
-const clampPanelWidth = (px: number, room: number) => clampSharedWidth(px, room, TERMINAL_PANEL_MIN_WIDTH)
+const panelRoom = () => widePanelRoom()
+const clampPanelWidth = (px: number, room: number) => clampSharedWidth(px, room, WIDE_PANEL_MIN_WIDTH)
 const clampInt = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v))
 
 function trimTerminalQuote(plain: string): string {
@@ -1022,10 +1014,10 @@ export const TerminalPanel = memo(function TerminalPanel({
     const maxW = panelRoom()
     if (e.key === 'ArrowLeft') {
       e.preventDefault()
-      onResizeCommit(clampPanelWidth(shownWidth + TERMINAL_PANEL_KEY_STEP, maxW))
+      onResizeCommit(clampPanelWidth(shownWidth + WIDE_PANEL_KEY_STEP, maxW))
     } else if (e.key === 'ArrowRight') {
       e.preventDefault()
-      onResizeCommit(clampPanelWidth(shownWidth - TERMINAL_PANEL_KEY_STEP, maxW))
+      onResizeCommit(clampPanelWidth(shownWidth - WIDE_PANEL_KEY_STEP, maxW))
     }
   }, [shownWidth, onResizeCommit])
 

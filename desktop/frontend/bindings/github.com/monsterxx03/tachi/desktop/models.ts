@@ -2596,7 +2596,11 @@ export interface UIStateVO {
      */
     "fileTreeOpen": boolean;
     "fileTreeWidth"?: number;
-    "terminalPanelWidth"?: number;
+
+    /**
+     * WidePanelWidth is the shared width of the right-side browser/terminal panels; 0 means "never dragged".
+     */
+    "widePanelWidth"?: number;
 
     /**
      * TerminalFontSize is the terminal grid's font size in CSS pixels; 0 means "never changed".

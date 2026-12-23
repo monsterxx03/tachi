@@ -1079,15 +1079,24 @@ export function panelRoom(min: number, max: number): number {
   return Math.max(min, Math.min(max, content - keep))
 }
 
-// widePanelRoom is panelRoom for interactive workspaces (browser, terminal) that
-// genuinely benefit from taking more than half the window: it only reserves a
-// compact floor for the chat column instead of the 50% / 560px reader cap.
-export function widePanelRoom(min: number, max: number, chatMin = 320): number {
-  if (typeof window === 'undefined') return max
+// The right-side wide panels — the built-in browser and the terminal — share ONE width:
+// one preference (desktop_ui.json's widePanelWidth, mirrored by desktop/panel_width.go),
+// one set of bounds, so switching between the two never moves the column edge. Unlike
+// narrow reader panels (file tree / preview), they genuinely benefit from taking more
+// than half the window, so the room only reserves a compact floor for the chat column
+// instead of the 50% / 560px reader cap (which leaves zero drag room at 1200px).
+export const WIDE_PANEL_DEFAULT_WIDTH = 560
+export const WIDE_PANEL_MIN_WIDTH = 320
+export const WIDE_PANEL_MAX_WIDTH = 1600
+export const WIDE_PANEL_KEY_STEP = 24
+const WIDE_PANEL_CHAT_MIN_WIDTH = 320
+
+export function widePanelRoom(): number {
+  if (typeof window === 'undefined') return WIDE_PANEL_MAX_WIDTH
   const sidebar = document.querySelector('.sidebar')
   const used = sidebar ? sidebar.getBoundingClientRect().width : 0
   const content = window.innerWidth - used
-  return Math.max(min, Math.min(max, Math.floor(content - chatMin)))
+  return Math.max(WIDE_PANEL_MIN_WIDTH, Math.min(WIDE_PANEL_MAX_WIDTH, Math.floor(content - WIDE_PANEL_CHAT_MIN_WIDTH)))
 }
 
 // clampPanelWidth limits a requested width to the room there is. The result is DISPLAY-ONLY: what

@@ -1686,20 +1686,20 @@ export function SetTerminalFontSize(px: number): $CancellablePromise<void> {
 }
 
 /**
- * SetTerminalPanelWidth remembers the right-side terminal panel width in
- * desktop_ui.json, refusing out-of-bounds values.
- */
-export function SetTerminalPanelWidth(px: number): $CancellablePromise<void> {
-    return $Call.ByID(1425695534, px);
-}
-
-/**
  * SetThinkingLevel sets the active session's thinking level. "default"/""
  * means DON'T set it — follow the provider's own default; "none" disables
  * thinking. Persisted to the session's metadata.
  */
 export function SetThinkingLevel(level: string): $CancellablePromise<string> {
     return $Call.ByID(2835565002, level);
+}
+
+/**
+ * SetWidePanelWidth remembers the shared width of the right-side browser and
+ * terminal panels in desktop_ui.json, refusing out-of-bounds values.
+ */
+export function SetWidePanelWidth(px: number): $CancellablePromise<void> {
+    return $Call.ByID(192063957, px);
 }
 
 /**

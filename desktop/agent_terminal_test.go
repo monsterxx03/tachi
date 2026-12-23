@@ -11,7 +11,6 @@ import (
 
 	"github.com/monsterxx03/tachi/agent"
 	"github.com/monsterxx03/tachi/agent/tools"
-	"github.com/monsterxx03/tachi/config"
 	"github.com/monsterxx03/tachi/pkg/termvt"
 	"github.com/monsterxx03/tachi/session"
 	"github.com/stretchr/testify/require"
@@ -72,23 +71,6 @@ func TestTerminalBindings_EmptyAndLiveAndArchived(t *testing.T) {
 	require.Equal(t, "ok", svc.DismissSessionTerminal("s1", "dev"))
 	require.Empty(t, svc.ListSessionTerminals("s1"))
 	require.Nil(t, svc.GetTerminalSnapshot("s1", "dev"))
-}
-
-func TestTerminalPanelWidthBounds(t *testing.T) {
-	config.SetBaseDir(t.TempDir())
-	svc := &AgentService{}
-
-	svc.SetTerminalPanelWidth(480)
-	require.Equal(t, 480, svc.GetUIState().TerminalPanelWidth)
-
-	for _, bad := range []int{0, 100, terminalPanelMinWidth - 1, terminalPanelMaxWidth + 1, -10} {
-		svc.SetTerminalPanelWidth(bad)
-		require.Equal(t, 480, svc.GetUIState().TerminalPanelWidth)
-	}
-	svc.SetTerminalPanelWidth(terminalPanelMinWidth)
-	require.Equal(t, terminalPanelMinWidth, svc.GetUIState().TerminalPanelWidth)
-	svc.SetTerminalPanelWidth(terminalPanelMaxWidth)
-	require.Equal(t, terminalPanelMaxWidth, svc.GetUIState().TerminalPanelWidth)
 }
 
 func TestTerminalBindings_WriteInputAndPrivacy(t *testing.T) {

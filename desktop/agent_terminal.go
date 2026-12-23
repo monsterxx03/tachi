@@ -30,9 +30,6 @@ const (
 	maxTermCols = 400
 	minTermRows = 5
 	maxTermRows = 200
-
-	terminalPanelMinWidth = 320
-	terminalPanelMaxWidth = 1600
 )
 
 // TerminalEntryVO is one selectable terminal in a session's terminal panel.
@@ -462,25 +459,6 @@ func (s *AgentService) SetInputMethod(mode string) {
 		return
 	}
 	platformSetInputMethod(mode)
-}
-
-func validTerminalPanelWidth(px int) bool {
-	return px >= terminalPanelMinWidth && px <= terminalPanelMaxWidth
-}
-
-// SetTerminalPanelWidth remembers the right-side terminal panel width in
-// desktop_ui.json, refusing out-of-bounds values.
-func (s *AgentService) SetTerminalPanelWidth(px int) {
-	if !validTerminalPanelWidth(px) {
-		return
-	}
-	updateUIState(func(st *uiState) bool {
-		if st.TerminalPanelWidth == px {
-			return false
-		}
-		st.TerminalPanelWidth = px
-		return true
-	})
 }
 
 func (d *desktopApp) bindTerminalUpdates(a *agent.AIAgent, sm *session.Manager, fallbackID string) {
