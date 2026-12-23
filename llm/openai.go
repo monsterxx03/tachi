@@ -318,6 +318,10 @@ func (p *OpenAIProvider) CreateChat(ctx context.Context, messages []Message, too
 		})
 	}
 
+	if p.isDeepSeek() {
+		recoverDSMLFromResponse(ctx, response, tools)
+	}
+
 	return response, nil
 }
 
@@ -368,6 +372,11 @@ func (p *OpenAIProvider) CreateChatStream(ctx context.Context, messages []Messag
 	}
 
 	ch := make(chan StreamEvent, 32)
+	var dsmlFilter *dsmlStreamFilter
+	if len(tools) > 0 && p.isDeepSeek() {
+		dsmlFilter = newDSMLStreamFilter(tools)
+	}
+
 	go func() {
 		defer close(ch)
 		defer stream.Close()
@@ -378,15 +387,21 @@ func (p *OpenAIProvider) CreateChatStream(ctx context.Context, messages []Messag
 		for {
 			resp, err := stream.Recv()
 			if errors.Is(err, io.EOF) {
+				if dsmlFilter != nil {
+					dsmlFilter.Finish(ctx, &lastFinishReason, ch)
+				}
 				ch <- StreamEvent{Type: StreamEventDone, FinishReason: lastFinishReason, Usage: lastUsage}
 				return
 			}
 			if err != nil {
+				if dsmlFilter != nil {
+					dsmlFilter.FlushAll(ch)
+				}
 				ch <- StreamEvent{Type: StreamEventError, Error: err}
 				return
 			}
 
-			emitOpenAIStreamChunk(resp, &lastFinishReason, &lastUsage, ch)
+			emitOpenAIStreamChunk(resp, &lastFinishReason, &lastUsage, dsmlFilter, ch)
 		}
 	}()
 
@@ -395,7 +410,7 @@ func (p *OpenAIProvider) CreateChatStream(ctx context.Context, messages []Messag
 
 // emitOpenAIStreamChunk converts a single streamed chunk into StreamEvents,
 // tracking the rolling finish reason and usage.
-func emitOpenAIStreamChunk(resp openai.ChatCompletionStreamResponse, lastFinishReason *string, lastUsage **Usage, ch chan<- StreamEvent) {
+func emitOpenAIStreamChunk(resp openai.ChatCompletionStreamResponse, lastFinishReason *string, lastUsage **Usage, dsmlFilter *dsmlStreamFilter, ch chan<- StreamEvent) {
 	// Capture usage from the last chunk (when stream_options.include_usage is set)
 	if resp.Usage != nil {
 		usage := &Usage{
@@ -419,14 +434,26 @@ func emitOpenAIStreamChunk(resp openai.ChatCompletionStreamResponse, lastFinishR
 	choice := resp.Choices[0]
 	delta := choice.Delta
 
+	if len(delta.ToolCalls) > 0 && dsmlFilter != nil {
+		dsmlFilter.OnStructuredToolCall(ch)
+	}
+
 	// Emit reasoning_content from streaming deltas as thinking events
 	// (o1/o3/o4, DeepSeek reasoning models, etc.)
 	if delta.ReasoningContent != "" {
-		ch <- StreamEvent{Type: StreamEventThinkingDelta, ThinkingDelta: delta.ReasoningContent}
+		if dsmlFilter != nil {
+			dsmlFilter.FeedThinking(delta.ReasoningContent, ch)
+		} else {
+			ch <- StreamEvent{Type: StreamEventThinkingDelta, ThinkingDelta: delta.ReasoningContent}
+		}
 	}
 
 	if delta.Content != "" {
-		ch <- StreamEvent{Type: StreamEventTextDelta, TextDelta: delta.Content}
+		if dsmlFilter != nil {
+			dsmlFilter.FeedText(delta.Content, ch)
+		} else {
+			ch <- StreamEvent{Type: StreamEventTextDelta, TextDelta: delta.Content}
+		}
 	}
 
 	for _, tc := range delta.ToolCalls {
@@ -454,9 +481,11 @@ func emitOpenAIStreamChunk(resp openai.ChatCompletionStreamResponse, lastFinishR
 
 	if choice.FinishReason != "" {
 		*lastFinishReason = string(choice.FinishReason)
-		ch <- StreamEvent{
-			Type:         StreamEventMessageDelta,
-			FinishReason: *lastFinishReason,
+		if dsmlFilter == nil || !dsmlFilter.DeferFinish() {
+			ch <- StreamEvent{
+				Type:         StreamEventMessageDelta,
+				FinishReason: *lastFinishReason,
+			}
 		}
 	}
 }
