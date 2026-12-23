@@ -284,6 +284,16 @@ func (a *AIAgent) executeToolCallsParallel(ctx context.Context, rs *RunState, to
 				notes[i] = n
 			}
 
+			// Computer-use gate (red line + per-app approval). Refusals are a tool result fed
+			// back to the LLM; the turn carries on.
+			if r, handled, err := a.checkComputerPermission(subCtx, tc, ch); err != nil {
+				results[i] = tools.ToolResult{Status: tools.ToolResultError, Err: err}
+				return
+			} else if handled {
+				results[i] = r
+				return
+			}
+
 			// Fire tool_call hook before parallel invocation
 			hookFired[i] = true
 			a.dispatchEvent(ctx, hooks.EventToolCall, hooks.Payload{
@@ -337,7 +347,7 @@ func (a *AIAgent) executeToolCallsParallel(ctx context.Context, rs *RunState, to
 			}
 		}
 
-		toolMsg := llm.Message{Role: "tool", ToolCallID: tc.ID}
+		toolMsg := llm.Message{Role: "tool", ToolCallID: tc.ID, Name: tc.Function.Name}
 		// The permission note goes to the EVENT ONLY, never into the model's
 		// message — the same rule and the same reasons the sequential path gives.
 		note := ""
@@ -505,6 +515,16 @@ func (a *AIAgent) executeToolCallsSequential(ctx context.Context, rs *RunState, 
 			}
 		}
 		if !handled {
+			// Computer-use gate (red line + per-app approval). Same position as the other
+			// gates: before the hook and the invoke, so a refusal is a tool result fed back
+			// to the LLM.
+			var policyErr error
+			tr, handled, policyErr = a.checkComputerPermission(subCtx, tc, ch)
+			if policyErr != nil {
+				return nil, policyErr
+			}
+		}
+		if !handled {
 			// Fire tool_call hook after permission check but before execution,
 			// so every tool_call is paired with a tool_result.
 			a.dispatchEvent(ctx, hooks.EventToolCall, hooks.Payload{
@@ -636,7 +656,7 @@ func (a *AIAgent) executeToolCallsSequential(ctx context.Context, rs *RunState, 
 			note = "\n\n" + noteLine
 		}
 
-		toolMsg := llm.Message{Role: "tool", ToolCallID: tc.ID}
+		toolMsg := llm.Message{Role: "tool", ToolCallID: tc.ID, Name: tc.Function.Name}
 		if tr.Status == tools.ToolResultError {
 			toolMsg.Content = "Error: " + tr.Err.Error()
 			toolMsg.IsError = true

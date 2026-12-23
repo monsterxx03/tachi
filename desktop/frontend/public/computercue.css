@@ -1,0 +1,45 @@
+/* ── 点击前的高亮圈 ───────────────────────────────────────────────────────────
+   The page a fourth window loads (main.tsx picks it by its query string; the window
+   is desktop/computer_bar.go's cue). Transparent, ignores mouse events, shown for
+   240ms at the point a synthetic click is about to land. */
+
+html.is-computercue,
+html.is-computercue body {
+  background: transparent;
+}
+
+html.is-computercue #root {
+  height: 100vh;
+}
+
+.computer-cue {
+  height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.computer-cue-ring {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 2px solid var(--accent-2);
+  box-shadow: 0 0 10px 2px var(--accent-2), inset 0 0 6px var(--accent-2);
+  animation: computer-cue-pulse 0.5s ease-out both;
+}
+
+@keyframes computer-cue-pulse {
+  0% {
+    transform: scale(0.7);
+    opacity: 0.9;
+  }
+  70% {
+    transform: scale(1.2);
+    opacity: 0.35;
+  }
+  100% {
+    transform: scale(1.25);
+    opacity: 0;
+  }
+}

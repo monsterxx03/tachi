@@ -660,3 +660,18 @@
   color: var(--amber);
 }
 .mobile-pair-ok { font-size: var(--fs-label); color: var(--accent-2); }
+
+/* ── 电脑操作：系统权限卡 ───────────────────────────────────────────────────── */
+.computer-card-recheck { margin-left: 10px; }
+.computer-card-rows { display: grid; gap: 10px; margin-top: 12px; }
+.computer-card-row {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+}
+.computer-card-name { font-size: var(--fs-label); color: var(--text-faint); }
+.computer-card-why { font-size: var(--fs-label); color: var(--text); line-height: 1.5; }
+.computer-card-state { display: flex; align-items: center; gap: 8px; font-size: var(--fs-label); }
+.computer-card-ok { color: var(--accent-2); }
+.computer-card-missing { color: var(--red); }

@@ -28,19 +28,6 @@ const (
 	windowHotkeyEnv     = "TACHI_WINDOW_HOTKEY"
 )
 
-// hotkeySymbols spells the modifiers the way a Mac menu does. Wails' own spelling ("Cmd+Ctrl+T") is
-// what gets registered and stored; only the label is translated.
-var hotkeySymbols = map[string]string{
-	"cmd":     "⌘",
-	"command": "⌘",
-	"ctrl":    "⌃",
-	"control": "⌃",
-	"option":  "⌥",
-	"alt":     "⌥",
-	"shift":   "⇧",
-	"space":   "空格",
-}
-
 // windowHotkey is the shortcut this run will try to bind, or "" for none.
 func windowHotkey() string {
 	if fromEnv := strings.TrimSpace(os.Getenv(windowHotkeyEnv)); fromEnv != "" {
@@ -52,17 +39,6 @@ func windowHotkey() string {
 		return strings.TrimSpace(*stored)
 	}
 	return defaultWindowHotkey
-}
-
-// hotkeyLabel renders an accelerator for a menu (⌘⌃T).
-func hotkeyLabel(hotkey string) string {
-	parts := strings.Split(hotkey, "+")
-	for i, part := range parts {
-		if symbol, ok := hotkeySymbols[strings.ToLower(strings.TrimSpace(part))]; ok {
-			parts[i] = symbol
-		}
-	}
-	return strings.Join(parts, "")
 }
 
 // installWindowHotkey binds the key, once the app is up.

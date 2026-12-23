@@ -1,0 +1,183 @@
+package computer
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+)
+
+func noWatch(t *testing.T) {
+	t.Helper()
+	old := watchEnabled
+	watchEnabled = false
+	t.Cleanup(func() { watchEnabled = old })
+}
+
+func TestControlLifecycle(t *testing.T) {
+	noWatch(t)
+	var seen []State
+	SetObserver(func(st State) { seen = append(seen, st) })
+	defer SetObserver(nil)
+
+	BeginOperation(Window{App: "Notes"})
+	if st := CurrentState(); !st.Active || st.App != "Notes" {
+		t.Fatalf("after BeginOperation: %+v", st)
+	}
+	SetAction("正在点击…")
+	if st := CurrentState(); st.Action != "正在点击…" {
+		t.Fatalf("SetAction: %+v", st)
+	}
+
+	Pause("测试暂停")
+	if st := CurrentState(); !st.Paused || st.PauseReason != "测试暂停" {
+		t.Fatalf("Pause: %+v", st)
+	}
+	done := make(chan error, 1)
+	go func() { done <- WaitWhilePaused(context.Background()) }()
+	select {
+	case err := <-done:
+		t.Fatalf("WaitWhilePaused returned while paused: %v", err)
+	case <-time.After(30 * time.Millisecond):
+	}
+	Resume()
+	if err := <-done; err != nil {
+		t.Fatalf("after Resume: %v", err)
+	}
+	if CurrentState().Paused {
+		t.Fatal("still paused after Resume")
+	}
+
+	Pause("again")
+	done2 := make(chan error, 1)
+	go func() { done2 <- WaitWhilePaused(context.Background()) }()
+	time.Sleep(20 * time.Millisecond)
+	Stop()
+	if err := <-done2; !errors.Is(err, ErrStopped) {
+		t.Fatalf("after Stop: %v, want ErrStopped", err)
+	}
+
+	EndOperation()
+	if st := CurrentState(); st.Active || st.Paused || st.Action != "" || !st.Lingering {
+		t.Fatalf("after EndOperation: %+v (want inactive but lingering)", st)
+	}
+	// 余辉到期（直接触发当前代次的计时器）才真正清空。
+	ctl.mu.Lock()
+	gen := ctl.lingerGen
+	ctl.mu.Unlock()
+	expireLinger(gen)
+	if st := CurrentState(); st.Active || st.Lingering || st.App != "" {
+		t.Fatalf("after linger expiry: %+v", st)
+	}
+	if len(seen) == 0 {
+		t.Error("observer was never told about any change")
+	}
+}
+
+func TestPauseStopWhenIdleAreNoops(t *testing.T) {
+	noWatch(t)
+	Pause("x")
+	Stop()
+	if st := CurrentState(); st.Paused || st.Active {
+		t.Errorf("idle state changed by Pause/Stop: %+v", st)
+	}
+}
+
+func TestWaitWhilePausedHonoursContext(t *testing.T) {
+	noWatch(t)
+	BeginOperation(Window{App: "X"})
+	defer EndOperation()
+	Pause("paused")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := WaitWhilePaused(ctx); !errors.Is(err, context.Canceled) {
+		t.Errorf("WaitWhilePaused(cancelled) = %v, want context.Canceled", err)
+	}
+}
+
+func TestCorrectCarriesSentence(t *testing.T) {
+	noWatch(t)
+	BeginOperation(Window{App: "X"})
+	defer EndOperation()
+	Pause("paused")
+
+	done := make(chan error, 1)
+	go func() { done <- WaitWhilePaused(context.Background()) }()
+	time.Sleep(20 * time.Millisecond)
+	Correct("  点左边那个按钮  ")
+	select {
+	case err := <-done:
+		var corr *Correction
+		if !errors.As(err, &corr) || corr.Text != "点左边那个按钮" {
+			t.Fatalf("WaitWhilePaused = %v, want Correction with the trimmed text", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Correct did not wake the waiter")
+	}
+	if st := CurrentState(); st.Paused || st.Handoff {
+		t.Errorf("correction should clear the paused flags: %+v", st)
+	}
+}
+
+func TestCorrectWhenIdleIsNoop(t *testing.T) {
+	noWatch(t)
+	Correct("nobody is waiting")
+	if st := CurrentState(); st.Active || st.Paused {
+		t.Errorf("idle state changed by Correct: %+v", st)
+	}
+	if err := WaitWhilePaused(context.Background()); err != nil {
+		t.Errorf("an idle Correct leaked into the next wait: %v", err)
+	}
+}
+
+func TestSecondOperationIsRefused(t *testing.T) {
+	noWatch(t)
+	if !BeginOperation(Window{App: "A"}) {
+		t.Fatal("first BeginOperation was refused")
+	}
+	defer EndOperation()
+	if BeginOperation(Window{App: "B"}) {
+		t.Fatal("a second operation must be refused while one is running")
+	}
+	if BeginHandoff(Window{App: "B"}, "p") {
+		t.Fatal("a handoff must be refused while an operation is running")
+	}
+	if st := CurrentState(); st.App != "A" {
+		t.Errorf("the refused begin must not touch the running state: %+v", st)
+	}
+	EndOperation()
+	if !BeginOperation(Window{App: "B"}) {
+		t.Fatal("lease should be free again after EndOperation")
+	}
+}
+
+func TestTouchKeepsLingeringAcrossCalls(t *testing.T) {
+	noWatch(t)
+	BeginOperation(Window{App: "Notes", Title: "N"})
+	EndOperation()
+	if st := CurrentState(); !st.Lingering || st.App != "Notes" {
+		t.Fatalf("after EndOperation: %+v", st)
+	}
+	// 快照/列窗口再来一声：续上余辉并更新 app。
+	w := Window{App: "Notes", Title: "N", ID: 7}
+	Touch(&w)
+	if st := CurrentState(); !st.Lingering || st.App != "Notes" || st.Window.ID != 7 {
+		t.Fatalf("after Touch: %+v", st)
+	}
+	Touch(nil)
+	if !CurrentState().Lingering {
+		t.Fatal("Touch(nil) must keep the lingering state")
+	}
+	ctl.mu.Lock()
+	gen := ctl.lingerGen
+	ctl.mu.Unlock()
+	expireLinger(gen)
+	if st := CurrentState(); st.Lingering || st.App != "" {
+		t.Fatalf("after linger expiry: %+v", st)
+	}
+	// 空闲时 Touch(nil) 不会凭空把浮条叫出来。
+	Touch(nil)
+	if CurrentState().Lingering {
+		t.Fatal("Touch(nil) while idle must not start a lingering strip")
+	}
+}

@@ -14,18 +14,18 @@ import (
 // Tool name constants. Use these instead of string literals to avoid typos
 // and enable compile-time checking when filtering or comparing tool names.
 const (
-	ToolNameAskUser    = "AskUserQuestion"
-	ToolNameSubAgent   = "SubAgent"
-	ToolNameBash       = "Bash"
-	ToolNameRead       = "ReadFile"
-	ToolNameWrite      = "WriteFile"
-	ToolNameEdit       = "EditFile"
-	ToolNameGlob       = "Glob"
-	ToolNameGrep       = "Grep"
-	ToolNameWebSearch  = "WebSearch"
-	ToolNameWebFetch   = "WebFetch"
-	ToolNameSkill      = "Skill"
-	ToolNameSendFile   = "SendFile"
+	ToolNameAskUser      = "AskUserQuestion"
+	ToolNameSubAgent     = "SubAgent"
+	ToolNameBash         = "Bash"
+	ToolNameRead         = "ReadFile"
+	ToolNameWrite        = "WriteFile"
+	ToolNameEdit         = "EditFile"
+	ToolNameGlob         = "Glob"
+	ToolNameGrep         = "Grep"
+	ToolNameWebSearch    = "WebSearch"
+	ToolNameWebFetch     = "WebFetch"
+	ToolNameSkill        = "Skill"
+	ToolNameSendFile     = "SendFile"
 	ToolNameSavePlan     = "SavePlan"
 	ToolNameNotifyUser   = "NotifyUser"
 	ToolNameReadTerminal = "ReadTerminal"
@@ -37,6 +37,12 @@ const (
 	ToolNameBrowserTabs     = "BrowserTabs"
 	ToolNameBrowserWait     = "BrowserWait"
 	ToolNameBrowserEval     = "BrowserEval"
+
+	// macOS computer-use tools (agent/tools/computer.go)
+	ToolNameComputerListWindows = "ComputerListWindows"
+	ToolNameComputerSnapshot    = "ComputerSnapshot"
+	ToolNameComputerAct         = "ComputerAct"
+	ToolNameComputerHandoff     = "ComputerHandoff"
 )
 
 // PropertySchema defines a single property in the schema

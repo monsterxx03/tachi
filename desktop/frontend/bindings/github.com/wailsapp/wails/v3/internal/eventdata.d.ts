@@ -24,6 +24,8 @@ declare module "@wailsio/runtime" {
             "agent:filedrop": main$0.FileDropEvent;
             "agent:sessions_changed": string;
             "agent:state": main$0.AgentState;
+            "computer:bar": main$0.ComputerBarStateVO;
+            "computer:cue": string;
             "launcher:changed": string;
             "launcher:open": string;
             "ui:open_session": string;

@@ -1,0 +1,180 @@
+package tools
+
+import (
+	"bytes"
+	"context"
+	"image"
+	"image/color"
+	"image/png"
+	"strings"
+	"testing"
+
+	"github.com/monsterxx03/tachi/computer"
+)
+
+func TestFormatComputerWindowsFilters(t *testing.T) {
+	wins := []computer.Window{
+		{ID: 1, App: "Notes", Bundle: "com.apple.Notes", Title: "My Note", Layer: 0, OnScreen: true,
+			X: 0, Y: 30, Width: 800, Height: 600},
+		{ID: 2, App: "1Password", Bundle: "com.1password.1password", Title: "Vault", Layer: 0, OnScreen: true},
+		{ID: 3, App: "控制中心", Bundle: "com.apple.controlcenter", Title: "Battery", Layer: 25, OnScreen: true},
+		{ID: 4, App: "Hidden", Bundle: "com.example.hidden", Title: "Hidden", Layer: 0, OnScreen: false},
+	}
+	out := formatComputerWindows(wins, nil)
+	if !strings.Contains(out, "window_id=1") || !strings.Contains(out, `"My Note"`) {
+		t.Errorf("the standard window is missing:\n%s", out)
+	}
+	if strings.Contains(out, "1Password") || strings.Contains(out, "Vault") {
+		t.Errorf("a red-line app must not appear:\n%s", out)
+	}
+	if strings.Contains(out, "Battery") || strings.Contains(out, "Hidden") {
+		t.Errorf("non-layer-0 / off-screen windows must not be listed:\n%s", out)
+	}
+	if !strings.Contains(out, "1 other window(s) are not listed") {
+		t.Errorf("hidden count missing:\n%s", out)
+	}
+}
+
+func TestFormatComputerWindowsEmpty(t *testing.T) {
+	if got := formatComputerWindows(nil, nil); got != "No application windows are on screen." {
+		t.Errorf("empty = %q", got)
+	}
+}
+
+func TestFormatComputerWindowsRespectsConfiguredDeny(t *testing.T) {
+	wins := []computer.Window{
+		{ID: 1, App: "Notes", Bundle: "com.apple.Notes", Title: "N", Layer: 0, OnScreen: true},
+	}
+	if out := formatComputerWindows(wins, []string{"com.apple.Notes"}); strings.Contains(out, "window_id=1") {
+		t.Errorf("a configured deny list must drop the window:\n%s", out)
+	}
+}
+
+func TestFormatComputerTree(t *testing.T) {
+	yes := true
+	win := computer.Window{ID: 7, App: "Notes", Bundle: "com.apple.Notes", Title: "Doc",
+		X: 0, Y: 30, Width: 800, Height: 600}
+	wt := &computer.WindowTree{
+		Title: "Doc",
+		Root: &computer.Node{
+			Role: "AXWindow", Subrole: "AXStandardWindow", Title: "Doc", Enabled: &yes,
+			Children: []*computer.Node{
+				{Role: "AXButton", Title: "Save", Enabled: &yes,
+					Actions: []string{"AXPress"},
+					Bounds:  &computer.Bounds{X: 10, Y: 40, Width: 60, Height: 24}},
+				{Role: "AXTextField", Value: "hello\nworld"},
+			},
+		},
+		Nodes: 3,
+	}
+	out := formatComputerTree(win, wt)
+	for _, want := range []string{
+		`Window: Notes — "Doc"`, "window_id=7",
+		"Accessibility tree (3 nodes):",
+		`AXWindow/AXStandardWindow "Doc"`,
+		`  AXButton "Save" @10,40 60x24 actions=[AXPress]`,
+		`  AXTextField "hello world"`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("tree output missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestFormatComputerTreeTruncatedNote(t *testing.T) {
+	win := computer.Window{ID: 1, App: "X"}
+	wt := &computer.WindowTree{Truncated: true, Nodes: computer.DefaultMaxNodes,
+		Root: &computer.Node{Role: "AXWindow"}}
+	out := formatComputerTree(win, wt)
+	if !strings.Contains(out, "truncated at 400 nodes") {
+		t.Errorf("truncation must be said out loud:\n%s", out)
+	}
+}
+
+func TestFormatComputerTextDedupesAndSkipsChrome(t *testing.T) {
+	win := computer.Window{ID: 3, App: "Notes", Title: "Doc"}
+	wt := &computer.WindowTree{Title: "Doc", Root: &computer.Node{
+		Role: "AXWindow",
+		Children: []*computer.Node{
+			{Role: "AXStaticText", Value: "Hello"},
+			{Role: "AXStaticText", Value: "Hello"},
+			{Role: "AXButton", Title: "OK"},
+			{Role: "AXGroup", Description: "not text"},
+		},
+	}}
+	out := formatComputerText(win, wt)
+	if strings.Count(out, "Hello") != 1 {
+		t.Errorf("consecutive duplicates should collapse:\n%s", out)
+	}
+	if !strings.Contains(out, "OK") {
+		t.Errorf("button label should be visible text:\n%s", out)
+	}
+	if strings.Contains(out, "not text") {
+		t.Errorf("a non-text role must not leak into the text dump:\n%s", out)
+	}
+}
+
+func TestOneLine(t *testing.T) {
+	if got := oneLine("a\n  b\tc", 100); got != "a b c" {
+		t.Errorf("oneLine = %q", got)
+	}
+	if got := oneLine("abcdef", 3); got != "abc…" {
+		t.Errorf("oneLine cut = %q", got)
+	}
+}
+
+func fptr(v float64) *float64 { return &v }
+
+func TestRunComputerActionValidation(t *testing.T) {
+	win := computer.Window{ID: 1, X: 0, Y: 30, Width: 400, Height: 300}
+	cases := []computerAction{
+		{Type: "click"},
+		{Type: "click", Button: "side", X: fptr(1), Y: fptr(1)},
+		{Type: "click", Count: 3, X: fptr(1), Y: fptr(1)},
+		{Type: "type"},
+		{Type: "key"},
+		{Type: "scroll"},
+		{Type: "drag", X: fptr(1), Y: fptr(1)},
+		{Type: "nope"},
+	}
+	for _, a := range cases {
+		if _, err := runComputerAction(context.Background(), win, a); err == nil {
+			t.Errorf("action %+v: expected an error", a)
+		}
+	}
+}
+
+func TestDownscalePNG(t *testing.T) {
+	src := image.NewRGBA(image.Rect(0, 0, 4, 4))
+	for y := 0; y < 4; y++ {
+		for x := 0; x < 4; x++ {
+			src.SetRGBA(x, y, color.RGBA{255, 255, 255, 255})
+		}
+	}
+	src.SetRGBA(0, 0, color.RGBA{0, 0, 0, 255}) // 2x2 平均下来 (0,0) 是 3/4 白
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, src); err != nil {
+		t.Fatal(err)
+	}
+	out, w, h, err := downscalePNG(buf.Bytes(), 2, 2)
+	if err != nil || w != 2 || h != 2 {
+		t.Fatalf("downscalePNG: %v %dx%d", err, w, h)
+	}
+	img, err := png.Decode(bytes.NewReader(out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, _, _, _ := img.At(0, 0).RGBA()
+	if v := r >> 8; v < 190 || v > 192 {
+		t.Errorf("box average of 3/4 white = %d, want ~191", v)
+	}
+	r2, _, _, _ := img.At(1, 0).RGBA()
+	if r2>>8 != 255 {
+		t.Errorf("all-white block = %d, want 255", r2>>8)
+	}
+	// 尺寸已经等于目标时原样返回。
+	same, sw, sh, err := downscalePNG(buf.Bytes(), 4, 4)
+	if err != nil || sw != 4 || sh != 4 || !bytes.Equal(same, buf.Bytes()) {
+		t.Errorf("no-op downscale should return the original bytes")
+	}
+}

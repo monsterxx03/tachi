@@ -1,0 +1,37 @@
+package main
+
+import (
+	"testing"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
+
+	"github.com/monsterxx03/tachi/computer"
+)
+
+func TestRectsOverlap(t *testing.T) {
+	win := computer.Window{X: 100, Y: 100, Width: 400, Height: 300}
+	cases := []struct {
+		rect application.Rect
+		want bool
+	}{
+		{application.Rect{X: 200, Y: 200, Width: 100, Height: 100}, true},
+		{application.Rect{X: 0, Y: 0, Width: 50, Height: 50}, false},
+		{application.Rect{X: 500, Y: 100, Width: 100, Height: 100}, false}, // touches the edge only
+		{application.Rect{X: 0, Y: 0, Width: 2560, Height: 1440}, true},
+	}
+	for _, c := range cases {
+		if got := rectsOverlap(c.rect, win); got != c.want {
+			t.Errorf("rectsOverlap(%+v) = %v, want %v", c.rect, got, c.want)
+		}
+	}
+}
+
+func TestComputerStateVOCarriesHotkey(t *testing.T) {
+	vo := computerStateVO(computer.State{Active: true, App: "Notes", Action: "正在点击…", Paused: true, PauseReason: "测试"})
+	if !vo.Active || vo.App != "Notes" || vo.Action != "正在点击…" || !vo.Paused || vo.Reason != "测试" {
+		t.Errorf("vo = %+v", vo)
+	}
+	if vo.StopHotkey == "" {
+		t.Error("the bar needs the stop hotkey label")
+	}
+}

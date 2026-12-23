@@ -54,6 +54,16 @@ export const AgentSessionsChanged = "agent:sessions_changed";
 export const AgentState = "agent:state";
 
 /**
+ * Name of the custom event "computer:bar".
+ */
+export const ComputerBar = "computer:bar";
+
+/**
+ * Name of the custom event "computer:cue".
+ */
+export const ComputerCue = "computer:cue";
+
+/**
  * Name of the custom event "launcher:changed".
  */
 export const LauncherChanged = "launcher:changed";

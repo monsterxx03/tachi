@@ -949,6 +949,12 @@ func (a *AIAgent) runLoop(
 		// images or no images are present.
 		a.describeImagesIfNeeded(ctx, rs, &opts)
 
+		// 旧的电脑操作截图瘦身（screenshot_prune.go）：只留最近两张的图片 part，更早的
+		// 只剩那条结果的文字。在自动压缩之前跑，压缩估计 token 时看到的也是瘦身后的。
+		rs.mu.Lock()
+		rs.Messages = pruneOldComputerScreenshots(rs.Messages)
+		rs.mu.Unlock()
+
 		// ── Auto-compact check (before LLM call) ──
 		// Checked at the loop top so it fires regardless of the previous
 		// iteration's finish reason (tool_calls, stop, length). When a

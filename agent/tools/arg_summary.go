@@ -131,6 +131,32 @@ func ToolArgsSummary(name, argsJSON string) string {
 			return fmt.Sprintf("%s (tail %d)", name, n)
 		}
 		return name
+	case ToolNameComputerListWindows:
+		return "list"
+	case ToolNameComputerSnapshot:
+		mode, _ := args["mode"].(string)
+		if mode == "" {
+			mode = "tree"
+		}
+		if id, ok := toInt(args["window_id"]); ok && id > 0 {
+			return fmt.Sprintf("window %d (%s)", id, mode)
+		}
+		return mode
+	case ToolNameComputerHandoff:
+		if p, ok := args["prompt"].(string); ok && p != "" {
+			return strutil.TruncateFitted(strutil.FirstLine(p), 60)
+		}
+		return ""
+	case ToolNameComputerAct:
+		if acts, ok := args["actions"].([]any); ok && len(acts) > 0 {
+			if first, ok := acts[0].(map[string]any); ok {
+				if t, ok := first["type"].(string); ok && t != "" {
+					return fmt.Sprintf("%s ×%d", t, len(acts))
+				}
+			}
+			return fmt.Sprintf("%d actions", len(acts))
+		}
+		return ""
 	}
 	// Fallback: format all top-level arguments for unknown tools.
 	return formatFullArgs(args)
@@ -194,7 +220,8 @@ func ToolArgsTitle(name, argsJSON string) string {
 		if m, ok := args["message"].(string); ok {
 			return TruncateForTitle(m, 50)
 		}
-	case ToolNameBrowserOpen, ToolNameBrowserSnapshot, ToolNameBrowserAct, ToolNameBrowserWait, ToolNameBrowserTabs, ToolNameBrowserEval, ToolNameReadTerminal:
+	case ToolNameBrowserOpen, ToolNameBrowserSnapshot, ToolNameBrowserAct, ToolNameBrowserWait, ToolNameBrowserTabs, ToolNameBrowserEval, ToolNameReadTerminal,
+		ToolNameComputerListWindows, ToolNameComputerSnapshot, ToolNameComputerAct, ToolNameComputerHandoff:
 		if s := ToolArgsSummary(name, argsJSON); s != "" {
 			return TruncateForTitle(s, 60)
 		}

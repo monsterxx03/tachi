@@ -350,6 +350,15 @@ type BrowserConfig struct {
 	Mode    string `yaml:"mode,omitempty"` // managed (default) | attach (connect to user's daily Chrome)
 }
 
+// ComputerConfig is the macOS 「电脑操作」 capability: reading other apps' windows,
+// clicking and typing in them. Enabled starts off and stays off unless the user turns it
+// on. There is no separate phone switch: the phone gets the same capability, the same
+// red lines and the same per-app approval card (which it can answer) as the desktop.
+type ComputerConfig struct {
+	Enabled  bool     `yaml:"enabled,omitempty"`
+	DenyApps []string `yaml:"deny_apps,omitempty"` // extra bundle-id globs added to the built-in red line
+}
+
 // WebFetchProviderConfig is a single web fetch provider entry.
 type WebFetchProviderConfig struct {
 	Type    string `yaml:"type" default:"firecrawl"` // WebFetchProviderFirecrawl (native always falls back, no config needed)
@@ -1425,6 +1434,7 @@ type Config struct {
 	WebSearch         WebSearchConfig      `yaml:"web_search"`
 	WebFetch          WebFetchConfig       `yaml:"web_fetch"`
 	Browser           BrowserConfig        `yaml:"browser"`            // built-in managed browser tools (desktop only, off by default)
+	Computer          ComputerConfig       `yaml:"computer"`           // macOS desktop control tools (desktop only, off by default)
 	MCPServers        []MCPServerConfig    `yaml:"-"`                  // Loaded from JSON files via LoadMCPServers(); not in YAML
 	ActiveMCPProfile  string               `yaml:"active_mcp_profile"` // Which profile to load (empty = none)
 	MCPToolSearch     MCPToolSearchConfig  `yaml:"mcp_tool_search"`

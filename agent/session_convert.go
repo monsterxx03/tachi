@@ -276,7 +276,7 @@ func ConvertSessionToLLMMessages(sessionMsgs []session.Message, providerType str
 		kept = append(kept, m)
 	}
 
-	return kept, nil
+	return pruneOldComputerScreenshots(kept), nil
 }
 
 // reminderPrefix renders buffered reminder blocks the way the live turn wraps a user

@@ -129,10 +129,10 @@ type AIAgent struct {
 	runningTasksReminder  *systemreminder.RunningTasksReminder
 	browserStateReminder  *systemreminder.BrowserStateReminder
 	userTerminalsReminder *systemreminder.UserTerminalsReminder
-	lastOneoffPath       atomic.Pointer[string] // 由 run goroutine 写、前端并发读（oneoff 侧车路径）
-	mcpInitErrors        []error
-	mcpOwned             bool       // Configure 前由 Config.MCPManager==nil 设定；Close 据此决定是否销毁
-	mcpSwitchMu          sync.Mutex // 串行化 MCP profile 切换（TryLock：并发切换直接失败）
+	lastOneoffPath        atomic.Pointer[string] // 由 run goroutine 写、前端并发读（oneoff 侧车路径）
+	mcpInitErrors         []error
+	mcpOwned              bool       // Configure 前由 Config.MCPManager==nil 设定；Close 据此决定是否销毁
+	mcpSwitchMu           sync.Mutex // 串行化 MCP profile 切换（TryLock：并发切换直接失败）
 
 	// deferredMu 保护 deferredToolReminder 的惰性创建与注册。MCP 工具的
 	// 出现路径不止一条、且分属不同 goroutine（agent loop 的刷新回调、
@@ -338,11 +338,12 @@ func NewAIAgentWithConfig(ctx context.Context, cfg AgentConfig) (*AIAgent, *mcp.
 
 	// Frontend config
 	a.Frontend = FrontendConfig{
-		ACPFileMode:         cfg.ACPFileMode,
-		ACPReadMode:         cfg.ACPReadMode,
-		ACPTerminalBash:     cfg.ACPTerminalBash,
-		PlanToolEnabled:     cfg.PlanToolEnabled,
-		BrowserToolsEnabled: cfg.BrowserToolsEnabled,
+		ACPFileMode:          cfg.ACPFileMode,
+		ACPReadMode:          cfg.ACPReadMode,
+		ACPTerminalBash:      cfg.ACPTerminalBash,
+		PlanToolEnabled:      cfg.PlanToolEnabled,
+		BrowserToolsEnabled:  cfg.BrowserToolsEnabled,
+		ComputerToolsEnabled: cfg.ComputerToolsEnabled,
 	}
 
 	// Store full config reference for subsystems that need it
@@ -550,6 +551,12 @@ func (a *AIAgent) SetPermissionMode(mode PermissionMode) {
 // SetPermissionHandler sets the external permission handler for PermissionModeExternal.
 func (a *AIAgent) SetPermissionHandler(h PermissionHandler) {
 	a.PermState.PermissionHandler = h
+}
+
+// SetComputerApprover installs the desktop's answer path for computer-use asks (see
+// ComputerApprover in agent_computer.go).
+func (a *AIAgent) SetComputerApprover(h ComputerApprover) {
+	a.PermState.ComputerApprover = h
 }
 
 // SetPermissionPolicy installs the bash permission policy (allow/ask/deny
@@ -836,6 +843,8 @@ func (a *AIAgent) ClearSession() {
 	// these per call, so clearing them IS the reset: nothing cached it.
 	a.PermState.MCPSearchBlocked = false
 	a.PermState.MCPSearchAllowed = false
+	// The computer-use per-app approvals are session state too: a new conversation asks again.
+	a.PermState.resetComputerApps()
 	// And the judgment gate's memo, for the same reason: it is a per-session
 	// shortcut, and a new conversation is not the one whose commands were judged.
 	a.ResetAskVerdicts()
@@ -979,6 +988,17 @@ func (a *AIAgent) RegisterTools() {
 			a.Config.ToolRegistry.Register(tools.BrowserTabsTool{})
 			a.Config.ToolRegistry.Register(tools.BrowserWaitTool{})
 			a.Config.ToolRegistry.Register(tools.BrowserEvalTool{})
+		}
+
+		// Computer-use tools: only a frontend that can drive the Mac desktop (the desktop
+		// app, macOS, native half built) and only when config.computer.enabled is on
+		// (off by default). The red-line list is read here and by the gate on every call.
+		if a.Frontend.ComputerToolsEnabled && a.Config.FullConfig.Computer.Enabled {
+			denyApps := a.Config.FullConfig.Computer.DenyApps
+			a.Config.ToolRegistry.Register(tools.ComputerListWindowsTool{DenyApps: denyApps})
+			a.Config.ToolRegistry.Register(tools.ComputerSnapshotTool{DenyApps: denyApps})
+			a.Config.ToolRegistry.Register(tools.ComputerActTool{DenyApps: denyApps})
+			a.Config.ToolRegistry.Register(tools.ComputerHandoffTool{DenyApps: denyApps})
 		}
 	}
 

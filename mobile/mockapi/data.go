@@ -61,7 +61,7 @@ type PermissionAsk struct {
 	Kind           string `json:"kind"` // permission
 	ToolID         string `json:"toolId"`
 	ToolName       string `json:"toolName"`
-	PermissionKind string `json:"permissionKind"` // bash / files / mcp_search
+	PermissionKind string `json:"permissionKind"` // bash / files / mcp_search / computer
 	Preview        string `json:"preview"`
 }
 

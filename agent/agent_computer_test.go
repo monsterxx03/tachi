@@ -1,0 +1,199 @@
+package agent
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/monsterxx03/tachi/agent/tools"
+	"github.com/monsterxx03/tachi/computer"
+	"github.com/monsterxx03/tachi/config"
+	"github.com/monsterxx03/tachi/llm"
+)
+
+var computerTestWindow = computer.Window{
+	ID: 215267, PID: 21871, App: "Notes", Bundle: "com.apple.Notes", Title: "My Note",
+	OnScreen: true, Width: 1200, Height: 800,
+}
+
+func computerGateAgent(t *testing.T) *AIAgent {
+	t.Helper()
+	a := newTestAgent(t, &mockStreamProvider{name: "mock"})
+	a.Config.FullConfig = config.DefaultConfig()
+	a.SetPermissionMode(PermissionModeExternal)
+	return a
+}
+
+func computerSnapshotCall(args string) llm.ToolCall {
+	return llm.ToolCall{ID: "c1", Function: llm.ToolCallFunction{
+		Name: tools.ToolNameComputerSnapshot, Arguments: args}}
+}
+
+func TestComputerGateRedLineBlocks(t *testing.T) {
+	a := computerGateAgent(t)
+	win := computer.Window{ID: 5, PID: 9, App: "1Password", Bundle: "com.1password.1password", Title: "Vault"}
+	tr, handled, err := a.gateComputerWindow(t.Context(), computerSnapshotCall(`{"window_id":5}`), win)
+	if err != nil {
+		t.Fatalf("gate error: %v", err)
+	}
+	if !handled || tr.Status != tools.ToolResultError {
+		t.Fatalf("red-line app must be refused: handled=%v status=%v", handled, tr.Status)
+	}
+	if !strings.Contains(tr.Err.Error(), "red-line") {
+		t.Errorf("refusal should name the red line: %v", tr.Err)
+	}
+}
+
+func TestComputerGateRedLineFollowsConfigList(t *testing.T) {
+	a := computerGateAgent(t)
+	a.SetAllowAllAsksForSession(true) // 「无需审批」不能放行红线
+	a.Config.FullConfig.Computer.DenyApps = []string{"com.apple.Notes"}
+	if _, handled, _ := a.gateComputerWindow(t.Context(), computerSnapshotCall(`{"window_id":1}`), computerTestWindow); !handled {
+		t.Error("a user-written deny list must block Notes")
+	}
+	a.Config.FullConfig.Computer.DenyApps = []string{"com.example.other"}
+	a.AllowComputerAppForSession("com.apple.Notes") // 红线之外走按软件批准
+	if _, handled, _ := a.gateComputerWindow(t.Context(), computerSnapshotCall(`{"window_id":1}`), computerTestWindow); handled {
+		t.Error("Notes is not on the configured list any more")
+	}
+}
+
+func TestComputerGateAllowAllDoesNotBypass(t *testing.T) {
+	a := computerGateAgent(t)
+	// 「无需审批」也走不到放行：那个开关连 SkipApproval=true 的定时任务会话也会打开，
+	// 电脑操作只认「本会话允许过这个软件」和问人。
+	a.SetAllowAllAsksForSession(true)
+	calls := 0
+	a.SetComputerApprover(func(context.Context, string, string, string, string) (ComputerApproval, error) {
+		calls++
+		return ComputerDeny, nil
+	})
+	if _, handled, _ := a.gateComputerWindow(t.Context(), computerSnapshotCall(`{"window_id":1}`), computerTestWindow); !handled {
+		t.Error("无需审批 must not let an app through without per-app approval")
+	}
+	if calls != 1 {
+		t.Errorf("approver called %d times, want 1", calls)
+	}
+}
+
+func TestComputerGateAsksOncePerApp(t *testing.T) {
+	a := computerGateAgent(t)
+	calls := 0
+	a.SetComputerApprover(func(_ context.Context, _, _, app, preview string) (ComputerApproval, error) {
+		calls++
+		if app != "com.apple.Notes" {
+			t.Errorf("approver got app %q, want the bundle id", app)
+		}
+		if !strings.Contains(preview, "Notes") {
+			t.Errorf("preview should name the app: %q", preview)
+		}
+		if calls == 1 {
+			return ComputerAllowOnce, nil
+		}
+		return ComputerAllowSession, nil
+	})
+	if _, handled, _ := a.gateComputerWindow(t.Context(), computerSnapshotCall(`{"window_id":1}`), computerTestWindow); handled {
+		t.Fatal("AllowOnce must let this call through")
+	}
+	if calls != 1 {
+		t.Fatalf("calls = %d, want 1", calls)
+	}
+	// 「允许一次」只放这一次：下一次仍然要问。
+	if _, handled, _ := a.gateComputerWindow(t.Context(), computerSnapshotCall(`{"window_id":1}`), computerTestWindow); handled {
+		t.Fatal("second call (AllowSession) must pass")
+	}
+	if calls != 2 {
+		t.Fatalf("calls = %d, want 2", calls)
+	}
+	// 「本会话都允许这个软件」之后不再问。
+	if _, handled, _ := a.gateComputerWindow(t.Context(), computerSnapshotCall(`{"window_id":1}`), computerTestWindow); handled {
+		t.Fatal("remembered app must pass")
+	}
+	if calls != 2 {
+		t.Errorf("approver called again after AllowSession: calls=%d", calls)
+	}
+}
+
+func TestComputerGateDenyRefuses(t *testing.T) {
+	a := computerGateAgent(t)
+	a.SetComputerApprover(func(context.Context, string, string, string, string) (ComputerApproval, error) {
+		return ComputerDeny, nil
+	})
+	tr, handled, err := a.gateComputerWindow(t.Context(), computerSnapshotCall(`{"window_id":1}`), computerTestWindow)
+	if err != nil {
+		t.Fatalf("gate error: %v", err)
+	}
+	if !handled || tr.Status != tools.ToolResultError {
+		t.Fatal("a denied call must be refused")
+	}
+	if !strings.Contains(tr.Err.Error(), "denied") {
+		t.Errorf("refusal should say the user denied it: %v", tr.Err)
+	}
+}
+
+func TestComputerGateNoApproverRefuses(t *testing.T) {
+	a := computerGateAgent(t)
+	tr, handled, err := a.gateComputerWindow(t.Context(), computerSnapshotCall(`{"window_id":1}`), computerTestWindow)
+	if err != nil {
+		t.Fatalf("gate error: %v", err)
+	}
+	if !handled || tr.Status != tools.ToolResultError {
+		t.Fatal("nobody to ask must refuse, not run")
+	}
+}
+
+func TestComputerGateSkipModeRefuses(t *testing.T) {
+	a := computerGateAgent(t)
+	a.SetPermissionMode(PermissionModeSkip)
+	a.SetComputerApprover(func(context.Context, string, string, string, string) (ComputerApproval, error) {
+		t.Error("the approver must not be reached outside PermissionModeExternal")
+		return ComputerAllowOnce, nil
+	})
+	if _, handled, _ := a.gateComputerWindow(t.Context(), computerSnapshotCall(`{"window_id":1}`), computerTestWindow); !handled {
+		t.Error("an unattended mode must refuse rather than allow")
+	}
+}
+
+func TestComputerGateIgnoresListWindows(t *testing.T) {
+	a := computerGateAgent(t)
+	a.SetComputerApprover(func(context.Context, string, string, string, string) (ComputerApproval, error) {
+		t.Error("listing windows must not ask")
+		return ComputerDeny, nil
+	})
+	tc := llm.ToolCall{ID: "c1", Function: llm.ToolCallFunction{
+		Name: tools.ToolNameComputerListWindows, Arguments: `{}`}}
+	if _, handled, err := a.checkComputerPermission(t.Context(), tc, make(chan AgentEvent, 4)); err != nil || handled {
+		t.Errorf("list windows must pass ungated: handled=%v err=%v", handled, err)
+	}
+}
+
+func TestComputerGateSkipsUnregisteredTool(t *testing.T) {
+	a := computerGateAgent(t)
+	a.SetComputerApprover(func(context.Context, string, string, string, string) (ComputerApproval, error) {
+		t.Error("a call to an unregistered tool must not ask")
+		return ComputerDeny, nil
+	})
+	if _, handled, err := a.checkComputerPermission(t.Context(), computerSnapshotCall(`{"window_id":1}`), make(chan AgentEvent, 4)); err != nil || handled {
+		t.Errorf("unregistered tool must fall through: handled=%v err=%v", handled, err)
+	}
+}
+
+func TestComputerGateBadArgsFallThrough(t *testing.T) {
+	a := computerGateAgent(t)
+	tc := computerSnapshotCall(`{`)
+	if _, handled, err := a.checkComputerPermission(t.Context(), tc, make(chan AgentEvent, 4)); err != nil || handled {
+		t.Errorf("bad args must fall through to the tool: handled=%v err=%v", handled, err)
+	}
+}
+
+func TestClearSessionDropsComputerApprovals(t *testing.T) {
+	a := computerGateAgent(t)
+	a.AllowComputerAppForSession("com.apple.Notes")
+	if !a.PermState.computerAppAllowed("com.apple.Notes") {
+		t.Fatal("approval was not recorded")
+	}
+	a.ClearSession()
+	if a.PermState.computerAppAllowed("com.apple.Notes") {
+		t.Error("a new conversation must ask again")
+	}
+}

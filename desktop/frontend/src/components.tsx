@@ -1691,7 +1691,7 @@ function AskForm({ questions, onSubmit, onCancel }: {
 // `sessionHint` is the hover on 「本会话都允许」 — the session-wide answer never
 // widens into a deny rule, which matters to whoever wrote those rules but not
 // enough to sit in the card's head line.
-const permCopy: Record<PermissionKind, { title: string; sub: string; sessionHint: string }> = {
+const permCopy: Record<PermissionKind, { title: string; sub: string; sessionHint: string; sessionLabel?: string }> = {
   bash: {
     title: '权限确认',
     sub: '拒绝会结束这一轮',
@@ -1709,6 +1709,14 @@ const permCopy: Record<PermissionKind, { title: string; sub: string; sessionHint
     sub: '拒绝只拒这一次调用',
     sessionHint: '本会话不再问文件 ask；deny 规则仍然生效',
   },
+  computer: {
+    // Same shape as files — but 「本会话允许」 is scoped to THIS application, not to
+    // the whole session: the other apps still ask.
+    title: '权限确认',
+    sub: '拒绝只拒这一次调用',
+    sessionHint: '本会话不再问这个软件；别的软件照旧要问',
+    sessionLabel: '本会话都允许这个软件',
+  },
 }
 
 function PermissionForm({ perm, onAnswer, hotkey = true }: {
@@ -1718,6 +1726,7 @@ function PermissionForm({ perm, onAnswer, hotkey = true }: {
 }) {
   const busy = !!perm.busy
   const copy = permCopy[perm.req.kind] ?? permCopy.bash
+  const sessionLabel = copy.sessionLabel ?? '本会话都允许'
 
   // Keyboard shortcuts (Y / A / N) when no input or modal owns focus. Only the primary
   // permission card enables this so parallel prompts never get answered simultaneously.
@@ -1782,7 +1791,7 @@ function PermissionForm({ perm, onAnswer, hotkey = true }: {
         <button className="btn ghost" disabled={busy} title={hint ? '拒绝本次调用（快捷键 N）' : '拒绝本次调用'}
           onClick={() => onAnswer('deny')}>{hint ? '拒绝 (N)' : '拒绝'}</button>
         <button className="btn ghost" disabled={busy} title={hint ? `${copy.sessionHint}（快捷键 A）` : copy.sessionHint}
-          onClick={() => onAnswer('allow_session')}>{hint ? '本会话都允许 (A)' : '本会话都允许'}</button>
+          onClick={() => onAnswer('allow_session')}>{hint ? `${sessionLabel} (A)` : sessionLabel}</button>
         <button className="btn" disabled={busy} title={hint ? '允许这一次调用（快捷键 Y）' : '允许这一次调用'}
           onClick={() => onAnswer('allow_once')}>{busy ? '已发送…' : (hint ? '允许一次 (Y)' : '允许一次')}</button>
       </div>

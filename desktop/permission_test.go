@@ -408,6 +408,19 @@ func TestPermEventKind(t *testing.T) {
 	if got := permEventKind("Bash"); got != kindBash {
 		t.Errorf("other tools keep the bash card: got %q", got)
 	}
+	// 每一个电脑工具都必须是 computer 卡：门禁确实会为 ComputerAct 发问（点按钮/输入），
+	// 落回 bash 卡就会把「只拒这一次调用」写成「拒绝会结束这一轮」、把「允许这个软件」
+	// 写成「本会话都允许」——决定被执行得没错，卡上的话全错。
+	for _, name := range []string{
+		tools.ToolNameComputerListWindows,
+		tools.ToolNameComputerSnapshot,
+		tools.ToolNameComputerAct,
+		tools.ToolNameComputerHandoff,
+	} {
+		if got := permEventKind(name); got != kindComputer {
+			t.Errorf("permEventKind(%q) = %q, want %q", name, got, kindComputer)
+		}
+	}
 }
 
 // 「本会话全部允许」 on a search cost card has to reach the GATE, not only the bash

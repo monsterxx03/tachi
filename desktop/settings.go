@@ -447,6 +447,23 @@ var settingsTable = []settingApply{
 		},
 	},
 	{
+		Key:      "computer.enabled",
+		Category: catTools,
+		Mode:     applyPush,
+		Note:     "电脑操作（看窗口、点按钮、截屏）的总开关，默认关；只在 macOS 桌面端生效，要先在系统设置里给 Tachi 授权「辅助功能」与「屏幕录制」。",
+		Apply: func(d *desktopApp, _ *config.Config) error {
+			return pushError("电脑操作", d.applyToLiveAgents(func(a *agent.AIAgent) error {
+				return a.ReloadTools()
+			}))
+		},
+	},
+	{
+		Key:      "computer.deny_apps",
+		Category: catTools,
+		Mode:     applyLazy,
+		Note:     "硬红线：在默认清单之外追加既不能操作也不能截图的应用（bundle id，支持 * 通配）。默认清单（密码管理器、系统设置，以及应用名带银行/证券/支付/钱包/密码的）始终生效；Tachi 自己与系统授权弹窗是固定红线，写了什么也去不掉。",
+	},
+	{
 		Key:      "tool_result",
 		Category: catTools,
 		Mode:     applyPush,
@@ -997,6 +1014,12 @@ type SettingsSchemaVO struct {
 	// than from the form), but WHICH GROUP it belongs to is a claim about the groups, and those
 	// are declared here. Empty would mean "this build has no such card".
 	MobilePairing string `json:"mobilePairing"`
+	// ComputerCard is the CATEGORY the page draws the computer-use permission card in.
+	//
+	// Same reasoning again: the two system permissions are read through a binding, not a
+	// config leaf (the switches above are leaves; this is the status of what they need).
+	// It is a claim about the groups, so the backend names the group.
+	ComputerCard string `json:"computerCard"`
 }
 
 // ListEdits is config's own vocabulary for the structural half of a save, aliased here so this file
@@ -1132,6 +1155,7 @@ func (s *AgentService) GetSettingsSchema() *SettingsSchemaVO {
 		FileSources:     itemFileSources(cfg),
 		MCPServerEditor: catMCP,
 		MobilePairing:   catExtend,
+		ComputerCard:    catTools,
 	}
 }
 

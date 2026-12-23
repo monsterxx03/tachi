@@ -61,6 +61,7 @@ const (
 	kindBash      = "bash"
 	kindMCPSearch = "mcp_search"
 	kindFiles     = "files"
+	kindComputer  = "computer"
 )
 
 // permEventKind maps a tool name to the card kind. The tool is the identity the
@@ -72,6 +73,8 @@ func permEventKind(toolName string) string {
 		return kindMCPSearch
 	case tools.ToolNameRead, tools.ToolNameWrite, tools.ToolNameEdit:
 		return kindFiles
+	case tools.ToolNameComputerListWindows, tools.ToolNameComputerSnapshot, tools.ToolNameComputerAct, tools.ToolNameComputerHandoff:
+		return kindComputer
 	}
 	return kindBash
 }

@@ -175,6 +175,30 @@ export interface CommandVO {
 }
 
 /**
+ * ComputerBarStateVO 是状态浮条要画的一帧：正在操作谁、哪一步、是否被暂停，以及急停键。
+ */
+export interface ComputerBarStateVO {
+    "active": boolean;
+    "lingering": boolean;
+    "app": string;
+    "action": string;
+    "paused": boolean;
+    "handoff": boolean;
+    "reason": string;
+    "stopHotkey": string;
+}
+
+/**
+ * ComputerStatusVO is what the settings page's 电脑操作 card draws: whether this build
+ * can do it at all, and the two system grants as they stand right now.
+ */
+export interface ComputerStatusVO {
+    "supported": boolean;
+    "accessibility": boolean;
+    "screenCapture": boolean;
+}
+
+/**
  * ContextInfoVO is the ring's popover payload. Estimate is the total of Parts
  * (0 = nothing measured yet); ContextWindow is 0 when the model's window is
  * unknown, in which case the frontend shows tokens without a percentage.
@@ -2375,6 +2399,15 @@ export interface SettingsSchemaVO {
      * are declared here. Empty would mean "this build has no such card".
      */
     "mobilePairing": string;
+
+    /**
+     * ComputerCard is the CATEGORY the page draws the computer-use permission card in.
+     * 
+     * Same reasoning again: the two system permissions are read through a binding, not a
+     * config leaf (the switches above are leaves; this is the status of what they need).
+     * It is a claim about the groups, so the backend names the group.
+     */
+    "computerCard": string;
 }
 
 /**

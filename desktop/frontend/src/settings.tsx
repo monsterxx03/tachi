@@ -5,6 +5,7 @@ import type { SettingFieldVO, SettingListVO, SettingsPreviewVO, SettingsSchemaVO
 import { Caret, EyeIcon } from './components'
 import { DiffLines } from './diff'
 import { Icon, ICON_SM } from './icons'
+import { ComputerCard } from './computercard'
 import { MCPServersEditor } from './mcpeditor'
 import { MobilePairingCard } from './mobilepairing'
 import { IS_MAC, isMod, MOD_KEY } from './platform'
@@ -894,6 +895,10 @@ export function SettingsPage({ onBack, onSaved }: { onBack: () => void; onSaved?
           {/* The phone pairing card: also not a config leaf (its token is a credential in its
               own file), drawn in the group the BACKEND names — see schema.mobilePairing. */}
           {!loadError && schema && shown === schema.mobilePairing ? <MobilePairingCard /> : null}
+
+          {/* 电脑操作的权限卡：同样是后端指名的组（schema.computerCard）；它读的是系统权限，
+              不是 config leaf。 */}
+          {!loadError && schema && shown === schema.computerCard ? <ComputerCard /> : null}
         </div>
 
         {/* The preview: what 保存 would write, as a diff of the generated config.yaml. It sits

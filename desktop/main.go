@@ -121,6 +121,10 @@ func init() {
 	// Managed browser state: url/title/tabs, pushed when the page or tabs change.
 	// It is what opens the browser panel when the agent starts using the browser.
 	application.RegisterEvent[browser.State](browserStateEventName)
+	// 电脑操作的状态浮条：每一帧是正在操作谁、哪一步、有没有被暂停（见 computer_bar.go）。
+	application.RegisterEvent[ComputerBarStateVO](computerBarEventName)
+	// 点击前的高亮圈闪一下（见 computer_bar.go 的 showCue）。
+	application.RegisterEvent[string](computerCueEventName)
 }
 
 // localAssetRoute is the prefix the webview uses to reach files on disk (see
@@ -207,6 +211,7 @@ func main() {
 		Services: []application.Service{
 			application.NewService(&AgentService{desk: desk}),
 			application.NewService(&LauncherService{launcher: launcherPanel}),
+			application.NewService(&ComputerService{}),
 			application.NewService(notifyService),
 		},
 		Assets: application.AssetOptions{
@@ -345,6 +350,10 @@ func main() {
 	launcherPanel.install(app)
 	launcherPanel.desk = desk
 	desk.launcher = launcherPanel
+
+	// 电脑操作的状态浮条（computer_bar.go）：第三个隐藏窗口 + 主窗口避让。观察者在这里接上。
+	computerPanel := newComputerUI()
+	computerPanel.install(app, desk)
 
 	// Clicking the Dock icon while every window is hidden. The framework's own answer
 	// (events_common_darwin.go) is to show EVERY hidden window of the app — and since the launcher
@@ -578,9 +587,13 @@ func main() {
 			})
 	}
 
-	// The system-wide key that brings a hidden window back (windowhotkey.go).
+	// The system-wide key that brings a hidden window back (windowhotkey.go), and the
+	// emergency stop key for computer use (computer_stop_hotkey_ui.go).
 	app.Event.OnApplicationEvent(events.Common.ApplicationStarted,
-		func(*application.ApplicationEvent) { desk.installWindowHotkey() })
+		func(*application.ApplicationEvent) {
+			desk.installWindowHotkey()
+			desk.installComputerStopHotkey()
+		})
 
 	// Run the application.
 	if err := app.Run(); err != nil {

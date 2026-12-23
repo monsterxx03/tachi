@@ -277,6 +277,15 @@ export function ForkSessionAt(id: string, keepRecords: number): $CancellableProm
 }
 
 /**
+ * GetComputerStatus reads the two TCC grants. Reading never prompts (see computer.Permissions),
+ * so opening the settings page cannot ask for anything on its own — the card says what is
+ * missing and offers the jump; the user does the granting.
+ */
+export function GetComputerStatus(): $CancellablePromise<$models.ComputerStatusVO> {
+    return $Call.ByID(3800043291);
+}
+
+/**
  * GetContextInfo returns the context-usage breakdown for the session the ring
  * belongs to. An unknown session (or one whose agent is not built yet) yields
  * the zero value, which the frontend renders as "not measured yet".
@@ -709,6 +718,14 @@ export function LoadSessionMore(id: string, before: string, limit: number): $Can
  */
 export function NewSession(projectID: string): $CancellablePromise<$models.SessionInfo> {
     return $Call.ByID(3312312366, projectID);
+}
+
+/**
+ * OpenComputerPermission opens System Settings at the page of one of the two grants — the
+ * 「前往系统设置」 button on the card. kind is computer.Accessibility or computer.ScreenCapture.
+ */
+export function OpenComputerPermission(kind: string): $CancellablePromise<void> {
+    return $Call.ByID(3031403154, kind);
 }
 
 /**

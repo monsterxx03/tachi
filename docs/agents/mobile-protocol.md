@@ -262,7 +262,7 @@ ProjectRef      { id, name, primary, runnable }
                 primary 是这个项目会带给会话的工作目录；runnable=false 表示目录已经不在了
 PendingAsk      = PermissionAsk | QuestionAsk
 PermissionAsk   { kind:"permission", toolId, toolName, permissionKind, preview }
-                permissionKind ∈ bash / files / mcp_search（决定卡片外壳）
+                permissionKind ∈ bash / files / mcp_search / computer（决定卡片外壳）
                 preview 是 agent 的原文，手机不再重新拼
 QuestionAsk     { kind:"question", toolId, questions:[{question, options?, multiSelect?}] }
 AttachmentRef   { id, name, mimeType, size, downloadable }

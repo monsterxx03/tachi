@@ -1,0 +1,1308 @@
+//go:build darwin && cgo
+
+package computer
+
+/*
+#cgo CFLAGS: -x objective-c -Wno-deprecated-declarations
+#cgo LDFLAGS: -framework ApplicationServices -framework CoreGraphics -framework AppKit -framework Carbon
+
+#import <ApplicationServices/ApplicationServices.h>
+#import <CoreGraphics/CoreGraphics.h>
+#import <AppKit/AppKit.h>
+#import <stdbool.h>
+#import <stdio.h>
+#import <stdlib.h>
+#import <string.h>
+
+// ── 一个很小的 JSON 字符串构建器 ─────────────────────────────────────────────
+// 整个 C 侧把结果写成 JSON 字符串再交回 Go：结构体数组要以二进制穿过 cgo 反而是
+// 更多的手工活，而这里的数据是给人看的（不是热路径）。
+
+typedef struct {
+    char  *p;
+    size_t len;
+    size_t cap;
+    int    failed; // 一旦内存分配失败就钉住：之后所有写入都是空操作，末尾由 sb_finish 报失败
+} tachi_sb;
+
+static void sb_init(tachi_sb *b) {
+    b->cap = 512;
+    b->len = 0;
+    b->failed = 0;
+    b->p = (char *)malloc(b->cap);
+    if (b->p) b->p[0] = 0;
+    else b->failed = 1;
+}
+
+// sb_grow 在 realloc 失败时把 failed 钉住——绝不能留着一个「旧指针 + 旧容量」让
+// sb_addn 继续 memcpy 写越界（realloc 失败时旧缓冲还在，但容量不够这次要写的东西）。
+static void sb_grow(tachi_sb *b, size_t need) {
+    if (!b->p || b->failed) return;
+    if (b->len + need + 1 <= b->cap) return;
+    size_t cap = b->cap;
+    while (cap < b->len + need + 1) cap *= 2;
+    char *np = (char *)realloc(b->p, cap);
+    if (!np) {
+        b->failed = 1;
+        return;
+    }
+    b->p = np;
+    b->cap = cap;
+}
+
+static void sb_addn(tachi_sb *b, const char *s, size_t n) {
+    if (!b->p || b->failed) return;
+    sb_grow(b, n);
+    if (!b->p || b->failed) return;
+    memcpy(b->p + b->len, s, n);
+    b->len += n;
+    b->p[b->len] = 0;
+}
+
+// sb_finish hands back the buffer, or NULL when a write failed part way (so Go sees a
+// failed build instead of a truncated JSON document).
+static char *sb_finish(tachi_sb *b) {
+    if (b->failed) {
+        free(b->p);
+        b->p = NULL;
+        return NULL;
+    }
+    return b->p;
+}
+
+static void sb_adds(tachi_sb *b, const char *s) { sb_addn(b, s, strlen(s)); }
+static void sb_addc(tachi_sb *b, char c) { sb_addn(b, &c, 1); }
+
+static void sb_addf(tachi_sb *b, double v) {
+    char buf[48];
+    snprintf(buf, sizeof buf, "%.2f", v);
+    sb_adds(b, buf);
+}
+
+static void sb_addi(tachi_sb *b, long long v) {
+    char buf[32];
+    snprintf(buf, sizeof buf, "%lld", v);
+    sb_adds(b, buf);
+}
+
+// 文本属性的字节上限：一个长文档的 value 可以是几 MB，那会把一次读树变成一次整页拷贝。
+#define TACHI_MAX_TEXT 200
+
+// 截到不超过 max 字节，但停在 UTF-8 字符边界上。
+static size_t utf8_cut(const char *s, size_t n, size_t max) {
+    if (n <= max) return n;
+    size_t cut = max;
+    while (cut > 0 && ((unsigned char)s[cut] & 0xC0) == 0x80) cut--;
+    return cut;
+}
+
+static void sb_add_quoted(tachi_sb *b, const char *s, size_t n) {
+    sb_addc(b, '"');
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        switch (c) {
+        case '"':  sb_adds(b, "\\\""); break;
+        case '\\': sb_adds(b, "\\\\"); break;
+        case '\n': sb_adds(b, "\\n"); break;
+        case '\r': sb_adds(b, "\\r"); break;
+        case '\t': sb_adds(b, "\\t"); break;
+        default:
+            if (c < 0x20) {
+                char buf[8];
+                snprintf(buf, sizeof buf, "\\u%04x", c);
+                sb_adds(b, buf);
+            } else {
+                sb_addc(b, (char)c);
+            }
+        }
+    }
+    sb_addc(b, '"');
+}
+
+// cfstr_utf8 把 CFString 转成新分配的 UTF-8 缓冲（调用方 free），长度经 outn 带回。
+static char *cfstr_utf8(CFStringRef s, size_t *outn) {
+    CFIndex len = CFStringGetLength(s);
+    CFIndex max = CFStringGetMaximumSizeForEncoding(len, kCFStringEncodingUTF8) + 1;
+    if (max <= 0) max = 1;
+    char *buf = (char *)malloc((size_t)max);
+    if (!buf) return NULL;
+    CFIndex used = 0;
+    CFStringGetBytes(s, CFRangeMake(0, len), kCFStringEncodingUTF8, 0, false,
+                     (UInt8 *)buf, max - 1, &used);
+    buf[used] = 0;
+    if (outn) *outn = (size_t)used;
+    return buf;
+}
+
+// sb_add_text 输出一个字符串属性；不是字符串（没这个属性、或值为数字/布尔）时写 null。
+static void sb_add_text(tachi_sb *b, CFTypeRef v) {
+    if (!v || CFGetTypeID(v) != CFStringGetTypeID()) {
+        sb_adds(b, "null");
+        return;
+    }
+    size_t n = 0;
+    char *s = cfstr_utf8((CFStringRef)v, &n);
+    if (!s) {
+        sb_adds(b, "null");
+        return;
+    }
+    sb_add_quoted(b, s, utf8_cut(s, n, TACHI_MAX_TEXT));
+    free(s);
+}
+
+// ── 辅助功能树 ──────────────────────────────────────────────────────────────
+
+static CFTypeRef ax_get(AXUIElementRef el, CFStringRef attr) {
+    CFTypeRef v = NULL;
+    if (AXUIElementCopyAttributeValue(el, attr, &v) != kAXErrorSuccess) return NULL;
+    return v;
+}
+
+// ax_bounds 读一个元素的位置与大小。两者都有才算有——只写一半坐标的点不出来。
+static bool ax_bounds(AXUIElementRef el, CGPoint *pt, CGSize *sz) {
+    CFTypeRef pv = ax_get(el, kAXPositionAttribute);
+    CFTypeRef sv = ax_get(el, kAXSizeAttribute);
+    bool okp = pv && CFGetTypeID(pv) == AXValueGetTypeID() &&
+        AXValueGetValue((AXValueRef)pv, kAXValueCGPointType, pt);
+    bool oks = sv && CFGetTypeID(sv) == AXValueGetTypeID() &&
+        AXValueGetValue((AXValueRef)sv, kAXValueCGSizeType, sz);
+    if (pv) CFRelease(pv);
+    if (sv) CFRelease(sv);
+    return okp && oks;
+}
+
+static void sb_add_bounds(tachi_sb *b, AXUIElementRef el) {
+    CGPoint pt = {0, 0};
+    CGSize sz = {0, 0};
+    if (!ax_bounds(el, &pt, &sz)) {
+        sb_adds(b, "null");
+        return;
+    }
+    sb_adds(b, "{\"x\":");
+    sb_addf(b, pt.x);
+    sb_adds(b, ",\"y\":");
+    sb_addf(b, pt.y);
+    sb_adds(b, ",\"width\":");
+    sb_addf(b, sz.width);
+    sb_adds(b, ",\"height\":");
+    sb_addf(b, sz.height);
+    sb_addc(b, '}');
+}
+
+// 编号：可操作元素（有 AXPress 的，或输入类控件）在遍历时拿一个 eN，同时把保留住的
+// AXUIElementRef 按同一顺序放进 refs——Go 侧用这张表把 ref 解析回控件。
+typedef struct {
+    void **items;
+    int    n;
+    int    cap;
+} tachi_refs;
+
+static void refs_init(tachi_refs *r, int cap) {
+    if (cap < 1) cap = 1;
+    r->items = (void **)malloc(sizeof(void *) * (size_t)cap);
+    r->n = 0;
+    r->cap = r->items ? cap : 0;
+}
+
+// refs_add 记下一个保留住的可操作元素并返回它 1 起的编号（0 = 分配失败 = 这个元素没有编号）。
+//
+// 数组按需增长：节点预算是**每个窗口各一份**（每个窗口最多 maxNodes 个节点），编号句柄
+// 不能整份应用共用一份固定容量——多窗口应用的前两个窗口就能把它用光，目标窗口（按
+// 位置/标题选出的那个）一个 [eN] 都拿不到。
+static int refs_add(tachi_refs *r, AXUIElementRef el) {
+    if (!r) return 0;
+    if (r->n >= r->cap) {
+        int cap = r->cap < 16 ? 16 : r->cap * 2;
+        void **np = (void **)realloc(r->items, sizeof(void *) * (size_t)cap);
+        if (!np) return 0;
+        r->items = np;
+        r->cap = cap;
+    }
+    CFRetain(el);
+    r->items[r->n] = (void *)el;
+    r->n++;
+    return r->n;
+}
+
+static void ax_dump(tachi_sb *b, AXUIElementRef el, int depth, int maxDepth,
+                    int *count, int maxNodes, int *truncated, tachi_refs *refs) {
+    if (*count >= maxNodes) {
+        *truncated = 1;
+        return;
+    }
+    (*count)++;
+
+    // 消息超时不继承给子元素（AXUIElement.h: "Setting the timeout on another accessibility
+    // object sets it only for that object"）——每个节点都要自己设，否则子元素的每次属性读取
+    // 都用默认的 6 秒超时，一个半卡死的应用能把整次读树拖死（cgo 调用不可中断，连停止都停不住）。
+    AXUIElementSetMessagingTimeout(el, 2.0);
+
+    CFTypeRef roleV = ax_get(el, kAXRoleAttribute);
+    CFArrayRef acts = NULL;
+    if (AXUIElementCopyActionNames(el, &acts) != kAXErrorSuccess) acts = NULL;
+
+    int refNo = 0;
+    if (refs) {
+        int press = 0;
+        if (acts) {
+            CFIndex an = CFArrayGetCount(acts);
+            for (CFIndex i = 0; i < an; i++) {
+                if (CFEqual(CFArrayGetValueAtIndex(acts, i), CFSTR("AXPress"))) { press = 1; break; }
+            }
+        }
+        int inputRole = 0;
+        if (roleV && CFGetTypeID(roleV) == CFStringGetTypeID()) {
+            inputRole = CFEqual(roleV, CFSTR("AXTextField")) || CFEqual(roleV, CFSTR("AXTextArea")) ||
+                CFEqual(roleV, CFSTR("AXSearchField")) || CFEqual(roleV, CFSTR("AXComboBox"));
+        }
+        if (press || inputRole) refNo = refs_add(refs, el);
+    }
+
+    CFTypeRef v;
+    sb_addc(b, '{');
+    if (refNo > 0) {
+        char rb[32];
+        snprintf(rb, sizeof rb, "\"ref\":\"e%d\",", refNo);
+        sb_adds(b, rb);
+    }
+
+    sb_adds(b, "\"role\":");
+    sb_add_text(b, roleV);
+    if (roleV) CFRelease(roleV);
+
+    sb_adds(b, ",\"subrole\":");
+    v = ax_get(el, kAXSubroleAttribute);
+    sb_add_text(b, v);
+    if (v) CFRelease(v);
+
+    sb_adds(b, ",\"title\":");
+    v = ax_get(el, kAXTitleAttribute);
+    sb_add_text(b, v);
+    if (v) CFRelease(v);
+
+    sb_adds(b, ",\"description\":");
+    v = ax_get(el, kAXDescriptionAttribute);
+    sb_add_text(b, v);
+    if (v) CFRelease(v);
+
+    sb_adds(b, ",\"value\":");
+    v = ax_get(el, kAXValueAttribute);
+    sb_add_text(b, v);
+    if (v) CFRelease(v);
+
+    sb_adds(b, ",\"identifier\":");
+    v = ax_get(el, kAXIdentifierAttribute);
+    sb_add_text(b, v);
+    if (v) CFRelease(v);
+
+    sb_adds(b, ",\"enabled\":");
+    v = ax_get(el, kAXEnabledAttribute);
+    if (v && CFGetTypeID(v) == CFBooleanGetTypeID()) {
+        sb_adds(b, CFBooleanGetValue((CFBooleanRef)v) ? "true" : "false");
+    } else {
+        sb_adds(b, "null");
+    }
+    if (v) CFRelease(v);
+
+    sb_adds(b, ",\"bounds\":");
+    sb_add_bounds(b, el);
+
+    sb_adds(b, ",\"actions\":[");
+    if (acts) {
+        CFIndex an = CFArrayGetCount(acts);
+        for (CFIndex i = 0; i < an; i++) {
+            if (i) sb_addc(b, ',');
+            size_t n = 0;
+            char *s = cfstr_utf8((CFStringRef)CFArrayGetValueAtIndex(acts, i), &n);
+            if (s) {
+                sb_add_quoted(b, s, n);
+                free(s);
+            } else {
+                sb_adds(b, "null");
+            }
+        }
+        CFRelease(acts);
+    }
+    sb_addc(b, ']');
+
+    if (depth < maxDepth) {
+        CFTypeRef kids = ax_get(el, kAXChildrenAttribute);
+        if (kids && CFGetTypeID(kids) == CFArrayGetTypeID()) {
+            CFArrayRef arr = (CFArrayRef)kids;
+            CFIndex kn = CFArrayGetCount(arr);
+            sb_adds(b, ",\"children\":[");
+            for (CFIndex i = 0; i < kn; i++) {
+                if (*count >= maxNodes) {
+                    *truncated = 1;
+                    break;
+                }
+                if (i) sb_addc(b, ',');
+                ax_dump(b, (AXUIElementRef)CFArrayGetValueAtIndex(arr, i),
+                        depth + 1, maxDepth, count, maxNodes, truncated, refs);
+            }
+            sb_addc(b, ']');
+        }
+        if (kids) CFRelease(kids);
+    }
+
+    sb_addc(b, '}');
+}
+
+// tachi_computer_snapshot_json 读一个应用每个窗口的辅助功能树，返回 JSON：
+// {"windows":[{"title","bounds","root","nodes","truncated"}]}
+// 可操作元素带 "ref":"eN"，这些元素的 AXUIElementRef 保留住并按编号放进 out_elems
+// （调用方负责 free(out_elems) 并对每个条目 tachi_ax_release）。
+//
+// 消息超时必须在每次跨进程调用前设上：一个卡死的 app 会让一次 AX 读取阻塞默认的 6 秒
+// 以上，而这条调用发生在后台 goroutine 里——它阻塞住的是工具调用，不是主线程。
+static char *tachi_computer_snapshot_json(int32_t pid, int maxNodes, int maxDepth,
+                                          void ***out_elems, int *out_count) {
+    tachi_sb b;
+    sb_init(&b);
+    sb_adds(&b, "{\"windows\":[");
+    tachi_refs refs;
+    refs_init(&refs, maxNodes + 1);
+
+    AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+    if (app) {
+        AXUIElementSetMessagingTimeout(app, 2.0);
+        CFTypeRef wins = ax_get(app, kAXWindowsAttribute);
+        if (wins && CFGetTypeID(wins) == CFArrayGetTypeID()) {
+            CFArrayRef arr = (CFArrayRef)wins;
+            CFIndex n = CFArrayGetCount(arr);
+            for (CFIndex i = 0; i < n; i++) {
+                AXUIElementRef w = (AXUIElementRef)CFArrayGetValueAtIndex(arr, i);
+                if (i) sb_addc(&b, ',');
+                AXUIElementSetMessagingTimeout(w, 2.0);
+                sb_addc(&b, '{');
+
+                sb_adds(&b, "\"title\":");
+                CFTypeRef t = ax_get(w, kAXTitleAttribute);
+                sb_add_text(&b, t);
+                if (t) CFRelease(t);
+
+                sb_adds(&b, ",\"bounds\":");
+                sb_add_bounds(&b, w);
+
+                sb_adds(&b, ",\"root\":");
+                int count = 0;
+                int truncated = 0;
+                ax_dump(&b, w, 0, maxDepth, &count, maxNodes, &truncated, &refs);
+
+                sb_adds(&b, ",\"nodes\":");
+                sb_addi(&b, count);
+                sb_adds(&b, ",\"truncated\":");
+                sb_adds(&b, truncated ? "true" : "false");
+                sb_addc(&b, '}');
+            }
+            CFRelease(wins);
+        }
+        CFRelease(app);
+    }
+
+    sb_adds(&b, "]}");
+    if (out_elems) {
+        *out_elems = refs.items;
+    } else {
+        for (int i = 0; i < refs.n; i++) CFRelease((CFTypeRef)refs.items[i]);
+        free(refs.items);
+    }
+    if (out_count) *out_count = refs.n;
+    return sb_finish(&b);
+}
+
+// ── 窗口列表 ────────────────────────────────────────────────────────────────
+
+static void sb_add_bundle(tachi_sb *b, pid_t pid) {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    NSRunningApplication *ra = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    NSString *bid = ra ? ra.bundleIdentifier : nil;
+    if (bid) {
+        const char *u = [bid UTF8String];
+        sb_add_quoted(b, u, strlen(u));
+    } else {
+        sb_adds(b, "null");
+    }
+    [pool drain];
+}
+
+static double dict_double(CFDictionaryRef d, CFStringRef key) {
+    CFNumberRef n = (CFNumberRef)CFDictionaryGetValue(d, key);
+    double v = 0;
+    if (n && CFNumberGetValue(n, kCFNumberDoubleType, &v)) return v;
+    return 0;
+}
+
+static long long dict_int(CFDictionaryRef d, CFStringRef key) {
+    CFNumberRef n = (CFNumberRef)CFDictionaryGetValue(d, key);
+    long long v = 0;
+    if (n) CFNumberGetValue(n, kCFNumberLongLongType, &v);
+    return v;
+}
+
+static char *tachi_computer_windows_json(void) {
+    tachi_sb b;
+    sb_init(&b);
+    sb_addc(&b, '[');
+
+    CFArrayRef list = CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
+    if (list) {
+        CFIndex n = CFArrayGetCount(list);
+        int first = 1;
+        for (CFIndex i = 0; i < n; i++) {
+            CFDictionaryRef d = (CFDictionaryRef)CFArrayGetValueAtIndex(list, i);
+            if (!d || CFGetTypeID(d) != CFDictionaryGetTypeID()) continue;
+            long long pid = dict_int(d, kCGWindowOwnerPID);
+            if (!first) sb_addc(&b, ',');
+            first = 0;
+            sb_addc(&b, '{');
+            sb_adds(&b, "\"id\":");
+            sb_addi(&b, dict_int(d, kCGWindowNumber));
+            sb_adds(&b, ",\"pid\":");
+            sb_addi(&b, pid);
+            sb_adds(&b, ",\"app\":");
+            sb_add_text(&b, CFDictionaryGetValue(d, kCGWindowOwnerName));
+            sb_adds(&b, ",\"bundle\":");
+            sb_add_bundle(&b, (pid_t)pid);
+            sb_adds(&b, ",\"title\":");
+            sb_add_text(&b, CFDictionaryGetValue(d, kCGWindowName));
+            sb_adds(&b, ",\"layer\":");
+            sb_addi(&b, dict_int(d, kCGWindowLayer));
+            CFBooleanRef on = (CFBooleanRef)CFDictionaryGetValue(d, kCGWindowIsOnscreen);
+            sb_adds(&b, ",\"onScreen\":");
+            sb_adds(&b, (on && CFBooleanGetValue(on)) ? "true" : "false");
+            CFDictionaryRef bounds = (CFDictionaryRef)CFDictionaryGetValue(d, kCGWindowBounds);
+            if (bounds && CFGetTypeID(bounds) == CFDictionaryGetTypeID()) {
+                sb_adds(&b, ",\"x\":");
+                sb_addf(&b, dict_double(bounds, CFSTR("X")));
+                sb_adds(&b, ",\"y\":");
+                sb_addf(&b, dict_double(bounds, CFSTR("Y")));
+                sb_adds(&b, ",\"width\":");
+                sb_addf(&b, dict_double(bounds, CFSTR("Width")));
+                sb_adds(&b, ",\"height\":");
+                sb_addf(&b, dict_double(bounds, CFSTR("Height")));
+            }
+            sb_addc(&b, '}');
+        }
+        CFRelease(list);
+    }
+
+    sb_addc(&b, ']');
+    return sb_finish(&b);
+}
+
+// ── 权限与动作 ──────────────────────────────────────────────────────────────
+
+static void tachi_computer_status(int *ax, int *screen) {
+    *ax = AXIsProcessTrusted() ? 1 : 0;
+    *screen = CGPreflightScreenCaptureAccess() ? 1 : 0;
+}
+
+
+static void tachi_computer_free(void *p) { free(p); }
+
+// ── 元素句柄上的操作 ────────────────────────────────────────────────────────
+
+static int32_t tachi_ax_has_action(void *handle, const char *name) {
+    AXUIElementRef el = (AXUIElementRef)handle;
+    if (!el) return 0;
+    AXUIElementSetMessagingTimeout(el, 2.0);
+    CFArrayRef acts = NULL;
+    if (AXUIElementCopyActionNames(el, &acts) != kAXErrorSuccess || !acts) return 0;
+    CFStringRef want = CFStringCreateWithCString(NULL, name, kCFStringEncodingUTF8);
+    int found = 0;
+    CFIndex n = CFArrayGetCount(acts);
+    for (CFIndex i = 0; i < n; i++) {
+        if (want && CFEqual(CFArrayGetValueAtIndex(acts, i), want)) { found = 1; break; }
+    }
+    if (want) CFRelease(want);
+    CFRelease(acts);
+    return found;
+}
+
+static int32_t tachi_ax_press(void *handle) {
+    AXUIElementRef el = (AXUIElementRef)handle;
+    if (!el) return -1;
+    AXUIElementSetMessagingTimeout(el, 2.0);
+    return (int32_t)AXUIElementPerformAction(el, kAXPressAction);
+}
+
+static int32_t tachi_ax_set_value(void *handle, const char *text) {
+    AXUIElementRef el = (AXUIElementRef)handle;
+    if (!el) return -1;
+    CFStringRef s = CFStringCreateWithCString(NULL, text, kCFStringEncodingUTF8);
+    if (!s) return -1;
+    AXUIElementSetMessagingTimeout(el, 2.0);
+    AXError e = AXUIElementSetAttributeValue(el, kAXValueAttribute, s);
+    CFRelease(s);
+    return (int32_t)e;
+}
+
+static int32_t tachi_ax_center(void *handle, double *x, double *y) {
+    AXUIElementRef el = (AXUIElementRef)handle;
+    if (!el) return -1;
+    AXUIElementSetMessagingTimeout(el, 2.0);
+    CGPoint pt = {0, 0};
+    CGSize sz = {0, 0};
+    if (!ax_bounds(el, &pt, &sz)) return -1;
+    *x = pt.x + sz.width / 2.0;
+    *y = pt.y + sz.height / 2.0;
+    return 0;
+}
+
+static void tachi_ax_release(void *handle) {
+    if (handle) CFRelease((CFTypeRef)handle);
+}
+
+// ── 合成输入 ────────────────────────────────────────────────────────────────
+
+static CGEventSourceRef tachi_event_source(void) {
+    return CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
+}
+
+// 我们合成的事件带一个 user-data 魔数：活动监听凭它把「自己打的字/点的鼠标」和用户的
+// 真动作分开（少了它，每个动作都会触发「用户活动」而把自己暂停）。
+#define TACHI_SYNTHETIC_UD 0x54414348LL
+
+static void tachi_mark(CGEventRef e) {
+    if (e) CGEventSetIntegerValueField(e, kCGEventSourceUserData, TACHI_SYNTHETIC_UD);
+}
+
+static void tachi_post_move(CGEventSourceRef src, CGPoint pt) {
+    CGEventRef e = CGEventCreateMouseEvent(src, kCGEventMouseMoved, pt, kCGMouseButtonLeft);
+    if (e) { tachi_mark(e); CGEventPost(kCGHIDEventTap, e); CFRelease(e); }
+}
+
+// button: 0 left, 1 right, 2 middle. count: 1 or 2 (double click).
+static int32_t tachi_click_at(double x, double y, int32_t button, int32_t count) {
+    if (count < 1) count = 1;
+    if (count > 2) count = 2;
+    CGPoint pt = CGPointMake(x, y);
+    CGEventSourceRef src = tachi_event_source();
+    if (!src) return -1;
+    tachi_post_move(src, pt);
+    usleep(20000);
+    int right = (button == 1);
+    int middle = (button == 2);
+    CGMouseButton mb = right ? kCGMouseButtonRight : (middle ? kCGMouseButtonCenter : kCGMouseButtonLeft);
+    CGEventType downType = right ? kCGEventRightMouseDown : (middle ? kCGEventOtherMouseDown : kCGEventLeftMouseDown);
+    CGEventType upType = right ? kCGEventRightMouseUp : (middle ? kCGEventOtherMouseUp : kCGEventLeftMouseUp);
+    for (int i = 1; i <= count; i++) {
+        CGEventRef d = CGEventCreateMouseEvent(src, downType, pt, mb);
+        if (!d) { CFRelease(src); return -1; }
+        CGEventSetIntegerValueField(d, kCGMouseEventClickState, i);
+        tachi_mark(d);
+        CGEventPost(kCGHIDEventTap, d);
+        CFRelease(d);
+        usleep(25000);
+        CGEventRef u = CGEventCreateMouseEvent(src, upType, pt, mb);
+        if (u) {
+            CGEventSetIntegerValueField(u, kCGMouseEventClickState, i);
+            tachi_mark(u);
+            CGEventPost(kCGHIDEventTap, u);
+            CFRelease(u);
+        }
+        if (i < count) usleep(50000);
+    }
+    CFRelease(src);
+    return 0;
+}
+
+static int32_t tachi_input_drag(double x1, double y1, double x2, double y2) {
+    CGEventSourceRef src = tachi_event_source();
+    if (!src) return -1;
+    CGPoint a = CGPointMake(x1, y1);
+    CGPoint b = CGPointMake(x2, y2);
+    tachi_post_move(src, a);
+    usleep(30000);
+    CGEventRef d = CGEventCreateMouseEvent(src, kCGEventLeftMouseDown, a, kCGMouseButtonLeft);
+    if (!d) { CFRelease(src); return -1; }
+    tachi_mark(d);
+    CGEventPost(kCGHIDEventTap, d);
+    CFRelease(d);
+    usleep(30000);
+    int steps = 24;
+    for (int i = 1; i <= steps; i++) {
+        double t = (double)i / (double)steps;
+        CGPoint p = CGPointMake(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t);
+        CGEventRef m = CGEventCreateMouseEvent(src, kCGEventLeftMouseDragged, p, kCGMouseButtonLeft);
+        if (m) { tachi_mark(m); CGEventPost(kCGHIDEventTap, m); CFRelease(m); }
+        usleep(10000);
+    }
+    CGEventRef u = CGEventCreateMouseEvent(src, kCGEventLeftMouseUp, b, kCGMouseButtonLeft);
+    if (u) { tachi_mark(u); CGEventPost(kCGHIDEventTap, u); CFRelease(u); }
+    CFRelease(src);
+    return 0;
+}
+
+static int32_t tachi_input_scroll(double x, double y, int32_t dy, int32_t dx) {
+    CGEventSourceRef src = tachi_event_source();
+    if (!src) return -1;
+    CGPoint pt = CGPointMake(x, y);
+    tachi_post_move(src, pt);
+    usleep(15000);
+    CGEventRef e = CGEventCreateScrollWheelEvent(src, kCGScrollEventUnitLine, 2, dy, dx);
+    if (!e) { CFRelease(src); return -1; }
+    CGEventSetLocation(e, pt);
+    tachi_mark(e);
+    CGEventPost(kCGHIDEventTap, e);
+    CFRelease(e);
+    CFRelease(src);
+    return 0;
+}
+
+static int32_t tachi_input_key(int32_t keycode, uint64_t mods) {
+    CGEventSourceRef src = tachi_event_source();
+    if (!src) return -1;
+    CGEventFlags flags = (CGEventFlags)mods;
+    CGEventRef kd = CGEventCreateKeyboardEvent(src, (CGKeyCode)keycode, true);
+    if (!kd) { CFRelease(src); return -1; }
+    if (flags) CGEventSetFlags(kd, flags);
+    tachi_mark(kd);
+    CGEventPost(kCGHIDEventTap, kd);
+    CFRelease(kd);
+    usleep(20000);
+    CGEventRef ku = CGEventCreateKeyboardEvent(src, (CGKeyCode)keycode, false);
+    if (ku) {
+        if (flags) CGEventSetFlags(ku, flags);
+        tachi_mark(ku);
+        CGEventPost(kCGHIDEventTap, ku);
+        CFRelease(ku);
+    }
+    CFRelease(src);
+    return 0;
+}
+
+// tachi_input_type 把一串 UTF-8 文本当键盘输入送出去（Unicode 字符事件，绕开输入法组字）。
+static int32_t tachi_input_type(const char *utf8) {
+    CFStringRef str = CFStringCreateWithCString(NULL, utf8, kCFStringEncodingUTF8);
+    if (!str) return -1;
+    CFIndex len = CFStringGetLength(str);
+    if (len == 0) { CFRelease(str); return 0; }
+    UniChar *buf = (UniChar *)malloc(sizeof(UniChar) * (size_t)len);
+    if (!buf) { CFRelease(str); return -1; }
+    CFStringGetCharacters(str, CFRangeMake(0, len), buf);
+    CFRelease(str);
+    CGEventSourceRef src = tachi_event_source();
+    if (!src) { free(buf); return -1; }
+    CFIndex i = 0;
+    while (i < len) {
+        CFIndex n = len - i;
+        if (n > 20) n = 20;
+        CGEventRef kd = CGEventCreateKeyboardEvent(src, 0, true);
+        if (!kd) break;
+        CGEventKeyboardSetUnicodeString(kd, (UniCharCount)n, buf + i);
+        tachi_mark(kd);
+        CGEventPost(kCGHIDEventTap, kd);
+        CFRelease(kd);
+        usleep(8000);
+        CGEventRef ku = CGEventCreateKeyboardEvent(src, 0, false);
+        if (ku) {
+            CGEventKeyboardSetUnicodeString(ku, (UniCharCount)n, buf + i);
+            tachi_mark(ku);
+            CGEventPost(kCGHIDEventTap, ku);
+            CFRelease(ku);
+        }
+        usleep(12000);
+        i += n;
+    }
+    free(buf);
+    CFRelease(src);
+    return 0;
+}
+
+static int32_t tachi_frontmost_pid(void) {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    NSRunningApplication *app = [[NSWorkspace sharedWorkspace] frontmostApplication];
+    int32_t pid = app ? (int32_t)app.processIdentifier : 0;
+    [pool drain];
+    return pid;
+}
+
+// tachi_focused_window_matches 回答：这个应用的焦点窗口是不是 win 描述的那个窗口。
+// 合成键盘输入打在焦点窗口上，所以它是「打键盘之前必须成立」的那条检查。
+static int32_t tachi_focused_window_matches(int32_t pid, const char *title, double x, double y, double w, double h) {
+    AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+    if (!app) return 0;
+    AXUIElementSetMessagingTimeout(app, 2.0);
+    CFTypeRef fw = ax_get(app, kAXFocusedWindowAttribute);
+    if (!fw) { CFRelease(app); return 0; }
+    AXUIElementRef fwin = (AXUIElementRef)fw;
+    int ok = 0;
+    CGPoint pt = {0, 0};
+    CGSize sz = {0, 0};
+    if (ax_bounds(fwin, &pt, &sz)) {
+        double d = fabs(pt.x - x) + fabs(pt.y - y) + fabs(sz.width - w) + fabs(sz.height - h);
+        ok = d <= 8.0;
+    }
+    // 标题只做兼容性比对：窗口服务器的标题和 AX 的常常不一样——备忘录的 CG 标题是
+    // 「iCloud全部备忘录」，AX 里是「iCloud全部备忘录 – 65个备忘录」。要求 CFEqual 会把
+    // 同一个窗口判成不是它，于是 type/key 永远被拒。接受相等或一方包含另一方。
+    if (ok && title && title[0]) {
+        CFTypeRef t = ax_get(fwin, kAXTitleAttribute);
+        CFStringRef want = CFStringCreateWithCString(NULL, title, kCFStringEncodingUTF8);
+        if (t && want && CFGetTypeID(t) == CFStringGetTypeID() && !CFEqual(t, want)) {
+            CFStringRef axTitle = (CFStringRef)t;
+            int compat = CFStringFind(axTitle, want, 0).location != kCFNotFound ||
+                CFStringFind(want, axTitle, 0).location != kCFNotFound;
+            if (!compat) ok = 0;
+        }
+        if (want) CFRelease(want);
+        if (t) CFRelease(t);
+    }
+    CFRelease(fw);
+    CFRelease(app);
+    return ok ? 1 : 0;
+}
+
+// tachi_input_activate 把应用带到前台并抬起其中的目标窗口（按标题/位置最接近的那个）。
+static int32_t tachi_input_activate(int32_t pid, const char *title, double x, double y, double w, double h) {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    NSRunningApplication *ra = [NSRunningApplication runningApplicationWithProcessIdentifier:(pid_t)pid];
+    if (ra) {
+        [ra activateWithOptions:NSApplicationActivateAllWindows];
+        usleep(120000);
+    }
+    AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+    if (app) {
+        AXUIElementSetMessagingTimeout(app, 2.0);
+        CFTypeRef wins = ax_get(app, kAXWindowsAttribute);
+        if (wins && CFGetTypeID(wins) == CFArrayGetTypeID()) {
+            CFArrayRef arr = (CFArrayRef)wins;
+            CFIndex n = CFArrayGetCount(arr);
+            CFStringRef want = title ? CFStringCreateWithCString(NULL, title, kCFStringEncodingUTF8) : NULL;
+            AXUIElementRef best = NULL;
+            double bestScore = 1e18;
+            for (CFIndex i = 0; i < n; i++) {
+                AXUIElementRef el = (AXUIElementRef)CFArrayGetValueAtIndex(arr, i);
+                double score = 0;
+                CFTypeRef t = ax_get(el, kAXTitleAttribute);
+                if (want && t && CFGetTypeID(t) == CFStringGetTypeID() && CFEqual(t, want)) {
+                    score -= 100000;
+                }
+                if (t) CFRelease(t);
+                CGPoint pt = {0, 0};
+                CGSize sz = {0, 0};
+                if (ax_bounds(el, &pt, &sz)) {
+                    double dx = pt.x - x, dyy = pt.y - y;
+                    score += (dx < 0 ? -dx : dx) + (dyy < 0 ? -dyy : dyy);
+                    double dw = sz.width - w, dh = sz.height - h;
+                    score += (dw < 0 ? -dw : dw) + (dh < 0 ? -dh : dh);
+                }
+                if (score < bestScore) { bestScore = score; best = el; }
+            }
+            if (want) CFRelease(want);
+            if (best) {
+                AXUIElementSetMessagingTimeout(best, 2.0);
+                AXUIElementPerformAction(best, kAXRaiseAction);
+            }
+        }
+        if (wins) CFRelease(wins);
+        CFRelease(app);
+    }
+    [pool drain];
+    return 0;
+}
+
+// ── 用户活动监听（listenOnly） ──────────────────────────────────────────────
+
+static CFMachPortRef g_watch_tap = NULL;
+static CFRunLoopRef  g_watch_loop = NULL;
+static volatile int  g_watch_activity = 0;
+static volatile int  g_watch_has_anchor = 0;
+static volatile double g_watch_ax = 0, g_watch_ay = 0;
+
+// 大幅移动的判据：指针离开锚点（开始/恢复操作时它所在的位置）超过 40 点。
+#define TACHI_WATCH_MOVE_PT 40.0
+
+static void tachi_watch_anchor(void) {
+    CGEventRef e = CGEventCreate(NULL);
+    if (e) {
+        CGPoint p = CGEventGetLocation(e);
+        g_watch_ax = p.x;
+        g_watch_ay = p.y;
+        g_watch_has_anchor = 1;
+        CFRelease(e);
+    }
+}
+
+static CGEventRef tachi_watch_cb(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *user) {
+    if (!event) return event;
+    int64_t ud = CGEventGetIntegerValueField(event, kCGEventSourceUserData);
+    if (ud == TACHI_SYNTHETIC_UD) return event;
+    switch (type) {
+    case kCGEventKeyDown:
+    case kCGEventLeftMouseDown:
+    case kCGEventRightMouseDown:
+    case kCGEventOtherMouseDown:
+    case kCGEventScrollWheel:
+        g_watch_activity = 1;
+        break;
+    case kCGEventMouseMoved:
+    case kCGEventLeftMouseDragged:
+        if (g_watch_has_anchor) {
+            CGPoint p = CGEventGetLocation(event);
+            double dx = p.x - g_watch_ax;
+            double dy = p.y - g_watch_ay;
+            if (dx * dx + dy * dy >= TACHI_WATCH_MOVE_PT * TACHI_WATCH_MOVE_PT) {
+                g_watch_activity = 1;
+            }
+        }
+        break;
+    default:
+        break;
+    }
+    return event;
+}
+
+// tachi_watch_start 在调用线程的 run loop 上建 tap；tachi_watch_run 在同一个线程跑它。
+static int32_t tachi_watch_start(void) {
+    CGEventMask mask = CGEventMaskBit(kCGEventKeyDown) |
+        CGEventMaskBit(kCGEventMouseMoved) |
+        CGEventMaskBit(kCGEventLeftMouseDragged) |
+        CGEventMaskBit(kCGEventLeftMouseDown) |
+        CGEventMaskBit(kCGEventRightMouseDown) |
+        CGEventMaskBit(kCGEventOtherMouseDown) |
+        CGEventMaskBit(kCGEventScrollWheel);
+    g_watch_tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap,
+                                   kCGEventTapOptionListenOnly, mask, tachi_watch_cb, NULL);
+    if (!g_watch_tap) return -1;
+    CFRunLoopSourceRef src = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, g_watch_tap, 0);
+    if (!src) { CFRelease(g_watch_tap); g_watch_tap = NULL; return -1; }
+    g_watch_loop = CFRunLoopGetCurrent();
+    CFRunLoopAddSource(g_watch_loop, src, kCFRunLoopCommonModes);
+    CFRelease(src);
+    CGEventTapEnable(g_watch_tap, true);
+    g_watch_activity = 0;
+    tachi_watch_anchor();
+    return 0;
+}
+
+static void tachi_watch_run(void) {
+    if (g_watch_loop) CFRunLoopRun();
+    if (g_watch_tap) { CFRelease(g_watch_tap); g_watch_tap = NULL; }
+    g_watch_loop = NULL;
+}
+
+static void tachi_watch_stop(void) {
+    if (g_watch_loop) CFRunLoopStop(g_watch_loop);
+}
+
+static int32_t tachi_watch_take(void) {
+    if (g_watch_activity) { g_watch_activity = 0; return 1; }
+    return 0;
+}
+
+static void tachi_watch_reanchor(void) {
+    g_watch_activity = 0;
+    tachi_watch_anchor();
+}
+
+// ── 剪贴板（`paste` 动作：写文本 → Cmd+V → 等焦点元素确认 → 还原原剪贴板） ──────
+
+static void *tachi_clipboard_save(void) {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    NSPasteboard *pb = [NSPasteboard generalPasteboard];
+    NSMutableArray *saved = [NSMutableArray array];
+    NSArray<NSPasteboardItem *> *items = [pb pasteboardItems];
+    for (NSPasteboardItem *item in items) {
+        NSMutableDictionary *d = [NSMutableDictionary dictionary];
+        for (NSPasteboardType type in [item types]) {
+            NSData *data = [item dataForType:type];
+            if (data) [d setObject:data forKey:type];
+        }
+        [saved addObject:d];
+    }
+    void *handle = (void *)CFBridgingRetain(saved);
+    [pool drain];
+    return handle;
+}
+
+static void tachi_clipboard_restore(void *handle) {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    NSPasteboard *pb = [NSPasteboard generalPasteboard];
+    [pb clearContents];
+    if (handle) {
+        NSArray *saved = (NSArray *)CFBridgingRelease(handle);
+        NSMutableArray *items = [NSMutableArray array];
+        for (NSDictionary *d in saved) {
+            NSPasteboardItem *item = [[NSPasteboardItem alloc] init];
+            for (NSString *type in d) {
+                [item setData:[d objectForKey:type] forType:type];
+            }
+            [items addObject:item];
+            [item release];
+        }
+        if ([items count] > 0) [pb writeObjects:items];
+    }
+    [pool drain];
+}
+
+static void tachi_clipboard_set_text(const char *utf8) {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    NSString *s = [NSString stringWithUTF8String:utf8];
+    if (s) {
+        NSPasteboard *pb = [NSPasteboard generalPasteboard];
+        [pb clearContents];
+        [pb setString:s forType:NSPasteboardTypeString];
+    }
+    [pool drain];
+}
+
+// tachi_ax_focused_contains: 1 = 焦点元素的 value 里已经出现这段文字；0 = 能读到值但还没有；
+// -1 = 读不到焦点元素的值（此时调用方只能保守等一会儿再还原剪贴板）。
+static int32_t tachi_ax_focused_contains(const char *utf8) {
+    AXUIElementRef sys = AXUIElementCreateSystemWide();
+    if (!sys) return -1;
+    CFTypeRef fe = ax_get(sys, kAXFocusedUIElementAttribute);
+    CFRelease(sys);
+    if (!fe) return -1;
+    AXUIElementSetMessagingTimeout((AXUIElementRef)fe, 1.0);
+    CFTypeRef v = ax_get((AXUIElementRef)fe, kAXValueAttribute);
+    CFRelease(fe);
+    if (!v) return -1;
+    int32_t result = -1;
+    if (CFGetTypeID(v) == CFStringGetTypeID()) {
+        CFStringRef want = CFStringCreateWithCString(NULL, utf8, kCFStringEncodingUTF8);
+        if (want) {
+            result = CFStringFind((CFStringRef)v, want, 0).location != kCFNotFound ? 1 : 0;
+            CFRelease(want);
+        }
+    }
+    CFRelease(v);
+    return result;
+}
+
+*/
+import "C"
+
+import (
+	"errors"
+	"fmt"
+	"math"
+	"sync"
+	"time"
+	"unsafe"
+)
+
+func nativeAvailable() bool { return true }
+
+func nativeStatus() Permissions {
+	var ax, screen C.int
+	C.tachi_computer_status(&ax, &screen)
+	return Permissions{Accessibility: ax != 0, ScreenCapture: screen != 0}
+}
+
+func nativeWindows() ([]Window, error) {
+	p := C.tachi_computer_windows_json()
+	if p == nil {
+		return nil, errors.New("computer: window list came back empty")
+	}
+	defer C.tachi_computer_free(unsafe.Pointer(p))
+	return decodeWindows(C.GoString(p))
+}
+
+// ── 快照与元素编号 ──────────────────────────────────────────────────────────
+
+// windowRefs 是一个窗口最后一次快照里的元素句柄（ref → retained AXUIElementRef）。
+type windowRefs struct {
+	pid  int32
+	refs map[string]unsafe.Pointer
+}
+
+var (
+	refMu    sync.Mutex
+	refStore = map[uint32]*windowRefs{}
+)
+
+func nativeSnapshot(win Window, opts TreeOptions) (*WindowTree, error) {
+	if win.ID == 0 || win.PID <= 0 {
+		return nil, errors.New("computer: invalid window")
+	}
+	o := opts.norm()
+	var elems *unsafe.Pointer
+	var n C.int
+	p := C.tachi_computer_snapshot_json(C.int32_t(win.PID), C.int(o.MaxNodes), C.int(o.MaxDepth), &elems, &n)
+	if p == nil {
+		return nil, errors.New("computer: snapshot came back empty")
+	}
+	raw := C.GoString(p)
+	C.tachi_computer_free(unsafe.Pointer(p))
+
+	var handles []unsafe.Pointer
+	if elems != nil && n > 0 {
+		// 拷贝出来——数组本身马上要被 free，句柄（CFRetain 过的）归 Go 这边管。
+		handles = append(handles, unsafe.Slice(elems, int(n))...)
+	}
+	if elems != nil {
+		C.free(unsafe.Pointer(elems))
+	}
+
+	tree, err := decodeTree(raw, win.PID)
+	if err != nil {
+		releaseHandles(handles)
+		return nil, err
+	}
+	if len(tree.Windows) == 0 {
+		releaseHandles(handles)
+		return nil, fmt.Errorf("no accessibility window for pid %d — the app exposes no window tree (it may have closed, or the permission is missing)", win.PID)
+	}
+	best := pickWindowTree(tree.Windows, win)
+
+	used := map[string]bool{}
+	collectRefs(best.Root, used)
+	keep := make(map[string]unsafe.Pointer, len(used))
+	for i, h := range handles {
+		ref := fmt.Sprintf("e%d", i+1)
+		if used[ref] {
+			keep[ref] = h
+		} else {
+			C.tachi_ax_release(h)
+		}
+	}
+
+	refMu.Lock()
+	if old := refStore[win.ID]; old != nil {
+		for _, h := range old.refs {
+			C.tachi_ax_release(h)
+		}
+		delete(refStore, win.ID)
+	}
+	if len(keep) > 0 {
+		refStore[win.ID] = &windowRefs{pid: win.PID, refs: keep}
+	}
+	refMu.Unlock()
+	return best, nil
+}
+
+func releaseHandles(hs []unsafe.Pointer) {
+	for _, h := range hs {
+		C.tachi_ax_release(h)
+	}
+}
+
+func collectRefs(n *Node, out map[string]bool) {
+	if n == nil {
+		return
+	}
+	if n.Ref != "" {
+		out[n.Ref] = true
+	}
+	for _, c := range n.Children {
+		collectRefs(c, out)
+	}
+}
+
+// pickWindowTree 选出那个 window_id 对应的 AXWindow：AX 没有公开的窗口号，只能按位置、
+// 大小、标题最接近的那个来配（窗口服务器与 AX 是同一个坐标空间）。
+func pickWindowTree(wins []*WindowTree, win Window) *WindowTree {
+	if len(wins) == 0 {
+		return nil
+	}
+	best := wins[0]
+	bestScore := treeScore(best, win)
+	for _, wt := range wins[1:] {
+		if s := treeScore(wt, win); s < bestScore {
+			best, bestScore = wt, s
+		}
+	}
+	return best
+}
+
+func treeScore(wt *WindowTree, win Window) float64 {
+	score := 0.0
+	if wt.Bounds != nil {
+		score += math.Abs(wt.Bounds.X-win.X) + math.Abs(wt.Bounds.Y-win.Y) +
+			math.Abs(wt.Bounds.Width-win.Width) + math.Abs(wt.Bounds.Height-win.Height)
+	} else {
+		score += 1e6
+	}
+	if wt.Title != win.Title {
+		score += 500
+	}
+	return score
+}
+
+// lookupRefLocked 找出 windowID 最后快照里的一个 ref。调用方必须持着 refMu——
+// 句柄在锁外拿着的风险是另一条快照把旧的都释放了。
+func lookupRefLocked(windowID uint32, ref string) (unsafe.Pointer, error) {
+	ws := refStore[windowID]
+	if ws == nil {
+		return nil, fmt.Errorf("no snapshot for window %d — call ComputerSnapshot first", windowID)
+	}
+	h := ws.refs[ref]
+	if h == nil {
+		return nil, fmt.Errorf("element %s is not in the last snapshot of window %d — call ComputerSnapshot again", ref, windowID)
+	}
+	return h, nil
+}
+
+func nativeRefCenter(windowID uint32, ref string) (float64, float64, error) {
+	refMu.Lock()
+	defer refMu.Unlock()
+	h, err := lookupRefLocked(windowID, ref)
+	if err != nil {
+		return 0, 0, err
+	}
+	var cx, cy C.double
+	if C.tachi_ax_center(h, &cx, &cy) != 0 {
+		return 0, 0, fmt.Errorf("element %s has no usable bounds — it may be stale; call ComputerSnapshot again", ref)
+	}
+	return float64(cx), float64(cy), nil
+}
+
+func nativeRefHasAction(windowID uint32, ref, action string) bool {
+	refMu.Lock()
+	defer refMu.Unlock()
+	h, err := lookupRefLocked(windowID, ref)
+	if err != nil {
+		return false
+	}
+	ca := C.CString(action)
+	defer C.free(unsafe.Pointer(ca))
+	return C.tachi_ax_has_action(h, ca) != 0
+}
+
+func nativePressRef(windowID uint32, ref string) error {
+	refMu.Lock()
+	defer refMu.Unlock()
+	h, err := lookupRefLocked(windowID, ref)
+	if err != nil {
+		return err
+	}
+	if code := C.tachi_ax_press(h); code != 0 {
+		return fmt.Errorf("AXPress on %s failed (AX error %d) — the element may be stale; call ComputerSnapshot again", ref, int(code))
+	}
+	return nil
+}
+
+func nativeSetRefValue(windowID uint32, ref, text string) error {
+	refMu.Lock()
+	defer refMu.Unlock()
+	h, err := lookupRefLocked(windowID, ref)
+	if err != nil {
+		return err
+	}
+	ct := C.CString(text)
+	defer C.free(unsafe.Pointer(ct))
+	if code := C.tachi_ax_set_value(h, ct); code != 0 {
+		return fmt.Errorf("setting the value of %s failed (AX error %d) — the element may be stale or not settable; call ComputerSnapshot again", ref, int(code))
+	}
+	return nil
+}
+
+// ── 合成输入 ────────────────────────────────────────────────────────────────
+
+func nativeClickAt(x, y float64, button MouseButton, count int) error {
+	if count < 1 {
+		count = 1
+	}
+	if count > 2 {
+		count = 2
+	}
+	b := C.int32_t(0)
+	switch button {
+	case ButtonRight:
+		b = 1
+	case ButtonMiddle:
+		b = 2
+	case ButtonLeft, "":
+	default:
+		return fmt.Errorf("unknown mouse button %q (want left, right or middle)", button)
+	}
+	if C.tachi_click_at(C.double(x), C.double(y), b, C.int32_t(count)) != 0 {
+		return errors.New("posting the mouse click failed")
+	}
+	return nil
+}
+
+func nativeDrag(x1, y1, x2, y2 float64) error {
+	if C.tachi_input_drag(C.double(x1), C.double(y1), C.double(x2), C.double(y2)) != 0 {
+		return errors.New("posting the drag failed")
+	}
+	return nil
+}
+
+func nativeScroll(x, y float64, dx, dy int) error {
+	if C.tachi_input_scroll(C.double(x), C.double(y), C.int32_t(dy), C.int32_t(dx)) != 0 {
+		return errors.New("posting the scroll failed")
+	}
+	return nil
+}
+
+func nativePressKey(code uint16, flags uint64) error {
+	if C.tachi_input_key(C.int32_t(code), C.uint64_t(flags)) != 0 {
+		return errors.New("posting the key press failed")
+	}
+	return nil
+}
+
+func nativeTypeText(text string) error {
+	ct := C.CString(text)
+	defer C.free(unsafe.Pointer(ct))
+	if C.tachi_input_type(ct) != 0 {
+		return errors.New("posting the text input failed")
+	}
+	return nil
+}
+
+func nativeActivate(win Window) error {
+	ct := C.CString(win.Title)
+	defer C.free(unsafe.Pointer(ct))
+	C.tachi_input_activate(C.int32_t(win.PID), ct,
+		C.double(win.X), C.double(win.Y), C.double(win.Width), C.double(win.Height))
+	return nil
+}
+
+func nativeFrontmostPID() int32 {
+	return int32(C.tachi_frontmost_pid())
+}
+
+func nativeFocusedWindowMatches(win Window) bool {
+	ct := C.CString(win.Title)
+	defer C.free(unsafe.Pointer(ct))
+	return C.tachi_focused_window_matches(C.int32_t(win.PID), ct,
+		C.double(win.X), C.double(win.Y), C.double(win.Width), C.double(win.Height)) != 0
+}
+
+func nativeWatchStart() bool { return C.tachi_watch_start() == 0 }
+func nativeWatchRun()        { C.tachi_watch_run() }
+func nativeWatchStop()       { C.tachi_watch_stop() }
+func nativeWatchTake() bool  { return C.tachi_watch_take() != 0 }
+func nativeWatchReanchor()   { C.tachi_watch_reanchor() }
+
+// PasteText inserts text through the clipboard: save every clipboard item → set the text →
+// Cmd+V → wait until the focused element's value shows the text (or a conservative 450ms when
+// the app exposes no readable focused value) → restore the clipboard. It is the `paste`
+// action's path — for Electron/Chromium apps whose text fields ignore Unicode key events.
+func PasteText(text string) error {
+	if text == "" {
+		return nil
+	}
+	snap := C.tachi_clipboard_save()
+	ct := C.CString(text)
+	defer C.free(unsafe.Pointer(ct))
+	C.tachi_clipboard_set_text(ct)
+	keyErr := nativePressKey(9, 1<<20) // V with Cmd
+	if keyErr == nil {
+		deadline := time.Now().Add(1500 * time.Millisecond)
+		for {
+			r := int(C.tachi_ax_focused_contains(ct))
+			if r == 1 {
+				break
+			}
+			if r < 0 {
+				time.Sleep(450 * time.Millisecond)
+				break
+			}
+			if time.Now().After(deadline) {
+				break
+			}
+			time.Sleep(40 * time.Millisecond)
+		}
+		time.Sleep(80 * time.Millisecond)
+	}
+	C.tachi_clipboard_restore(snap)
+	return keyErr
+}

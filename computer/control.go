@@ -1,0 +1,397 @@
+package computer
+
+import (
+	"context"
+	"errors"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+)
+
+// State 是电脑操作此刻在做什么——给画它的人（桌面的状态浮条）看的那一份。
+type State struct {
+	Active      bool   // 一条 ComputerAct 的动作序列正在跑
+	Lingering   bool   // 最近有电脑工具活动、还在余辉期（浮条与避让保持，不随单次调用闪）
+	App         string // 正在（或刚才）操作的应用名
+	Action      string // 当前这一步的短句（中文，给人看）
+	Paused      bool   // 被用户停住了，序列在等：继续或停止
+	Handoff     bool   // 暂停是「交给你接管」（登录/密码/验证码/意外弹窗），不是用户动了键鼠
+	PauseReason string // 为什么暂停（浮条上显示）
+	Window      Window // 目标窗口（边框给主窗口避让用）
+}
+
+// ErrStopped is what a paused or running sequence gets when the user stops it.
+var ErrStopped = errors.New("computer use was stopped by the user")
+
+// Correction is what WaitWhilePaused returns when the user interrupted with a sentence
+// (the 「插一句话纠正」 gesture in the status bar): the sequence stops there and the text
+// is for the model to act on.
+type Correction struct{ Text string }
+
+func (c *Correction) Error() string { return "user interrupted: " + c.Text }
+
+// 一处状态，两个读者：动作序列（WaitWhilePaused）和浮条（观察者）。所有改动都从这里过。
+var ctl = struct {
+	mu         sync.Mutex
+	st         State
+	stopped    bool
+	correction string        // 「插一句话纠正」：非空时 WaitWhilePaused 把它带走并停下序列
+	changed    chan struct{} // 关掉它叫醒所有等着的 WaitWhilePaused
+	observer   func(State)
+	lingerGen  uint64 // 每次活动 +1；旧计时器到期看到代次不对就什么都不做
+}{
+	changed: make(chan struct{}),
+}
+
+// activityLinger 是最后一次电脑工具活动之后，浮条与桌面主窗口避让再保持多久。
+// 它不是装饰：模型做完一个动作还要想一轮、截一次图才会再调下一个工具，这段间隔
+// 通常 1–5 秒——没有余辉的话，浮条和「最小化/还原」就会按调用一次一闪。
+const activityLinger = 8 * time.Second
+
+// touchLingerLocked 续上余辉计时器（调用方持锁）。
+func touchLingerLocked() {
+	ctl.lingerGen++
+	gen := ctl.lingerGen
+	time.AfterFunc(activityLinger, func() { expireLinger(gen) })
+}
+
+func expireLinger(gen uint64) {
+	ctl.mu.Lock()
+	if ctl.lingerGen != gen || ctl.st.Active || !ctl.st.Lingering {
+		ctl.mu.Unlock()
+		return
+	}
+	ctl.st.Lingering = false
+	ctl.st.App = ""
+	ctl.st.Window = Window{}
+	broadcastLocked()
+	st, obs := ctl.st, ctl.observer
+	ctl.mu.Unlock()
+	if obs != nil {
+		obs(st)
+	}
+}
+
+// Touch marks computer-use activity on a window: the status bar and the desktop's window
+// avoidance stay up across tool calls instead of flickering once per action.
+//
+// win == nil means 「no particular window」（ComputerListWindows）—— it only extends a strip
+// that is already up. win != nil（ComputerSnapshot）also updates which app is being shown.
+func Touch(win *Window) {
+	ctl.mu.Lock()
+	if win == nil && !ctl.st.Lingering && !ctl.st.Active {
+		ctl.mu.Unlock()
+		return
+	}
+	changed := false
+	if win != nil {
+		if ctl.st.App != win.App || ctl.st.Window != *win {
+			changed = true
+		}
+		ctl.st.App = win.App
+		ctl.st.Window = *win
+	}
+	if !ctl.st.Active && !ctl.st.Lingering {
+		ctl.st.Lingering = true
+		changed = true
+	}
+	touchLingerLocked()
+	st, obs := ctl.st, ctl.observer
+	ctl.mu.Unlock()
+	if changed && obs != nil {
+		obs(st)
+	}
+}
+
+func broadcastLocked() {
+	close(ctl.changed)
+	ctl.changed = make(chan struct{})
+}
+
+// SetObserver installs the one callback told about every state change. The desktop's
+// status bar installs it once at startup; nil (the default) is fine everywhere else.
+func SetObserver(fn func(State)) {
+	ctl.mu.Lock()
+	ctl.observer = fn
+	ctl.mu.Unlock()
+}
+
+// CurrentState returns a copy of the state right now.
+func CurrentState() State {
+	ctl.mu.Lock()
+	defer ctl.mu.Unlock()
+	return ctl.st
+}
+
+// BeginOperation claims the single computer-use lease for one ComputerAct sequence on win.
+// It returns false when another sequence is already running — one operation at a time for the
+// whole process (two sessions interleaving would otherwise clear each other's state, hide the
+// bar, turn off the activity watcher and make Stop a no-op while clicks are still going out).
+// On success the activity watcher starts and State stops being zero (the bar appears on that).
+func BeginOperation(win Window) bool {
+	ctl.mu.Lock()
+	if ctl.st.Active {
+		ctl.mu.Unlock()
+		return false
+	}
+	ctl.st = State{Active: true, Lingering: true, App: win.App, Window: win}
+	ctl.stopped = false
+	ctl.correction = ""
+	touchLingerLocked()
+	broadcastLocked()
+	st, obs := ctl.st, ctl.observer
+	ctl.mu.Unlock()
+	startActivityWatch()
+	if obs != nil {
+		obs(st)
+	}
+	return true
+}
+
+// SetAction says what step the sequence is on now (a short phrase for the bar).
+func SetAction(text string) {
+	ctl.mu.Lock()
+	if !ctl.st.Active || ctl.st.Action == text {
+		ctl.mu.Unlock()
+		return
+	}
+	ctl.st.Action = text
+	st, obs := ctl.st, ctl.observer
+	ctl.mu.Unlock()
+	if obs != nil {
+		obs(st)
+	}
+}
+
+// BeginHandoff enters the handoff state: the sequence has reached something only the user
+// can do (login, password, verification code, payment confirmation, an unexpected dialog).
+// Active+paused with prompt as the reason; the bar shows it and waits for 继续 / 停止 — and
+// the activity watcher is not started (the user is about to move the mouse on purpose).
+func BeginHandoff(win Window, prompt string) bool {
+	ctl.mu.Lock()
+	if ctl.st.Active {
+		ctl.mu.Unlock()
+		return false
+	}
+	ctl.st = State{Active: true, Lingering: true, App: win.App, Window: win, Paused: true, Handoff: true, PauseReason: prompt}
+	ctl.stopped = false
+	ctl.correction = ""
+	touchLingerLocked()
+	broadcastLocked()
+	st, obs := ctl.st, ctl.observer
+	ctl.mu.Unlock()
+	if obs != nil {
+		obs(st)
+	}
+	return true
+}
+
+// EndOperation ends the sequence: the activity watcher stops, the paused/stopped latches are
+// cleared (a stop ends THIS sequence, not the capability), and the strip enters its linger
+// period — it stays (with the app name, no action text) until activityLinger passes without
+// another computer tool call, so consecutive calls are one continuous strip.
+func EndOperation() {
+	stopActivityWatch()
+	ctl.mu.Lock()
+	ctl.st.Active = false
+	ctl.st.Paused = false
+	ctl.st.Handoff = false
+	ctl.st.PauseReason = ""
+	ctl.st.Action = ""
+	ctl.stopped = false
+	ctl.correction = ""
+	ctl.st.Lingering = true
+	touchLingerLocked()
+	broadcastLocked()
+	st, obs := ctl.st, ctl.observer
+	ctl.mu.Unlock()
+	if obs != nil {
+		obs(st)
+	}
+}
+
+// Pause parks the running sequence until Resume or Stop. reason is shown to the user.
+// A no-op when nothing is running (the hotkey pressed at rest does nothing).
+func Pause(reason string) {
+	ctl.mu.Lock()
+	if !ctl.st.Active || ctl.st.Paused {
+		ctl.mu.Unlock()
+		return
+	}
+	ctl.st.Paused = true
+	ctl.st.PauseReason = reason
+	broadcastLocked()
+	st, obs := ctl.st, ctl.observer
+	ctl.mu.Unlock()
+	if obs != nil {
+		obs(st)
+	}
+}
+
+// Resume lets a paused sequence go on. The activity watcher's movement anchor is reset so
+// the pointer the user just used to click 「继续」 does not immediately look like activity.
+func Resume() {
+	ctl.mu.Lock()
+	if !ctl.st.Paused {
+		ctl.mu.Unlock()
+		return
+	}
+	ctl.st.Paused = false
+	ctl.st.PauseReason = ""
+	broadcastLocked()
+	st, obs := ctl.st, ctl.observer
+	ctl.mu.Unlock()
+	if obs != nil {
+		obs(st)
+	}
+	nativeWatchReanchor()
+}
+
+// Stop is the emergency stop: the running sequence stops at its next step — and if it is
+// parked in WaitWhilePaused it wakes at once with ErrStopped.
+func Stop() {
+	ctl.mu.Lock()
+	if !ctl.st.Active {
+		ctl.mu.Unlock()
+		return
+	}
+	ctl.stopped = true
+	ctl.st.Paused = false
+	ctl.st.PauseReason = ""
+	ctl.correction = ""
+	broadcastLocked()
+	st, obs := ctl.st, ctl.observer
+	ctl.mu.Unlock()
+	if obs != nil {
+		obs(st)
+	}
+}
+
+// Correct is the 「插一句话纠正」 gesture: the running sequence stops where it is and the
+// user's sentence goes back to the waiter (WaitWhilePaused returns *Correction). No-op when
+// nothing is running.
+func Correct(text string) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return
+	}
+	ctl.mu.Lock()
+	if !ctl.st.Active {
+		ctl.mu.Unlock()
+		return
+	}
+	ctl.correction = text
+	ctl.st.Paused = false
+	ctl.st.PauseReason = ""
+	ctl.st.Handoff = false
+	broadcastLocked()
+	st, obs := ctl.st, ctl.observer
+	ctl.mu.Unlock()
+	if obs != nil {
+		obs(st)
+	}
+}
+
+// WaitWhilePaused blocks while the capability is paused. nil = go on; *Correction = the user
+// interrupted with a sentence; ErrStopped = the user stopped; ctx.Err() = cancelled.
+func WaitWhilePaused(ctx context.Context) error {
+	for {
+		ctl.mu.Lock()
+		if ctl.correction != "" {
+			text := ctl.correction
+			ctl.correction = ""
+			ctl.mu.Unlock()
+			return &Correction{Text: text}
+		}
+		if ctl.stopped {
+			ctl.mu.Unlock()
+			return ErrStopped
+		}
+		if !ctl.st.Paused {
+			ctl.mu.Unlock()
+			return nil
+		}
+		ch := ctl.changed
+		ctl.mu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+// ── 用户活动监听 ────────────────────────────────────────────────────────────
+
+// 操作进行时用一个 listenOnly 的 CGEventTap 看用户有没有动键鼠：一有动作就把序列暂停
+// （design：只要检测到用户主动大幅移动鼠标或按下键盘，AI 立刻暂停让出控制权）。
+//
+// 我们自己的合成事件带一个 user-data 标记（tachi_mark_synthetic），监听忽略它们——
+// 少了这一条，每个动作都会触发「用户活动」而把自己暂停。
+
+type activityWatch struct {
+	mu      sync.Mutex
+	running bool
+	done    chan struct{}
+}
+
+var watch activityWatch
+
+// watchEnabled 是给测试关监听用的开关（真机上操作之外的鼠标移动会让测试里的暂停状态乱掉）。
+var watchEnabled = true
+
+const watchPollInterval = 50 * time.Millisecond
+
+func startActivityWatch() {
+	watch.mu.Lock()
+	defer watch.mu.Unlock()
+	if watch.running || !nativeAvailable() || !watchEnabled {
+		return
+	}
+	ready := make(chan bool, 1)
+	done := make(chan struct{})
+	go func() {
+		// 事件 tap 挂在线程自己的 run loop 上：建它和跑它必须在同一个 OS 线程。
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		if !nativeWatchStart() {
+			ready <- false
+			close(done)
+			return
+		}
+		ready <- true
+		nativeWatchRun()
+		close(done)
+	}()
+	if !<-ready {
+		return
+	}
+	watch.running = true
+	watch.done = done
+	go func() {
+		t := time.NewTicker(watchPollInterval)
+		defer t.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-t.C:
+				if nativeWatchTake() {
+					Pause("检测到你在动鼠标或键盘")
+				}
+			}
+		}
+	}()
+}
+
+func stopActivityWatch() {
+	watch.mu.Lock()
+	defer watch.mu.Unlock()
+	if !watch.running {
+		return
+	}
+	nativeWatchStop()
+	<-watch.done
+	watch.running = false
+}

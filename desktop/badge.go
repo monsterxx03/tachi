@@ -379,6 +379,9 @@ func askFor(a *pendingAsk) link.Ask {
 	switch a.kind {
 	case askKindPermission:
 		out.Title = "Bash 确认"
+		if permEventKind(a.toolName) == kindComputer {
+			out.Title = "电脑操作确认"
+		}
 		out.Body = a.preview
 		out.Options = permissionOptions()
 	case askKindAskUser:

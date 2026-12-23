@@ -107,6 +107,7 @@ type AgentConfig struct {
 	ACPTerminalBash        bool  // 构造输入 → 派生 FrontendConfig（路由 Bash 执行走客户端 terminal API）
 	PlanToolEnabled        bool  // 构造输入 → 派生 FrontendConfig
 	BrowserToolsEnabled    bool  // 构造输入 → 派生 FrontendConfig；只有桌面端会置 true
+	ComputerToolsEnabled   bool  // 构造输入 → 派生 FrontendConfig；只有 macOS 桌面端（有 cgo）会置 true
 	TitleGenEnabled        *bool // 构造输入（nil = config-based）
 	SkipMemoryRecall       bool  // 只读配置
 	DisableSystemReminders bool  // 只读配置：禁用全部 system reminder（非交互模式如 `tachi -p`）
@@ -262,6 +263,11 @@ type FrontendConfig struct {
 	// BrowserToolsEnabled marks a frontend that can show the managed browser (the desktop
 	// panel). Registration additionally requires config.browser.enabled (off by default).
 	BrowserToolsEnabled bool
+
+	// ComputerToolsEnabled marks a frontend that can drive the Mac desktop — the desktop
+	// app on macOS, and only when this build has the native half (computer.Available()).
+	// Registration additionally requires config.computer.enabled (off by default).
+	ComputerToolsEnabled bool
 }
 
 // ---------------------------------------------------------------------------
@@ -306,6 +312,17 @@ type PermissionState struct {
 	// whole interactive path, and its refusal refuses THAT CALL rather than
 	// the turn.
 	PermissionHandler PermissionHandler
+
+	// ComputerApprover is the desktop's answer path for a computer-use ask (which
+	// application may be operated). nil for every frontend that does not register the
+	// computer tools — the gate reads a nil approver as 「nobody can answer」 and refuses.
+	ComputerApprover ComputerApprover
+
+	// computerAllowed is 「本会话都允许操作这个软件」: app bundle id → true. It lives
+	// on the agent because that is what a session is here (one agent, one conversation);
+	// ClearSession drops it. Guarded by computerMu: parallel tool goroutines read it.
+	computerAllowed map[string]bool
+	computerMu      sync.Mutex
 
 	// AllowAllAsks is 「本会话全部允许」 — the answer the interactive frontends give to a permission
 	// card (the TUI's `a`, the desktop's 本会话全部允许 button). The policy keeps its own copy of this

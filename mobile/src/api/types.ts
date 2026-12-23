@@ -90,7 +90,7 @@ export interface SessionMessage {
 }
 
 /** 权限卡片的外壳：决定标题写「命令 / 文件 / 搜索费用」 */
-export type PermissionKind = 'bash' | 'files' | 'mcp_search';
+export type PermissionKind = 'bash' | 'files' | 'mcp_search' | 'computer';
 
 export interface PermissionAsk {
   kind: 'permission';

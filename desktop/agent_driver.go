@@ -10,6 +10,7 @@ import (
 	cmds "github.com/monsterxx03/tachi/agent/commands"
 	"github.com/monsterxx03/tachi/agent/mcp"
 	"github.com/monsterxx03/tachi/agent/skill"
+	"github.com/monsterxx03/tachi/computer"
 	"github.com/monsterxx03/tachi/config"
 	"github.com/monsterxx03/tachi/pkg/logger"
 	"github.com/monsterxx03/tachi/session"
@@ -325,11 +326,12 @@ func (d *desktopApp) buildAgentForSession(ctx context.Context, sm *session.Manag
 
 		// Plan mode's structured output. The desktop renders it as the footer's plan
 		// panel, which is exactly the "plan card UI" this flag gates registration on.
-		PlanToolEnabled:     true,
-		BrowserToolsEnabled: browserPanelAvailable(), // only the windowed desktop shows the browser panel; the tools still need config.browser.enabled
-		UserTerminals:       d.userTerminalProvider(),
-		FullConfig:          cfg,
-		SystemConfig:        agent.SystemConfigFromConfig(cfg),
+		PlanToolEnabled:      true,
+		BrowserToolsEnabled:  browserPanelAvailable(), // only the windowed desktop shows the browser panel; the tools still need config.browser.enabled
+		ComputerToolsEnabled: computer.Available(),    // macOS + cgo only; headless is CGO_ENABLED=0 so it is false there too. Still needs config.computer.enabled
+		UserTerminals:        d.userTerminalProvider(),
+		FullConfig:           cfg,
+		SystemConfig:         agent.SystemConfigFromConfig(cfg),
 	})
 	if err != nil {
 		return nil, err
@@ -354,6 +356,9 @@ func (d *desktopApp) buildAgentForSession(ctx context.Context, sm *session.Manag
 	// because the handler reaches back into the agent for 「本会话全部允许」 (which
 	// flips the session-wide switch on this agent's own policy).
 	a.SetPermissionHandler(d.permissionHandler(sm, a))
+	// Computer-use asks ride the same table and the same card; only the meaning of
+	// 「本会话都允许」 differs (this app, not the whole session).
+	a.SetComputerApprover(d.computerApprover(sm))
 	// This session's own approval mode, out of its record: 「无需审批」 puts the agent in the
 	// state the card's 「本会话全部允许」 leaves behind (SetAllowAllAsksForSession — one setter,
 	// both readers), so no ask reaches the handler for a bash command or a file call. A denied
