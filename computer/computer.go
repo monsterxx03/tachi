@@ -1,5 +1,5 @@
 // Package computer 是「电脑操作」的原生半边：哪几个窗口在屏幕上、一个应用的辅助功能树
-// 里有什么、以及一张单窗口截图。
+// 里有什么、一张单窗口截图，以及一块可选的虚拟显示器与窗口搬运。
 //
 // 这里只做碰系统的那几件事——不注册工具、不做审批、不拦红线，那些决定留在调用方
 // （工具层与桌面）。真实现是 macOS 的 cgo 文件；其它平台、以及关闭 cgo 的构建（无头宿主
@@ -7,7 +7,10 @@
 // 这组能力，不需要一个额外的构建标签。
 package computer
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 // ErrUnsupported is what a build that cannot touch the desktop answers.
 var ErrUnsupported = errors.New("computer use is not supported on this build")
@@ -210,6 +213,35 @@ func Scroll(x, y float64, dx, dy int) error { return nativeScroll(x, y, dx, dy) 
 // input method's composition. It goes to whatever has keyboard focus.
 func TypeText(text string) error { return nativeTypeText(text) }
 
+// PostTextToWindow types text into win without bringing its application to the front or
+// touching the pointer: Unicode keyboard events are posted straight to the app's process
+// (CGEventPostToPid), where they land on the app's own focused window / first responder.
+// It first checks that focused window really is win — the events would otherwise go
+// somewhere else inside the same app.
+func PostTextToWindow(win Window, text string) error {
+	if win.PID <= 0 {
+		return errors.New("computer: invalid window")
+	}
+	if text == "" {
+		return nil
+	}
+	if !FocusedWindowMatches(win) {
+		return fmt.Errorf("the window is not the focused window of %s — background keyboard events would land somewhere else", win.App)
+	}
+	return nativePostText(win.PID, text)
+}
+
+// PressElementAtPoint presses the accessibility element of win's application at screen point
+// x,y through AXPress: no pointer movement and no activation — it still works when another
+// app's window covers that point. The hit is checked to belong to win's own window: if another
+// window of the SAME app (its popup/panel) covers the point, that element is refused and the
+// error names that window. The returned label names the element (e.g. AXButton "Save").
+// Controls without AXPress (canvas, custom views) come back as an error, and the caller has
+// to decide whether to fall back to a synthetic click.
+func PressElementAtPoint(win Window, x, y float64) (string, error) {
+	return nativePressElementAtPoint(win, x, y)
+}
+
 // WindowFingerprint returns a hash of the window's accessibility tree content without
 // assigning refs or touching the ref store — for polling whether the UI changed / has
 // settled after an action.
@@ -217,6 +249,25 @@ func WindowFingerprint(win Window) (uint64, error) { return nativeWindowFingerpr
 
 // Activate brings the application to the front and raises the window described by win.
 func Activate(win Window) error { return nativeActivate(win) }
+
+// MoveWindow moves the window described by win so its top-left corner sits at screen
+// position x,y (points, top-left origin — the same space as Window bounds and AX
+// positions). It goes through the window's AX position attribute: the app is not
+// activated and the pointer is not moved. Some apps clamp or ignore position changes —
+// that comes back as an error naming where the window actually ended up.
+//
+// 窗口比目标显示器还大时先 ResizeWindow 再搬：否则系统会把标题栏夹在菜单栏下，位置落不准。
+// 返回后窗口服务器的窗口列表还要过几十毫秒才跟上（实测 ~20ms），马上读 Windows() 可能还是旧位置。
+func MoveWindow(win Window, x, y float64) error {
+	return nativeSetWindowFrame(win, true, x, y, false, 0, 0)
+}
+
+// ResizeWindow sets the window's size to w×h points through its AX size attribute, without
+// activating the app. Windows that the app looks after minimum sizes or ignores come back as
+// an error naming the actual size.
+func ResizeWindow(win Window, w, h float64) error {
+	return nativeSetWindowFrame(win, false, 0, 0, true, w, h)
+}
 
 // FrontmostPID returns the pid of the frontmost application (0 when unknown). Synthetic
 // keyboard input lands on whatever app this names — so it is also the guard that decides

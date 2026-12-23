@@ -922,6 +922,172 @@ static int32_t tachi_input_type(const char *utf8) {
     return 0;
 }
 
+// tachi_input_post_type 和 tachi_input_type 一样是 Unicode 键盘事件，但用 CGEventPostToPid 直接
+// 投给目标进程：目标应用不在前台也能收到（落在它自己的焦点窗口 / first responder 上），
+// 不改变前台应用、不动指针。同样的魔数标记（活动监听不把自己的事件当用户活动）。
+static int32_t tachi_input_post_type(int32_t pid, const char *utf8) {
+    if (pid <= 0) return -1;
+    CFStringRef str = CFStringCreateWithCString(NULL, utf8, kCFStringEncodingUTF8);
+    if (!str) return -1;
+    CFIndex len = CFStringGetLength(str);
+    if (len == 0) { CFRelease(str); return 0; }
+    UniChar *buf = (UniChar *)malloc(sizeof(UniChar) * (size_t)len);
+    if (!buf) { CFRelease(str); return -1; }
+    CFStringGetCharacters(str, CFRangeMake(0, len), buf);
+    CFRelease(str);
+    CGEventSourceRef src = tachi_event_source();
+    if (!src) { free(buf); return -1; }
+    CFIndex i = 0;
+    while (i < len) {
+        CFIndex n = len - i;
+        if (n > 20) n = 20;
+        CGEventRef kd = CGEventCreateKeyboardEvent(src, 0, true);
+        if (!kd) break;
+        CGEventKeyboardSetUnicodeString(kd, (UniCharCount)n, buf + i);
+        tachi_mark(kd);
+        CGEventPostToPid((pid_t)pid, kd);
+        CFRelease(kd);
+        usleep(8000);
+        CGEventRef ku = CGEventCreateKeyboardEvent(src, 0, false);
+        if (ku) {
+            CGEventKeyboardSetUnicodeString(ku, (UniCharCount)n, buf + i);
+            tachi_mark(ku);
+            CGEventPostToPid((pid_t)pid, ku);
+            CFRelease(ku);
+        }
+        usleep(12000);
+        i += n;
+    }
+    free(buf);
+    CFRelease(src);
+    return 0;
+}
+
+// ax_window_of_element 找元素所属的 AXWindow（先试 AXWindow 属性，不行就沿 AXParent 往上
+// 找 AXWindow 角色）。返回 retain 过的引用，找不到返回 NULL。
+static AXUIElementRef ax_window_of_element(AXUIElementRef el) {
+    CFTypeRef w = ax_get(el, CFSTR("AXWindow"));
+    if (w && CFGetTypeID(w) == AXUIElementGetTypeID()) return (AXUIElementRef)w;
+    if (w) CFRelease(w);
+    AXUIElementRef cur = el;
+    CFRetain(cur);
+    for (int i = 0; i < 30; i++) {
+        if (ax_role_is(cur, kAXWindowRole)) return cur;
+        CFTypeRef parent = ax_get(cur, kAXParentAttribute);
+        CFRelease(cur);
+        if (!parent || CFGetTypeID(parent) != AXUIElementGetTypeID()) {
+            if (parent) CFRelease(parent);
+            return NULL;
+        }
+        cur = (AXUIElementRef)parent;
+    }
+    CFRelease(cur);
+    return NULL;
+}
+
+// ax_window_is 判断 AXWindow 是不是 win 描述的那个窗口：位置/大小差之和 <= 8，标题（都有时）
+// 相等或互相包含（与 tachi_focused_window_matches 同一套口径）。
+static int ax_window_is(AXUIElementRef w, const char *title, double x, double y, double width, double height) {
+    CGPoint pt = {0, 0};
+    CGSize sz = {0, 0};
+    if (!ax_bounds(w, &pt, &sz)) return 0;
+    double d = fabs(pt.x - x) + fabs(pt.y - y) + fabs(sz.width - width) + fabs(sz.height - height);
+    if (d > 8.0) return 0;
+    if (title && title[0]) {
+        CFTypeRef t = ax_get(w, kAXTitleAttribute);
+        CFStringRef want = CFStringCreateWithCString(NULL, title, kCFStringEncodingUTF8);
+        int ok = 1;
+        if (t && want && CFGetTypeID(t) == CFStringGetTypeID() && !CFEqual(t, want)) {
+            CFStringRef axTitle = (CFStringRef)t;
+            int compat = CFStringFind(axTitle, want, 0).location != kCFNotFound ||
+                CFStringFind(want, axTitle, 0).location != kCFNotFound;
+            if (!compat) ok = 0;
+        }
+        if (want) CFRelease(want);
+        if (t) CFRelease(t);
+        if (!ok) return 0;
+    }
+    return 1;
+}
+
+// tachi_ax_press_at_point 对 pid 的应用做一次按坐标的辅助功能命中测试，找到的控件有 AXPress
+// 就按下去。这是「不激活应用、不动指针」的点击：AX 按应用自身算坐标，别的应用的窗口盖在上面
+// 也能命中。但同一应用的窗口层级归它自己算：目标窗口上面盖着它自己的弹窗/面板时，命中的
+// 是上面那个窗口里的控件——所以命中后拿控件所属的 AXWindow 和 win（title/wx/wy/ww/wh）比
+// 一下，不是它就连按都不按、把那个窗口的标题写进 desc 返回 4（调用方按老规矩让模型改快照
+// 那个窗口）。返回 0 成功；1 该点没有这个应用的控件；2 控件没有 AXPress；3 AXPress 失败；
+// 4 命中的控件属于同一应用的另一个窗口（desc = 那个窗口的标题）。成功时 desc 是控件的
+// 「角色 "标题"」。
+static int32_t tachi_ax_press_at_point(int32_t pid, double x, double y,
+                                       const char *title, double wx, double wy, double ww, double wh,
+                                       char *desc, size_t descLen) {
+    if (desc && descLen) desc[0] = 0;
+    if (pid <= 0) return 1;
+    AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+    if (!app) return 1;
+    AXUIElementSetMessagingTimeout(app, 2.0);
+    AXUIElementRef el = NULL;
+    AXError e = AXUIElementCopyElementAtPosition(app, (float)x, (float)y, &el);
+    CFRelease(app);
+    if (e != kAXErrorSuccess || !el) return 1;
+    AXUIElementSetMessagingTimeout(el, 2.0);
+
+    // 窗口归属校验先做：命中的控件必须属于 win 这个窗口，而不是同应用盖在它上面的另一个
+    // 窗口（AX 的应用级命中测试按它自己的窗口层级算）。不是就返回 4，desc 写那个窗口的标题。
+    AXUIElementRef elwin = ax_window_of_element(el);
+    if (elwin) {
+        int match = ax_window_is(elwin, title, wx, wy, ww, wh);
+        if (!match) {
+            if (desc && descLen) {
+                CFTypeRef wt = ax_get(elwin, kAXTitleAttribute);
+                if (wt && CFGetTypeID(wt) == CFStringGetTypeID()) {
+                    CFStringGetCString((CFStringRef)wt, desc, descLen, kCFStringEncodingUTF8);
+                }
+                if (wt) CFRelease(wt);
+            }
+            CFRelease(elwin);
+            CFRelease(el);
+            return 4;
+        }
+        CFRelease(elwin);
+    }
+
+    if (desc && descLen) {
+        char role[64] = "";
+        char label[120] = "";
+        CFTypeRef rv = ax_get(el, kAXRoleAttribute);
+        if (rv && CFGetTypeID(rv) == CFStringGetTypeID()) {
+            CFStringGetCString((CFStringRef)rv, role, sizeof role, kCFStringEncodingUTF8);
+        }
+        if (rv) CFRelease(rv);
+        CFTypeRef lv = ax_get(el, kAXTitleAttribute);
+        if (!lv || CFGetTypeID(lv) != CFStringGetTypeID() || CFStringGetLength((CFStringRef)lv) == 0) {
+            if (lv) { CFRelease(lv); lv = NULL; }
+            lv = ax_get(el, kAXDescriptionAttribute);
+        }
+        if (lv && CFGetTypeID(lv) == CFStringGetTypeID()) {
+            CFStringGetCString((CFStringRef)lv, label, sizeof label, kCFStringEncodingUTF8);
+        }
+        if (lv) CFRelease(lv);
+        if (label[0]) snprintf(desc, descLen, "%s \"%s\"", role[0] ? role : "element", label);
+        else snprintf(desc, descLen, "%s", role[0] ? role : "element");
+    }
+
+    int press = 0;
+    CFArrayRef acts = NULL;
+    if (AXUIElementCopyActionNames(el, &acts) == kAXErrorSuccess && acts) {
+        CFIndex n = CFArrayGetCount(acts);
+        for (CFIndex i = 0; i < n; i++) {
+            if (CFEqual(CFArrayGetValueAtIndex(acts, i), CFSTR("AXPress"))) { press = 1; break; }
+        }
+        CFRelease(acts);
+    }
+    if (!press) { CFRelease(el); return 2; }
+    int32_t rc = (AXUIElementPerformAction(el, kAXPressAction) == kAXErrorSuccess) ? 0 : 3;
+    CFRelease(el);
+    return rc;
+}
+
 static int32_t tachi_frontmost_pid(void) {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     NSRunningApplication *app = [[NSWorkspace sharedWorkspace] frontmostApplication];
@@ -966,6 +1132,46 @@ static int32_t tachi_focused_window_matches(int32_t pid, const char *title, doub
     return ok ? 1 : 0;
 }
 
+// ax_best_window 按标题与矩形在这个应用的 AXWindow 里挑最接近那个（retain 过，调用方
+// CFRelease）。标题相等大幅加分，其余按位置/大小的差之和（与窗口服务器给的 bounds 同一个
+// 坐标空间）。窗口激活与窗口搬运用同一套选法。
+static AXUIElementRef ax_best_window(int32_t pid, const char *title, double x, double y, double w, double h) {
+    AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+    if (!app) return NULL;
+    AXUIElementSetMessagingTimeout(app, 2.0);
+    AXUIElementRef best = NULL;
+    CFTypeRef wins = ax_get(app, kAXWindowsAttribute);
+    if (wins && CFGetTypeID(wins) == CFArrayGetTypeID()) {
+        CFArrayRef arr = (CFArrayRef)wins;
+        CFIndex n = CFArrayGetCount(arr);
+        CFStringRef want = title ? CFStringCreateWithCString(NULL, title, kCFStringEncodingUTF8) : NULL;
+        double bestScore = 1e18;
+        for (CFIndex i = 0; i < n; i++) {
+            AXUIElementRef el = (AXUIElementRef)CFArrayGetValueAtIndex(arr, i);
+            double score = 0;
+            CFTypeRef t = ax_get(el, kAXTitleAttribute);
+            if (want && t && CFGetTypeID(t) == CFStringGetTypeID() && CFEqual(t, want)) {
+                score -= 100000;
+            }
+            if (t) CFRelease(t);
+            CGPoint pt = {0, 0};
+            CGSize sz = {0, 0};
+            if (ax_bounds(el, &pt, &sz)) {
+                double dx = pt.x - x, dyy = pt.y - y;
+                score += (dx < 0 ? -dx : dx) + (dyy < 0 ? -dyy : dyy);
+                double dw = sz.width - w, dh = sz.height - h;
+                score += (dw < 0 ? -dw : dw) + (dh < 0 ? -dh : dh);
+            }
+            if (score < bestScore) { bestScore = score; best = el; }
+        }
+        if (want) CFRelease(want);
+        if (best) CFRetain(best);
+    }
+    if (wins) CFRelease(wins);
+    CFRelease(app);
+    return best;
+}
+
 // tachi_input_activate 把应用带到前台并抬起其中的目标窗口（按标题/位置最接近的那个）。
 static int32_t tachi_input_activate(int32_t pid, const char *title, double x, double y, double w, double h) {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
@@ -974,42 +1180,11 @@ static int32_t tachi_input_activate(int32_t pid, const char *title, double x, do
         [ra activateWithOptions:NSApplicationActivateAllWindows];
         usleep(120000);
     }
-    AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
-    if (app) {
-        AXUIElementSetMessagingTimeout(app, 2.0);
-        CFTypeRef wins = ax_get(app, kAXWindowsAttribute);
-        if (wins && CFGetTypeID(wins) == CFArrayGetTypeID()) {
-            CFArrayRef arr = (CFArrayRef)wins;
-            CFIndex n = CFArrayGetCount(arr);
-            CFStringRef want = title ? CFStringCreateWithCString(NULL, title, kCFStringEncodingUTF8) : NULL;
-            AXUIElementRef best = NULL;
-            double bestScore = 1e18;
-            for (CFIndex i = 0; i < n; i++) {
-                AXUIElementRef el = (AXUIElementRef)CFArrayGetValueAtIndex(arr, i);
-                double score = 0;
-                CFTypeRef t = ax_get(el, kAXTitleAttribute);
-                if (want && t && CFGetTypeID(t) == CFStringGetTypeID() && CFEqual(t, want)) {
-                    score -= 100000;
-                }
-                if (t) CFRelease(t);
-                CGPoint pt = {0, 0};
-                CGSize sz = {0, 0};
-                if (ax_bounds(el, &pt, &sz)) {
-                    double dx = pt.x - x, dyy = pt.y - y;
-                    score += (dx < 0 ? -dx : dx) + (dyy < 0 ? -dyy : dyy);
-                    double dw = sz.width - w, dh = sz.height - h;
-                    score += (dw < 0 ? -dw : dw) + (dh < 0 ? -dh : dh);
-                }
-                if (score < bestScore) { bestScore = score; best = el; }
-            }
-            if (want) CFRelease(want);
-            if (best) {
-                AXUIElementSetMessagingTimeout(best, 2.0);
-                AXUIElementPerformAction(best, kAXRaiseAction);
-            }
-        }
-        if (wins) CFRelease(wins);
-        CFRelease(app);
+    AXUIElementRef best = ax_best_window(pid, title, x, y, w, h);
+    if (best) {
+        AXUIElementSetMessagingTimeout(best, 2.0);
+        AXUIElementPerformAction(best, kAXRaiseAction);
+        CFRelease(best);
     }
     [pool drain];
     return 0;
@@ -1192,6 +1367,222 @@ static int32_t tachi_ax_focused_contains(const char *utf8) {
     }
     CFRelease(v);
     return result;
+}
+
+// ── 虚拟显示器（CGVirtualDisplay：私有 API） ───────────────────────────
+//
+// 这几个类不在公开头文件里（CoreGraphics 的私有类，运行时用 NSClassFromString 取），同名
+// 声明与运行时一致，只为了拿到正确的参数类型。不可用时 tachi_vdisplay_available 返回 0，
+// 所有出口都不碰它们。POC 的口径（见 docs/2026-12-23-macos-computer-use-phase3-design.md）：
+// maxPixels 必须是逻辑尺寸 × 倍率，否则系统给的是 1 倍屏；显式 release 后显示器随即消失。
+
+@interface CGVirtualDisplayDescriptor : NSObject
+@property (nonatomic) uint32_t vendorID;
+@property (nonatomic) uint32_t productID;
+@property (nonatomic) uint32_t serialNum;
+@property (nonatomic, copy) NSString *name;
+@property (nonatomic) CGSize sizeInMillimeters;
+@property (nonatomic) uint32_t maxPixelsWide;
+@property (nonatomic) uint32_t maxPixelsHigh;
+@property (nonatomic) CGPoint redPrimary;
+@property (nonatomic) CGPoint greenPrimary;
+@property (nonatomic) CGPoint bluePrimary;
+@property (nonatomic) CGPoint whitePoint;
+@property (nonatomic, strong) dispatch_queue_t queue;
+@end
+
+@interface CGVirtualDisplayMode : NSObject
+- (instancetype)initWithWidth:(uint32_t)width height:(uint32_t)height refreshRate:(double)refreshRate;
+@end
+
+@interface CGVirtualDisplaySettings : NSObject
+@property (nonatomic) unsigned int hiDPI;
+@property (nonatomic, copy) NSArray *modes;
+@end
+
+@interface CGVirtualDisplay : NSObject
+- (instancetype)initWithDescriptor:(CGVirtualDisplayDescriptor *)descriptor;
+- (int)applySettings:(CGVirtualDisplaySettings *)settings;
+@property (nonatomic, readonly) uint32_t displayID;
+@end
+
+// 进程里同时只持有一块（上层另有单例检查）：g_vdisplay 非 NULL 时 start 直接返回它的 id。
+// 队列是自有的串行队列、不依赖主线程 runloop，所以 go test 里也能用。
+static CGVirtualDisplay *g_vdisplay = NULL;
+static dispatch_queue_t g_vdqueue = NULL;
+
+static int32_t tachi_vdisplay_available(void) {
+    return NSClassFromString(@"CGVirtualDisplay") != NULL
+        && NSClassFromString(@"CGVirtualDisplayDescriptor") != NULL
+        && NSClassFromString(@"CGVirtualDisplayMode") != NULL
+        && NSClassFromString(@"CGVirtualDisplaySettings") != NULL;
+}
+
+// tachi_vdisplay_start 建一块逻辑 width×height、缩放 scale 倍的显示器，返回 displayID（0 = 失败，
+// 原因写进 errbuf）。创建后轮询等它出现在窗口服务器的显示器表里（最多 2s）。
+static uint32_t tachi_vdisplay_start(uint32_t width, uint32_t height, uint32_t scale, char *errbuf, size_t errlen) {
+    if (errbuf && errlen) errbuf[0] = 0;
+    if (!tachi_vdisplay_available()) {
+        if (errbuf) snprintf(errbuf, errlen, "CGVirtualDisplay is not available on this macOS");
+        return 0;
+    }
+    if (g_vdisplay) return [g_vdisplay displayID];
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    if (!g_vdqueue) g_vdqueue = dispatch_queue_create("tachi.virtualdisplay", NULL);
+
+    CGVirtualDisplayDescriptor *desc = [[CGVirtualDisplayDescriptor alloc] init];
+    desc.queue = g_vdqueue;
+    desc.name = @"Tachi";
+    desc.maxPixelsWide = width * (scale > 0 ? scale : 1);
+    desc.maxPixelsHigh = height * (scale > 0 ? scale : 1);
+    // 物理尺寸只是标称值（影响系统给的默认缩放与菜单栏大小），24 寸左右的手感。
+    desc.sizeInMillimeters = CGSizeMake(600, 340);
+    desc.productID = 0x1234;
+    desc.vendorID = 0x3456;
+    desc.serialNum = 1;
+    desc.redPrimary = CGPointMake(0.68, 0.32);
+    desc.greenPrimary = CGPointMake(0.265, 0.69);
+    desc.bluePrimary = CGPointMake(0.15, 0.06);
+    desc.whitePoint = CGPointMake(0.3127, 0.329);
+    CGVirtualDisplay *vd = [[CGVirtualDisplay alloc] initWithDescriptor:desc];
+    [desc release];
+    if (!vd) {
+        if (errbuf) snprintf(errbuf, errlen, "CGVirtualDisplay refused the descriptor");
+        [pool drain];
+        return 0;
+    }
+    usleep(150000);
+
+    CGVirtualDisplaySettings *settings = [[CGVirtualDisplaySettings alloc] init];
+    settings.hiDPI = scale > 1 ? 1 : 0;
+    CGVirtualDisplayMode *mode = [[CGVirtualDisplayMode alloc] initWithWidth:width height:height refreshRate:60.0];
+    settings.modes = @[mode];
+    [mode release];
+    int r = [vd applySettings:settings];
+    [settings release];
+    usleep(200000);
+
+    uint32_t did = [vd displayID];
+    int online = 0;
+    for (int i = 0; i < 20 && did; i++) {
+        uint32_t n = 0;
+        CGDirectDisplayID ids[32];
+        if (CGGetActiveDisplayList(32, ids, &n) == kCGErrorSuccess) {
+            for (uint32_t k = 0; k < n; k++) {
+                if (ids[k] == (CGDirectDisplayID)did) { online = 1; break; }
+            }
+        }
+        if (online) break;
+        usleep(100000);
+    }
+    if (!online) {
+        if (errbuf) snprintf(errbuf, errlen, "virtual display did not come online (applySettings=%d displayID=%u)", r, did);
+        [vd release];
+        [pool drain];
+        return 0;
+    }
+    g_vdisplay = vd; // 把 +1 的引用挂着，直到 stop
+    [pool drain];
+    return did;
+}
+
+// tachi_vdisplay_stop 释放持有的虚拟显示器，并等窗口服务器把它收走（最多 1s）——调用方通常
+// 紧接着就要把窗口挪回原处。幂等。
+static void tachi_vdisplay_stop(void) {
+    if (!g_vdisplay) return;
+    uint32_t did = [g_vdisplay displayID];
+    [g_vdisplay release];
+    g_vdisplay = NULL;
+    for (int i = 0; i < 20 && did; i++) {
+        uint32_t n = 0, k;
+        CGDirectDisplayID ids[32];
+        int still = 0;
+        if (CGGetActiveDisplayList(32, ids, &n) == kCGErrorSuccess) {
+            for (k = 0; k < n; k++) {
+                if (ids[k] == (CGDirectDisplayID)did) { still = 1; break; }
+            }
+        }
+        if (!still) break;
+        usleep(50000);
+    }
+}
+
+// tachi_vdisplay_alive 回答 displayID 现在还在不在窗口服务器的活跃显示器列表里。
+static int32_t tachi_vdisplay_alive(uint32_t did) {
+    if (!did) return 0;
+    uint32_t n = 0;
+    CGDirectDisplayID ids[32];
+    if (CGGetActiveDisplayList(32, ids, &n) != kCGErrorSuccess) return 0;
+    for (uint32_t i = 0; i < n; i++) {
+        if (ids[i] == (CGDirectDisplayID)did) return 1;
+    }
+    return 0;
+}
+
+static void tachi_vdisplay_bounds(uint32_t did, double *x, double *y, double *w, double *h) {
+    CGRect b = CGDisplayBounds((CGDirectDisplayID)did);
+    if (x) *x = b.origin.x;
+    if (y) *y = b.origin.y;
+    if (w) *w = b.size.width;
+    if (h) *h = b.size.height;
+}
+
+// tachi_window_frame_set 改 win 描述的那个 AXWindow 的位置和/或大小（屏幕点，左上原点）。
+// 不激活应用、不动指针（AX 直接改 AXPosition / AXSize）。先改大小再改位置——窗口比目标屏
+// 还大时先摆位置会被系统夹回（实测：标题栏被夹在菜单栏下，y 停在 30）。
+// 返回 0 成功；1 没找到窗口；2 设置失败（AX 错误）；3 设置成功但窗口没落到位（应用夹住/
+// 忽略，实际位置和大小写进 out 参数）。
+static int32_t tachi_window_frame_set(int32_t pid, const char *title, double x, double y, double w, double h,
+                                      int setPos, double nx, double ny, int setSize, double nw, double nh,
+                                      double *outx, double *outy, double *outw, double *outh) {
+    if (outx) *outx = 0;
+    if (outy) *outy = 0;
+    if (outw) *outw = 0;
+    if (outh) *outh = 0;
+    AXUIElementRef el = ax_best_window(pid, title, x, y, w, h);
+    if (!el) return 1;
+    AXUIElementSetMessagingTimeout(el, 2.0);
+    AXError e = kAXErrorSuccess;
+    if (setSize) {
+        CGSize sz = { nw, nh };
+        AXValueRef v = AXValueCreate(kAXValueCGSizeType, &sz);
+        if (!v) { CFRelease(el); return 2; }
+        e = AXUIElementSetAttributeValue(el, kAXSizeAttribute, v);
+        CFRelease(v);
+        if (e != kAXErrorSuccess) { CFRelease(el); return 2; }
+    }
+    if (setPos) {
+        CGPoint pt = { nx, ny };
+        AXValueRef v = AXValueCreate(kAXValueCGPointType, &pt);
+        if (!v) { CFRelease(el); return 2; }
+        e = AXUIElementSetAttributeValue(el, kAXPositionAttribute, v);
+        CFRelease(v);
+        if (e != kAXErrorSuccess) { CFRelease(el); return 2; }
+    }
+    // 回读确认：有的应用会夹回来或干脆忽略，给 ~400ms 等它落位。
+    CGPoint pt = {0, 0};
+    CGSize sz = {0, 0};
+    for (int i = 0; i < 10; i++) {
+        if (ax_bounds(el, &pt, &sz)) {
+            int okpos = !setPos || (fabs(pt.x - nx) <= 2 && fabs(pt.y - ny) <= 2);
+            int oksz = !setSize || (fabs(sz.width - nw) <= 2 && fabs(sz.height - nh) <= 2);
+            if (okpos && oksz) {
+                if (outx) *outx = pt.x;
+                if (outy) *outy = pt.y;
+                if (outw) *outw = sz.width;
+                if (outh) *outh = sz.height;
+                CFRelease(el);
+                return 0;
+            }
+        }
+        usleep(40000);
+    }
+    if (outx) *outx = pt.x;
+    if (outy) *outy = pt.y;
+    if (outw) *outw = sz.width;
+    if (outh) *outh = sz.height;
+    CFRelease(el);
+    return 3;
 }
 
 */
@@ -1477,12 +1868,133 @@ func nativeTypeText(text string) error {
 	return nil
 }
 
+// nativePostText posts Unicode keyboard events straight to pid (background typing).
+func nativePostText(pid int32, text string) error {
+	ct := C.CString(text)
+	defer C.free(unsafe.Pointer(ct))
+	if C.tachi_input_post_type(C.int32_t(pid), ct) != 0 {
+		return errors.New("posting the text to the process failed")
+	}
+	return nil
+}
+
+// nativePressElementAtPoint hit-tests win's application at (x, y), checks the hit belongs to
+// win's own window (not another window of the same app covering it), and presses it through AXPress.
+func nativePressElementAtPoint(win Window, x, y float64) (string, error) {
+	if win.PID <= 0 {
+		return "", errors.New("computer: invalid window")
+	}
+	ct := C.CString(win.Title)
+	defer C.free(unsafe.Pointer(ct))
+	var desc [200]C.char
+	r := C.tachi_ax_press_at_point(C.int32_t(win.PID), C.double(x), C.double(y),
+		ct, C.double(win.X), C.double(win.Y), C.double(win.Width), C.double(win.Height),
+		&desc[0], C.size_t(len(desc)))
+	label := C.GoString(&desc[0])
+	switch r {
+	case 0:
+		if label == "" {
+			label = "the control"
+		}
+		return label, nil
+	case 1:
+		return "", fmt.Errorf("no accessibility element of %s at %.0f,%.0f", win.App, x, y)
+	case 2:
+		if label == "" {
+			label = "the control"
+		}
+		return "", fmt.Errorf("the control at %.0f,%.0f (%s) has no AXPress action", x, y, label)
+	case 3:
+		return "", fmt.Errorf("AXPress on %s at %.0f,%.0f failed", label, x, y)
+	case 4:
+		other := label
+		if other == "" {
+			other = "another window"
+		} else {
+			other = fmt.Sprintf("%q", other)
+		}
+		return "", fmt.Errorf("the point %.0f,%.0f belongs to another window of %s (%s), not the target window — snapshot that window_id and target it instead",
+			x, y, win.App, other)
+	default:
+		return "", fmt.Errorf("pressing at %.0f,%.0f failed (%d)", x, y, r)
+	}
+}
+
 func nativeActivate(win Window) error {
 	ct := C.CString(win.Title)
 	defer C.free(unsafe.Pointer(ct))
 	C.tachi_input_activate(C.int32_t(win.PID), ct,
 		C.double(win.X), C.double(win.Y), C.double(win.Width), C.double(win.Height))
 	return nil
+}
+
+// nativeSetWindowFrame 改窗口的位置和/或大小（AX 属性，不激活应用、不动指针）。
+func nativeSetWindowFrame(win Window, setPos bool, x, y float64, setSize bool, w, h float64) error {
+	if win.ID == 0 || win.PID <= 0 {
+		return errors.New("computer: invalid window")
+	}
+	ct := C.CString(win.Title)
+	defer C.free(unsafe.Pointer(ct))
+	pos, size := C.int(0), C.int(0)
+	if setPos {
+		pos = 1
+	}
+	if setSize {
+		size = 1
+	}
+	var gotx, goty, gotw, goth C.double
+	r := C.tachi_window_frame_set(C.int32_t(win.PID), ct,
+		C.double(win.X), C.double(win.Y), C.double(win.Width), C.double(win.Height),
+		pos, C.double(x), C.double(y), size, C.double(w), C.double(h),
+		&gotx, &goty, &gotw, &goth)
+	what := "frame"
+	switch {
+	case setPos && setSize:
+		what = "position and size"
+	case setPos:
+		what = "position"
+	case setSize:
+		what = "size"
+	}
+	switch r {
+	case 0:
+		return nil
+	case 1:
+		return fmt.Errorf("no accessibility window matches %q in pid %d — it may have closed", win.Title, win.PID)
+	case 2:
+		return fmt.Errorf("the app refused to change the window's %s", what)
+	case 3:
+		return fmt.Errorf("the window's %s change did not take effect — it is now at %.0f,%.0f %.0fx%.0f (the app may clamp, resize or ignore frame changes)",
+			what, float64(gotx), float64(goty), float64(gotw), float64(goth))
+	default:
+		return fmt.Errorf("changing the window's %s failed (%d)", what, r)
+	}
+}
+
+func nativeVirtualDisplayAvailable() bool { return C.tachi_vdisplay_available() != 0 }
+
+func nativeVirtualDisplayStart(width, height, scale int) (uint32, error) {
+	var errbuf [256]C.char
+	id := C.tachi_vdisplay_start(C.uint32_t(width), C.uint32_t(height), C.uint32_t(scale),
+		&errbuf[0], C.size_t(len(errbuf)))
+	if id == 0 {
+		msg := C.GoString(&errbuf[0])
+		if msg == "" {
+			msg = "could not create a virtual display"
+		}
+		return 0, errors.New(msg)
+	}
+	return uint32(id), nil
+}
+
+func nativeVirtualDisplayStop() { C.tachi_vdisplay_stop() }
+
+func nativeVirtualDisplayAlive(id uint32) bool { return C.tachi_vdisplay_alive(C.uint32_t(id)) != 0 }
+
+func nativeVirtualDisplayBounds(id uint32) Bounds {
+	var x, y, w, h C.double
+	C.tachi_vdisplay_bounds(C.uint32_t(id), &x, &y, &w, &h)
+	return Bounds{X: float64(x), Y: float64(y), Width: float64(w), Height: float64(h)}
 }
 
 func nativeFrontmostPID() int32 {

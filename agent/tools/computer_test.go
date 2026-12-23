@@ -116,7 +116,7 @@ func TestRunComputerActionValidation(t *testing.T) {
 		{Type: "nope"},
 	}
 	for _, a := range cases {
-		if _, err := runComputerAction(context.Background(), win, a); err == nil {
+		if _, err := runComputerAction(context.Background(), win, a, false); err == nil {
 			t.Errorf("action %+v: expected an error", a)
 		}
 	}
@@ -166,7 +166,7 @@ func TestComputerActRejectsUnknownSnapshotMode(t *testing.T) {
 }
 
 func TestPressWithoutRefIsRejected(t *testing.T) {
-	if _, err := actionClick(computer.Window{ID: 1}, computerAction{Type: "press"}); err == nil {
+	if _, err := actionClick(computer.Window{ID: 1}, computerAction{Type: "press"}, false); err == nil {
 		t.Fatal("press without a ref must be rejected")
 	}
 }
@@ -305,5 +305,48 @@ func TestWaitForChangeFallsBackWhenItCannotRead(t *testing.T) {
 	}
 	if !strings.Contains(out, "could not watch") {
 		t.Errorf("out = %q, want a fallback notice", out)
+	}
+}
+
+func TestBackgroundOnlyRefusesForegroundActions(t *testing.T) {
+	win := computer.Window{ID: 1, PID: 12345, App: "Notes", Width: 400, Height: 300}
+	f := 10.0
+	cases := []computerAction{
+		{Type: "scroll", Dy: -3, X: &f, Y: &f},
+		{Type: "drag", X: &f, Y: &f, X2: &f, Y2: &f},
+		{Type: "key", Key: "a"},
+		{Type: "paste", Text: "hi"},
+		{Type: "activate"},
+	}
+	for _, a := range cases {
+		_, err := runComputerAction(context.Background(), win, a, true)
+		if err == nil {
+			t.Errorf("action %+v: expected a background-only refusal", a)
+			continue
+		}
+		if !strings.Contains(err.Error(), "background-only") {
+			t.Errorf("action %+v: error should name background-only mode, got %v", a, err)
+		}
+	}
+}
+
+func TestBackgroundOnlyTypeRefusalNamesMode(t *testing.T) {
+	// 目标不在前台（桩构建 FrontmostPID 恒为 0）→ 后台投递在桩构建上必然失败，应该给出
+	// background-only 的拒绝而不是去激活目标。
+	win := computer.Window{ID: 1, PID: 12345, App: "Notes", Width: 400, Height: 300}
+	_, err := runComputerAction(context.Background(), win, computerAction{Type: "type", Text: "hi"}, true)
+	if err == nil || !strings.Contains(err.Error(), "background-only") {
+		t.Fatalf("err = %v, want a background-only refusal", err)
+	}
+}
+
+func TestBackgroundOnlyClickRefusalNamesMode(t *testing.T) {
+	// 桩构建里按坐标命中测试返回 ErrUnsupported → 后台按不了 → background-only 直接拒，
+	// 而不是回退到前台合成点击。
+	win := computer.Window{ID: 1, PID: 12345, App: "Notes", Width: 400, Height: 300}
+	x, y := 120.0, 150.0
+	_, err := runComputerAction(context.Background(), win, computerAction{Type: "click", X: &x, Y: &y}, true)
+	if err == nil || !strings.Contains(err.Error(), "background-only") {
+		t.Fatalf("err = %v, want a background-only refusal", err)
 	}
 }

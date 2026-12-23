@@ -142,6 +142,12 @@ type desktopApp struct {
 	browserSrvMu sync.Mutex
 	browserSrv   *browserStreamServer
 
+	// computerViewMu / computerView is the loopback websocket server that streams the
+	// virtual desktop's frames to the side panel; created lazily by computerViewStreamURL
+	// (see computer_view.go).
+	computerViewMu sync.Mutex
+	computerView   *computerViewHost
+
 	// cfg is the process-wide configuration. Read it through config() and change
 	// it through withConfig(); see those for the two rules that make it safe.
 	//

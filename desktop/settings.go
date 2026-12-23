@@ -464,6 +464,17 @@ var settingsTable = []settingApply{
 		Note:     "硬红线：在默认清单之外追加既不能操作也不能截图的应用（bundle id，支持 * 通配）。默认清单（密码管理器、系统设置，以及应用名带银行/证券/支付/钱包/密码的）始终生效；Tachi 自己与系统授权弹窗是固定红线，写了什么也去不掉。",
 	},
 	{
+		Key:      "computer.background_only",
+		Category: catTools,
+		Mode:     applyPush,
+		Note:     "只允许后台操作：不切前台、不动鼠标指针。点击只走辅助功能的按坐标命中（画布、自绘控件这类没有辅助功能动作的界面会直接报错）；拖拽、滚动、快捷键仍需要前台，会报错而不是偷偷切过去；启动应用（launch_app）在这种模式下改用后台方式启动，不抢焦点。默认关（允许回退到前台合成输入）。",
+		Apply: func(d *desktopApp, _ *config.Config) error {
+			return pushError("电脑操作", d.applyToLiveAgents(func(a *agent.AIAgent) error {
+				return a.ReloadTools()
+			}))
+		},
+	},
+	{
 		Key:      "tool_result",
 		Category: catTools,
 		Mode:     applyPush,

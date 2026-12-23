@@ -995,11 +995,12 @@ func (a *AIAgent) RegisterTools() {
 		// (off by default). The red-line list is read here and by the gate on every call.
 		if a.Frontend.ComputerToolsEnabled && a.Config.FullConfig.Computer.Enabled {
 			denyApps := a.Config.FullConfig.Computer.DenyApps
+			backgroundOnly := a.Config.FullConfig.Computer.BackgroundOnly
 			a.Config.ToolRegistry.Register(tools.ComputerListWindowsTool{DenyApps: denyApps})
 			a.Config.ToolRegistry.Register(tools.ComputerSnapshotTool{DenyApps: denyApps})
-			a.Config.ToolRegistry.Register(tools.ComputerActTool{DenyApps: denyApps})
+			a.Config.ToolRegistry.Register(tools.ComputerActTool{DenyApps: denyApps, BackgroundOnly: backgroundOnly})
 			a.Config.ToolRegistry.Register(tools.ComputerHandoffTool{DenyApps: denyApps})
-			a.Config.ToolRegistry.Register(tools.ComputerLaunchAppTool{DenyApps: denyApps})
+			a.Config.ToolRegistry.Register(tools.ComputerLaunchAppTool{DenyApps: denyApps, BackgroundOnly: backgroundOnly})
 		}
 	}
 

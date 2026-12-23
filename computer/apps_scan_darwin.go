@@ -293,11 +293,20 @@ func readAppIdentities(paths []string) []AppIdentity {
 // LaunchApp opens (or activates) an application bundle through `open -a` with an empty
 // environment (see CleanOpen) — the same path the launcher takes, and an app already running is
 // brought forward instead of opened twice. It returns once the request has been handed over.
-func LaunchApp(app AppInfo) error {
+//
+// background=true 走 `open -g -a`：启动不会把新应用带到前台（不抢用户焦点）——
+// config computer.background_only 打开时用这个，否则 `open -a` 会把焦点抢走。
+func LaunchApp(app AppInfo, background bool) error {
 	if app.Path == "" {
 		return fmt.Errorf("computer: application %q has no path", app.Name)
 	}
-	if err := CleanOpen("-a", app.Path).Run(); err != nil {
+	var err error
+	if background {
+		err = CleanOpen("-g", "-a", app.Path).Run()
+	} else {
+		err = CleanOpen("-a", app.Path).Run()
+	}
+	if err != nil {
 		return fmt.Errorf("could not launch %s: %w", app.Name, err)
 	}
 	return nil

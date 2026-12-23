@@ -2551,3 +2551,37 @@ body.is-resizing-y .jump-latest {
   color: var(--text-dim);
   font-variant-numeric: tabular-nums;
 }
+
+/* ── Computer view panel（右列：虚拟桌面的实时画面） ─────────────────────────── */
+.computer-view-panel { min-width: 320px; }
+.computer-view-status {
+  font-size: var(--fs-meta);
+  font-weight: 400;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.computer-view-body {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background: #111;
+}
+.computer-view-body canvas {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+}
+.computer-view-note,
+.computer-view-error {
+  padding: 8px 12px;
+  font-size: var(--fs-ui);
+  color: var(--text-dim);
+}
+.computer-view-note { position: absolute; left: 12px; bottom: 12px; }
+.computer-view-error { color: var(--amber); }

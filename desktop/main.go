@@ -211,7 +211,7 @@ func main() {
 		Services: []application.Service{
 			application.NewService(&AgentService{desk: desk}),
 			application.NewService(&LauncherService{launcher: launcherPanel}),
-			application.NewService(&ComputerService{}),
+			application.NewService(&ComputerService{desk: desk}),
 			application.NewService(notifyService),
 		},
 		Assets: application.AssetOptions{
@@ -432,6 +432,7 @@ func main() {
 		// left it alive made the next launch's Chrome refuse to start.
 		desk.closeBrowserServer()
 		browser.Default().Close()
+		desk.closeComputerView()
 	})
 
 	// Native notifications for the two moments the app waits on the user (a

@@ -24,7 +24,11 @@ func nativeDrag(float64, float64, float64, float64) error    { return ErrUnsuppo
 func nativeScroll(float64, float64, int, int) error          { return ErrUnsupported }
 func nativePressKey(uint16, uint64) error                    { return ErrUnsupported }
 func nativeTypeText(string) error                            { return ErrUnsupported }
-func nativeActivate(Window) error                            { return ErrUnsupported }
+func nativePostText(int32, string) error                     { return ErrUnsupported }
+func nativePressElementAtPoint(Window, float64, float64) (string, error) {
+	return "", ErrUnsupported
+}
+func nativeActivate(Window) error { return ErrUnsupported }
 
 func nativeFrontmostPID() int32              { return 0 }
 func nativeFocusedWindowMatches(Window) bool { return false }
@@ -38,3 +42,16 @@ func nativeWatchReanchor()   {}
 func PasteText(string) error { return ErrUnsupported }
 
 func nativeWindowFingerprint(Window) (uint64, error) { return 0, ErrUnsupported }
+
+func nativeSetWindowFrame(Window, bool, float64, float64, bool, float64, float64) error {
+	return ErrUnsupported
+}
+
+func nativeVirtualDisplayAvailable() bool                     { return false }
+func nativeVirtualDisplayStart(int, int, int) (uint32, error) { return 0, ErrUnsupported }
+func nativeVirtualDisplayStop()                               {}
+func nativeVirtualDisplayAlive(uint32) bool                   { return false }
+func nativeVirtualDisplayBounds(uint32) Bounds                { return Bounds{} }
+
+func nativeDisplayCaptureAvailable() bool                            { return false }
+func nativeCaptureDisplayJPEG(uint32, int, int, int) ([]byte, error) { return nil, ErrUnsupported }

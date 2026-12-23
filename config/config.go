@@ -357,6 +357,12 @@ type BrowserConfig struct {
 type ComputerConfig struct {
 	Enabled  bool     `yaml:"enabled,omitempty"`
 	DenyApps []string `yaml:"deny_apps,omitempty"` // extra bundle-id globs added to the built-in red line
+	// BackgroundOnly refuses anything that would bring the target app to the front or move
+	// the pointer: a click only tries the background accessibility hit-test (so canvas /
+	// custom controls fail instead of clicking blindly), and typing works only when the app
+	// is already frontmost or its focused window is the target. Off by default (foreground
+	// fallback allowed).
+	BackgroundOnly bool `yaml:"background_only,omitempty"`
 }
 
 // WebFetchProviderConfig is a single web fetch provider entry.

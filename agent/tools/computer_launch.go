@@ -14,6 +14,9 @@ import (
 // ComputerLaunchAppTool finds an installed application by an approximate name and launches it.
 type ComputerLaunchAppTool struct {
 	DenyApps []string
+	// BackgroundOnly opens the app with `open -g` so it does not come to the front
+	// (config computer.background_only).
+	BackgroundOnly bool
 }
 
 func (t ComputerLaunchAppTool) Name() string { return ToolNameComputerLaunchApp }
@@ -22,6 +25,7 @@ func (t ComputerLaunchAppTool) Description() string {
 		"'app' may be an approximate name: case, spaces, underscores and dots are ignored, substrings and in-order subsequences match, and the bundle id is searched too (e.g. \"alpha test\" finds Alpha_test, \"gc\" finds Google Chrome). " +
 		"Red-line apps (Tachi itself, password managers, System Settings, …) are refused. " +
 		"If several apps match equally, nothing is launched and the candidates are listed so you can be more specific. " +
+		"The app is brought to the front normally; in background-only mode (computer.background_only) it is opened in the background instead (does not steal focus). " +
 		"Returns the matched app and the window_id(s) of its on-screen window once one appears — ready for ComputerSnapshot / ComputerAct."
 }
 func (t ComputerLaunchAppTool) Properties() map[string]PropertySchema {
@@ -79,7 +83,7 @@ func (t ComputerLaunchAppTool) ExecuteContext(ctx context.Context, args string) 
 		return "", fmt.Errorf("%s (%s) is on the red-line deny list (%s): it cannot be launched or operated. Only the user can change that list in config",
 			top.Name, top.Bundle, reason)
 	}
-	if err := computer.LaunchApp(top.AppInfo); err != nil {
+	if err := computer.LaunchApp(top.AppInfo, t.BackgroundOnly); err != nil {
 		return "", err
 	}
 	// 等窗口出现（最多 3 秒）：新起或被带到前台的 app 都应有一个 layer 0 窗口。

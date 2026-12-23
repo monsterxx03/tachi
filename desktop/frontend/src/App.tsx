@@ -20,7 +20,7 @@ import {
 } from './components'
 import { clampMenu, usePopoverPosition } from './popover'
 import { Icon, ICON_MD, ICON_SM, ICON_XS } from './icons'
-import { Activity, ArrowDown, Check, Clock, Copy, FileDiff, FileText, Folder, GitFork, Globe, PanelLeft, PanelRight, PenLine, Plus, Search, Server, Sparkles, Square, Terminal } from 'lucide-react'
+import { Activity, ArrowDown, Check, Clock, Copy, FileDiff, FileText, Folder, GitFork, Globe, Monitor, PanelLeft, PanelRight, PenLine, Plus, Search, Server, Sparkles, Square, Terminal } from 'lucide-react'
 import { TurnPart } from './parts'
 import { MarkdownBlock, UserImageStrip } from './markdown'
 import { TurnDiffOverlay } from './diff'
@@ -28,6 +28,7 @@ import { CronPage, CronPanel } from './cron'
 import { TasksPanel, taskKey } from './tasks'
 import { TerminalPanel } from './terminal'
 import { BrowserPanel, type BrowserWaitingItem } from './browserpanel'
+import { ComputerViewPanel } from './computerviewpanel'
 import { OneOffPanel, useOneOffs, oneOffRunLabel, oneOffRunningLabel, ONE_OFF_PANEL_DEFAULT_WIDTH, type OneOffFocus } from './oneoff'
 import { FileTreePanel, FILE_TREE_DEFAULT_WIDTH } from './filetree'
 import { PreviewPanel, PREVIEW_PANEL_DEFAULT_WIDTH } from './filepreviewpanel'
@@ -1235,6 +1236,8 @@ function App() {
   const [browserRunning, setBrowserRunning] = useState(false)
   const [browserWaitingList, setBrowserWaitingList] = useState<BrowserWaitingItem[]>([])
   const browserOpenRef = useRef(false)
+  // 电脑画面面板：虚拟桌面的实时画面。不持久化——打开就建虚拟屏、最后一个观看者断开就收。
+  const [computerViewOpen, setComputerViewOpen] = useState(false)
   const browserRunningRef = useRef(false)
   const browserCurrentWaitingRef = useRef(false)
   const setSelectedTerminal = useCallback((name: string) => {
@@ -1282,6 +1285,7 @@ function App() {
       setPreview(null)
       setFileTreeOpen(false)
       setBrowserOpen(false)
+      setComputerViewOpen(false)
       const sid = currentIdRef.current
       if (sid) setTerminalOpenBySession((prev) => (prev[sid] ? { ...prev, [sid]: false } : prev))
       AgentService.SetFileTreeOpen(false).catch(() => {})
@@ -1301,6 +1305,7 @@ function App() {
       setPreview(null)
       setOneoffOpen(false)
       setBrowserOpen(false)
+      setComputerViewOpen(false)
       const sid = currentIdRef.current
       if (sid) setTerminalOpenBySession((prev) => (prev[sid] ? { ...prev, [sid]: false } : prev))
       AgentService.SetOneOffPanelOpen(false).catch(() => {})
@@ -1323,6 +1328,7 @@ function App() {
       setFileTreeOpen(false)
       setOneoffOpen(false)
       setBrowserOpen(false)
+      setComputerViewOpen(false)
       setSidebarCollapsed(true)
       AgentService.SetFileTreeOpen(false).catch(() => {})
       AgentService.SetOneOffPanelOpen(false).catch(() => {})
@@ -1350,6 +1356,21 @@ function App() {
       setPreview(null)
       setFileTreeOpen(false)
       setOneoffOpen(false)
+      setComputerViewOpen(false)
+      setSidebarCollapsed(true)
+      const sid = currentIdRef.current
+      if (sid) setTerminalOpenBySession((prev) => (prev[sid] ? { ...prev, [sid]: false } : prev))
+      AgentService.SetFileTreeOpen(false).catch(() => {})
+      AgentService.SetOneOffPanelOpen(false).catch(() => {})
+    }
+  }, [])
+  const setComputerViewVisible = useCallback((open: boolean) => {
+    setComputerViewOpen(open)
+    if (open) {
+      setPreview(null)
+      setFileTreeOpen(false)
+      setOneoffOpen(false)
+      setBrowserOpen(false)
       setSidebarCollapsed(true)
       const sid = currentIdRef.current
       if (sid) setTerminalOpenBySession((prev) => (prev[sid] ? { ...prev, [sid]: false } : prev))
@@ -4180,6 +4201,11 @@ function App() {
                 title={oneoffOpen ? '收起旁路面板' : '展开旁路面板（评审 / 提交的过程）'}>
                 <Icon as={PanelRight} size={ICON_MD} />
               </button>
+              <button className={`sidebar-toggle computer-view-toggle no-drag ${computerViewOpen ? '' : 'is-collapsed'}`}
+                onClick={() => setComputerViewVisible(!computerViewOpen)}
+                title={computerViewOpen ? '收起电脑画面' : '展开电脑画面（虚拟桌面）'}>
+                <Icon as={Monitor} size={ICON_MD} />
+              </button>
             </div>
           </header>
 
@@ -4527,20 +4553,23 @@ function App() {
             onClose={() => setBrowserVisible(false)}
           />
         ) : null}
-        {!preview && !browserOpen && fileTreeOpen ? (
+        {!preview && !browserOpen && computerViewOpen ? (
+          <ComputerViewPanel width={widePanelWidth} onResizeCommit={commitWidePanelWidth} onClose={() => setComputerViewVisible(false)} />
+        ) : null}
+        {!preview && !browserOpen && !computerViewOpen && fileTreeOpen ? (
           <FileTreePanel api={tree} roots={treeRoots} width={fileTreeWidth}
             onResizeCommit={commitFileTreeWidth} onOpenFile={openTreeFile}
             onInsertRef={(path) => void insertTreeRef(path)}
             onClose={() => setFileTreeVisible(false)} />
         ) : null}
-        {!preview && !browserOpen && oneoffOpen && !fileTreeOpen && !terminalOpen ? <OneOffPanel api={oneoff} workDir={workDir} busy={isCurrentRunning} width={oneoffWidth}
+        {!preview && !browserOpen && !computerViewOpen && oneoffOpen && !fileTreeOpen && !terminalOpen ? <OneOffPanel api={oneoff} workDir={workDir} busy={isCurrentRunning} width={oneoffWidth}
           onResizeCommit={commitOneOffWidth} onSend={sendFindings}
           /* The re-run asks the SAME question the record says was asked: a whole-tree run is
              re-run as a whole-tree run (re-reading the working tree, which is the point — the
              changes may have moved since), and a turn-scoped one over that turn's files. */
           onRerun={(turn, paths, msgId, whole) => void (whole ? startReviewAll(msgId) : startReview(turn, paths, msgId))}
           onClose={() => setOneOffOpen(false)} /> : null}
-        {!preview && !browserOpen && terminalOpen && !fileTreeOpen && !oneoffOpen ? (
+        {!preview && !browserOpen && !computerViewOpen && terminalOpen && !fileTreeOpen && !oneoffOpen ? (
           <TerminalPanel
             sessionId={currentId}
             selectedName={selectedTerminal}

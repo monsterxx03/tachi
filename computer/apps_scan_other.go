@@ -28,4 +28,4 @@ func PlistJSONValue(string) any { return nil }
 
 func InstalledApps() ([]AppInfo, error) { return nil, ErrUnsupported }
 
-func LaunchApp(AppInfo) error { return ErrUnsupported }
+func LaunchApp(AppInfo, bool) error { return ErrUnsupported }

@@ -485,6 +485,10 @@ func oneLine(s string, max int) string {
 // ComputerActTool performs a sequence of actions on one window (macOS desktop).
 type ComputerActTool struct {
 	DenyApps []string
+	// BackgroundOnly forbids anything that brings the target to the front or moves the
+	// pointer (config computer.background_only): a click only tries the background
+	// AXPress path, and keyboard input works only where no activation is needed.
+	BackgroundOnly bool
 }
 
 func (t ComputerActTool) Name() string { return ToolNameComputerAct }
@@ -494,7 +498,7 @@ func (t ComputerActTool) Description() string {
 		"Action types: click (ref from the last ComputerSnapshot — a plain left click uses the control's AXPress when available, otherwise a synthetic click at its centre — or x+y screen points; optional button, count=2 for double-click), " +
 		"press (alias for click with ref), drag, scroll, type, paste, key, wait. " +
 		"Coordinates are screen points — from a screenshot: window top-left + image pixel. " +
-		"Input goes to the frontmost app: the target is activated automatically when needed (no separate activate step), typing also requires this window to be the app's focused window, and a click point covered by another window is refused — that error names the covering window, so if it is the app's own popup/panel, snapshot its window_id and target that instead. " +
+		"Clicks and typing prefer the background path: a plain left click first presses the accessibility control at that point by hit-test (no pointer movement; works even when another app's window covers it, but a hit in another window of the same app — its own popup or panel — is refused with that window named, so snapshot that window_id and target it instead), and typing to an app that is not frontmost is posted to its process when this window is the app's focused window. Only when that is not possible does the tool fall back to the frontmost-app path: the target is activated automatically when needed (no separate activate step), typing also requires this window to be the app's focused window, and a click point covered by another window is refused — that error names the covering window, so if it is the app's own popup/panel, snapshot its window_id and target that instead. In background-only mode (computer.background_only) those foreground fallbacks fail instead of acting. " +
 		"Batch several actions into one call and verify with the optional 'snapshot' field (tree|screenshot): after the actions succeed the tool itself waits for the UI to react and settle (up to ~1s for a change, then until it is quiet), then appends a fresh snapshot in the same result — one call = act + verify; do NOT add a trailing wait or a separate ComputerSnapshot after it. A tree trailing snapshot lists only the lines that changed since the last snapshot of this window (unchanged nodes omitted). " +
 		"'wait' sleeps 'seconds'; with 'until_change': true it returns as soon as the window's accessibility tree changes instead (seconds is then the timeout) — use that instead of guessing how long an app will take. " +
 		"If text does not appear after 'type' (Electron/Chromium apps ignore Unicode key events), use 'paste'. " +
@@ -637,7 +641,7 @@ func (t ComputerActTool) ExecuteContext(ctx context.Context, args string) (strin
 				i+1, len(in.Actions), a.Type, err, len(in.Actions)-i-1)
 		}
 		computer.SetAction(computerActionLabel(a))
-		desc, err := runComputerAction(ctx, *win, a)
+		desc, err := runComputerAction(ctx, *win, a, t.BackgroundOnly)
 		if err != nil {
 			return "", fmt.Errorf("action %d/%d (%s) failed: %w — %d later action(s) were NOT run",
 				i+1, len(in.Actions), a.Type, err, len(in.Actions)-i-1)
@@ -685,19 +689,30 @@ func windowNotFound(id uint32, denyApps []string) error {
 }
 
 // runComputerAction performs one action and returns a one-line description of what it did.
-func runComputerAction(ctx context.Context, win computer.Window, a computerAction) (string, error) {
+// backgroundOnly 对应 config computer.background_only：为真时任何要「切前台 / 动指针」的
+// 路都直接报错，而不是回退到合成输入。
+func runComputerAction(ctx context.Context, win computer.Window, a computerAction, backgroundOnly bool) (string, error) {
 	switch a.Type {
 	case "click", "press":
-		return actionClick(win, a)
+		return actionClick(win, a, backgroundOnly)
 	case "drag":
-		return actionDrag(win, a)
+		return actionDrag(win, a, backgroundOnly)
 	case "scroll":
-		return actionScroll(win, a)
+		return actionScroll(win, a, backgroundOnly)
 	case "type":
 		if a.Text == "" {
 			return "", errors.New("type needs text")
 		}
-		if err := requireKeyTarget(win); err != nil {
+		// 目标不在前台：Unicode 键盘事件直接投给它自己的进程（落在它的焦点窗口上），
+		// 不激活、不动指针。投不了就按开关决定是回退前台还是拒绝。
+		if computer.FrontmostPID() != win.PID {
+			if err := computer.PostTextToWindow(win, a.Text); err == nil {
+				return fmt.Sprintf("typed %d character(s) into %s in the background (keyboard events posted to its process)", len([]rune(a.Text)), win.App), nil
+			} else if backgroundOnly {
+				return "", fmt.Errorf("could not type into %s in the background: %w; this session is background-only (computer.background_only) — nothing was typed", win.App, err)
+			}
+		}
+		if err := requireKeyInputTarget(win, "typing", backgroundOnly); err != nil {
 			return "", err
 		}
 		// 一律走 Unicode 键盘事件（中文实测可行，也绕开输入法组字）。不走剪贴板：粘贴后没法
@@ -711,7 +726,7 @@ func runComputerAction(ctx context.Context, win computer.Window, a computerActio
 		if a.Text == "" {
 			return "", errors.New("paste needs text")
 		}
-		if err := requireKeyTarget(win); err != nil {
+		if err := requireKeyInputTarget(win, "paste", backgroundOnly); err != nil {
 			return "", err
 		}
 		if err := computer.PasteText(a.Text); err != nil {
@@ -722,7 +737,7 @@ func runComputerAction(ctx context.Context, win computer.Window, a computerActio
 		if strings.TrimSpace(a.Key) == "" {
 			return "", errors.New("key needs a key name")
 		}
-		if err := requireKeyTarget(win); err != nil {
+		if err := requireKeyInputTarget(win, "a key press", backgroundOnly); err != nil {
 			return "", err
 		}
 		if err := computer.PressKey(a.Key, a.Modifiers); err != nil {
@@ -752,6 +767,9 @@ func runComputerAction(ctx context.Context, win computer.Window, a computerActio
 			return "", ctx.Err()
 		}
 	case "activate":
+		if err := requireForegroundAllowed(win, "activating the window", backgroundOnly); err != nil {
+			return "", err
+		}
 		if err := computer.Activate(win); err != nil {
 			return "", err
 		}
@@ -806,7 +824,7 @@ func waitForChange(ctx context.Context, win computer.Window, timeout time.Durati
 	}
 }
 
-func actionClick(win computer.Window, a computerAction) (string, error) {
+func actionClick(win computer.Window, a computerAction, backgroundOnly bool) (string, error) {
 	if a.Type == "press" && a.Ref == "" {
 		return "", errors.New("press needs a ref (or use click with x+y)")
 	}
@@ -825,42 +843,70 @@ func actionClick(win computer.Window, a computerAction) (string, error) {
 	if count < 1 || count > 2 {
 		return "", errors.New("count must be 1 or 2")
 	}
+	// 只有普通左键单击有后台的辅助功能路径；右键、双击仍要合成输入。
+	plainLeft := button == computer.ButtonLeft && count == 1
 	if a.Ref != "" {
-		// 普通左键单击：有 AXPress 就用它——不移动指针，也不依赖窗口有没有焦点。
-		if button == computer.ButtonLeft && count == 1 && computer.RefHasAction(win.ID, a.Ref, "AXPress") {
+		// 有 AXPress 就用它——不移动指针，也不依赖窗口有没有焦点。
+		if plainLeft && computer.RefHasAction(win.ID, a.Ref, "AXPress") {
 			if err := computer.PressRef(win.ID, a.Ref); err == nil {
 				return fmt.Sprintf("pressed %s (AXPress)", a.Ref), nil
 			}
-			// AXPress 报错（有的应用对某些元素不支持 AXPress）→ 退到按元素中心合成点击；
-			// 下面那条路仍然要过 frontmost / 落点护栏，不会盲目点。
+			// AXPress 报错（有的应用对某些元素不支持 AXPress）→ 走下面的按坐标路径，
+			// 它还会再试一次命中测试，最后按开关决定回退前台还是拒绝。
 		}
 		x, y, err := computer.RefCenter(win.ID, a.Ref)
 		if err != nil {
 			return "", err
 		}
-		if err := requireClickTarget(win, x, y); err != nil {
-			return "", err
-		}
-		computer.CueClick(x, y)
-		if err := computer.ClickAt(x, y, button, count); err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("clicked the centre of %s at %.0f,%.0f (%s ×%d)", a.Ref, x, y, button, count), nil
+		return clickAtPoint(win, x, y, button, count, "the centre of "+a.Ref, plainLeft, backgroundOnly)
 	}
 	if a.X == nil || a.Y == nil {
 		return "", errors.New("click needs ref or x+y")
 	}
-	if err := requireClickTarget(win, *a.X, *a.Y); err != nil {
-		return "", err
-	}
-	computer.CueClick(*a.X, *a.Y)
-	if err := computer.ClickAt(*a.X, *a.Y, button, count); err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("clicked %.0f,%.0f (%s ×%d)", *a.X, *a.Y, button, count), nil
+	return clickAtPoint(win, *a.X, *a.Y, button, count, "", plainLeft, backgroundOnly)
 }
 
-func actionDrag(win computer.Window, a computerAction) (string, error) {
+// clickAtPoint 是「点屏幕点 x,y」的共同后半段：普通左键先对那个点做辅助功能的按坐标命中
+// 测试并 AXPress（后台、不移动指针、被盖住也能命中）；不行时按开关决定是回退到前台合成
+// 点击还是拒绝（computer.background_only）。label 非空时用在结果/错误描述里（ref 的中心）。
+func clickAtPoint(win computer.Window, x, y float64, button computer.MouseButton, count int, label string, plainLeft, backgroundOnly bool) (string, error) {
+	if plainLeft {
+		if el, err := computer.PressElementAtPoint(win, x, y); err == nil {
+			if label != "" {
+				return fmt.Sprintf("pressed %s at %.0f,%.0f (background AXPress) — %s", el, x, y, label), nil
+			}
+			return fmt.Sprintf("pressed %s at %.0f,%.0f (background AXPress)", el, x, y), nil
+		}
+	}
+	if backgroundOnly {
+		if !plainLeft {
+			return "", fmt.Errorf("a %s ×%d click has no background path (only a plain left click can use background AXPress); it would bring %s to the front and move the pointer, and this session is background-only (computer.background_only) — nothing was done",
+				button, count, win.App)
+		}
+		what := fmt.Sprintf("at %.0f,%.0f", x, y)
+		if label != "" {
+			what = label
+		}
+		return "", fmt.Errorf("no pressable accessibility control at %s; a synthetic left click would bring %s to the front and move the pointer, and this session is background-only (computer.background_only) — nothing was done",
+			what, win.App)
+	}
+	if err := requireClickTarget(win, x, y); err != nil {
+		return "", err
+	}
+	computer.CueClick(x, y)
+	if err := computer.ClickAt(x, y, button, count); err != nil {
+		return "", err
+	}
+	if label != "" {
+		return fmt.Sprintf("clicked %s at %.0f,%.0f (%s ×%d)", label, x, y, button, count), nil
+	}
+	return fmt.Sprintf("clicked %.0f,%.0f (%s ×%d)", x, y, button, count), nil
+}
+
+func actionDrag(win computer.Window, a computerAction, backgroundOnly bool) (string, error) {
+	if err := requireForegroundAllowed(win, "drag", backgroundOnly); err != nil {
+		return "", err
+	}
 	x1, y1, err := actionPoint(win, a.FromRef, a.X, a.Y, a.FromX, a.FromY, "drag start")
 	if err != nil {
 		return "", err
@@ -884,7 +930,10 @@ func actionDrag(win computer.Window, a computerAction) (string, error) {
 	return fmt.Sprintf("dragged %.0f,%.0f → %.0f,%.0f", x1, y1, x2, y2), nil
 }
 
-func actionScroll(win computer.Window, a computerAction) (string, error) {
+func actionScroll(win computer.Window, a computerAction, backgroundOnly bool) (string, error) {
+	if err := requireForegroundAllowed(win, "scroll", backgroundOnly); err != nil {
+		return "", err
+	}
 	dx, dy := a.Dx, a.Dy
 	// 自然语言写法（{'direction':'down','amount':12}）也认：模型第一次写 scroll 时很自然
 	// 会这么写（轨迹里就写了一次然后吃了个错）。
@@ -951,6 +1000,26 @@ func actionPoint(win computer.Window, ref string, x, y, altX, altY *float64, wha
 // 合成输入落到哪里不由我们指定：点击落在指针下最前面的窗口，键盘落在最前面应用的焦点窗口。
 // 所以发出去之前必须先核对它确实是目标窗口/应用——不然模型没先 activate 时，字会打进
 // 用户正开着的另一个应用里。不满足就给一条叫它先 activate 的错误，绝不猜着发。
+
+// requireForegroundAllowed 守那些只能「把应用带到前台 / 移动指针」的步骤：config
+// computer.background_only 打开时直接拒绝，绝不悄悄切前台。
+func requireForegroundAllowed(win computer.Window, what string, backgroundOnly bool) error {
+	if !backgroundOnly {
+		return nil
+	}
+	return fmt.Errorf("%s would bring %s to the front or move the pointer, and this session is background-only (computer.background_only) — nothing was done", what, win.App)
+}
+
+// requireKeyInputTarget 是键盘类动作「往哪发」的检查：目标已经在前台就走原有的焦点
+// 窗口检查；不在前台时，background_only 打开就拒，否则自动激活（原有行为）。
+func requireKeyInputTarget(win computer.Window, what string, backgroundOnly bool) error {
+	if computer.FrontmostPID() != win.PID {
+		if err := requireForegroundAllowed(win, what, backgroundOnly); err != nil {
+			return err
+		}
+	}
+	return requireKeyTarget(win)
+}
 
 func requireFrontApp(win computer.Window) error {
 	if computer.FrontmostPID() == win.PID {
