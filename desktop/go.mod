@@ -7,7 +7,6 @@ require (
 	github.com/godbus/dbus/v5 v5.2.2
 	github.com/mark3labs/mcp-go v0.57.0
 	github.com/monsterxx03/tachi v0.0.0
-	github.com/mozillazg/go-pinyin v0.21.0
 	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
 	github.com/stretchr/testify v1.12.1
 	github.com/wailsapp/wails/v3 v3.0.0
@@ -55,6 +54,7 @@ require (
 	github.com/mdlayher/socket v0.7.0 // indirect
 	github.com/miekg/dns v1.1.73 // indirect
 	github.com/mitchellh/go-ps v1.0.0 // indirect
+	github.com/mozillazg/go-pinyin v0.21.0 // indirect
 	github.com/openai/openai-go/v3 v3.49.0 // indirect
 	github.com/pires/go-proxyproto v0.15.0 // indirect
 	github.com/robfig/cron/v3 v3.0.1 // indirect

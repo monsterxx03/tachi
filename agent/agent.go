@@ -999,6 +999,7 @@ func (a *AIAgent) RegisterTools() {
 			a.Config.ToolRegistry.Register(tools.ComputerSnapshotTool{DenyApps: denyApps})
 			a.Config.ToolRegistry.Register(tools.ComputerActTool{DenyApps: denyApps})
 			a.Config.ToolRegistry.Register(tools.ComputerHandoffTool{DenyApps: denyApps})
+			a.Config.ToolRegistry.Register(tools.ComputerLaunchAppTool{DenyApps: denyApps})
 		}
 	}
 

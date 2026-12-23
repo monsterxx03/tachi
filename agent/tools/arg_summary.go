@@ -142,6 +142,11 @@ func ToolArgsSummary(name, argsJSON string) string {
 			return fmt.Sprintf("window %d (%s)", id, mode)
 		}
 		return mode
+	case ToolNameComputerLaunchApp:
+		if app, ok := args["app"].(string); ok && app != "" {
+			return oneLine(strings.TrimSpace(app), 40)
+		}
+		return ""
 	case ToolNameComputerHandoff:
 		if p, ok := args["prompt"].(string); ok && p != "" {
 			return strutil.TruncateFitted(strutil.FirstLine(p), 60)
@@ -221,7 +226,7 @@ func ToolArgsTitle(name, argsJSON string) string {
 			return TruncateForTitle(m, 50)
 		}
 	case ToolNameBrowserOpen, ToolNameBrowserSnapshot, ToolNameBrowserAct, ToolNameBrowserWait, ToolNameBrowserTabs, ToolNameBrowserEval, ToolNameReadTerminal,
-		ToolNameComputerListWindows, ToolNameComputerSnapshot, ToolNameComputerAct, ToolNameComputerHandoff:
+		ToolNameComputerListWindows, ToolNameComputerSnapshot, ToolNameComputerAct, ToolNameComputerHandoff, ToolNameComputerLaunchApp:
 		if s := ToolArgsSummary(name, argsJSON); s != "" {
 			return TruncateForTitle(s, 60)
 		}

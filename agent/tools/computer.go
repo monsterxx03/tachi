@@ -267,7 +267,7 @@ func takeScreenshot(ctx context.Context, win computer.Window) (string, error) {
 	}
 	// 截图缩到窗口的「点」尺寸（副屏 Retina 上是 2×）：1 图像像素 = 1 屏幕点，模型量图上
 	// 哪里就能直接按「窗口原点 + 像素」算屏幕坐标。不缩的话模型得除缩放还要记得加窗口
-	// 原点——2026-12-23 那条 HoYoWave 轨迹里它就忘了加原点，把字打进了别的群。
+	// 原点——之前那次 alpha 轨迹里它就忘了加原点，把字打进了别的群。
 	imgData := data
 	imgW, imgH := cfg.Width, cfg.Height
 	downscaled := false

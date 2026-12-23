@@ -21,6 +21,8 @@ import (
 	"github.com/monsterxx03/tachi/config"
 	"github.com/monsterxx03/tachi/pkg/fileutil"
 	"github.com/monsterxx03/tachi/pkg/logger"
+
+	"github.com/monsterxx03/tachi/computer"
 )
 
 // The launcher: one system-wide key opens a floating panel, typing filters the installed
@@ -133,12 +135,9 @@ type launcherApp struct {
 	// bundles read the same way and ranked the same way; only STARTING one differs (see paneURL).
 	Pane bool `json:"pane,omitempty"`
 
-	nameLower      string
-	aliasesLower   []string
-	pinyinInitials string
-	pinyinVariants []string
-	words          []string
-	wordInitials   string
+	// matcher is the derived matching keys (built in prepare from Name/Aliases) — the shared
+	// rules in computer.NewMatcher / MatchTier.
+	matcher computer.Matcher
 }
 
 // newLauncherApp reads one bundle off disk and prepares it for matching.
@@ -162,16 +161,7 @@ func (a *launcherApp) detail() string {
 // prepare fills the derived keys. It is separate from newLauncherApp because a cached entry is
 // built from JSON and never touches the disk.
 func (a *launcherApp) prepare() {
-	a.nameLower = strings.ToLower(a.Name)
-	a.aliasesLower = make([]string, 0, len(a.Aliases))
-	for _, alias := range a.Aliases {
-		a.aliasesLower = append(a.aliasesLower, strings.ToLower(alias))
-	}
-	forms := pinyinFormsOf(a.Name)
-	a.pinyinInitials = forms.initials
-	a.pinyinVariants = forms.variants
-	a.words = nameWords(a.Name)
-	a.wordInitials = wordInitials(a.Name)
+	a.matcher = computer.NewMatcher(a.Name, a.Aliases)
 }
 
 // launcherUse is one app's history: how often it was started, and when it last was. The pair is

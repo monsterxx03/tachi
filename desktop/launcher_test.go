@@ -8,63 +8,6 @@ import (
 
 // The launcher's ordering is the product: a launcher that puts Chrome above 微信 after 微 is typed
 // is not a launcher. These cases pin the tiers, the pinyin keys and the two rules about usage.
-func TestPinyinForms(t *testing.T) {
-	cases := []struct {
-		name     string
-		initials string
-		primary  string // the all-first-readings variant, which is variants[0]
-		also     []string
-	}{
-		{name: "微信", initials: "wx", primary: "weixin"},
-		{name: "哔哩哔哩", initials: "blbl", primary: "bilibili"},
-		{name: "IINA", initials: "iina", primary: "iina"},
-		{name: "Google Chrome", initials: "googlechrome", primary: "googlechrome"},
-		// Mixed: the hanzi go through the dictionary, the Latin letters stay themselves.
-		{name: "微信 WeChat", initials: "wxwechat", primary: "weixinwechat"},
-		// 乐 is read liǎo/lè/yuè; the dictionary's first answer is not the one 音乐 uses, so the
-		// alternate spellings have to be there or 「yinyue」 finds nothing.
-		{name: "网易云音乐", initials: "wyyyl", primary: "wangyiyunyinle", also: []string{"wangyiyunyinyue"}},
-	}
-	for _, c := range cases {
-		forms := pinyinFormsOf(c.name)
-		if forms.initials != c.initials {
-			t.Errorf("pinyinFormsOf(%q).initials = %q, want %q", c.name, forms.initials, c.initials)
-		}
-		if len(forms.variants) == 0 || forms.variants[0] != c.primary {
-			t.Errorf("pinyinFormsOf(%q).variants = %v, want the first to be %q", c.name, forms.variants, c.primary)
-		}
-		for _, want := range c.also {
-			found := false
-			for _, variant := range forms.variants {
-				if variant == want {
-					found = true
-					break
-				}
-			}
-			if !found {
-				t.Errorf("pinyinFormsOf(%q).variants = %v, want it to include %q", c.name, forms.variants, want)
-			}
-		}
-	}
-}
-
-func TestWordInitials(t *testing.T) {
-	cases := map[string]string{
-		"Google Chrome":          "gc",
-		"Visual Studio Code":     "vsc",
-		"IntelliJ IDEA Ultimate": "iiu",
-		"iTerm2":                 "i",
-		"1Password":              "1",
-		"System Settings":        "ss",
-		"Obsidian":               "o",
-	}
-	for name, want := range cases {
-		if got := wordInitials(name); got != want {
-			t.Errorf("wordInitials(%q) = %q, want %q", name, got, want)
-		}
-	}
-}
-
 // appFixture builds a prepared entry without touching the disk — the matching half is pure, and a
 // test that had to read a real bundle could not say what it was testing.
 func appFixture(name string, aliases ...string) *launcherApp {

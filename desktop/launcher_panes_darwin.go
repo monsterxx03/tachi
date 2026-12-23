@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"unicode"
+
+	"github.com/monsterxx03/tachi/computer"
 )
 
 // The panes of System Settings: 蓝牙, 网络, 声音… — rows the launcher offers beside the apps.
@@ -288,7 +290,7 @@ func sidebarNameOf(bundle string) string {
 func localizedTable(path string) map[string]string {
 	table := plutilJSON(path)
 	names := make(map[string]string)
-	for _, language := range loctableLanguages {
+	for _, language := range computer.LoctableLanguages {
 		entry, ok := table[language].(map[string]any)
 		if !ok {
 			continue

@@ -17,6 +17,7 @@ func nativeRefCenter(uint32, string) (float64, float64, error) { return 0, 0, Er
 func nativeRefHasAction(uint32, string, string) bool           { return false }
 func nativePressRef(uint32, string) error                      { return ErrUnsupported }
 func nativeSetRefValue(uint32, string, string) error           { return ErrUnsupported }
+func nativePressMenuItem(int32, []string) error                { return ErrUnsupported }
 
 func nativeClickAt(float64, float64, MouseButton, int) error { return ErrUnsupported }
 func nativeDrag(float64, float64, float64, float64) error    { return ErrUnsupported }

@@ -183,6 +183,14 @@ func SetRefValue(windowID uint32, ref, text string) error {
 	return nativeSetRefValue(windowID, ref, text)
 }
 
+// PressMenuItem presses a menu bar item of the application that owns win. path is the titles from
+// the menu bar down: []string{"棋步", "放弃"} presses menu 棋步 → item 放弃; a nested submenu adds
+// more parts ([]string{"File", "Export", "PDF"}). It goes through the accessibility menu bar
+// (AXPress on the menu bar item and the item), so the app does not have to be frontmost — but the
+// item has to be enabled right now. Failures name the level that did not match and the titles
+// that level does have.
+func PressMenuItem(win Window, path []string) error { return nativePressMenuItem(win.PID, path) }
+
 // ClickAt posts a synthetic mouse click at a screen point (screen points, top-left origin).
 // The pointer is moved there, the button is pressed count times (1 or 2 — 2 is a double click).
 func ClickAt(x, y float64, button MouseButton, count int) error {

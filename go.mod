@@ -20,6 +20,7 @@ require (
 	github.com/libp2p/zeroconf/v2 v2.2.0
 	github.com/mark3labs/mcp-go v0.57.0
 	github.com/mattn/go-runewidth v0.0.24
+	github.com/mozillazg/go-pinyin v0.21.0
 	github.com/onsi/ginkgo/v2 v2.32.0
 	github.com/onsi/gomega v1.42.1
 	github.com/openai/openai-go/v3 v3.49.0

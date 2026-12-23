@@ -43,6 +43,7 @@ const (
 	ToolNameComputerSnapshot    = "ComputerSnapshot"
 	ToolNameComputerAct         = "ComputerAct"
 	ToolNameComputerHandoff     = "ComputerHandoff"
+	ToolNameComputerLaunchApp   = "ComputerLaunchApp"
 )
 
 // PropertySchema defines a single property in the schema

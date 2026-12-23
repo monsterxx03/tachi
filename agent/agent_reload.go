@@ -116,6 +116,7 @@ func (a *AIAgent) ReloadTools() error {
 		a.UnregisterTool(tools.ToolNameComputerSnapshot)
 		a.UnregisterTool(tools.ToolNameComputerAct)
 		a.UnregisterTool(tools.ToolNameComputerHandoff)
+		a.UnregisterTool(tools.ToolNameComputerLaunchApp)
 	}
 	a.applyAskUserGating()
 	a.applyNotifyGating()

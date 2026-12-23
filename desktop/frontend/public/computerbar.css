@@ -65,6 +65,21 @@ html.is-computerbar #root {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  line-height: 1.35;
+}
+
+/* 暂停 / 接管的提示可能是一整句：允许换行，窗口高度由 Go 按文字长度加（barSizeFor）。 */
+.computer-bar.is-paused .computer-bar-text {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+}
+
+.computer-bar.is-paused .computer-bar-main {
+  display: inline;
+  max-width: none;
+  overflow: visible;
+  text-overflow: clip;
 }
 
 .computer-bar-main {

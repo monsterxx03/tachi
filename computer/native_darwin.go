@@ -560,6 +560,211 @@ static void tachi_ax_release(void *handle) {
     if (handle) CFRelease((CFTypeRef)handle);
 }
 
+// ── 菜单栏 ──────────────────────────────────────────────────────────────────
+
+static int32_t tachi_input_key(int32_t keycode, uint64_t mods);
+
+// ax_role_is 回答元素的 AXRole 是不是 role。
+static bool ax_role_is(AXUIElementRef el, CFStringRef role) {
+    CFTypeRef r = ax_get(el, kAXRoleAttribute);
+    bool ok = r && CFGetTypeID(r) == CFStringGetTypeID() && CFEqual(r, role);
+    if (r) CFRelease(r);
+    return ok;
+}
+
+// ax_append_title 把元素标题追加进「这一层有哪些」的提示串（给「没找到」的报错用）。
+static void ax_append_title(char *buf, size_t len, AXUIElementRef el) {
+    if (!buf || len == 0) return;
+    CFTypeRef t = ax_get(el, kAXTitleAttribute);
+    if (!t || CFGetTypeID(t) != CFStringGetTypeID()) {
+        if (t) CFRelease(t);
+        return;
+    }
+    size_t n = 0;
+    char *s = cfstr_utf8((CFStringRef)t, &n);
+    CFRelease(t);
+    if (!s) return;
+    if (n == 0) { // 分隔线：没有标题，不列
+        free(s);
+        return;
+    }
+    size_t used = strlen(buf);
+    if (used + 4 < len) {
+        if (used) {
+            snprintf(buf + used, len - used, " / ");
+            used = strlen(buf);
+        }
+        snprintf(buf + used, len - used, "%.*s", (int)(n > 80 ? 80 : n), s);
+    }
+    free(s);
+}
+
+// ax_find_child_titled 按标题找 parent 的子元素（第一个相等的；wantRole 非 NULL 时只在这个角色
+// 里找）。返回 retain 过的引用（调用方 CFRelease）；没找到时把这一层现有的标题写进 avail。
+static AXUIElementRef ax_find_child_titled(AXUIElementRef parent, CFStringRef wantRole,
+                                           const char *want, char *avail, size_t availLen) {
+    if (avail && availLen) avail[0] = '\0';
+    CFTypeRef kids = ax_get(parent, kAXChildrenAttribute);
+    if (!kids || CFGetTypeID(kids) != CFArrayGetTypeID()) {
+        if (kids) CFRelease(kids);
+        return NULL;
+    }
+    CFStringRef ws = CFStringCreateWithCString(NULL, want, kCFStringEncodingUTF8);
+    AXUIElementRef found = NULL;
+    CFArrayRef arr = (CFArrayRef)kids;
+    CFIndex n = CFArrayGetCount(arr);
+    for (CFIndex i = 0; i < n; i++) {
+        CFTypeRef item = CFArrayGetValueAtIndex(arr, i);
+        if (!item || CFGetTypeID(item) != AXUIElementGetTypeID()) continue;
+        AXUIElementRef el = (AXUIElementRef)item;
+        AXUIElementSetMessagingTimeout(el, 2.0);
+        if (wantRole && !ax_role_is(el, wantRole)) continue;
+        CFTypeRef t = ax_get(el, kAXTitleAttribute);
+        if (t && ws && CFGetTypeID(t) == CFStringGetTypeID() &&
+            CFStringCompare((CFStringRef)t, ws, 0) == kCFCompareEqualTo) {
+            CFRetain(el);
+            found = el;
+            if (t) CFRelease(t);
+            break;
+        }
+        if (t) CFRelease(t);
+        ax_append_title(avail, availLen, el);
+    }
+    if (ws) CFRelease(ws);
+    CFRelease(kids);
+    return found;
+}
+
+// ax_menu_of 取菜单栏项 / 菜单项下面的那个 AXMenu（菜单本体）。
+static AXUIElementRef ax_menu_of(AXUIElementRef el) {
+    CFTypeRef kids = ax_get(el, kAXChildrenAttribute);
+    if (!kids || CFGetTypeID(kids) != CFArrayGetTypeID()) {
+        if (kids) CFRelease(kids);
+        return NULL;
+    }
+    AXUIElementRef menu = NULL;
+    CFArrayRef arr = (CFArrayRef)kids;
+    for (CFIndex i = 0; i < CFArrayGetCount(arr); i++) {
+        CFTypeRef c = CFArrayGetValueAtIndex(arr, i);
+        if (!c || CFGetTypeID(c) != AXUIElementGetTypeID()) continue;
+        if (ax_role_is((AXUIElementRef)c, kAXMenuRole)) {
+            CFRetain(c);
+            menu = (AXUIElementRef)c;
+            break;
+        }
+    }
+    CFRelease(kids);
+    return menu;
+}
+
+// tachi_ax_menu_press 按下应用菜单栏里的一项。path 是 '\x1f' 分隔的标题路径：第一段是菜单栏上
+// 的菜单名（"棋步"），之后是菜单里的项（"放弃"），嵌套子菜单再往后加（"File/Export/PDF"）。
+// 菜单项是懒加载的——不打开菜单就看不到，所以先 AXPress 打开菜单栏项，再逐级按标题找，最后
+// 一项 AXPress。找不到/被禁用/调用失败时把那一层现有的标题写进 errbuf 并关掉打开的菜单。
+// 返回 0 成功，-1 失败。
+static int32_t tachi_ax_menu_press(int32_t pid, const char *path, char *errbuf, int errlen) {
+    if (errbuf && errlen > 0) errbuf[0] = '\0';
+    char *copy = strdup(path ? path : "");
+    if (!copy) return -1;
+    char *parts[8];
+    int nparts = 0;
+    char *p = copy;
+    while (p && nparts < 8) {
+        parts[nparts++] = p;
+        char *sep = strchr(p, '\x1f');
+        if (sep) {
+            *sep = '\0';
+            p = sep + 1;
+        } else {
+            p = NULL;
+        }
+    }
+    int32_t rc = -1;
+    int menuOpen = 0;
+    char avail[512];
+    if (nparts < 2) {
+        if (errbuf && errlen > 0)
+            snprintf(errbuf, errlen, "menu_path needs at least a menu bar title and an item title, e.g. 棋步 -> 放弃");
+        goto done;
+    }
+    AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+    if (!app) {
+        if (errbuf && errlen > 0) snprintf(errbuf, errlen, "cannot open the app (pid %d)", pid);
+        goto done;
+    }
+    AXUIElementSetMessagingTimeout(app, 2.0);
+    CFTypeRef barV = ax_get(app, kAXMenuBarAttribute);
+    if (!barV || CFGetTypeID(barV) != AXUIElementGetTypeID()) {
+        if (errbuf && errlen > 0) snprintf(errbuf, errlen, "the app exposes no menu bar (it may not be launched by a user session)");
+        if (barV) CFRelease(barV);
+        CFRelease(app);
+        goto done;
+    }
+    AXUIElementRef bar = (AXUIElementRef)barV;
+    AXUIElementSetMessagingTimeout(bar, 2.0);
+    AXUIElementRef cur = ax_find_child_titled(bar, kAXMenuBarItemRole, parts[0], avail, sizeof avail);
+    CFRelease(bar);
+    CFRelease(app);
+    if (!cur) {
+        if (errbuf && errlen > 0)
+            snprintf(errbuf, errlen, "menu bar has no menu titled \"%s\" (it has: %s)", parts[0], avail[0] ? avail : "none");
+        goto done;
+    }
+    AXUIElementSetMessagingTimeout(cur, 2.0);
+    AXUIElementPerformAction(cur, kAXPressAction); // 打开菜单：懒加载的菜单项这时才出现
+    menuOpen = 1;
+    usleep(150000);
+    for (int i = 1; i < nparts; i++) {
+        AXUIElementRef menu = ax_menu_of(cur);
+        if (!menu) {
+            if (errbuf && errlen > 0)
+                snprintf(errbuf, errlen, "menu \"%s\" has no items right now", parts[i-1]);
+            CFRelease(cur);
+            goto done;
+        }
+        AXUIElementRef next = ax_find_child_titled(menu, kAXMenuItemRole, parts[i], avail, sizeof avail);
+        CFRelease(menu);
+        if (!next) {
+            if (errbuf && errlen > 0)
+                snprintf(errbuf, errlen, "menu \"%s\" has no item titled \"%s\" (it has: %s)",
+                         parts[i-1], parts[i], avail[0] ? avail : "none");
+            CFRelease(cur);
+            goto done;
+        }
+        CFRelease(cur);
+        cur = next;
+        AXUIElementSetMessagingTimeout(cur, 2.0);
+        if (i == nparts - 1) {
+            CFTypeRef en = ax_get(cur, kAXEnabledAttribute);
+            bool enabled = true;
+            if (en && CFGetTypeID(en) == CFBooleanGetTypeID()) enabled = CFBooleanGetValue((CFBooleanRef)en);
+            if (en) CFRelease(en);
+            AXError e = AXUIElementPerformAction(cur, kAXPressAction);
+            if (e != kAXErrorSuccess) {
+                if (errbuf && errlen > 0)
+                    snprintf(errbuf, errlen, "pressing menu item \"%s\" failed (AX error %d%s)", parts[i], (int)e,
+                             enabled ? "" : ", it reports disabled");
+            } else {
+                rc = 0;
+                menuOpen = 0;
+            }
+            usleep(80000);
+        } else {
+            AXUIElementPerformAction(cur, kAXPressAction); // 打开子菜单
+            usleep(120000);
+        }
+    }
+    CFRelease(cur);
+done:
+    if (menuOpen) {
+        // 失败时菜单可能还开着：按一下 Escape 收掉，别把一个展开的菜单留在屏幕上。
+        tachi_input_key(53, 0);
+        usleep(80000);
+    }
+    free(copy);
+    return rc;
+}
+
 // ── 合成输入 ────────────────────────────────────────────────────────────────
 
 static CGEventSourceRef tachi_event_source(void) {
@@ -996,6 +1201,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"sync"
 	"time"
 	"unsafe"
@@ -1203,6 +1409,27 @@ func nativeSetRefValue(windowID uint32, ref, text string) error {
 	defer C.free(unsafe.Pointer(ct))
 	if code := C.tachi_ax_set_value(h, ct); code != 0 {
 		return fmt.Errorf("setting the value of %s failed (AX error %d) — the element may be stale or not settable; call ComputerSnapshot again", ref, int(code))
+	}
+	return nil
+}
+
+// nativePressMenuItem presses a menu bar item of the app (see PressMenuItem).
+func nativePressMenuItem(pid int32, path []string) error {
+	if pid <= 0 {
+		return errors.New("computer: invalid app")
+	}
+	if len(path) < 2 {
+		return errors.New(`menu_path needs at least a menu bar title and an item title, e.g. ["File","Save"]`)
+	}
+	cpath := C.CString(strings.Join(path, "\x1f"))
+	defer C.free(unsafe.Pointer(cpath))
+	buf := make([]byte, 512)
+	if code := C.tachi_ax_menu_press(C.int32_t(pid), cpath, (*C.char)(unsafe.Pointer(&buf[0])), C.int(len(buf))); code != 0 {
+		msg := C.GoString((*C.char)(unsafe.Pointer(&buf[0])))
+		if msg == "" {
+			msg = "menu item not found"
+		}
+		return errors.New(msg)
 	}
 	return nil
 }

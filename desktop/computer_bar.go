@@ -3,6 +3,7 @@
 package main
 
 import (
+	"math"
 	"sync"
 	"time"
 
@@ -22,9 +23,13 @@ import (
 const (
 	computerBarWindowName = "computer-bar"
 	computerBarURL        = "/?window=computerbar"
-	computerBarWidth      = 560
+	computerBarWidth      = 720
 	computerBarHeight     = 44
 	computerBarTopInset   = 12
+	// 暂停/接管时的那句提示可以是一整句中文——按长度换行并加高窗口，而不是截成省略号。
+	computerBarLineHeight = 22
+	computerBarMaxLines   = 4
+	computerBarLineUnits  = 26.0 // 一行大约放得下多少个「全角字符」（720 宽减去按钮等之后）
 	// computerBarEventName 把最新一帧推给浮条页（computer:bar）。注册在 main.go 的 init。
 	computerBarEventName = "computer:bar"
 
@@ -55,6 +60,8 @@ type computerUI struct {
 	mu      sync.Mutex
 	shown   bool
 	avoided bool // 主窗口是我们最小化的（结束才还原，用户自己最小化的不动）
+	barW    int  // 当前窗口尺寸（变化时重设并重新居中）
+	barH    int
 }
 
 func newComputerUI() *computerUI {
@@ -174,10 +181,13 @@ func (u *computerUI) apply(st computer.State) {
 	// 模型一步一个 ComputerAct 时，中间夹着思考和截图——按调用开关会每 1~2 秒闪一次，
 	// 主窗口还会跟着反复最小化/还原。
 	if st.Active || st.Lingering {
+		w, h := barSizeFor(st)
 		if !u.shown {
-			u.place()
+			u.placeSize(w, h)
 			u.bar.Show()
 			u.shown = true
+		} else if u.barW != w || u.barH != h {
+			u.placeSize(w, h)
 		}
 		u.avoid(st.Window)
 		return
@@ -189,18 +199,49 @@ func (u *computerUI) apply(st computer.State) {
 	u.restore()
 }
 
-// place puts the bar at the top centre of the main screen's work area (the same
+// placeSize puts the bar at the top centre of the main screen's work area (the same
 // AppKit-backed screen list the launcher places from — never Wails' cached one).
-func (u *computerUI) place() {
+func (u *computerUI) placeSize(w, h int) {
 	screens := launcherScreens()
 	if len(screens) == 0 {
 		return
 	}
 	area := screens[0].Work
-	x := area.X + (area.Width-computerBarWidth)/2
+	x := area.X + (area.Width-w)/2
 	y := area.Y + computerBarTopInset
-	u.bar.SetSize(computerBarWidth, computerBarHeight)
+	u.bar.SetSize(w, h)
 	u.bar.SetPosition(x, y)
+	u.barW, u.barH = w, h
+}
+
+// barSizeFor picks the strip's window size for a state: one line while running, taller (up
+// to computerBarMaxLines) when a paused / handoff prompt is long — the prompt is a whole
+// sentence and must not be clipped to an ellipsis.
+func barSizeFor(st computer.State) (int, int) {
+	w, h := computerBarWidth, computerBarHeight
+	if !st.Paused {
+		return w, h
+	}
+	text := st.PauseReason
+	if st.Handoff {
+		text = "需要你处理：" + text
+	}
+	units := 0.0
+	for _, r := range text {
+		if r > 127 {
+			units += 1
+		} else {
+			units += 0.55
+		}
+	}
+	lines := int(math.Ceil(units / computerBarLineUnits))
+	if lines < 1 {
+		lines = 1
+	}
+	if lines > computerBarMaxLines {
+		lines = computerBarMaxLines
+	}
+	return w, computerBarHeight + (lines-1)*computerBarLineHeight
 }
 
 // avoid minimises Tachi's main window when it overlaps the window being operated, so the

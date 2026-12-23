@@ -169,3 +169,23 @@ func TestPressWithoutRefIsRejected(t *testing.T) {
 		t.Fatal("press without a ref must be rejected")
 	}
 }
+
+func TestComputerLaunchAppRejectsEmpty(t *testing.T) {
+	if _, err := (ComputerLaunchAppTool{}).ExecuteContext(context.Background(), `{}`); err == nil {
+		t.Fatal("empty app must be rejected")
+	}
+}
+
+func TestWindowMatchesApp(t *testing.T) {
+	app := computer.AppInfo{Name: "Alpha_test", Bundle: "com.example.Alpha.testing"}
+	if !windowMatchesApp(computer.Window{Bundle: "com.example.Alpha.testing", App: "Alpha_test"}, app) {
+		t.Error("bundle id should match")
+	}
+	if windowMatchesApp(computer.Window{Bundle: "com.example.Beta", App: "Beta"}, app) {
+		t.Error("a different bundle must not match")
+	}
+	nameOnly := computer.AppInfo{Name: "Alpha_test"}
+	if !windowMatchesApp(computer.Window{App: "Alpha Test"}, nameOnly) {
+		t.Error("name matching should ignore case/space/underscore")
+	}
+}
