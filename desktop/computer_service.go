@@ -37,7 +37,7 @@ type ComputerService struct {
 }
 
 func (s *ComputerService) State() ComputerBarStateVO { return computerStateVO(computer.CurrentState()) }
-func (s *ComputerService) Pause()                    { computer.Pause("你在浮条上点了暂停") }
+func (s *ComputerService) Pause()                    { computer.Pause("你点了暂停") }
 func (s *ComputerService) Resume()                   { computer.Resume() }
 func (s *ComputerService) Stop()                     { computer.Stop() }
 func (s *ComputerService) Correct(text string)       { computer.Correct(text) }

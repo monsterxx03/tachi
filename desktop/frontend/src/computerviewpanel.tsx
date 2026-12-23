@@ -202,6 +202,7 @@ export function ComputerViewPanel({ width, onResizeCommit, onClose }: Props) {
   }, [shownWidth, onResizeCommit])
 
   const paused = !!bar?.paused
+  const idle = !bar?.active && !bar?.lingering
   useEffect(() => {
     if (!paused) {
       setEditing(false)
@@ -271,9 +272,9 @@ export function ComputerViewPanel({ width, onResizeCommit, onClose }: Props) {
               <button className="btn" disabled={!!busy} onClick={() => { void act('Resume') }}>继续</button>
             </>
           ) : (
-            <button className="btn" disabled={!!busy} onClick={() => { void act('Pause') }}>暂停</button>
+            <button className="btn" disabled={!!busy || idle} onClick={() => { void act('Pause') }}>暂停</button>
           )}
-          <button className="btn" disabled={!!busy} onClick={() => { void act('Stop') }}>停止</button>
+          <button className="btn" disabled={!!busy || idle} onClick={() => { void act('Stop') }}>停止</button>
           <button className="terminal-icon-btn" title="关闭电脑画面" aria-label="关闭电脑画面" onClick={onClose}>
             <Icon as={X} size={ICON_SM} />
           </button>

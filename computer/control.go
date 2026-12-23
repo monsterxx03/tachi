@@ -58,7 +58,7 @@ func touchLingerLocked() {
 
 func expireLinger(gen uint64) {
 	ctl.mu.Lock()
-	if ctl.lingerGen != gen || ctl.st.Active || !ctl.st.Lingering {
+	if ctl.lingerGen != gen || ctl.st.Active || ctl.st.Paused || !ctl.st.Lingering {
 		ctl.mu.Unlock()
 		return
 	}
@@ -162,15 +162,25 @@ func CurrentState() State {
 // (computer.background_only) — those use only background paths (AX press, post-to-pid text,
 // AX value set, `open -g`) that never bring the app to the front or touch the real pointer,
 // so the user going about their own work is not a conflict and must not pause it.
+//
+// A pause / stop / correction pressed in the lingering gap between two tool calls (Pause,
+// Stop and Correct work while Lingering too) is carried into this sequence, so it takes
+// effect at the first step.
 func BeginOperation(win Window, watchUserInput bool) bool {
 	ctl.mu.Lock()
 	if ctl.st.Active {
 		ctl.mu.Unlock()
 		return false
 	}
+	paused, reason := ctl.st.Paused, ctl.st.PauseReason
+	stopped, correction := ctl.stopped, ctl.correction
 	ctl.st = State{Active: true, Lingering: true, App: win.App, Window: win}
-	ctl.stopped = false
-	ctl.correction = ""
+	if paused {
+		ctl.st.Paused = true
+		ctl.st.PauseReason = reason
+	}
+	ctl.stopped = stopped
+	ctl.correction = correction
 	touchLingerLocked()
 	broadcastLocked()
 	st, obs := ctl.st, ctl.observer
@@ -249,10 +259,13 @@ func EndOperation() {
 }
 
 // Pause parks the running sequence until Resume or Stop. reason is shown to the user.
-// A no-op when nothing is running (the hotkey pressed at rest does nothing).
+// It also works in the lingering gap between two tool calls (the model is thinking or taking
+// a snapshot): the pause is carried into the next BeginOperation, which then waits at its
+// first step. A no-op when nothing is running or lingering (the hotkey pressed at rest does
+// nothing).
 func Pause(reason string) {
 	ctl.mu.Lock()
-	if !ctl.st.Active || ctl.st.Paused {
+	if ctl.st.Paused || (!ctl.st.Active && !ctl.st.Lingering) {
 		ctl.mu.Unlock()
 		return
 	}
@@ -276,6 +289,10 @@ func Resume() {
 	}
 	ctl.st.Paused = false
 	ctl.st.PauseReason = ""
+	if ctl.st.Lingering && !ctl.st.Active {
+		// 余辉里按的暂停没在跑；继续了就把余辉计时重新接上，让它可以正常过去。
+		touchLingerLocked()
+	}
 	broadcastLocked()
 	st, obs := ctl.st, ctl.observer
 	ctl.mu.Unlock()
@@ -286,11 +303,40 @@ func Resume() {
 }
 
 // Stop is the emergency stop: the running sequence stops at its next step — and if it is
-// parked in WaitWhilePaused it wakes at once with ErrStopped.
+// parked in WaitWhilePaused it wakes at once with ErrStopped. Pressed in the lingering gap
+// between two tool calls it ends the lingering state and arms the stop for the next
+// BeginOperation (its first step wakes at once with ErrStopped); if no new operation starts
+// within activityLinger the arming lapses, so a later unrelated task is not stopped.
 func Stop() {
 	ctl.mu.Lock()
 	if !ctl.st.Active {
+		if !ctl.st.Lingering || ctl.stopped {
+			ctl.mu.Unlock()
+			return
+		}
+		ctl.stopped = true
+		ctl.st.Paused = false
+		ctl.st.PauseReason = ""
+		ctl.correction = ""
+		ctl.st.Lingering = false
+		ctl.st.App = ""
+		ctl.st.Window = Window{}
+		ctl.lingerGen++
+		gen := ctl.lingerGen
+		time.AfterFunc(activityLinger, func() {
+			ctl.mu.Lock()
+			if !ctl.st.Active && ctl.lingerGen == gen {
+				ctl.stopped = false
+			}
+			ctl.mu.Unlock()
+		})
+		broadcastLocked()
+		st, obs := ctl.st, ctl.observer
 		ctl.mu.Unlock()
+		if obs != nil {
+			obs(st)
+		}
+		CloseVirtualDisplayIfIdle()
 		return
 	}
 	ctl.stopped = true
@@ -306,15 +352,16 @@ func Stop() {
 }
 
 // Correct is the 「插一句话纠正」 gesture: the running sequence stops where it is and the
-// user's sentence goes back to the waiter (WaitWhilePaused returns *Correction). No-op when
-// nothing is running.
+// user's sentence goes back to the waiter (WaitWhilePaused returns *Correction). In the
+// lingering gap it is carried into the next BeginOperation. No-op when nothing is running or
+// lingering.
 func Correct(text string) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return
 	}
 	ctl.mu.Lock()
-	if !ctl.st.Active {
+	if !ctl.st.Active && !ctl.st.Lingering {
 		ctl.mu.Unlock()
 		return
 	}
@@ -322,6 +369,9 @@ func Correct(text string) {
 	ctl.st.Paused = false
 	ctl.st.PauseReason = ""
 	ctl.st.Handoff = false
+	if ctl.st.Lingering && !ctl.st.Active {
+		touchLingerLocked()
+	}
 	broadcastLocked()
 	st, obs := ctl.st, ctl.observer
 	ctl.mu.Unlock()

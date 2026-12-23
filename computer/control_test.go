@@ -74,8 +74,20 @@ func TestControlLifecycle(t *testing.T) {
 	}
 }
 
+// idleControl resets the shared control state to fully idle (tests in this file share it).
+func idleControl(t *testing.T) {
+	t.Helper()
+	ctl.mu.Lock()
+	ctl.lingerGen++
+	ctl.st = State{}
+	ctl.stopped = false
+	ctl.correction = ""
+	ctl.mu.Unlock()
+}
+
 func TestPauseStopWhenIdleAreNoops(t *testing.T) {
 	noWatch(t)
+	idleControl(t)
 	Pause("x")
 	Stop()
 	if st := CurrentState(); st.Paused || st.Active {
@@ -121,6 +133,7 @@ func TestCorrectCarriesSentence(t *testing.T) {
 
 func TestCorrectWhenIdleIsNoop(t *testing.T) {
 	noWatch(t)
+	idleControl(t)
 	Correct("nobody is waiting")
 	if st := CurrentState(); st.Active || st.Paused {
 		t.Errorf("idle state changed by Correct: %+v", st)
@@ -180,4 +193,62 @@ func TestTouchKeepsLingeringAcrossCalls(t *testing.T) {
 	if CurrentState().Lingering {
 		t.Fatal("Touch(nil) while idle must not start a lingering strip")
 	}
+}
+
+func TestLingeringPauseStopAndCorrectCarryIntoNextOperation(t *testing.T) {
+	noWatch(t)
+	idleControl(t)
+
+	// 空档里按暂停：下一次操作一开始就停在暂停上。
+	BeginOperation(Window{App: "Notes"}, true)
+	EndOperation()
+	if st := CurrentState(); !st.Lingering || st.Active {
+		t.Fatalf("after EndOperation: %+v", st)
+	}
+	Pause("空档暂停")
+	if st := CurrentState(); !st.Paused {
+		t.Fatalf("Pause in the lingering gap did nothing: %+v", st)
+	}
+	BeginOperation(Window{App: "Notes"}, true)
+	if st := CurrentState(); !st.Active || !st.Paused || st.PauseReason != "空档暂停" {
+		t.Fatalf("the lingering pause did not carry into BeginOperation: %+v", st)
+	}
+	done := make(chan error, 1)
+	go func() { done <- WaitWhilePaused(context.Background()) }()
+	select {
+	case err := <-done:
+		t.Fatalf("WaitWhilePaused returned while carried pause held: %v", err)
+	case <-time.After(20 * time.Millisecond):
+	}
+	Resume()
+	if err := <-done; err != nil {
+		t.Fatalf("after Resume: %v", err)
+	}
+	EndOperation()
+
+	// 空档里按停止：余辉结束，下一次操作的第一步就当 stopped。
+	Stop()
+	if st := CurrentState(); st.Active || st.Lingering || st.Paused {
+		t.Fatalf("Stop in the lingering gap should end the lingering state: %+v", st)
+	}
+	BeginOperation(Window{App: "Notes"}, true)
+	if err := WaitWhilePaused(context.Background()); !errors.Is(err, ErrStopped) {
+		t.Fatalf("carried stop: WaitWhilePaused = %v, want ErrStopped", err)
+	}
+	EndOperation()
+	if err := WaitWhilePaused(context.Background()); err != nil {
+		t.Fatalf("an idle stop leaked into the next wait: %v", err)
+	}
+
+	// 空档里纠正：下一次操作第一步就把这句话交回。
+	Pause("x")
+	Correct("  点左边那个按钮  ")
+	BeginOperation(Window{App: "Notes"}, true)
+	err := WaitWhilePaused(context.Background())
+	var corr *Correction
+	if !errors.As(err, &corr) || corr.Text != "点左边那个按钮" {
+		t.Fatalf("carried correction: WaitWhilePaused = %v, want the trimmed Correction", err)
+	}
+	EndOperation()
+	idleControl(t)
 }
