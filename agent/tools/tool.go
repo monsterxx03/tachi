@@ -26,8 +26,9 @@ const (
 	ToolNameWebFetch   = "WebFetch"
 	ToolNameSkill      = "Skill"
 	ToolNameSendFile   = "SendFile"
-	ToolNameSavePlan   = "SavePlan"
-	ToolNameNotifyUser = "NotifyUser"
+	ToolNameSavePlan     = "SavePlan"
+	ToolNameNotifyUser   = "NotifyUser"
+	ToolNameReadTerminal = "ReadTerminal"
 
 	// Managed browser tools (agent/tools/browser.go)
 	ToolNameBrowserOpen     = "BrowserOpen"

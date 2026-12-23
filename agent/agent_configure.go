@@ -11,6 +11,7 @@ import (
 	"github.com/monsterxx03/tachi/agent/memory"
 	"github.com/monsterxx03/tachi/agent/systemreminder"
 	"github.com/monsterxx03/tachi/agent/tools"
+	"github.com/monsterxx03/tachi/browser"
 	"github.com/monsterxx03/tachi/config"
 	"github.com/monsterxx03/tachi/llm"
 )
@@ -423,6 +424,50 @@ func (p *runningTaskProvider) RunningTasks(conversation string) []systemreminder
 	return out
 }
 
+// defaultBrowserStateProvider adapts browser.Default() to
+// systemreminder.BrowserStateProvider without touching CDP or launching Chrome.
+type defaultBrowserStateProvider struct{}
+
+func (defaultBrowserStateProvider) BrowserTabs(scope string) []systemreminder.BrowserTab {
+	st := browser.Default().StateForScope(scope)
+	out := make([]systemreminder.BrowserTab, 0, len(st.Tabs))
+	for _, t := range st.Tabs {
+		out = append(out, systemreminder.BrowserTab{
+			ID:     t.ID,
+			Title:  t.Title,
+			URL:    t.URL,
+			Active: t.Active,
+		})
+	}
+	return out
+}
+
+// userTerminalReminderProvider adapts tools.UserTerminalProvider to
+// systemreminder.UserTerminalProvider.
+type userTerminalReminderProvider struct {
+	p tools.UserTerminalProvider
+}
+
+func (u *userTerminalReminderProvider) UserTerminals(sessionID string) []systemreminder.UserTerminal {
+	if u.p == nil {
+		return nil
+	}
+	list := u.p.ListUserTerminals(sessionID)
+	out := make([]systemreminder.UserTerminal, 0, len(list))
+	for _, item := range list {
+		out = append(out, systemreminder.UserTerminal{
+			Name:       item.Name,
+			Dir:        item.Dir,
+			Command:    item.Command,
+			Foreground: item.Foreground,
+			Running:    item.Running,
+			Privacy:    item.Privacy,
+			EchoOff:    item.EchoOff,
+		})
+	}
+	return out
+}
+
 // buildReminderCollectorFrom builds the reminder collector with core reminders,
 // using an explicit config instead of reading from a.Config.FullConfig.
 func (a *AIAgent) buildReminderCollectorFrom(sysCfg SystemReminderConfig) {
@@ -464,6 +509,31 @@ func (a *AIAgent) buildReminderCollectorFrom(sysCfg SystemReminderConfig) {
 	// (ACP sessions with a plan card UI).
 	if a.Frontend.PlanToolEnabled {
 		reminders = append(reminders, systemreminder.PlanTrackingReminder{})
+	}
+
+	// Built-in browser state reminder — only on frontends with a browser panel.
+	// Checks config.browser.enabled dynamically because the toggle can flip live.
+	if a.Frontend.BrowserToolsEnabled {
+		provider := a.Config.BrowserStateProvider
+		if provider == nil {
+			provider = defaultBrowserStateProvider{}
+		}
+		a.browserStateReminder = &systemreminder.BrowserStateReminder{
+			Provider: provider,
+			Enabled: func() bool {
+				return a.Config.FullConfig != nil && a.Config.FullConfig.Browser.Enabled
+			},
+		}
+		reminders = append(reminders, a.browserStateReminder)
+	}
+
+	// User-opened auxiliary terminals reminder — only when the frontend exposes
+	// user-managed terminals to the agent.
+	if a.Config.UserTerminals != nil {
+		a.userTerminalsReminder = &systemreminder.UserTerminalsReminder{
+			Provider: &userTerminalReminderProvider{p: a.Config.UserTerminals},
+		}
+		reminders = append(reminders, a.userTerminalsReminder)
 	}
 
 	// Git reminder — registered unconditionally, and it reads the config on every generation:

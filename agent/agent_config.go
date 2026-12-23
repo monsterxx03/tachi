@@ -159,6 +159,13 @@ type AgentConfig struct {
 	ReminderCollector ReminderCollector // 新增（Configure 回填）
 	MCPManager        *mcp.Manager      // 由 SharedMCP 更名；Configure 回填
 	ProcessManager    *tools.ProcessManager
+	// UserTerminals grants read-only visibility into user-opened auxiliary
+	// shells (e.g. desktop right-side terminal panel). nil on frontends without
+	// user-managed terminal tabs.
+	UserTerminals tools.UserTerminalProvider
+	// BrowserStateProvider overrides the default built-in browser tab reader
+	// used by BrowserStateReminder (tests inject a stub; nil uses browser.Default()).
+	BrowserStateProvider systemreminder.BrowserStateProvider
 	// WakeCapable says a finished task can start a turn here when the conversation
 	// is idle — the entry point has a wake path (desktop/taskwake.go). Tools that
 	// can run in the background read it: where it is false they run synchronously,

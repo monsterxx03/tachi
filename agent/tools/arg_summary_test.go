@@ -102,6 +102,9 @@ func TestToolArgsSummaryBrowser(t *testing.T) {
 		{ToolNameBrowserWait, `{"selector":".spinner","gone":true}`, `等待元素消失 ".spinner"`},
 		{ToolNameBrowserWait, `{"quiet":true}`, "等待网络空闲"},
 		{ToolNameBrowserTabs, `{"action":"select","tab_id":"t1"}`, "select t1"},
+		{ToolNameReadTerminal, `{}`, "list"},
+		{ToolNameReadTerminal, `{"name":"shell-1"}`, "shell-1"},
+		{ToolNameReadTerminal, `{"name":"shell-1","tail_lines":50}`, "shell-1 (tail 50)"},
 	}
 	for _, tt := range tests {
 		if got := ToolArgsSummary(tt.tool, tt.args); got != tt.want {

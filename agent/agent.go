@@ -122,11 +122,13 @@ type AIAgent struct {
 	hooksInjected bool
 
 	// ⏳ 暂留（待后续步骤迁移）
-	activeSkills         map[string]bool
-	deferredToolReminder *systemreminder.DeferredToolReminder
-	skillListReminder    *systemreminder.SkillListReminder
-	peersReminder        *systemreminder.PeersReminder
-	runningTasksReminder *systemreminder.RunningTasksReminder
+	activeSkills          map[string]bool
+	deferredToolReminder  *systemreminder.DeferredToolReminder
+	skillListReminder     *systemreminder.SkillListReminder
+	peersReminder         *systemreminder.PeersReminder
+	runningTasksReminder  *systemreminder.RunningTasksReminder
+	browserStateReminder  *systemreminder.BrowserStateReminder
+	userTerminalsReminder *systemreminder.UserTerminalsReminder
 	lastOneoffPath       atomic.Pointer[string] // 由 run goroutine 写、前端并发读（oneoff 侧车路径）
 	mcpInitErrors        []error
 	mcpOwned             bool       // Configure 前由 Config.MCPManager==nil 设定；Close 据此决定是否销毁
@@ -871,6 +873,12 @@ func (a *AIAgent) resetRemindersForNewSession() {
 	if a.runningTasksReminder != nil {
 		a.runningTasksReminder.Reset()
 	}
+	if a.browserStateReminder != nil {
+		a.browserStateReminder.Reset()
+	}
+	if a.userTerminalsReminder != nil {
+		a.userTerminalsReminder.Reset()
+	}
 }
 
 // GetTool retrieves a tool from the agent's registry by name.
@@ -977,6 +985,12 @@ func (a *AIAgent) RegisterTools() {
 	// RecordMemory / MemoryRecall — only when memory backend is configured (and dropped here
 	// when it is not, so a ReloadTools after `memory.type` was cleared leaves no dead tools).
 	a.registerMemoryTools()
+
+	// ReadTerminal — read-only inspection of user-opened auxiliary terminals,
+	// mounted only when the host frontend supplies a UserTerminalProvider (desktop).
+	if a.Config.UserTerminals != nil {
+		a.Config.ToolRegistry.Register(tools.NewReadTerminalTool(a.Config.UserTerminals))
+	}
 
 	// SavePlan — only registered for frontends with a plan card UI (ACP).
 	// TUI/channel have no way to render the structured plan, so the tool

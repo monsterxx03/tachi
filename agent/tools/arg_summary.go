@@ -122,6 +122,15 @@ func ToolArgsSummary(name, argsJSON string) string {
 			return action + " " + id
 		}
 		return action
+	case ToolNameReadTerminal:
+		name, _ := args["name"].(string)
+		if name == "" {
+			name = "list"
+		}
+		if n, ok := toInt(args["tail_lines"]); ok && n > 0 {
+			return fmt.Sprintf("%s (tail %d)", name, n)
+		}
+		return name
 	}
 	// Fallback: format all top-level arguments for unknown tools.
 	return formatFullArgs(args)
@@ -185,7 +194,7 @@ func ToolArgsTitle(name, argsJSON string) string {
 		if m, ok := args["message"].(string); ok {
 			return TruncateForTitle(m, 50)
 		}
-	case ToolNameBrowserOpen, ToolNameBrowserSnapshot, ToolNameBrowserAct, ToolNameBrowserWait, ToolNameBrowserTabs, ToolNameBrowserEval:
+	case ToolNameBrowserOpen, ToolNameBrowserSnapshot, ToolNameBrowserAct, ToolNameBrowserWait, ToolNameBrowserTabs, ToolNameBrowserEval, ToolNameReadTerminal:
 		if s := ToolArgsSummary(name, argsJSON); s != "" {
 			return TruncateForTitle(s, 60)
 		}

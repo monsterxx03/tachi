@@ -259,3 +259,33 @@ func TestTerminalBindings_MouseReporting(t *testing.T) {
 		return rerr == nil && string(b) == "\x1b[<0;6;3M"
 	}, 5*time.Second, 25*time.Millisecond)
 }
+
+func TestDesktopUserTerminalProvider_ReadAndPrivacy(t *testing.T) {
+	d := newDesktopApp()
+	t.Cleanup(d.closeAllUserTerminals)
+	svc := &AgentService{desk: d}
+
+	res := svc.StartSessionShell("sess-user-term")
+	require.Empty(t, res.Error)
+	require.NotEmpty(t, res.Name)
+
+	provider := d.userTerminalProvider()
+	list := provider.ListUserTerminals("sess-user-term")
+	require.Len(t, list, 1)
+	require.Equal(t, res.Name, list[0].Name)
+	require.True(t, list[0].Running)
+	require.False(t, list[0].Privacy)
+
+	require.Equal(t, "ok", svc.WriteSessionTerminal("sess-user-term", res.Name, "echo TACHI_USER_TERM_MARKER\n"))
+	require.Eventually(t, func() bool {
+		snap, err := provider.ReadUserTerminal("sess-user-term", res.Name)
+		return err == nil && snap != nil && strings.Contains(snap.Plain, "TACHI_USER_TERM_MARKER")
+	}, 5*time.Second, 50*time.Millisecond)
+
+	// Privacy mode must block reading plain text immediately.
+	require.Equal(t, "ok", svc.SetSessionTerminalPrivacy("sess-user-term", res.Name, true))
+	snap, err := provider.ReadUserTerminal("sess-user-term", res.Name)
+	require.NoError(t, err)
+	require.True(t, snap.Privacy)
+	require.Empty(t, snap.Plain)
+}

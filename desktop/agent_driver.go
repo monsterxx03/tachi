@@ -327,6 +327,7 @@ func (d *desktopApp) buildAgentForSession(ctx context.Context, sm *session.Manag
 		// panel, which is exactly the "plan card UI" this flag gates registration on.
 		PlanToolEnabled:     true,
 		BrowserToolsEnabled: browserPanelAvailable(), // only the windowed desktop shows the browser panel; the tools still need config.browser.enabled
+		UserTerminals:       d.userTerminalProvider(),
 		FullConfig:          cfg,
 		SystemConfig:        agent.SystemConfigFromConfig(cfg),
 	})

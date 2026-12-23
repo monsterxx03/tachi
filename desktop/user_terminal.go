@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/monsterxx03/tachi/agent/tools"
 	"github.com/monsterxx03/tachi/pkg/termvt"
 )
 
@@ -429,4 +430,63 @@ func (d *desktopApp) closeAllUserTerminals() {
 		ut.finalize("killed", -1)
 		_ = ut.sess.Close()
 	}
+}
+
+// desktopUserTerminalProvider exposes user-opened auxiliary shells to the agent
+// with read-only access and strict privacy / password-input guards.
+type desktopUserTerminalProvider struct {
+	d *desktopApp
+}
+
+func (d *desktopApp) userTerminalProvider() tools.UserTerminalProvider {
+	return &desktopUserTerminalProvider{d: d}
+}
+
+func (p *desktopUserTerminalProvider) ListUserTerminals(sessionID string) []tools.UserTerminalInfo {
+	entries := p.d.listUserShells(sessionID)
+	out := make([]tools.UserTerminalInfo, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, tools.UserTerminalInfo{
+			Name:       e.Name,
+			Dir:        e.Dir,
+			Command:    e.Command,
+			Title:      e.Title,
+			Foreground: e.Foreground,
+			Running:    e.Running,
+			Privacy:    e.Privacy,
+			EchoOff:    e.EchoOff,
+		})
+	}
+	return out
+}
+
+func (p *desktopUserTerminalProvider) ReadUserTerminal(sessionID, name string) (*tools.UserTerminalSnapshot, error) {
+	ut := p.d.findUserShell(sessionID, name)
+	if ut == nil {
+		return nil, fmt.Errorf("terminal %q not found in this session", name)
+	}
+	entry := ut.entry()
+	snap := &tools.UserTerminalSnapshot{
+		UserTerminalInfo: tools.UserTerminalInfo{
+			Name:       entry.Name,
+			Dir:        entry.Dir,
+			Command:    entry.Command,
+			Title:      entry.Title,
+			Foreground: entry.Foreground,
+			Running:    entry.Running,
+			Privacy:    entry.Privacy,
+			EchoOff:    entry.EchoOff,
+		},
+	}
+	if snap.Privacy || snap.EchoOff {
+		return snap, nil
+	}
+	snap.Plain = ut.plainText()
+	// Re-check after snapshot capture in case privacy mode or echo-off toggled concurrently.
+	if ut.privacy.Load() || (ut.running.Load() && ut.sess.IsEchoOff()) {
+		snap.Plain = ""
+		snap.Privacy = ut.privacy.Load()
+		snap.EchoOff = ut.running.Load() && ut.sess.IsEchoOff()
+	}
+	return snap, nil
 }
