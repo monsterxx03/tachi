@@ -40,6 +40,21 @@ const (
 	// dsmlMaxCaptureBytes bounds how much an unclosed DSML candidate may buffer
 	// before capture is aborted and flushed verbatim.
 	dsmlMaxCaptureBytes = 1 << 20 // 1 MiB
+
+	// Structured reasons logged when DSML recovery fails or is skipped.
+	dsmlReasonNoAllowedTools  = "no_allowed_tools"
+	dsmlReasonInvalidOpen     = "invalid_open_tag"
+	dsmlReasonUnclosedBlock   = "unclosed_block"
+	dsmlReasonTrailingText    = "trailing_text"
+	dsmlReasonNoInvokes       = "no_invokes"
+	dsmlReasonMalformedInvoke = "malformed_invoke"
+	dsmlReasonUnknownTool     = "unknown_tool"
+	dsmlReasonMalformedParam  = "malformed_parameter"
+	dsmlReasonUnclosedParam   = "unclosed_parameter"
+	dsmlReasonInvalidJSON     = "invalid_json_param"
+	dsmlReasonMarshalArgs     = "marshal_args"
+	dsmlReasonTruncated       = "truncated"
+	dsmlReasonCaptureLimit    = "capture_limit_exceeded"
 )
 
 func allowedToolSet(tools []Tool) map[string]bool {
@@ -210,16 +225,15 @@ func marshalArgsNoEscape(args map[string]any) (string, bool) {
 }
 
 // parseDSMLToolCalls parses a complete `<｜DSML｜ calls>...</｜DSML｜ calls>`
-// block into ToolCalls. Returns (nil, false) unless the entire trimmed input is
-// a well-formed DSML calls block with at least one invoke whose tool name is
-// present in allowed and whose non-string parameters are valid JSON.
-func parseDSMLToolCalls(raw string, allowed map[string]bool) ([]ToolCall, bool) {
+// block into ToolCalls. On failure it returns a machine-readable reason for
+// diagnostics logging.
+func parseDSMLToolCalls(raw string, allowed map[string]bool) ([]ToolCall, string, bool) {
 	if len(allowed) == 0 {
-		return nil, false
+		return nil, dsmlReasonNoAllowedTools, false
 	}
 	s, ok := consumeDSMLCallsOpen(strings.TrimSpace(raw))
 	if !ok {
-		return nil, false
+		return nil, dsmlReasonInvalidOpen, false
 	}
 
 	idPrefix := newDSMLCallIDPrefix()
@@ -227,66 +241,75 @@ func parseDSMLToolCalls(raw string, allowed map[string]bool) ([]ToolCall, bool) 
 
 	for {
 		s = skipWhitespace(s)
+		if s == "" {
+			return nil, dsmlReasonUnclosedBlock, false
+		}
 		if after, closed := consumeDSMLCallsClose(s); closed {
 			if strings.TrimSpace(after) != "" {
-				return nil, false
+				return nil, dsmlReasonTrailingText, false
 			}
 			if len(calls) == 0 {
-				return nil, false
+				return nil, dsmlReasonNoInvokes, false
 			}
-			return calls, true
+			return calls, "", true
 		}
 
 		// Parse `<｜DSML｜ invoke name="...">`
 		if !strings.HasPrefix(s, dsmlMarker) {
-			return nil, false
+			return nil, dsmlReasonMalformedInvoke, false
 		}
 		rest := skipASCIISpace(s[len(dsmlMarker):])
 		afterKw, hasKw := strings.CutPrefix(rest, dsmlTagInvoke)
 		if !hasKw || (len(afterKw) > 0 && afterKw[0] != ' ' && afterKw[0] != '\t') {
-			return nil, false
+			return nil, dsmlReasonMalformedInvoke, false
 		}
 		gt := strings.IndexByte(afterKw, '>')
 		if gt < 0 {
-			return nil, false
+			return nil, dsmlReasonMalformedInvoke, false
 		}
 		attrs, attrsOK := parseDSMLAttrs(afterKw[:gt])
 		if !attrsOK {
-			return nil, false
+			return nil, dsmlReasonMalformedInvoke, false
 		}
 		toolName := attrs["name"]
-		if toolName == "" || !allowed[toolName] {
-			return nil, false
+		if toolName == "" {
+			return nil, dsmlReasonMalformedInvoke, false
+		}
+		if !allowed[toolName] {
+			return nil, dsmlReasonUnknownTool, false
 		}
 		s = afterKw[gt+1:]
 
 		args := make(map[string]any)
 		for {
 			s = skipWhitespace(s)
+			if s == "" {
+				return nil, dsmlReasonUnclosedBlock, false
+			}
 			if after, closed := consumeDSMLTagClose(s, dsmlTagInvoke); closed {
 				s = after
 				break
 			}
 			// Parse `<｜DSML｜ parameter name="..." string="true|false">`
 			if !strings.HasPrefix(s, dsmlMarker) {
-				return nil, false
+				return nil, dsmlReasonMalformedParam, false
 			}
 			pRest := skipASCIISpace(s[len(dsmlMarker):])
 			afterParam, hasParam := strings.CutPrefix(pRest, dsmlTagParameter)
 			if !hasParam || (len(afterParam) > 0 && afterParam[0] != ' ' && afterParam[0] != '\t') {
-				return nil, false
+				return nil, dsmlReasonMalformedParam, false
 			}
 			pgt := strings.IndexByte(afterParam, '>')
 			if pgt < 0 {
-				return nil, false
+				return nil, dsmlReasonMalformedParam, false
 			}
 			pAttrs, pAttrsOK := parseDSMLAttrs(afterParam[:pgt])
 			if !pAttrsOK {
-				return nil, false
+				return nil, dsmlReasonMalformedParam, false
 			}
 			pName := pAttrs["name"]
 			if pName == "" {
-				return nil, false
+				return nil, dsmlReasonMalformedParam, false
 			}
 			isString := true
 			if strAttr, hasStr := pAttrs["string"]; hasStr {
@@ -296,14 +319,14 @@ func parseDSMLToolCalls(raw string, allowed map[string]bool) ([]ToolCall, bool) 
 				case "false":
 					isString = false
 				default:
-					return nil, false
+					return nil, dsmlReasonMalformedParam, false
 				}
 			}
 			s = afterParam[pgt+1:]
 
 			closeStart, closeEnd, foundClose := findDSMLTagClose(s, dsmlTagParameter)
 			if !foundClose {
-				return nil, false
+				return nil, dsmlReasonUnclosedParam, false
 			}
 			val := s[:closeStart]
 			s = s[closeEnd:]
@@ -318,7 +341,7 @@ func parseDSMLToolCalls(raw string, allowed map[string]bool) ([]ToolCall, bool) 
 				// JSON literals allow surrounding whitespace; trim before validation.
 				trimmed := strings.TrimSpace(val)
 				if trimmed == "" || !json.Valid([]byte(trimmed)) {
-					return nil, false
+					return nil, dsmlReasonInvalidJSON, false
 				}
 				args[pName] = json.RawMessage(trimmed)
 			}
@@ -326,7 +349,7 @@ func parseDSMLToolCalls(raw string, allowed map[string]bool) ([]ToolCall, bool) 
 
 		argsJSON, marshalOK := marshalArgsNoEscape(args)
 		if !marshalOK {
-			return nil, false
+			return nil, dsmlReasonMarshalArgs, false
 		}
 		calls = append(calls, ToolCall{
 			ID:   fmt.Sprintf("%s_%d", idPrefix, len(calls)),
@@ -385,12 +408,13 @@ func pickDSMLRecovery(
 	reasoningPrefix, reasoningCand, hasReasoningCand := splitDSMLCandidate(reasoningRaw)
 
 	var contentCalls, reasoningCalls []ToolCall
+	var contentReason, reasoningReason string
 	var contentOK, reasoningOK bool
 	if hasContentCand {
-		contentCalls, contentOK = parseDSMLToolCalls(contentCand, allowed)
+		contentCalls, contentReason, contentOK = parseDSMLToolCalls(contentCand, allowed)
 	}
 	if hasReasoningCand {
-		reasoningCalls, reasoningOK = parseDSMLToolCalls(reasoningCand, allowed)
+		reasoningCalls, reasoningReason, reasoningOK = parseDSMLToolCalls(reasoningCand, allowed)
 	}
 
 	switch {
@@ -402,7 +426,7 @@ func pickDSMLRecovery(
 			newReasoning = strings.TrimRight(reasoningPrefix, " \t\r\n")
 		} else if hasReasoningCand {
 			logger.FromContext(ctx).Warn(ctx, "openai: unrecoverable DSML block left in stream",
-				"source", "reasoning", "recoveredFrom", "content")
+				"source", "reasoning", "recoveredFrom", "content", "reason", reasoningReason)
 		}
 		return recovered, source, newContent, newReasoning, true
 
@@ -412,11 +436,19 @@ func pickDSMLRecovery(
 		newReasoning = strings.TrimRight(reasoningPrefix, " \t\r\n")
 		if hasContentCand {
 			logger.FromContext(ctx).Warn(ctx, "openai: unrecoverable DSML block left in stream",
-				"source", "content", "recoveredFrom", "reasoning")
+				"source", "content", "recoveredFrom", "reasoning", "reason", contentReason)
 		}
 		return recovered, source, newContent, newReasoning, true
 
 	default:
+		if hasContentCand {
+			logger.FromContext(ctx).Warn(ctx, "openai: DSML recovery failed",
+				"source", "content", "reason", contentReason, "bytes", len(contentCand))
+		}
+		if hasReasoningCand {
+			logger.FromContext(ctx).Warn(ctx, "openai: DSML recovery failed",
+				"source", "reasoning", "reason", reasoningReason, "bytes", len(reasoningCand))
+		}
 		return nil, "", contentRaw, reasoningRaw, false
 	}
 }
@@ -424,7 +456,18 @@ func pickDSMLRecovery(
 // recoverDSMLFromResponse checks a non-streaming DeepSeek Response for leaked
 // DSML tool calls in Content or Reasoning when no structured ToolCalls arrived.
 func recoverDSMLFromResponse(ctx context.Context, resp *Response, tools []Tool) {
-	if resp == nil || len(tools) == 0 || len(resp.ToolCalls) > 0 || isTruncatedFinishReason(resp.FinishReason) {
+	if resp == nil || len(tools) == 0 || len(resp.ToolCalls) > 0 {
+		return
+	}
+	if isTruncatedFinishReason(resp.FinishReason) {
+		if _, _, found := splitDSMLCandidate(resp.Content); found {
+			logger.FromContext(ctx).Warn(ctx, "openai: DSML recovery skipped",
+				"source", "content", "reason", dsmlReasonTruncated, "finishReason", resp.FinishReason)
+		}
+		if _, _, found := splitDSMLCandidate(resp.Reasoning); found {
+			logger.FromContext(ctx).Warn(ctx, "openai: DSML recovery skipped",
+				"source", "reasoning", "reason", dsmlReasonTruncated, "finishReason", resp.FinishReason)
+		}
 		return
 	}
 	recovered, source, newContent, newReasoning, ok := pickDSMLRecovery(
@@ -532,7 +575,7 @@ func (c *dsmlChannel) flushAll(ch chan<- StreamEvent) {
 	c.resetCapture()
 }
 
-func (c *dsmlChannel) feed(delta string, ch chan<- StreamEvent) {
+func (c *dsmlChannel) feed(delta string, ch chan<- StreamEvent) (abortedBytes int) {
 	pending := delta
 	for pending != "" {
 		if c.capturing {
@@ -542,6 +585,7 @@ func (c *dsmlChannel) feed(delta string, ch chan<- StreamEvent) {
 			if c.captured.Len() > c.captureLimit() {
 				// Unclosed block grew beyond the capture cap: flush verbatim
 				// and return to normal streaming to keep memory and CPU bounded.
+				abortedBytes = c.captured.Len()
 				c.emit(c.captured.String(), ch)
 				c.resetCapture()
 				continue
@@ -602,7 +646,7 @@ func (c *dsmlChannel) feed(delta string, ch chan<- StreamEvent) {
 			c.captured.WriteString(dsmlMarker)
 			pending = buf[idx+len(dsmlMarker):]
 			if pending == "" {
-				return
+				return abortedBytes
 			}
 			continue
 		}
@@ -615,6 +659,7 @@ func (c *dsmlChannel) feed(delta string, ch chan<- StreamEvent) {
 			c.emit(buf, ch)
 		}
 	}
+	return abortedBytes
 }
 
 // dsmlStreamFilter intercepts leaked DeepSeek DSML tool-call blocks on an
@@ -636,20 +681,26 @@ func newDSMLStreamFilter(tools []Tool) *dsmlStreamFilter {
 	}
 }
 
-func (f *dsmlStreamFilter) FeedThinking(delta string, ch chan<- StreamEvent) {
+func (f *dsmlStreamFilter) FeedThinking(ctx context.Context, delta string, ch chan<- StreamEvent) {
 	if f.sawStructuredToolCall {
 		f.thinking.emit(delta, ch)
 		return
 	}
-	f.thinking.feed(delta, ch)
+	if n := f.thinking.feed(delta, ch); n > 0 {
+		logger.FromContext(ctx).Warn(ctx, "openai: DSML recovery aborted",
+			"source", "reasoning", "reason", dsmlReasonCaptureLimit, "bytes", n)
+	}
 }
 
-func (f *dsmlStreamFilter) FeedText(delta string, ch chan<- StreamEvent) {
+func (f *dsmlStreamFilter) FeedText(ctx context.Context, delta string, ch chan<- StreamEvent) {
 	if f.sawStructuredToolCall {
 		f.text.emit(delta, ch)
 		return
 	}
-	f.text.feed(delta, ch)
+	if n := f.text.feed(delta, ch); n > 0 {
+		logger.FromContext(ctx).Warn(ctx, "openai: DSML recovery aborted",
+			"source", "content", "reason", dsmlReasonCaptureLimit, "bytes", n)
+	}
 }
 
 func (f *dsmlStreamFilter) OnStructuredToolCall(ch chan<- StreamEvent) {
@@ -687,6 +738,16 @@ func (f *dsmlStreamFilter) FlushAll(ch chan<- StreamEvent) {
 // "tool_calls". Otherwise it flushes all buffered text verbatim.
 func (f *dsmlStreamFilter) Finish(ctx context.Context, lastFinishReason *string, ch chan<- StreamEvent) {
 	if f.sawStructuredToolCall || isTruncatedFinishReason(*lastFinishReason) {
+		if !f.sawStructuredToolCall && isTruncatedFinishReason(*lastFinishReason) {
+			if f.text.capturing {
+				logger.FromContext(ctx).Warn(ctx, "openai: DSML recovery skipped",
+					"source", "content", "reason", dsmlReasonTruncated, "finishReason", *lastFinishReason)
+			}
+			if f.thinking.capturing {
+				logger.FromContext(ctx).Warn(ctx, "openai: DSML recovery skipped",
+					"source", "reasoning", "reason", dsmlReasonTruncated, "finishReason", *lastFinishReason)
+			}
+		}
 		f.FlushAll(ch)
 		if f.deferredFinish {
 			ch <- StreamEvent{Type: StreamEventMessageDelta, FinishReason: *lastFinishReason}

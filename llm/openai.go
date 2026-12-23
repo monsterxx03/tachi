@@ -401,7 +401,7 @@ func (p *OpenAIProvider) CreateChatStream(ctx context.Context, messages []Messag
 				return
 			}
 
-			emitOpenAIStreamChunk(resp, &lastFinishReason, &lastUsage, dsmlFilter, ch)
+			emitOpenAIStreamChunk(ctx, resp, &lastFinishReason, &lastUsage, dsmlFilter, ch)
 		}
 	}()
 
@@ -410,7 +410,7 @@ func (p *OpenAIProvider) CreateChatStream(ctx context.Context, messages []Messag
 
 // emitOpenAIStreamChunk converts a single streamed chunk into StreamEvents,
 // tracking the rolling finish reason and usage.
-func emitOpenAIStreamChunk(resp openai.ChatCompletionStreamResponse, lastFinishReason *string, lastUsage **Usage, dsmlFilter *dsmlStreamFilter, ch chan<- StreamEvent) {
+func emitOpenAIStreamChunk(ctx context.Context, resp openai.ChatCompletionStreamResponse, lastFinishReason *string, lastUsage **Usage, dsmlFilter *dsmlStreamFilter, ch chan<- StreamEvent) {
 	// Capture usage from the last chunk (when stream_options.include_usage is set)
 	if resp.Usage != nil {
 		usage := &Usage{
@@ -442,7 +442,7 @@ func emitOpenAIStreamChunk(resp openai.ChatCompletionStreamResponse, lastFinishR
 	// (o1/o3/o4, DeepSeek reasoning models, etc.)
 	if delta.ReasoningContent != "" {
 		if dsmlFilter != nil {
-			dsmlFilter.FeedThinking(delta.ReasoningContent, ch)
+			dsmlFilter.FeedThinking(ctx, delta.ReasoningContent, ch)
 		} else {
 			ch <- StreamEvent{Type: StreamEventThinkingDelta, ThinkingDelta: delta.ReasoningContent}
 		}
@@ -450,7 +450,7 @@ func emitOpenAIStreamChunk(resp openai.ChatCompletionStreamResponse, lastFinishR
 
 	if delta.Content != "" {
 		if dsmlFilter != nil {
-			dsmlFilter.FeedText(delta.Content, ch)
+			dsmlFilter.FeedText(ctx, delta.Content, ch)
 		} else {
 			ch <- StreamEvent{Type: StreamEventTextDelta, TextDelta: delta.Content}
 		}

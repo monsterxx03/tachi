@@ -27,9 +27,9 @@ func TestParseDSMLToolCalls_ValidCases(t *testing.T) {
 			"</｜DSML｜ invoke>\n" +
 			"</｜DSML｜ calls>"
 
-		calls, ok := parseDSMLToolCalls(raw, allowed)
+		calls, reason, ok := parseDSMLToolCalls(raw, allowed)
 		if !ok {
-			t.Fatal("expected parseDSMLToolCalls to succeed")
+			t.Fatalf("expected parseDSMLToolCalls to succeed, got reason=%q", reason)
 		}
 		if len(calls) != 1 {
 			t.Fatalf("len(calls) = %d, want 1", len(calls))
@@ -66,9 +66,9 @@ func TestParseDSMLToolCalls_ValidCases(t *testing.T) {
 			"</｜DSML｜ invoke>\n" +
 			"</｜DSML｜ calls>"
 
-		calls, ok := parseDSMLToolCalls(raw, allowed)
+		calls, reason, ok := parseDSMLToolCalls(raw, allowed)
 		if !ok || len(calls) != 2 {
-			t.Fatalf("ok=%v len(calls)=%d", ok, len(calls))
+			t.Fatalf("ok=%v reason=%q len(calls)=%d", ok, reason, len(calls))
 		}
 		var readArgs map[string]any
 		if err := json.Unmarshal([]byte(calls[0].Function.Arguments), &readArgs); err != nil {
@@ -103,9 +103,9 @@ func TestParseDSMLToolCalls_ValidCases(t *testing.T) {
 			"</｜DSML｜ invoke>\n" +
 			"</｜DSML｜ calls>"
 
-		calls, ok := parseDSMLToolCalls(raw, allowed)
+		calls, reason, ok := parseDSMLToolCalls(raw, allowed)
 		if !ok {
-			t.Fatal("expected parseDSMLToolCalls to succeed")
+			t.Fatalf("expected parseDSMLToolCalls to succeed, got reason=%q", reason)
 		}
 		if len(calls) != 2 {
 			t.Fatalf("len(calls) = %d, want 2", len(calls))
@@ -135,9 +135,9 @@ func TestParseDSMLToolCalls_ValidCases(t *testing.T) {
 
 	t.Run("function_calls variant and zero-param invoke", func(t *testing.T) {
 		raw := "<｜DSML｜function_calls><｜DSML｜invoke name=\"Ping\"></｜DSML｜invoke></｜DSML｜function_calls>"
-		calls, ok := parseDSMLToolCalls(raw, allowed)
+		calls, reason, ok := parseDSMLToolCalls(raw, allowed)
 		if !ok {
-			t.Fatal("expected function_calls variant to parse")
+			t.Fatalf("expected function_calls variant to parse, got reason=%q", reason)
 		}
 		if len(calls) != 1 || calls[0].Function.Name != "Ping" || calls[0].Function.Arguments != "{}" {
 			t.Errorf("got %+v", calls)
@@ -148,39 +148,55 @@ func TestParseDSMLToolCalls_ValidCases(t *testing.T) {
 func TestParseDSMLToolCalls_Rejections(t *testing.T) {
 	allowed := map[string]bool{"Bash": true}
 	tests := []struct {
-		name string
-		raw  string
+		name       string
+		raw        string
+		wantReason string
 	}{
 		{
-			name: "unknown tool name",
-			raw:  `<｜DSML｜ calls><｜DSML｜ invoke name="UnknownTool"></｜DSML｜ invoke></｜DSML｜ calls>`,
+			name:       "unknown tool name",
+			raw:        `<｜DSML｜ calls><｜DSML｜ invoke name="UnknownTool"></｜DSML｜ invoke></｜DSML｜ calls>`,
+			wantReason: dsmlReasonUnknownTool,
 		},
 		{
-			name: "trailing prose after close",
-			raw:  `<｜DSML｜ calls><｜DSML｜ invoke name="Bash"></｜DSML｜ invoke></｜DSML｜ calls> extra text`,
+			name:       "trailing prose after close",
+			raw:        `<｜DSML｜ calls><｜DSML｜ invoke name="Bash"></｜DSML｜ invoke></｜DSML｜ calls> extra text`,
+			wantReason: dsmlReasonTrailingText,
 		},
 		{
-			name: "invalid JSON for string=false",
-			raw:  `<｜DSML｜ calls><｜DSML｜ invoke name="Bash"><｜DSML｜ parameter name="n" string="false">{bad</｜DSML｜ parameter></｜DSML｜ invoke></｜DSML｜ calls>`,
+			name:       "invalid JSON for string=false",
+			raw:        `<｜DSML｜ calls><｜DSML｜ invoke name="Bash"><｜DSML｜ parameter name="n" string="false">{bad</｜DSML｜ parameter></｜DSML｜ invoke></｜DSML｜ calls>`,
+			wantReason: dsmlReasonInvalidJSON,
 		},
 		{
-			name: "truncated unclosed block",
-			raw:  `<｜DSML｜ calls><｜DSML｜ invoke name="Bash"><｜DSML｜ parameter name="command" string="true">ls`,
+			name:       "truncated unclosed block",
+			raw:        `<｜DSML｜ calls><｜DSML｜ invoke name="Bash"><｜DSML｜ parameter name="command" string="true">ls`,
+			wantReason: dsmlReasonUnclosedParam,
 		},
 		{
-			name: "empty calls block",
-			raw:  `<｜DSML｜ calls></｜DSML｜ calls>`,
+			name:       "unclosed calls block after invoke",
+			raw:        `<｜DSML｜ calls><｜DSML｜ invoke name="Bash"></｜DSML｜ invoke>`,
+			wantReason: dsmlReasonUnclosedBlock,
 		},
 		{
-			name: "stray text between invokes",
-			raw:  `<｜DSML｜ calls>oops<｜DSML｜ invoke name="Bash"></｜DSML｜ invoke></｜DSML｜ calls>`,
+			name:       "empty calls block",
+			raw:        `<｜DSML｜ calls></｜DSML｜ calls>`,
+			wantReason: dsmlReasonNoInvokes,
+		},
+		{
+			name:       "stray text between invokes",
+			raw:        `<｜DSML｜ calls>oops<｜DSML｜ invoke name="Bash"></｜DSML｜ invoke></｜DSML｜ calls>`,
+			wantReason: dsmlReasonMalformedInvoke,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if calls, ok := parseDSMLToolCalls(tt.raw, allowed); ok || len(calls) > 0 {
+			calls, reason, ok := parseDSMLToolCalls(tt.raw, allowed)
+			if ok || len(calls) > 0 {
 				t.Errorf("expected rejection for %s, got ok=%v calls=%+v", tt.name, ok, calls)
+			}
+			if reason != tt.wantReason {
+				t.Errorf("reason = %q, want %q", reason, tt.wantReason)
 			}
 		})
 	}
@@ -196,16 +212,22 @@ func TestDSMLChannel_CaptureSizeCapAbortsAndFlushes(t *testing.T) {
 	prefix := "Thinking...\n"
 	unclosed := "<｜DSML｜ calls><｜DSML｜ invoke name=\"Bash\">" + strings.Repeat("x", 200)
 	c.feed(prefix, ch)
+	var aborted int
 	for i := 0; i < len(unclosed); i += 19 {
 		end := i + 19
 		if end > len(unclosed) {
 			end = len(unclosed)
 		}
-		c.feed(unclosed[i:end], ch)
+		if n := c.feed(unclosed[i:end], ch); n > 0 {
+			aborted = n
+		}
 	}
 	c.flushAll(ch)
 	close(ch)
 
+	if aborted == 0 {
+		t.Error("expected feed to report aborted byte count when maxCapture was exceeded")
+	}
 	if c.capturing {
 		t.Error("expected capture to abort once maxCapture was exceeded")
 	}
