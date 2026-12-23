@@ -38,6 +38,12 @@ const (
 	computerTreeMaxChars = 12000
 	// computerLabelMaxRunes 是一个标签/正文被折叠成一行之后的上限。
 	computerLabelMaxRunes = 100
+	// computerWaitChangeDefaultSeconds / MaxSeconds 是 wait until_change 的超时：
+	// 不写 seconds 时的默认值，和写多了的封顶。
+	computerWaitChangeDefaultSeconds = 10
+	computerWaitChangeMaxSeconds     = 30
+	// computerWaitChangeStep 是等界面变化时轮询窗口指纹的间隔。
+	computerWaitChangeStep = 150 * time.Millisecond
 )
 
 // ComputerListWindowsTool lists the on-screen application windows.
@@ -118,7 +124,8 @@ type ComputerSnapshotTool struct {
 func (t ComputerSnapshotTool) Name() string { return ToolNameComputerSnapshot }
 func (t ComputerSnapshotTool) Description() string {
 	return "Inspect one on-screen window (macOS desktop), by window_id from ComputerListWindows. " +
-		"mode=tree (default) reads its accessibility tree: role, label, value, screen bounds and actions per control; operable controls carry a ref like [e12] that ComputerAct uses — refs stay valid until this window is snapshotted again (a ComputerAct trailing snapshot refreshes them). " +
+		"mode=tree (default) reads its accessibility tree: role, label, value, screen bounds and actions per control; operable controls carry a ref like [e1k4x9] that ComputerAct uses — a ref is derived from what the control looks like, so an unchanged control keeps the same ref across snapshots and a changed one gets a new ref. " +
+		"The first tree snapshot of a window is the whole tree; after that only the lines that changed since the last snapshot of this window are listed (unchanged nodes omitted) — pass full=true to force the whole tree. " +
 		"mode=screenshot attaches a PNG scaled to the window's points (1 image pixel = 1 screen point) with the window's screen top-left given, so click coordinates are top-left + pixel; prefer tree and take a screenshot only when it is needed. " +
 		computerUntrustedNote
 }
@@ -134,6 +141,10 @@ func (t ComputerSnapshotTool) Properties() map[string]PropertySchema {
 			Enum:        []string{"tree", "screenshot"},
 			Default:     "tree",
 		},
+		"full": {
+			Type:        "boolean",
+			Description: "With mode=tree: return the whole tree even if this window was snapshotted before (default false: only the lines that changed since the last snapshot)",
+		},
 	}
 }
 func (t ComputerSnapshotTool) Required() []string { return []string{"window_id"} }
@@ -143,6 +154,7 @@ func (t ComputerSnapshotTool) ExecuteContext(ctx context.Context, args string) (
 	var in struct {
 		WindowID uint32 `json:"window_id"`
 		Mode     string `json:"mode"`
+		Full     bool   `json:"full"`
 	}
 	if strings.TrimSpace(args) == "" {
 		return "", errors.New("window_id is required (take one from ComputerListWindows)")
@@ -182,12 +194,13 @@ func (t ComputerSnapshotTool) ExecuteContext(ctx context.Context, args string) (
 	// 快照也算电脑操作活动：浮条/避让的余辉从这续上（一个动作一次调用时就不再闪）。
 	computer.Touch(win)
 
-	return snapshotWindow(ctx, *win, mode)
+	return snapshotWindow(ctx, *win, mode, in.Full)
 }
 
-// snapshotWindow reads one window in the given mode (tree / text / screenshot). Shared by the
+// snapshotWindow reads one window in the given mode (tree / screenshot). Shared by the
 // ComputerSnapshot tool and by ComputerAct's trailing snapshot (ComputerAct 已经过了门禁).
-func snapshotWindow(ctx context.Context, win computer.Window, mode string) (string, error) {
+// full 只对 tree 有意义：强制发整棵树，而不是只报上次快照以来的变化。
+func snapshotWindow(ctx context.Context, win computer.Window, mode string, full bool) (string, error) {
 	st := computer.Status()
 	if mode == "screenshot" {
 		if !st.ScreenCapture {
@@ -202,7 +215,7 @@ func snapshotWindow(ctx context.Context, win computer.Window, mode string) (stri
 	if err != nil {
 		return "", err
 	}
-	return formatComputerTree(win, wt), nil
+	return snapshotTreeOutput(win, wt, full), nil
 }
 
 // settleAfterActions waits for the window's UI to go quiet after an action sequence, before
@@ -355,34 +368,70 @@ func downscalePNG(data []byte, targetW, targetH int) ([]byte, int, int, error) {
 	return out.Bytes(), targetW, targetH, nil
 }
 
-func formatComputerTree(win computer.Window, wt *computer.WindowTree) string {
-	var b strings.Builder
+// computerTreeWindowLine 是那行标明「读的是哪个窗口」的头（标题/位置变了它也会变）。
+func computerTreeWindowLine(win computer.Window, wt *computer.WindowTree) string {
 	title := wt.Title
 	if title == "" {
 		title = win.Title
 	}
-	fmt.Fprintf(&b, "Window: %s — %q  window_id=%d  bundle=%s  bounds=%d,%d %dx%d\n",
+	return fmt.Sprintf("Window: %s — %q  window_id=%d  bundle=%s  bounds=%d,%d %dx%d\n",
 		win.App, oneLine(title, computerLabelMaxRunes), win.ID, bundleOrUnknown(win.Bundle),
 		int(win.X), int(win.Y), int(win.Width), int(win.Height))
+}
+
+// computerTreeNodesLine 是节点数那一行（被节点上限截断时说出来）。
+func computerTreeNodesLine(wt *computer.WindowTree) string {
 	if wt.Truncated {
-		fmt.Fprintf(&b, "Accessibility tree (truncated at %d nodes — only the first part is shown):\n", wt.Nodes)
-	} else {
-		fmt.Fprintf(&b, "Accessibility tree (%d nodes):\n", wt.Nodes)
+		return fmt.Sprintf("Accessibility tree (truncated at %d nodes — only the first part is shown):\n", wt.Nodes)
 	}
-	budget := computerTreeMaxChars
-	shown := 0
-	writeComputerNode(&b, wt.Root, 0, &budget, &shown)
-	if budget <= 0 {
+	return fmt.Sprintf("Accessibility tree (%d nodes):\n", wt.Nodes)
+}
+
+// formatComputerTree 是整棵树的完整渲染。
+func formatComputerTree(win computer.Window, wt *computer.WindowTree) string {
+	lines, shown, cut := renderComputerTreeLines(wt.Root, computerTreeMaxChars)
+	return formatComputerTreeLines(win, wt, lines, shown, cut)
+}
+
+// formatComputerTreeLines 把已经渲染好的行拼成完整快照的输出。
+func formatComputerTreeLines(win computer.Window, wt *computer.WindowTree, lines []string, shown int, cut bool) string {
+	var b strings.Builder
+	b.WriteString(computerTreeWindowLine(win, wt))
+	b.WriteString(computerTreeNodesLine(wt))
+	for _, l := range lines {
+		b.WriteString(l)
+	}
+	if cut {
 		fmt.Fprintf(&b, "… output truncated after %d node(s); re-read this window or use mode=\"screenshot\" for the rest\n", shown)
 	}
 	return b.String()
 }
 
-// writeComputerNode renders one node and its subtree, depth-first, until the budget runs out.
-func writeComputerNode(b *strings.Builder, n *computer.Node, depth int, budget *int, shown *int) {
-	if n == nil || *budget <= 0 {
-		return
+// renderComputerTreeLines 把树渲染成每个节点一行（深度优先，带缩进），直到字符预算用完。
+// 每行自带行尾换行；cut 表示预算把树砍断了。
+func renderComputerTreeLines(root *computer.Node, budget int) (lines []string, shown int, cut bool) {
+	var walk func(n *computer.Node, depth int)
+	walk = func(n *computer.Node, depth int) {
+		if n == nil || budget <= 0 {
+			return
+		}
+		s := computerNodeLine(n, depth)
+		lines = append(lines, s)
+		budget -= len(s)
+		shown++
+		for _, c := range n.Children {
+			if budget <= 0 {
+				return
+			}
+			walk(c, depth+1)
+		}
 	}
+	walk(root, 0)
+	return lines, shown, budget <= 0
+}
+
+// computerNodeLine renders one node as a single line (with its trailing newline).
+func computerNodeLine(n *computer.Node, depth int) string {
 	var line strings.Builder
 	line.WriteString(strings.Repeat("  ", depth))
 	if n.Ref != "" {
@@ -409,16 +458,7 @@ func writeComputerNode(b *strings.Builder, n *computer.Node, depth int, budget *
 		fmt.Fprintf(&line, " actions=[%s]", strings.Join(n.Actions, ","))
 	}
 	line.WriteString("\n")
-	s := line.String()
-	b.WriteString(s)
-	*budget -= len(s)
-	*shown++
-	for _, c := range n.Children {
-		if *budget <= 0 {
-			return
-		}
-		writeComputerNode(b, c, depth+1, budget, shown)
-	}
+	return line.String()
 }
 
 // computerNodeLabel picks the one string a node is called by: title, else description,
@@ -455,7 +495,8 @@ func (t ComputerActTool) Description() string {
 		"press (alias for click with ref), drag, scroll, type, paste, key, wait. " +
 		"Coordinates are screen points — from a screenshot: window top-left + image pixel. " +
 		"Input goes to the frontmost app: the target is activated automatically when needed (no separate activate step), typing also requires this window to be the app's focused window, and a click point covered by another window is refused — that error names the covering window, so if it is the app's own popup/panel, snapshot its window_id and target that instead. " +
-		"Batch several actions into one call and verify with the optional 'snapshot' field (tree|screenshot): after the actions succeed the tool itself waits for the UI to react and settle (up to ~1s for a change, then until it is quiet), then appends a fresh snapshot in the same result — one call = act + verify; do NOT add a trailing wait or a separate ComputerSnapshot after it. " +
+		"Batch several actions into one call and verify with the optional 'snapshot' field (tree|screenshot): after the actions succeed the tool itself waits for the UI to react and settle (up to ~1s for a change, then until it is quiet), then appends a fresh snapshot in the same result — one call = act + verify; do NOT add a trailing wait or a separate ComputerSnapshot after it. A tree trailing snapshot lists only the lines that changed since the last snapshot of this window (unchanged nodes omitted). " +
+		"'wait' sleeps 'seconds'; with 'until_change': true it returns as soon as the window's accessibility tree changes instead (seconds is then the timeout) — use that instead of guessing how long an app will take. " +
 		"If text does not appear after 'type' (Electron/Chromium apps ignore Unicode key events), use 'paste'. " +
 		"Use these tools rather than osascript / System Events. " +
 		"If a login screen, password field, verification code, payment confirmation, biometric prompt or an unexpected system dialog appears, do NOT operate it — call ComputerHandoff instead. " +
@@ -478,24 +519,25 @@ func (t ComputerActTool) Properties() map[string]PropertySchema {
 			Items: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"type":      map[string]any{"type": "string", "enum": []string{"click", "press", "drag", "scroll", "type", "paste", "key", "wait"}},
-					"ref":       map[string]any{"type": "string", "description": "Element ref from the last snapshot of this window, e.g. e12 (click / scroll)"},
-					"from_ref":  map[string]any{"type": "string", "description": "Start element ref for drag"},
-					"to_ref":    map[string]any{"type": "string", "description": "Destination element ref for drag"},
-					"x":         map[string]any{"type": "number", "description": "Screen X in points (alternative to ref for click/scroll, or start X for drag; from a screenshot: window top-left X + image x)"},
-					"y":         map[string]any{"type": "number", "description": "Screen Y in points (alternative to ref for click/scroll, or start Y for drag; from a screenshot: window top-left Y + image y)"},
-					"x2":        map[string]any{"type": "number", "description": "Destination X in screen points for drag"},
-					"y2":        map[string]any{"type": "number", "description": "Destination Y in screen points for drag"},
-					"button":    map[string]any{"type": "string", "enum": []string{"left", "right", "middle"}, "description": "Mouse button for click (default left)"},
-					"count":     map[string]any{"type": "integer", "description": "Click count for click: 1 (default) or 2 (double-click)"},
-					"dx":        map[string]any{"type": "integer", "description": "Horizontal scroll lines (scroll)"},
-					"dy":        map[string]any{"type": "integer", "description": "Vertical scroll lines (scroll); positive scrolls up, negative scrolls down"},
-					"direction": map[string]any{"type": "string", "enum": []string{"up", "down", "left", "right"}, "description": "Shorthand for scroll instead of dx/dy: scroll this way by 'amount' lines"},
-					"amount":    map[string]any{"type": "integer", "description": "Number of lines for scroll with 'direction' (default 6, max 50)"},
-					"text":      map[string]any{"type": "string", "description": "Text for type or paste"},
-					"key":       map[string]any{"type": "string", "description": "Key name for key: return, tab, escape, space, delete, up/down/left/right, home/end/pageup/pagedown, a-z, 0-9, punctuation"},
-					"modifiers": map[string]any{"type": "array", "items": map[string]any{"type": "string", "enum": []string{"cmd", "ctrl", "shift", "alt"}}, "description": "Modifier keys held during key"},
-					"seconds":   map[string]any{"type": "number", "description": "Seconds for wait (default 0.3, max 10) — only between two actions in one call when the next action depends on the UI reacting; a trailing wait before snapshot is not needed (the trailing snapshot waits for the UI itself)"},
+					"type":         map[string]any{"type": "string", "enum": []string{"click", "press", "drag", "scroll", "type", "paste", "key", "wait"}},
+					"ref":          map[string]any{"type": "string", "description": "Element ref from a snapshot of this window, e.g. e1k4x9 (click / scroll)"},
+					"from_ref":     map[string]any{"type": "string", "description": "Start element ref for drag"},
+					"to_ref":       map[string]any{"type": "string", "description": "Destination element ref for drag"},
+					"x":            map[string]any{"type": "number", "description": "Screen X in points (alternative to ref for click/scroll, or start X for drag; from a screenshot: window top-left X + image x)"},
+					"y":            map[string]any{"type": "number", "description": "Screen Y in points (alternative to ref for click/scroll, or start Y for drag; from a screenshot: window top-left Y + image y)"},
+					"x2":           map[string]any{"type": "number", "description": "Destination X in screen points for drag"},
+					"y2":           map[string]any{"type": "number", "description": "Destination Y in screen points for drag"},
+					"button":       map[string]any{"type": "string", "enum": []string{"left", "right", "middle"}, "description": "Mouse button for click (default left)"},
+					"count":        map[string]any{"type": "integer", "description": "Click count for click: 1 (default) or 2 (double-click)"},
+					"dx":           map[string]any{"type": "integer", "description": "Horizontal scroll lines (scroll)"},
+					"dy":           map[string]any{"type": "integer", "description": "Vertical scroll lines (scroll); positive scrolls up, negative scrolls down"},
+					"direction":    map[string]any{"type": "string", "enum": []string{"up", "down", "left", "right"}, "description": "Shorthand for scroll instead of dx/dy: scroll this way by 'amount' lines"},
+					"amount":       map[string]any{"type": "integer", "description": "Number of lines for scroll with 'direction' (default 6, max 50)"},
+					"text":         map[string]any{"type": "string", "description": "Text for type or paste"},
+					"key":          map[string]any{"type": "string", "description": "Key name for key: return, tab, escape, space, delete, up/down/left/right, home/end/pageup/pagedown, a-z, 0-9, punctuation"},
+					"modifiers":    map[string]any{"type": "array", "items": map[string]any{"type": "string", "enum": []string{"cmd", "ctrl", "shift", "alt"}}, "description": "Modifier keys held during key"},
+					"seconds":      map[string]any{"type": "number", "description": "Seconds for wait (default 0.3, max 10) — only between two actions in one call when the next action depends on the UI reacting; a trailing wait before snapshot is not needed (the trailing snapshot waits for the UI itself). With until_change it is the timeout instead (default 10, max 30)"},
+					"until_change": map[string]any{"type": "boolean", "description": "For wait: return as soon as the window's accessibility tree changes instead of sleeping the full time (e.g. waiting for an app to finish responding); seconds is the timeout"},
 				},
 				"required": []string{"type"},
 			},
@@ -506,28 +548,29 @@ func (t ComputerActTool) Required() []string { return []string{"window_id", "act
 func (t ComputerActTool) Parallel() bool     { return false }
 
 type computerAction struct {
-	Type      string   `json:"type"`
-	Ref       string   `json:"ref,omitempty"`
-	FromRef   string   `json:"from_ref,omitempty"`
-	ToRef     string   `json:"to_ref,omitempty"`
-	Button    string   `json:"button,omitempty"`
-	Count     int      `json:"count,omitempty"`
-	X         *float64 `json:"x,omitempty"`
-	Y         *float64 `json:"y,omitempty"`
-	X2        *float64 `json:"x2,omitempty"`
-	Y2        *float64 `json:"y2,omitempty"`
-	FromX     *float64 `json:"from_x,omitempty"`
-	FromY     *float64 `json:"from_y,omitempty"`
-	ToX       *float64 `json:"to_x,omitempty"`
-	ToY       *float64 `json:"to_y,omitempty"`
-	Dx        int      `json:"dx,omitempty"`
-	Dy        int      `json:"dy,omitempty"`
-	Direction string   `json:"direction,omitempty"`
-	Amount    int      `json:"amount,omitempty"`
-	Text      string   `json:"text,omitempty"`
-	Key       string   `json:"key,omitempty"`
-	Modifiers []string `json:"modifiers,omitempty"`
-	Seconds   float64  `json:"seconds,omitempty"`
+	Type        string   `json:"type"`
+	Ref         string   `json:"ref,omitempty"`
+	FromRef     string   `json:"from_ref,omitempty"`
+	ToRef       string   `json:"to_ref,omitempty"`
+	Button      string   `json:"button,omitempty"`
+	Count       int      `json:"count,omitempty"`
+	X           *float64 `json:"x,omitempty"`
+	Y           *float64 `json:"y,omitempty"`
+	X2          *float64 `json:"x2,omitempty"`
+	Y2          *float64 `json:"y2,omitempty"`
+	FromX       *float64 `json:"from_x,omitempty"`
+	FromY       *float64 `json:"from_y,omitempty"`
+	ToX         *float64 `json:"to_x,omitempty"`
+	ToY         *float64 `json:"to_y,omitempty"`
+	Dx          int      `json:"dx,omitempty"`
+	Dy          int      `json:"dy,omitempty"`
+	Direction   string   `json:"direction,omitempty"`
+	Amount      int      `json:"amount,omitempty"`
+	Text        string   `json:"text,omitempty"`
+	Key         string   `json:"key,omitempty"`
+	Modifiers   []string `json:"modifiers,omitempty"`
+	Seconds     float64  `json:"seconds,omitempty"`
+	UntilChange bool     `json:"until_change,omitempty"`
 }
 
 func (t ComputerActTool) ExecuteContext(ctx context.Context, args string) (string, error) {
@@ -604,7 +647,7 @@ func (t ComputerActTool) ExecuteContext(ctx context.Context, args string) (strin
 	if snapMode != "" {
 		// 末尾自动快照：先等界面安静（省掉模型手动 wait），再读一张——一次调用 = 动作 + 验证。
 		settleAfterActions(ctx, *win)
-		out, serr := snapshotWindow(ctx, *win, snapMode)
+		out, serr := snapshotWindow(ctx, *win, snapMode, false)
 		if serr != nil {
 			fmt.Fprintf(&b, "\nThe actions ran, but the trailing snapshot failed: %v\n", serr)
 		} else {
@@ -690,6 +733,9 @@ func runComputerAction(ctx context.Context, win computer.Window, a computerActio
 		}
 		return fmt.Sprintf("pressed %s", a.Key), nil
 	case "wait":
+		if a.UntilChange {
+			return actionWaitUntilChange(ctx, win, a)
+		}
 		secs := a.Seconds
 		if secs <= 0 {
 			secs = 0.3
@@ -712,6 +758,51 @@ func runComputerAction(ctx context.Context, win computer.Window, a computerActio
 		return fmt.Sprintf("brought %s and its window to the front", win.App), nil
 	default:
 		return "", fmt.Errorf("unknown action type %q (want click, press, drag, scroll, type, paste, key or wait)", a.Type)
+	}
+}
+
+// actionWaitUntilChange 等窗口的界面真的变了就返回，而不是猜一个「等几秒」：下棋那条
+// 轨迹里模型每步 sleep 4~6 秒、常常还嫌不够或白等。seconds 这时是超时上限。
+func actionWaitUntilChange(ctx context.Context, win computer.Window, a computerAction) (string, error) {
+	timeout := a.Seconds
+	if timeout <= 0 {
+		timeout = computerWaitChangeDefaultSeconds
+	}
+	if timeout > computerWaitChangeMaxSeconds {
+		timeout = computerWaitChangeMaxSeconds
+	}
+	return waitForChange(ctx, win, time.Duration(timeout*float64(time.Second)), computer.WindowFingerprint)
+}
+
+// waitForChange 轮询窗口的树指纹，一变就返回；超时返回「没看到变化」。
+func waitForChange(ctx context.Context, win computer.Window, timeout time.Duration, fp func(computer.Window) (uint64, error)) (string, error) {
+	start := time.Now()
+	base, err := fp(win)
+	if err != nil {
+		// 读不到树（权限/应用异常）就没法盯变化：退化成睡完这段时间并说出来。
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(timeout):
+		}
+		return fmt.Sprintf("waited %.1fs; could not watch this window for changes: %v", timeout.Seconds(), err), nil
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(computerWaitChangeStep):
+		}
+		cur, ferr := fp(win)
+		if ferr != nil {
+			return fmt.Sprintf("waited %.1fs; could not watch this window for changes: %v", time.Since(start).Seconds(), ferr), nil
+		}
+		if cur != base {
+			return fmt.Sprintf("UI changed after %.1fs", time.Since(start).Seconds()), nil
+		}
+		if time.Since(start) >= timeout {
+			return fmt.Sprintf("no visible change within %.1fs", timeout.Seconds()), nil
+		}
 	}
 }
 

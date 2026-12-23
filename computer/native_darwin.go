@@ -1271,12 +1271,12 @@ func nativeSnapshot(win Window, opts TreeOptions) (*WindowTree, error) {
 	}
 	best := pickWindowTree(tree.Windows, win)
 
-	used := map[string]bool{}
-	collectRefs(best.Root, used)
-	keep := make(map[string]unsafe.Pointer, len(used))
+	// 按遍历顺序给的 e1..eN 换成了内容派生的稳定 ref（同一次快照内仍然指向同一个
+	// 元素）；句柄数组还是按原来的顺序编号的，靠这份映射挂到新 ref 上。
+	stable := stabilizeRefs(best.Root)
+	keep := make(map[string]unsafe.Pointer, len(stable))
 	for i, h := range handles {
-		ref := fmt.Sprintf("e%d", i+1)
-		if used[ref] {
+		if ref, ok := stable[fmt.Sprintf("e%d", i+1)]; ok {
 			keep[ref] = h
 		} else {
 			C.tachi_ax_release(h)
@@ -1300,18 +1300,6 @@ func nativeSnapshot(win Window, opts TreeOptions) (*WindowTree, error) {
 func releaseHandles(hs []unsafe.Pointer) {
 	for _, h := range hs {
 		C.tachi_ax_release(h)
-	}
-}
-
-func collectRefs(n *Node, out map[string]bool) {
-	if n == nil {
-		return
-	}
-	if n.Ref != "" {
-		out[n.Ref] = true
-	}
-	for _, c := range n.Children {
-		collectRefs(c, out)
 	}
 }
 

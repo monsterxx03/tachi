@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/monsterxx03/tachi/computer"
 )
@@ -187,5 +188,122 @@ func TestWindowMatchesApp(t *testing.T) {
 	nameOnly := computer.AppInfo{Name: "Alpha_test"}
 	if !windowMatchesApp(computer.Window{App: "Alpha Test"}, nameOnly) {
 		t.Error("name matching should ignore case/space/underscore")
+	}
+}
+
+func TestSnapshotTreeOutputDiffsAgainstLastSnapshot(t *testing.T) {
+	win := computer.Window{ID: 90001, App: "Notes", Bundle: "com.apple.Notes", Title: "Doc", Width: 800, Height: 600}
+	wt := func(button string) *computer.WindowTree {
+		return &computer.WindowTree{Title: "Doc", Nodes: 3, Root: &computer.Node{
+			Role: "AXWindow",
+			Children: []*computer.Node{
+				{Role: "AXButton", Title: button, Ref: "eabc", Actions: []string{"AXPress"},
+					Bounds: &computer.Bounds{X: 10, Y: 40, Width: 60, Height: 24}},
+				{Role: "AXStaticText", Title: "body", Ref: "edef"},
+			},
+		}}
+	}
+
+	first := snapshotTreeOutput(win, wt("Save"), false)
+	if !strings.Contains(first, "Accessibility tree (3 nodes):") || !strings.Contains(first, `"Save"`) || !strings.Contains(first, `"body"`) {
+		t.Fatalf("the first snapshot of a window must be the whole tree:\n%s", first)
+	}
+
+	same := snapshotTreeOutput(win, wt("Save"), false)
+	if !strings.Contains(same, "No visible change") {
+		t.Errorf("an unchanged snapshot must say so instead of resending the tree:\n%s", same)
+	}
+	if strings.Contains(same, `"body"`) {
+		t.Errorf("an unchanged snapshot must not resend nodes:\n%s", same)
+	}
+
+	diff := snapshotTreeOutput(win, wt("Delete"), false)
+	if !strings.Contains(diff, `+ `) || !strings.Contains(diff, `"Delete"`) {
+		t.Errorf("changed line missing from the diff:\n%s", diff)
+	}
+	if !strings.Contains(diff, `- `) || !strings.Contains(diff, `"Save"`) {
+		t.Errorf("removed line missing from the diff:\n%s", diff)
+	}
+	if strings.Contains(diff, `"body"`) {
+		t.Errorf("unchanged node must be omitted from the diff:\n%s", diff)
+	}
+
+	full := snapshotTreeOutput(win, wt("Delete"), true)
+	if !strings.Contains(full, `"body"`) || strings.Contains(full, "+ ") {
+		t.Errorf("full=true must return the whole tree:\n%s", full)
+	}
+}
+
+func TestSnapshotTreeOutputFallsBackToFullTreeOnBigChange(t *testing.T) {
+	win := computer.Window{ID: 90002, App: "Notes"}
+	build := func(titles ...string) *computer.WindowTree {
+		wt := &computer.WindowTree{Title: "Doc", Nodes: len(titles) + 1, Root: &computer.Node{Role: "AXWindow"}}
+		for _, s := range titles {
+			wt.Root.Children = append(wt.Root.Children, &computer.Node{Role: "AXButton", Title: s})
+		}
+		return wt
+	}
+	snapshotTreeOutput(win, build("a", "b", "c", "d"), false)
+	out := snapshotTreeOutput(win, build("w", "x", "y", "z"), false)
+	if strings.Contains(out, "+ ") && strings.Contains(out, "- ") {
+		t.Errorf("when most of the tree changed it should be sent whole, not as a diff:\n%s", out)
+	}
+	for _, want := range []string{`"w"`, `"z"`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("full tree missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestDiffComputerTreeLines(t *testing.T) {
+	added, removed := diffComputerTreeLines(
+		[]string{"a\n", "b\n", "b\n", "c\n"},
+		[]string{"a\n", "b\n", "d\n"},
+	)
+	if len(added) != 1 || added[0] != "d\n" {
+		t.Errorf("added = %q", added)
+	}
+	if len(removed) != 2 || removed[0] != "b\n" || removed[1] != "c\n" {
+		t.Errorf("removed = %q", removed)
+	}
+}
+
+func TestWaitForChangeReturnsWhenTheTreeChanges(t *testing.T) {
+	calls := 0
+	fp := func(computer.Window) (uint64, error) {
+		calls++
+		if calls < 3 {
+			return 7, nil
+		}
+		return 8, nil
+	}
+	out, err := waitForChange(context.Background(), computer.Window{ID: 1}, 2*time.Second, fp)
+	if err != nil {
+		t.Fatalf("waitForChange: %v", err)
+	}
+	if !strings.Contains(out, "UI changed") {
+		t.Errorf("out = %q, want a change report", out)
+	}
+}
+
+func TestWaitForChangeTimesOut(t *testing.T) {
+	fp := func(computer.Window) (uint64, error) { return 7, nil }
+	out, err := waitForChange(context.Background(), computer.Window{ID: 1}, 50*time.Millisecond, fp)
+	if err != nil {
+		t.Fatalf("waitForChange: %v", err)
+	}
+	if !strings.Contains(out, "no visible change") {
+		t.Errorf("out = %q, want a timeout report", out)
+	}
+}
+
+func TestWaitForChangeFallsBackWhenItCannotRead(t *testing.T) {
+	fp := func(computer.Window) (uint64, error) { return 0, computer.ErrUnsupported }
+	out, err := waitForChange(context.Background(), computer.Window{ID: 1}, 50*time.Millisecond, fp)
+	if err != nil {
+		t.Fatalf("waitForChange: %v", err)
+	}
+	if !strings.Contains(out, "could not watch") {
+		t.Errorf("out = %q, want a fallback notice", out)
 	}
 }

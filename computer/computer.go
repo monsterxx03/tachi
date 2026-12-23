@@ -112,9 +112,11 @@ type Bounds struct {
 // a string; a number or a checkbox's value is not read (它们的值对这棵树的作用是「能不能
 // 点」和「叫什么」，见 Actions/Enabled).
 type Node struct {
-	// Ref is the element's handle in this window's snapshot (e1, e2, …), present only on
-	// operable nodes: those with an AXPress action, and text inputs. Pass it to the action
-	// functions (PressRef, RefCenter, …) — and only until the window is snapshotted again.
+	// Ref is the element's handle, present only on operable nodes: those with an AXPress
+	// action, and text inputs. It is derived from what the element looks like (role, label,
+	// value, bounds), so the same unchanged element keeps the same ref across snapshots of
+	// this window — pass it to the action functions (PressRef, RefCenter, …). A changed
+	// element gets a new ref.
 	Ref         string   `json:"ref"`
 	Role        string   `json:"role"`
 	Subrole     string   `json:"subrole"`
@@ -145,10 +147,10 @@ type Tree struct {
 
 // SnapshotWindow reads the accessibility tree of one window — the AX window whose position,
 // size and title are closest to the window-server window described by win — and remembers
-// its operable elements under refs (e1, e2, …) until the same window is snapshotted again.
+// its operable elements under refs until the same window is snapshotted again.
 //
-// 编号只属于这个窗口的最后一次快照：UI 变了之后旧 ref 可能失效（调用会给出错误，
-// 让调用方重新快照）。
+// ref 由元素长相派生（见 refs.go），所以同一个没变的元素跨快照是同一个 ref；改头换面了
+// （或窗口关了/应用退了）旧 ref 就找不到，调用会给出错误，让调用方重新快照。
 func SnapshotWindow(win Window, opts TreeOptions) (*WindowTree, error) {
 	return nativeSnapshot(win, opts)
 }
