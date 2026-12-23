@@ -200,6 +200,11 @@ func Scroll(x, y float64, dx, dy int) error { return nativeScroll(x, y, dx, dy) 
 // input method's composition. It goes to whatever has keyboard focus.
 func TypeText(text string) error { return nativeTypeText(text) }
 
+// WindowFingerprint returns a hash of the window's accessibility tree content without
+// assigning refs or touching the ref store — for polling whether the UI changed / has
+// settled after an action.
+func WindowFingerprint(win Window) (uint64, error) { return nativeWindowFingerprint(win) }
+
 // Activate brings the application to the front and raises the window described by win.
 func Activate(win Window) error { return nativeActivate(win) }
 

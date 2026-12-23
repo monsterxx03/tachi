@@ -360,8 +360,14 @@ static char *tachi_computer_snapshot_json(int32_t pid, int maxNodes, int maxDept
     tachi_sb b;
     sb_init(&b);
     sb_adds(&b, "{\"windows\":[");
+    // out_elems == NULL 表示「只要树的 JSON，不要编号/句柄」（指纹用）：不进 refs 分配，
+    // ax_dump 传 NULL refs 就不会给节点加 ref，也不会 retain 任何元素。
     tachi_refs refs;
-    refs_init(&refs, maxNodes + 1);
+    tachi_refs *refsPtr = NULL;
+    if (out_elems) {
+        refs_init(&refs, maxNodes + 1);
+        refsPtr = &refs;
+    }
 
     AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
     if (app) {
@@ -387,7 +393,7 @@ static char *tachi_computer_snapshot_json(int32_t pid, int maxNodes, int maxDept
                 sb_adds(&b, ",\"root\":");
                 int count = 0;
                 int truncated = 0;
-                ax_dump(&b, w, 0, maxDepth, &count, maxNodes, &truncated, &refs);
+                ax_dump(&b, w, 0, maxDepth, &count, maxNodes, &truncated, refsPtr);
 
                 sb_adds(&b, ",\"nodes\":");
                 sb_addi(&b, count);
@@ -403,11 +409,10 @@ static char *tachi_computer_snapshot_json(int32_t pid, int maxNodes, int maxDept
     sb_adds(&b, "]}");
     if (out_elems) {
         *out_elems = refs.items;
-    } else {
-        for (int i = 0; i < refs.n; i++) CFRelease((CFTypeRef)refs.items[i]);
-        free(refs.items);
+        if (out_count) *out_count = refs.n;
+    } else if (out_count) {
+        *out_count = 0;
     }
-    if (out_count) *out_count = refs.n;
     return sb_finish(&b);
 }
 
@@ -830,7 +835,17 @@ static void tachi_watch_anchor(void) {
 static CGEventRef tachi_watch_cb(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *user) {
     if (!event) return event;
     int64_t ud = CGEventGetIntegerValueField(event, kCGEventSourceUserData);
-    if (ud == TACHI_SYNTHETIC_UD) return event;
+    if (ud == TACHI_SYNTHETIC_UD) {
+        // 自己合成的还是忽略；但合成移动会把指针挪走，锚点要跟着走——否则用户随后
+        // 轻轻动一下鼠标，距离仍按「旧锚点 → 新指针」算，会被误判成大幅移动而暂停。
+        if (type == kCGEventMouseMoved || type == kCGEventLeftMouseDragged) {
+            CGPoint p = CGEventGetLocation(event);
+            g_watch_ax = p.x;
+            g_watch_ay = p.y;
+            g_watch_has_anchor = 1;
+        }
+        return event;
+    }
     switch (type) {
     case kCGEventKeyDown:
     case kCGEventLeftMouseDown:
@@ -1305,4 +1320,26 @@ func PasteText(text string) error {
 	}
 	C.tachi_clipboard_restore(snap)
 	return keyErr
+}
+
+// nativeWindowFingerprint reads the window's accessibility tree without assigning refs and
+// returns a hash of it — for polling whether the UI changed / has settled after an action.
+func nativeWindowFingerprint(win Window) (uint64, error) {
+	if win.ID == 0 || win.PID <= 0 {
+		return 0, errors.New("computer: invalid window")
+	}
+	const nodes, depth = 250, 10
+	var n C.int
+	p := C.tachi_computer_snapshot_json(C.int32_t(win.PID), C.int(nodes), C.int(depth), nil, &n)
+	if p == nil {
+		return 0, errors.New("computer: fingerprint came back empty")
+	}
+	raw := C.GoString(p)
+	C.tachi_computer_free(unsafe.Pointer(p))
+	h := uint64(14695981039346656037)
+	for i := 0; i < len(raw); i++ {
+		h ^= uint64(raw[i])
+		h *= 1099511628211
+	}
+	return h, nil
 }

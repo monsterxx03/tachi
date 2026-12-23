@@ -35,3 +35,5 @@ func nativeWatchTake() bool  { return false }
 func nativeWatchReanchor()   {}
 
 func PasteText(string) error { return ErrUnsupported }
+
+func nativeWindowFingerprint(Window) (uint64, error) { return 0, ErrUnsupported }

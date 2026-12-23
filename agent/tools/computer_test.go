@@ -91,29 +91,6 @@ func TestFormatComputerTreeTruncatedNote(t *testing.T) {
 	}
 }
 
-func TestFormatComputerTextDedupesAndSkipsChrome(t *testing.T) {
-	win := computer.Window{ID: 3, App: "Notes", Title: "Doc"}
-	wt := &computer.WindowTree{Title: "Doc", Root: &computer.Node{
-		Role: "AXWindow",
-		Children: []*computer.Node{
-			{Role: "AXStaticText", Value: "Hello"},
-			{Role: "AXStaticText", Value: "Hello"},
-			{Role: "AXButton", Title: "OK"},
-			{Role: "AXGroup", Description: "not text"},
-		},
-	}}
-	out := formatComputerText(win, wt)
-	if strings.Count(out, "Hello") != 1 {
-		t.Errorf("consecutive duplicates should collapse:\n%s", out)
-	}
-	if !strings.Contains(out, "OK") {
-		t.Errorf("button label should be visible text:\n%s", out)
-	}
-	if strings.Contains(out, "not text") {
-		t.Errorf("a non-text role must not leak into the text dump:\n%s", out)
-	}
-}
-
 func TestOneLine(t *testing.T) {
 	if got := oneLine("a\n  b\tc", 100); got != "a b c" {
 		t.Errorf("oneLine = %q", got)
@@ -176,5 +153,19 @@ func TestDownscalePNG(t *testing.T) {
 	same, sw, sh, err := downscalePNG(buf.Bytes(), 4, 4)
 	if err != nil || sw != 4 || sh != 4 || !bytes.Equal(same, buf.Bytes()) {
 		t.Errorf("no-op downscale should return the original bytes")
+	}
+}
+
+func TestComputerActRejectsUnknownSnapshotMode(t *testing.T) {
+	_, err := (ComputerActTool{}).ExecuteContext(context.Background(),
+		`{"window_id":1,"actions":[{"type":"click","x":1,"y":1}],"snapshot":"bogus"}`)
+	if err == nil || !strings.Contains(err.Error(), "unknown snapshot mode") {
+		t.Fatalf("err = %v, want unknown snapshot mode rejection", err)
+	}
+}
+
+func TestPressWithoutRefIsRejected(t *testing.T) {
+	if _, err := actionClick(computer.Window{ID: 1}, computerAction{Type: "press"}); err == nil {
+		t.Fatal("press without a ref must be rejected")
 	}
 }
