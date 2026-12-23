@@ -211,15 +211,15 @@ func TestDSMLChannel_CaptureSizeCapAbortsAndFlushes(t *testing.T) {
 
 	prefix := "Thinking...\n"
 	unclosed := "<｜DSML｜ calls><｜DSML｜ invoke name=\"Bash\">" + strings.Repeat("x", 200)
-	c.feed(prefix, ch)
+	c.feed(prefix, nil, false, ch)
 	var aborted int
 	for i := 0; i < len(unclosed); i += 19 {
 		end := i + 19
 		if end > len(unclosed) {
 			end = len(unclosed)
 		}
-		if n := c.feed(unclosed[i:end], ch); n > 0 {
-			aborted = n
+		if res := c.feed(unclosed[i:end], nil, false, ch); res.abortedBytes > 0 {
+			aborted = res.abortedBytes
 		}
 	}
 	c.flushAll(ch)
@@ -747,6 +747,400 @@ func TestOpenAICreateChat_DSMLRecovery(t *testing.T) {
 
 		if resp.FinishReason != "stop" || len(resp.ToolCalls) != 0 || !strings.Contains(resp.Content, dsml) {
 			t.Errorf("non-DeepSeek CreateChat must not intercept DSML: finish=%q calls=%v content=%q", resp.FinishReason, resp.ToolCalls, resp.Content)
+		}
+	})
+
+	t.Run("mid-reasoning runaway retries and fallback content", func(t *testing.T) {
+		retryDSML := "<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"Bash\">\n<｜DSML｜ parameter name=\"command\" string=\"true\">ls</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>"
+		reasoning := "Check OS.\n\n" + dsml + "<｜begin▁of▁sentence｜>, no result. Retry.\n\n" + retryDSML + "  I give up."
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			resp := map[string]any{
+				"choices": []any{
+					map[string]any{
+						"message": map[string]any{
+							"role":              "assistant",
+							"content":           "Tool calls failed.",
+							"reasoning_content": reasoning,
+						},
+						"finish_reason": "stop",
+					},
+				},
+			}
+			_ = json.NewEncoder(w).Encode(resp)
+		}))
+		defer server.Close()
+
+		p := NewOpenAIProvider("key", server.URL, "deepseek/deepseek-v4.1-flash")
+		resp, err := p.CreateChat(t.Context(), []Message{{Role: "user", Content: "os?"}}, []Tool{{Name: "Bash"}}, ChatOptions{MaxTokens: 100})
+		requireNoError(t, err)
+
+		if resp.FinishReason != "tool_calls" {
+			t.Errorf("FinishReason = %q, want tool_calls", resp.FinishReason)
+		}
+		if resp.Reasoning != "Check OS." {
+			t.Errorf("Reasoning = %q, want %q", resp.Reasoning, "Check OS.")
+		}
+		if resp.Content != "" {
+			t.Errorf("fallback Content should be cleared on mid-reasoning recovery, got %q", resp.Content)
+		}
+		if len(resp.ToolCalls) != 1 || resp.ToolCalls[0].Function.Arguments != `{"command":"uname -a"}` {
+			t.Fatalf("ToolCalls = %+v", resp.ToolCalls)
+		}
+	})
+
+	t.Run("mid-reasoning runaway retry spiral without BOS", func(t *testing.T) {
+		retryDSML := "<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"Bash\">\n<｜DSML｜ parameter name=\"command\" string=\"true\">ls</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>"
+		reasoning := "Check OS.\n\n" + dsml + "  Hmm tools glitching, retry.\n\n" + retryDSML + "  I give up."
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			resp := map[string]any{
+				"choices": []any{
+					map[string]any{
+						"message": map[string]any{
+							"role":              "assistant",
+							"content":           "Tool calls failed.",
+							"reasoning_content": reasoning,
+						},
+						"finish_reason": "stop",
+					},
+				},
+			}
+			_ = json.NewEncoder(w).Encode(resp)
+		}))
+		defer server.Close()
+
+		p := NewOpenAIProvider("key", server.URL, "deepseek/deepseek-v4.1-flash")
+		resp, err := p.CreateChat(t.Context(), []Message{{Role: "user", Content: "os?"}}, []Tool{{Name: "Bash"}}, ChatOptions{MaxTokens: 100})
+		requireNoError(t, err)
+
+		if resp.FinishReason != "tool_calls" || resp.Reasoning != "Check OS." || resp.Content != "" {
+			t.Fatalf("unexpected resp: finish=%q reasoning=%q content=%q", resp.FinishReason, resp.Reasoning, resp.Content)
+		}
+		if len(resp.ToolCalls) != 1 || resp.ToolCalls[0].Function.Arguments != `{"command":"uname -a"}` {
+			t.Fatalf("ToolCalls = %+v", resp.ToolCalls)
+		}
+	})
+
+	t.Run("single unfenced DSML example inside reasoning followed by normal prose is not recovered", func(t *testing.T) {
+		reasoning := "User asked for an example:\n\n" + dsml + "\n\nI will wrap this in a code block in my reply."
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			resp := map[string]any{
+				"choices": []any{
+					map[string]any{
+						"message": map[string]any{
+							"role":              "assistant",
+							"content":           "Here is an example.",
+							"reasoning_content": reasoning,
+						},
+						"finish_reason": "stop",
+					},
+				},
+			}
+			_ = json.NewEncoder(w).Encode(resp)
+		}))
+		defer server.Close()
+
+		p := NewOpenAIProvider("key", server.URL, "deepseek/deepseek-v4.1-flash")
+		resp, err := p.CreateChat(t.Context(), []Message{{Role: "user", Content: "show example"}}, []Tool{{Name: "Bash"}}, ChatOptions{MaxTokens: 100})
+		requireNoError(t, err)
+
+		if resp.FinishReason != "stop" || len(resp.ToolCalls) != 0 || resp.Content != "Here is an example." || resp.Reasoning != reasoning {
+			t.Errorf("healthy model drafting DSML example must not trigger recovery: finish=%q calls=%v content=%q", resp.FinishReason, resp.ToolCalls, resp.Content)
+		}
+	})
+
+	t.Run("fenced DSML example inside reasoning is not recovered", func(t *testing.T) {
+		reasoning := "Format reference:\n```xml\n" + dsml + "\n```\nNo call needed."
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			resp := map[string]any{
+				"choices": []any{
+					map[string]any{
+						"message": map[string]any{
+							"role":              "assistant",
+							"content":           "Done.",
+							"reasoning_content": reasoning,
+						},
+						"finish_reason": "stop",
+					},
+				},
+			}
+			_ = json.NewEncoder(w).Encode(resp)
+		}))
+		defer server.Close()
+
+		p := NewOpenAIProvider("key", server.URL, "deepseek/deepseek-v4.1-flash")
+		resp, err := p.CreateChat(t.Context(), []Message{{Role: "user", Content: "explain"}}, []Tool{{Name: "Bash"}}, ChatOptions{MaxTokens: 100})
+		requireNoError(t, err)
+
+		if resp.FinishReason != "stop" || len(resp.ToolCalls) != 0 || resp.Content != "Done." {
+			t.Errorf("fenced example must not trigger recovery: finish=%q calls=%v content=%q", resp.FinishReason, resp.ToolCalls, resp.Content)
+		}
+	})
+}
+
+func TestOpenAIStream_DSMLMidThinkingRunawayRecovery(t *testing.T) {
+	firstDSML := "<｜DSML｜ calls>\n" +
+		"<｜DSML｜ invoke name=\"Bash\">\n" +
+		"<｜DSML｜ parameter name=\"command\" string=\"true\">ls -la /tmp</｜DSML｜ parameter>\n" +
+		"</｜DSML｜ invoke>\n" +
+		"</｜DSML｜ calls>"
+	retryDSML := "<｜DSML｜ calls>\n" +
+		"<｜DSML｜ invoke name=\"Bash\">\n" +
+		"<｜DSML｜ parameter name=\"command\" string=\"true\">echo retry</｜DSML｜ parameter>\n" +
+		"</｜DSML｜ invoke>\n" +
+		"</｜DSML｜ calls>"
+
+	t.Run("BOS token immediately after DSML in thinking aborts stream and recovers first call", func(t *testing.T) {
+		// Includes closed Go code fences before the DSML block (matching real
+		// session logs where code blocks precede the leaked call).
+		prefix := "Look at code:\n\n```go\nfunc Pause() {}\n```\n\nLet me inspect.\n\n"
+		runaway := prefix + firstDSML + "<｜begin▁of▁sentence｜># hallucinated prompt\n" + retryDSML + "  I give up."
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			flusher, _ := w.(http.Flusher)
+			for _, rn := range []rune(runaway) {
+				select {
+				case <-r.Context().Done():
+					return
+				default:
+				}
+				if _, err := w.Write([]byte(sseChunkJSON(t, map[string]any{"reasoning_content": string(rn)}, ""))); err != nil {
+					return
+				}
+				if flusher != nil {
+					flusher.Flush()
+				}
+			}
+			_, _ = w.Write([]byte(sseChunkJSON(t, map[string]any{"content": "Tools failed."}, "stop")))
+			_, _ = w.Write([]byte("data: [DONE]\n\n"))
+		}))
+		defer server.Close()
+
+		p := NewOpenAIProvider("key", server.URL, "deepseek/deepseek-v4.1-flash")
+		ch, err := p.CreateChatStream(t.Context(), []Message{{Role: "user", Content: "check"}}, []Tool{{Name: "Bash"}}, ChatOptions{MaxTokens: 1000})
+		requireNoError(t, err)
+
+		res := collectStream(t, ch)
+		requireNoError(t, res.streamErr)
+		if res.thinking != prefix {
+			t.Errorf("thinking = %q, want %q", res.thinking, prefix)
+		}
+		if res.text != "" {
+			t.Errorf("text = %q, want empty", res.text)
+		}
+		if res.finishReason != "tool_calls" || res.messageDeltaCount != 1 {
+			t.Errorf("finishReason=%q messageDeltaCount=%d", res.finishReason, res.messageDeltaCount)
+		}
+		if len(res.calls) != 1 || res.calls[0].Function.Name != "Bash" || res.calls[0].Function.Arguments != `{"command":"ls -la /tmp"}` {
+			t.Fatalf("calls = %+v", res.calls)
+		}
+	})
+
+	t.Run("prose continuation and retries after standalone DSML in thinking", func(t *testing.T) {
+		multiDSML := "<｜DSML｜ calls>\n" +
+			"<｜DSML｜ invoke name=\"Bash\">\n" +
+			"<｜DSML｜ parameter name=\"command\" string=\"true\">pwd</｜DSML｜ parameter>\n" +
+			"</｜DSML｜ invoke>\n" +
+			"<｜DSML｜ invoke name=\"Bash\">\n" +
+			"<｜DSML｜ parameter name=\"command\" string=\"true\">whoami</｜DSML｜ parameter>\n" +
+			"</｜DSML｜ invoke>\n" +
+			"</｜DSML｜ calls>"
+		prefix := "Let's check dir and user.\n\n"
+		runaway := prefix + multiDSML + "  Hmm tools glitching again. Let me retry.\n\n" + retryDSML + "  I'll produce final text now."
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			for _, rn := range []rune(runaway) {
+				if _, err := w.Write([]byte(sseChunkJSON(t, map[string]any{"reasoning_content": string(rn)}, ""))); err != nil {
+					return
+				}
+			}
+			_, _ = w.Write([]byte(sseChunkJSON(t, map[string]any{"content": "I started a background scan."}, "stop")))
+			_, _ = w.Write([]byte("data: [DONE]\n\n"))
+		}))
+		defer server.Close()
+
+		p := NewOpenAIProvider("key", server.URL, "deepseek/deepseek-v4.1-flash")
+		ch, err := p.CreateChatStream(t.Context(), []Message{{Role: "user", Content: "check"}}, []Tool{{Name: "Bash"}}, ChatOptions{MaxTokens: 1000})
+		requireNoError(t, err)
+
+		res := collectStream(t, ch)
+		requireNoError(t, res.streamErr)
+		if res.thinking != prefix {
+			t.Errorf("thinking = %q, want %q", res.thinking, prefix)
+		}
+		if res.text != "" {
+			t.Errorf("text = %q, want empty", res.text)
+		}
+		if res.finishReason != "tool_calls" || res.messageDeltaCount != 1 {
+			t.Errorf("finishReason=%q messageDeltaCount=%d", res.finishReason, res.messageDeltaCount)
+		}
+		if len(res.calls) != 2 || res.calls[0].Function.Arguments != `{"command":"pwd"}` || res.calls[1].Function.Arguments != `{"command":"whoami"}` {
+			t.Fatalf("calls = %+v", res.calls)
+		}
+	})
+
+	t.Run("fenced DSML inside thinking is flushed verbatim", func(t *testing.T) {
+		body := "Example:\n```xml\n" + firstDSML + "\n```\nEnd of example."
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			for _, rn := range []rune(body) {
+				_, _ = w.Write([]byte(sseChunkJSON(t, map[string]any{"reasoning_content": string(rn)}, "")))
+			}
+			_, _ = w.Write([]byte(sseChunkJSON(t, map[string]any{"content": "Explained."}, "stop")))
+			_, _ = w.Write([]byte("data: [DONE]\n\n"))
+		}))
+		defer server.Close()
+
+		p := NewOpenAIProvider("key", server.URL, "deepseek/deepseek-v4.1-flash")
+		ch, err := p.CreateChatStream(t.Context(), []Message{{Role: "user", Content: "explain"}}, []Tool{{Name: "Bash"}}, ChatOptions{MaxTokens: 1000})
+		requireNoError(t, err)
+
+		res := collectStream(t, ch)
+		requireNoError(t, res.streamErr)
+		if len(res.calls) != 0 || res.finishReason != "stop" {
+			t.Fatalf("fenced DSML must not recover: finish=%q calls=%+v", res.finishReason, res.calls)
+		}
+		if res.thinking != body || res.text != "Explained." {
+			t.Errorf("thinking=%q text=%q", res.thinking, res.text)
+		}
+	})
+
+	t.Run("invalid first standalone block flushes and recovers second valid block", func(t *testing.T) {
+		badDSML := "<｜DSML｜ calls><｜DSML｜ invoke name=\"UnknownTool\"></｜DSML｜ invoke></｜DSML｜ calls>"
+		body := "First try.\n\n" + badDSML + "\n\nSecond try.\n\n" + firstDSML + "  Still nothing?\n\n" + retryDSML
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte(sseChunkJSON(t, map[string]any{"reasoning_content": body}, "")))
+			_, _ = w.Write([]byte(sseChunkJSON(t, map[string]any{"content": "failed"}, "stop")))
+			_, _ = w.Write([]byte("data: [DONE]\n\n"))
+		}))
+		defer server.Close()
+
+		p := NewOpenAIProvider("key", server.URL, "deepseek/deepseek-v4.1-flash")
+		ch, err := p.CreateChatStream(t.Context(), []Message{{Role: "user", Content: "check"}}, []Tool{{Name: "Bash"}}, ChatOptions{MaxTokens: 1000})
+		requireNoError(t, err)
+
+		res := collectStream(t, ch)
+		requireNoError(t, res.streamErr)
+		if len(res.calls) != 1 || res.calls[0].Function.Arguments != `{"command":"ls -la /tmp"}` {
+			t.Fatalf("calls = %+v", res.calls)
+		}
+		if !strings.Contains(res.thinking, "UnknownTool") || strings.Contains(res.thinking, "ls -la /tmp") {
+			t.Errorf("thinking = %q", res.thinking)
+		}
+	})
+
+	t.Run("healthy DeepSeek drafting single unfenced DSML example in thinking is never intercepted", func(t *testing.T) {
+		// Short prose after example followed by normal answer content:
+		shortBody := "Drafting an example:\n\n" + firstDSML + "\n\nLooks right, now wrap it in markdown."
+		server1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			for _, rn := range []rune(shortBody) {
+				_, _ = w.Write([]byte(sseChunkJSON(t, map[string]any{"reasoning_content": string(rn)}, "")))
+			}
+			_, _ = w.Write([]byte(sseChunkJSON(t, map[string]any{"content": "Here is the format."}, "stop")))
+			_, _ = w.Write([]byte("data: [DONE]\n\n"))
+		}))
+		defer server1.Close()
+
+		p1 := NewOpenAIProvider("key", server1.URL, "deepseek/deepseek-v4.1-flash")
+		ch1, err := p1.CreateChatStream(t.Context(), []Message{{Role: "user", Content: "show example"}}, []Tool{{Name: "Bash"}}, ChatOptions{MaxTokens: 1000})
+		requireNoError(t, err)
+		res1 := collectStream(t, ch1)
+		requireNoError(t, res1.streamErr)
+		if len(res1.calls) != 0 || res1.finishReason != "stop" || res1.thinking != shortBody || res1.text != "Here is the format." {
+			t.Fatalf("short prose after single DSML example must pass through untouched: finish=%q calls=%+v thinking=%q text=%q", res1.finishReason, res1.calls, res1.thinking, res1.text)
+		}
+
+		// Long prose (>512 bytes) after example with no retry DSML:
+		longTail := "\n\n" + strings.Repeat("Normal discussion of syntax without retrying tool calls. ", 12)
+		longBody := "Drafting:\n\n" + firstDSML + longTail
+		server2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte(sseChunkJSON(t, map[string]any{"reasoning_content": longBody}, "")))
+			_, _ = w.Write([]byte(sseChunkJSON(t, map[string]any{"content": "Done."}, "stop")))
+			_, _ = w.Write([]byte("data: [DONE]\n\n"))
+		}))
+		defer server2.Close()
+
+		p2 := NewOpenAIProvider("key", server2.URL, "deepseek/deepseek-v4.1-flash")
+		ch2, err := p2.CreateChatStream(t.Context(), []Message{{Role: "user", Content: "explain"}}, []Tool{{Name: "Bash"}}, ChatOptions{MaxTokens: 1000})
+		requireNoError(t, err)
+		res2 := collectStream(t, ch2)
+		requireNoError(t, res2.streamErr)
+		if len(res2.calls) != 0 || res2.finishReason != "stop" || res2.thinking != longBody || res2.text != "Done." {
+			t.Fatalf("long prose after single DSML example must pass through untouched: finish=%q calls=%+v text=%q", res2.finishReason, res2.calls, res2.text)
+		}
+	})
+
+	t.Run("content channel recovers only on BOS token, preserves normal prose", func(t *testing.T) {
+		bosBody := "Running:\n\n" + firstDSML + "<｜begin▁of▁sentence｜>hallucinated"
+		server1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			for _, rn := range []rune(bosBody) {
+				if _, err := w.Write([]byte(sseChunkJSON(t, map[string]any{"content": string(rn)}, ""))); err != nil {
+					return
+				}
+			}
+			_, _ = w.Write([]byte(sseChunkJSON(t, map[string]any{}, "stop")))
+			_, _ = w.Write([]byte("data: [DONE]\n\n"))
+		}))
+		defer server1.Close()
+
+		p1 := NewOpenAIProvider("key", server1.URL, "deepseek/deepseek-v4.1-flash")
+		ch1, err := p1.CreateChatStream(t.Context(), []Message{{Role: "user", Content: "run"}}, []Tool{{Name: "Bash"}}, ChatOptions{MaxTokens: 1000})
+		requireNoError(t, err)
+		res1 := collectStream(t, ch1)
+		requireNoError(t, res1.streamErr)
+		if len(res1.calls) != 1 || res1.finishReason != "tool_calls" || res1.text != "Running:\n\n" {
+			t.Fatalf("BOS content recovery failed: finish=%q text=%q calls=%+v", res1.finishReason, res1.text, res1.calls)
+		}
+
+		proseBody := "Format example:\n\n" + firstDSML + "\n\nThat is how DSML looks."
+		server2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte(sseChunkJSON(t, map[string]any{"content": proseBody}, "stop")))
+			_, _ = w.Write([]byte("data: [DONE]\n\n"))
+		}))
+		defer server2.Close()
+
+		p2 := NewOpenAIProvider("key", server2.URL, "deepseek/deepseek-v4.1-flash")
+		ch2, err := p2.CreateChatStream(t.Context(), []Message{{Role: "user", Content: "show"}}, []Tool{{Name: "Bash"}}, ChatOptions{MaxTokens: 1000})
+		requireNoError(t, err)
+		res2 := collectStream(t, ch2)
+		requireNoError(t, res2.streamErr)
+		if len(res2.calls) != 0 || res2.finishReason != "stop" || res2.text != proseBody {
+			t.Fatalf("prose content example must not trigger recovery: finish=%q text=%q calls=%+v", res2.finishReason, res2.text, res2.calls)
+		}
+	})
+
+	t.Run("mid-thinking DSML with length finish_reason in same chunk is not recovered", func(t *testing.T) {
+		body := "Plan.\n\n" + firstDSML + "  trailing"
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte(sseChunkJSON(t, map[string]any{"reasoning_content": body}, "length")))
+			_, _ = w.Write([]byte("data: [DONE]\n\n"))
+		}))
+		defer server.Close()
+
+		p := NewOpenAIProvider("key", server.URL, "deepseek/deepseek-v4.1-flash")
+		ch, err := p.CreateChatStream(t.Context(), []Message{{Role: "user", Content: "check"}}, []Tool{{Name: "Bash"}}, ChatOptions{MaxTokens: 100})
+		requireNoError(t, err)
+
+		res := collectStream(t, ch)
+		requireNoError(t, res.streamErr)
+		if len(res.calls) != 0 || res.finishReason != "length" || res.thinking != body {
+			t.Fatalf("truncated chunk must not recover: finish=%q calls=%+v thinking=%q", res.finishReason, res.calls, res.thinking)
 		}
 	})
 }

@@ -15,16 +15,22 @@ import (
 // DeepSeek models occasionally emit their native tool-call markup
 // (<｜DSML｜ calls> ... </｜DSML｜ calls>) inside reasoning_content (or content)
 // instead of closing </think> so the serving engine's tool parser can extract
-// structured tool_calls. When that happens, the upstream returns empty
-// tool_calls and finish_reason="stop", halting the agent loop and leaving the
-// raw DSML tags in conversation history where subsequent turns mimic them.
+// structured tool_calls. When that happens, either:
+//  1. The upstream stops right after </｜DSML｜ calls> with empty tool_calls
+//     and finish_reason="stop", halting the agent loop; or
+//  2. Because the model is still inside <think>, the serving engine's stop
+//     sequence does not fire, so generation keeps running after
+//     </｜DSML｜ calls> (often emitting <｜begin▁of▁sentence｜> or retrying
+//     DSML blocks many times before giving up with a text reply).
 //
-// This file detects and parses trailing DSML tool-call blocks on DeepSeek
-// requests that offer tools, converting them into normal ToolCalls and
-// stripping the raw markup from thinking/content.
+// This file detects and parses both trailing and mid-stream standalone DSML
+// tool-call blocks on DeepSeek requests that offer tools, converting them into
+// normal ToolCalls, aborting runaway post-DSML generation, and stripping the
+// raw markup from thinking/content.
 const (
 	dsmlMarker      = "<｜DSML｜"
 	dsmlCloseMarker = "</｜DSML｜"
+	dsmlBOSMarker   = "<｜begin▁of▁sentence｜>"
 
 	dsmlTagCalls         = "calls>"
 	dsmlTagFunctionCalls = "function_calls>"
@@ -41,20 +47,28 @@ const (
 	// before capture is aborted and flushed verbatim.
 	dsmlMaxCaptureBytes = 1 << 20 // 1 MiB
 
+	// dsmlMidStreamLookaheadBytes bounds how much post-close text inside
+	// reasoning_content we inspect for a runaway signal (<｜begin▁of▁sentence｜>
+	// or a second standalone <｜DSML｜ calls> retry) before treating a single
+	// standalone DSML block followed by normal prose as a benign example.
+	dsmlMidStreamLookaheadBytes = 512
+
 	// Structured reasons logged when DSML recovery fails or is skipped.
-	dsmlReasonNoAllowedTools  = "no_allowed_tools"
-	dsmlReasonInvalidOpen     = "invalid_open_tag"
-	dsmlReasonUnclosedBlock   = "unclosed_block"
-	dsmlReasonTrailingText    = "trailing_text"
-	dsmlReasonNoInvokes       = "no_invokes"
-	dsmlReasonMalformedInvoke = "malformed_invoke"
-	dsmlReasonUnknownTool     = "unknown_tool"
-	dsmlReasonMalformedParam  = "malformed_parameter"
-	dsmlReasonUnclosedParam   = "unclosed_parameter"
-	dsmlReasonInvalidJSON     = "invalid_json_param"
-	dsmlReasonMarshalArgs     = "marshal_args"
-	dsmlReasonTruncated       = "truncated"
-	dsmlReasonCaptureLimit    = "capture_limit_exceeded"
+	dsmlReasonNoAllowedTools      = "no_allowed_tools"
+	dsmlReasonInvalidOpen         = "invalid_open_tag"
+	dsmlReasonUnclosedBlock       = "unclosed_block"
+	dsmlReasonTrailingText        = "trailing_text"
+	dsmlReasonNoInvokes           = "no_invokes"
+	dsmlReasonMalformedInvoke     = "malformed_invoke"
+	dsmlReasonUnknownTool         = "unknown_tool"
+	dsmlReasonMalformedParam      = "malformed_parameter"
+	dsmlReasonUnclosedParam       = "unclosed_parameter"
+	dsmlReasonInvalidJSON         = "invalid_json_param"
+	dsmlReasonMarshalArgs         = "marshal_args"
+	dsmlReasonTruncated           = "truncated"
+	dsmlReasonCaptureLimit        = "capture_limit_exceeded"
+	dsmlReasonStructuredToolCalls = "structured_tool_calls"
+	dsmlReasonInlineOrFenced      = "inline_or_fenced"
 )
 
 func allowedToolSet(tools []Tool) map[string]bool {
@@ -388,18 +402,231 @@ func splitDSMLCandidate(s string) (prefix, candidate string, found bool) {
 	return s[:lastOpen], s[lastOpen:], true
 }
 
+type dsmlLineState int
+
+const (
+	dsmlLineIndent    dsmlLineState = iota // only leading spaces/tabs on current line
+	dsmlLineFenceRun                       // counting leading '`' or '~' fence chars
+	dsmlLineFenceTail                      // after >=3 fence chars, only spaces/tabs seen
+	dsmlLineBody                           // non-fence content seen on current line
+)
+
+// dsmlLineTracker tracks whether the cursor is at the start of a line and
+// outside any fenced markdown code block. Zero value is ready to use at offset 0.
+type dsmlLineTracker struct {
+	state         dsmlLineState
+	fenceChar     byte
+	fenceRun      int
+	inCodeFence   bool
+	openFenceChar byte
+	openFenceLen  int
+}
+
+func (t *dsmlLineTracker) isStandalone() bool {
+	return t.state == dsmlLineIndent && !t.inCodeFence
+}
+
+func (t *dsmlLineTracker) advance(s string) {
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b == '\n' {
+			if !t.inCodeFence {
+				if t.fenceRun >= 3 {
+					t.inCodeFence = true
+					t.openFenceChar = t.fenceChar
+					t.openFenceLen = t.fenceRun
+				}
+			} else if t.fenceChar == t.openFenceChar &&
+				t.fenceRun >= t.openFenceLen &&
+				(t.state == dsmlLineFenceRun || t.state == dsmlLineFenceTail) {
+				t.inCodeFence = false
+				t.openFenceChar = 0
+				t.openFenceLen = 0
+			}
+			t.state = dsmlLineIndent
+			t.fenceChar = 0
+			t.fenceRun = 0
+			continue
+		}
+		if b == '\r' {
+			continue
+		}
+		switch t.state {
+		case dsmlLineIndent:
+			switch b {
+			case ' ', '\t':
+			case '`', '~':
+				t.state = dsmlLineFenceRun
+				t.fenceChar = b
+				t.fenceRun = 1
+			default:
+				t.state = dsmlLineBody
+			}
+		case dsmlLineFenceRun:
+			switch {
+			case b == t.fenceChar:
+				t.fenceRun++
+			case b == ' ' || b == '\t':
+				if t.fenceRun >= 3 {
+					t.state = dsmlLineFenceTail
+				} else {
+					t.fenceRun = 0
+					t.state = dsmlLineBody
+				}
+			default:
+				if t.fenceRun >= 3 {
+					t.state = dsmlLineBody
+				} else {
+					t.fenceRun = 0
+					t.state = dsmlLineBody
+				}
+			}
+		case dsmlLineFenceTail:
+			if b != ' ' && b != '\t' {
+				t.state = dsmlLineBody
+			}
+		case dsmlLineBody:
+			// CommonMark: backtick fence info strings cannot contain '`', so
+			// single-line ```inline``` does not open a fenced code block.
+			if !t.inCodeFence && t.fenceChar == '`' && b == '`' {
+				t.fenceRun = 0
+			}
+		}
+	}
+}
+
+type dsmlPostCloseDecision int
+
+const (
+	dsmlPostClosePending dsmlPostCloseDecision = iota
+	dsmlPostCloseTrigger
+	dsmlPostCloseNormal
+)
+
+// scanPostCloseRunaway inspects text emitted after `</｜DSML｜ calls>` to
+// distinguish a genuine runaway DSML leak from a healthy model discussing a
+// DSML example in prose:
+//   - `<｜begin▁of▁sentence｜>` immediately after the closing tag is always a
+//     raw tokenizer leak (dsmlPostCloseTrigger).
+//   - When allowRetry is true (standalone block inside reasoning), a second
+//     `<｜DSML｜ calls>` / `<｜DSML｜function_calls>` opening within
+//     dsmlMidStreamLookaheadBytes confirms a retry spiral (dsmlPostCloseTrigger).
+//   - Normal prose without either signal resolves to dsmlPostCloseNormal so a
+//     healthy DeepSeek provider is never interrupted or falsely executed.
+func scanPostCloseRunaway(afterClose string, allowRetry bool) dsmlPostCloseDecision {
+	trimmed := strings.TrimLeft(afterClose, " \t\r\n")
+	if trimmed == "" {
+		return dsmlPostClosePending
+	}
+	if strings.HasPrefix(trimmed, dsmlBOSMarker) {
+		return dsmlPostCloseTrigger
+	}
+	if strings.HasPrefix(dsmlBOSMarker, trimmed) {
+		return dsmlPostClosePending
+	}
+	if !allowRetry {
+		return dsmlPostCloseNormal
+	}
+
+	// afterClose begins right after `</｜DSML｜ calls>` on the same line.
+	lines := dsmlLineTracker{state: dsmlLineBody}
+	pos := 0
+	for pos < len(afterClose) {
+		idx := strings.Index(afterClose[pos:], dsmlMarker)
+		if idx < 0 {
+			break
+		}
+		openPos := pos + idx
+		lines.advance(afterClose[pos:openPos])
+		isRetryPos := lines.isStandalone() || strings.TrimSpace(afterClose[:openPos]) == ""
+		if isRetryPos {
+			state, _ := classifyDSMLOpen(afterClose[openPos:])
+			switch state {
+			case dsmlOpenMatched:
+				return dsmlPostCloseTrigger
+			case dsmlOpenPending:
+				return dsmlPostClosePending
+			}
+		}
+		end := openPos + len(dsmlMarker)
+		lines.advance(afterClose[openPos:end])
+		pos = end
+	}
+
+	if len(afterClose) <= dsmlMidStreamLookaheadBytes {
+		return dsmlPostClosePending
+	}
+	if suffixPrefixLen(afterClose, dsmlMarker) > 0 && len(afterClose) <= dsmlMidStreamLookaheadBytes+len(dsmlMarker) {
+		return dsmlPostClosePending
+	}
+	return dsmlPostCloseNormal
+}
+
+// findMidStreamDSML scans s for the first complete, valid DSML tool-call block
+// followed by an unmistakable runaway signal:
+//   - `<｜begin▁of▁sentence｜>` immediately after `</｜DSML｜ calls>` (either channel), or
+//   - when requireBOS is false (reasoning channel): a standalone (line-start,
+//     non-fenced) valid block followed within dsmlMidStreamLookaheadBytes by a
+//     second `<｜DSML｜ calls>` retry.
+func findMidStreamDSML(s string, allowed map[string]bool, requireBOS bool) (prefix string, calls []ToolCall, ok bool) {
+	if !strings.Contains(s, dsmlMarker) {
+		return "", nil, false
+	}
+	var lines dsmlLineTracker
+	pos := 0
+	for pos < len(s) {
+		idx := strings.Index(s[pos:], dsmlMarker)
+		if idx < 0 {
+			return "", nil, false
+		}
+		openPos := pos + idx
+		lines.advance(s[pos:openPos])
+
+		afterOpen, isOpen := consumeDSMLCallsOpen(s[openPos:])
+		if !isOpen {
+			end := openPos + len(dsmlMarker)
+			lines.advance(s[openPos:end])
+			pos = end
+			continue
+		}
+
+		openEnd := len(s) - len(afterOpen)
+		closeEnd, _, closed := scanDSMLCallsClose(s, openEnd)
+		if !closed {
+			return "", nil, false
+		}
+
+		allowRetry := !requireBOS && lines.isStandalone()
+		if scanPostCloseRunaway(s[closeEnd:], allowRetry) == dsmlPostCloseTrigger {
+			if parsed, _, valid := parseDSMLToolCalls(s[openPos:closeEnd], allowed); valid {
+				return s[:openPos], parsed, true
+			}
+		}
+
+		lines.advance(s[openPos:closeEnd])
+		pos = closeEnd
+	}
+	return "", nil, false
+}
+
 // pickDSMLRecovery applies one shared priority, deduplication, and warning
 // policy to both non-streaming CreateChat responses and streaming Finish.
 //
-// Content takes priority over Reasoning when both carry a valid DSML block; if
-// both parse cleanly, both DSML blocks are stripped so the duplicate never
-// leaks into history. If one side recovers and the sibling side carries an
-// unrecoverable DSML candidate, the sibling text is kept verbatim and a warning
-// is logged so the leak remains visible in logs.
+// Content takes priority over Reasoning when both carry a valid trailing DSML
+// block; if both parse cleanly, both DSML blocks are stripped so the duplicate
+// never leaks into history. If one side recovers and the sibling side carries
+// an unrecoverable DSML candidate, the sibling text is kept verbatim and a
+// warning is logged so the leak remains visible in logs.
+//
+// When allowMidStream is true (non-streaming responses) and trailing recovery
+// fails on both channels, pickDSMLRecovery falls back to recovering the first
+// runaway mid-stream DSML block (e.g. a standalone block inside reasoning
+// followed by retries or <｜begin▁of▁sentence｜>).
 func pickDSMLRecovery(
 	ctx context.Context,
 	contentRaw, reasoningRaw string,
 	allowed map[string]bool,
+	allowMidStream bool,
 ) (recovered []ToolCall, source, newContent, newReasoning string, ok bool) {
 	newContent = contentRaw
 	newReasoning = reasoningRaw
@@ -441,6 +668,16 @@ func pickDSMLRecovery(
 		return recovered, source, newContent, newReasoning, true
 
 	default:
+		if allowMidStream {
+			if prefix, calls, found := findMidStreamDSML(contentRaw, allowed, true); found {
+				return calls, "content_mid", strings.TrimRight(prefix, " \t\r\n"), reasoningRaw, true
+			}
+			if prefix, calls, found := findMidStreamDSML(reasoningRaw, allowed, false); found {
+				// Discard any post-leak content produced after the model gave
+				// up on tool execution inside reasoning.
+				return calls, "reasoning_mid", "", strings.TrimRight(prefix, " \t\r\n"), true
+			}
+		}
 		if hasContentCand {
 			logger.FromContext(ctx).Warn(ctx, "openai: DSML recovery failed",
 				"source", "content", "reason", contentReason, "bytes", len(contentCand))
@@ -471,7 +708,7 @@ func recoverDSMLFromResponse(ctx context.Context, resp *Response, tools []Tool) 
 		return
 	}
 	recovered, source, newContent, newReasoning, ok := pickDSMLRecovery(
-		ctx, resp.Content, resp.Reasoning, allowedToolSet(tools),
+		ctx, resp.Content, resp.Reasoning, allowedToolSet(tools), true,
 	)
 	if !ok {
 		return
@@ -526,15 +763,28 @@ func classifyDSMLOpen(captured string) (state dsmlOpenState, openEnd int) {
 }
 
 type dsmlChannel struct {
-	eventType    string
-	maxCapture   int // 0 defaults to dsmlMaxCaptureBytes
-	hold         strings.Builder
-	captured     strings.Builder
-	capturing    bool
-	openMatched  bool
-	openEnd      int
-	closeScanned int // byte offset in captured already scanned for dsmlCloseMarker
-	closeEnd     int // byte offset right after `</｜DSML｜ calls>` once found
+	eventType       string
+	maxCapture      int // 0 defaults to dsmlMaxCaptureBytes
+	lines           dsmlLineTracker
+	hold            strings.Builder
+	captured        strings.Builder
+	capturing       bool
+	blockStandalone bool
+	openMatched     bool
+	openEnd         int
+	closeScanned    int // byte offset in captured already scanned for dsmlCloseMarker
+	closeEnd        int // byte offset right after `</｜DSML｜ calls>` once found
+}
+
+type dsmlFlushedBlock struct {
+	reason string
+	bytes  int
+}
+
+type dsmlFeedResult struct {
+	abortedBytes int
+	recovered    []ToolCall
+	flushed      []dsmlFlushedBlock
 }
 
 func (c *dsmlChannel) captureLimit() int {
@@ -547,6 +797,7 @@ func (c *dsmlChannel) captureLimit() int {
 func (c *dsmlChannel) resetCapture() {
 	c.captured.Reset()
 	c.capturing = false
+	c.blockStandalone = false
 	c.openMatched = false
 	c.openEnd = 0
 	c.closeScanned = 0
@@ -557,6 +808,7 @@ func (c *dsmlChannel) emit(text string, ch chan<- StreamEvent) {
 	if text == "" {
 		return
 	}
+	c.lines.advance(text)
 	if c.eventType == StreamEventThinkingDelta {
 		ch <- StreamEvent{Type: StreamEventThinkingDelta, ThinkingDelta: text}
 	} else {
@@ -575,7 +827,16 @@ func (c *dsmlChannel) flushAll(ch chan<- StreamEvent) {
 	c.resetCapture()
 }
 
-func (c *dsmlChannel) feed(delta string, ch chan<- StreamEvent) (abortedBytes int) {
+func (c *dsmlChannel) hasPendingPostCloseText() bool {
+	if !c.capturing || c.closeEnd <= 0 {
+		return false
+	}
+	s := c.captured.String()
+	return c.closeEnd < len(s) && strings.TrimSpace(s[c.closeEnd:]) != ""
+}
+
+func (c *dsmlChannel) feed(delta string, allowed map[string]bool, truncated bool, ch chan<- StreamEvent) dsmlFeedResult {
+	var res dsmlFeedResult
 	pending := delta
 	for pending != "" {
 		if c.capturing {
@@ -585,7 +846,7 @@ func (c *dsmlChannel) feed(delta string, ch chan<- StreamEvent) (abortedBytes in
 			if c.captured.Len() > c.captureLimit() {
 				// Unclosed block grew beyond the capture cap: flush verbatim
 				// and return to normal streaming to keep memory and CPU bounded.
-				abortedBytes = c.captured.Len()
+				res.abortedBytes = c.captured.Len()
 				c.emit(c.captured.String(), ch)
 				c.resetCapture()
 				continue
@@ -621,13 +882,49 @@ func (c *dsmlChannel) feed(delta string, ch chan<- StreamEvent) (abortedBytes in
 				}
 			}
 
-			if c.closeEnd > 0 && strings.TrimSpace(s[c.closeEnd:]) != "" {
-				// Non-whitespace prose follows the closing tag, so this was a
-				// quoted example rather than an end-of-turn tool call.
-				c.emit(s[:c.closeEnd], ch)
-				tail := s[c.closeEnd:]
-				c.resetCapture()
-				pending = tail
+			if c.closeEnd > 0 {
+				afterClose := s[c.closeEnd:]
+				allowRetry := c.eventType == StreamEventThinkingDelta && c.blockStandalone
+				switch scanPostCloseRunaway(afterClose, allowRetry) {
+				case dsmlPostClosePending:
+					continue
+				case dsmlPostCloseTrigger:
+					if !truncated {
+						calls, reason, ok := parseDSMLToolCalls(s[:c.closeEnd], allowed)
+						if ok {
+							c.resetCapture()
+							res.recovered = calls
+							return res
+						}
+						res.flushed = append(res.flushed, dsmlFlushedBlock{
+							reason: reason,
+							bytes:  c.closeEnd,
+						})
+					} else {
+						res.flushed = append(res.flushed, dsmlFlushedBlock{
+							reason: dsmlReasonTruncated,
+							bytes:  c.closeEnd,
+						})
+					}
+					c.emit(s[:c.closeEnd], ch)
+					c.resetCapture()
+					pending = afterClose
+				case dsmlPostCloseNormal:
+					reason := dsmlReasonInlineOrFenced
+					if allowRetry {
+						reason = dsmlReasonTrailingText
+					}
+					if truncated {
+						reason = dsmlReasonTruncated
+					}
+					res.flushed = append(res.flushed, dsmlFlushedBlock{
+						reason: reason,
+						bytes:  c.closeEnd,
+					})
+					c.emit(s[:c.closeEnd], ch)
+					c.resetCapture()
+					pending = afterClose
+				}
 			}
 			continue
 		}
@@ -641,12 +938,14 @@ func (c *dsmlChannel) feed(delta string, ch chan<- StreamEvent) (abortedBytes in
 
 		if idx := strings.Index(buf, dsmlMarker); idx >= 0 {
 			c.emit(buf[:idx], ch)
+			standalone := c.lines.isStandalone()
 			c.resetCapture()
 			c.capturing = true
+			c.blockStandalone = standalone
 			c.captured.WriteString(dsmlMarker)
 			pending = buf[idx+len(dsmlMarker):]
 			if pending == "" {
-				return abortedBytes
+				return res
 			}
 			continue
 		}
@@ -659,18 +958,22 @@ func (c *dsmlChannel) feed(delta string, ch chan<- StreamEvent) (abortedBytes in
 			c.emit(buf, ch)
 		}
 	}
-	return abortedBytes
+	return res
 }
 
 // dsmlStreamFilter intercepts leaked DeepSeek DSML tool-call blocks on an
 // OpenAI-compatible stream, holding them back from thinking/text deltas and
-// converting them into structured ToolCalls at stream end.
+// converting them into structured ToolCalls either mid-stream (when the model
+// keeps generating past a standalone leaked call inside reasoning) or at
+// stream end.
 type dsmlStreamFilter struct {
 	allowed               map[string]bool
 	thinking              dsmlChannel
 	text                  dsmlChannel
 	sawStructuredToolCall bool
 	deferredFinish        bool
+	earlyRecovered        []ToolCall
+	earlySource           string
 }
 
 func newDSMLStreamFilter(tools []Tool) *dsmlStreamFilter {
@@ -681,31 +984,61 @@ func newDSMLStreamFilter(tools []Tool) *dsmlStreamFilter {
 	}
 }
 
-func (f *dsmlStreamFilter) FeedThinking(ctx context.Context, delta string, ch chan<- StreamEvent) {
-	if f.sawStructuredToolCall {
-		f.thinking.emit(delta, ch)
+// ShouldStop reports whether a runaway mid-stream DSML tool call was recovered
+// and the caller should close the upstream stream immediately and call Finish.
+func (f *dsmlStreamFilter) ShouldStop() bool {
+	return len(f.earlyRecovered) > 0
+}
+
+func (f *dsmlStreamFilter) feedChannel(ctx context.Context, c *dsmlChannel, source, delta string, truncated bool, ch chan<- StreamEvent) {
+	if f.ShouldStop() {
 		return
 	}
-	if n := f.thinking.feed(delta, ch); n > 0 {
+	if f.sawStructuredToolCall {
+		c.emit(delta, ch)
+		return
+	}
+	res := c.feed(delta, f.allowed, truncated, ch)
+	if res.abortedBytes > 0 {
 		logger.FromContext(ctx).Warn(ctx, "openai: DSML recovery aborted",
-			"source", "reasoning", "reason", dsmlReasonCaptureLimit, "bytes", n)
+			"source", source, "reason", dsmlReasonCaptureLimit, "bytes", res.abortedBytes)
+	}
+	for _, fl := range res.flushed {
+		logger.FromContext(ctx).Warn(ctx, "openai: DSML block flushed mid-stream",
+			"source", source, "reason", fl.reason, "bytes", fl.bytes)
+	}
+	if len(res.recovered) > 0 {
+		f.earlyRecovered = res.recovered
+		f.earlySource = source
 	}
 }
 
-func (f *dsmlStreamFilter) FeedText(ctx context.Context, delta string, ch chan<- StreamEvent) {
-	if f.sawStructuredToolCall {
-		f.text.emit(delta, ch)
-		return
-	}
-	if n := f.text.feed(delta, ch); n > 0 {
-		logger.FromContext(ctx).Warn(ctx, "openai: DSML recovery aborted",
-			"source", "content", "reason", dsmlReasonCaptureLimit, "bytes", n)
-	}
+func (f *dsmlStreamFilter) FeedThinking(ctx context.Context, delta string, truncated bool, ch chan<- StreamEvent) {
+	f.feedChannel(ctx, &f.thinking, "reasoning", delta, truncated, ch)
 }
 
-func (f *dsmlStreamFilter) OnStructuredToolCall(ch chan<- StreamEvent) {
+func (f *dsmlStreamFilter) FeedText(ctx context.Context, delta string, truncated bool, ch chan<- StreamEvent) {
+	// If reasoning buffered a single DSML block followed by normal prose
+	// (waiting for a runaway retry signal) and the model has now closed
+	// thinking cleanly to emit answer content, flush that benign thinking
+	// immediately instead of holding it until EOF.
+	if !f.sawStructuredToolCall && !f.ShouldStop() && f.thinking.hasPendingPostCloseText() {
+		f.thinking.flushAll(ch)
+	}
+	f.feedChannel(ctx, &f.text, "content", delta, truncated, ch)
+}
+
+func (f *dsmlStreamFilter) OnStructuredToolCall(ctx context.Context, ch chan<- StreamEvent) {
 	if f.sawStructuredToolCall {
 		return
+	}
+	if f.thinking.capturing {
+		logger.FromContext(ctx).Warn(ctx, "openai: DSML recovery skipped",
+			"source", "reasoning", "reason", dsmlReasonStructuredToolCalls, "bytes", f.thinking.captured.Len())
+	}
+	if f.text.capturing {
+		logger.FromContext(ctx).Warn(ctx, "openai: DSML recovery skipped",
+			"source", "content", "reason", dsmlReasonStructuredToolCalls, "bytes", f.text.captured.Len())
 	}
 	f.sawStructuredToolCall = true
 	f.thinking.flushAll(ch)
@@ -731,12 +1064,64 @@ func (f *dsmlStreamFilter) FlushAll(ch chan<- StreamEvent) {
 	f.text.flushAll(ch)
 }
 
-// Finish resolves any buffered DSML candidate at stream EOF. If a valid DSML
-// tool-call block was captured (and the stream was neither truncated nor
-// carrying structured tool calls), it emits StreamEventToolUseStart and
-// StreamEventInputJSONDelta for each call and sets *lastFinishReason to
-// "tool_calls". Otherwise it flushes all buffered text verbatim.
+func emitRecoveredToolCalls(recovered []ToolCall, lastFinishReason *string, ch chan<- StreamEvent) {
+	for idx := range recovered {
+		tc := recovered[idx]
+		ch <- StreamEvent{
+			Type:      StreamEventToolUseStart,
+			ToolIndex: idx,
+			ToolCall: &ToolCall{
+				ID:   tc.ID,
+				Type: tc.Type,
+				Function: ToolCallFunction{
+					Name: tc.Function.Name,
+				},
+			},
+		}
+		if tc.Function.Arguments != "" {
+			ch <- StreamEvent{
+				Type:       StreamEventInputJSONDelta,
+				ToolIndex:  idx,
+				InputDelta: tc.Function.Arguments,
+			}
+		}
+	}
+	*lastFinishReason = dsmlFinishReasonToolCalls
+	ch <- StreamEvent{Type: StreamEventMessageDelta, FinishReason: *lastFinishReason}
+}
+
+// Finish resolves any buffered DSML candidate at stream EOF or upon early
+// mid-stream recovery. If a valid DSML tool-call block was captured (and the
+// stream was neither truncated nor carrying structured tool calls), it emits
+// StreamEventToolUseStart and StreamEventInputJSONDelta for each call and sets
+// *lastFinishReason to "tool_calls". Otherwise it flushes all buffered text
+// verbatim.
 func (f *dsmlStreamFilter) Finish(ctx context.Context, lastFinishReason *string, ch chan<- StreamEvent) {
+	if len(f.earlyRecovered) > 0 {
+		// Mirror pickDSMLRecovery's sibling deduplication policy: if the other
+		// channel also buffered a valid DSML block before early-stop fired,
+		// drop it so the duplicate never leaks into history.
+		sibling := &f.text
+		siblingSource := "content"
+		if f.earlySource == "content" {
+			sibling = &f.thinking
+			siblingSource = "reasoning"
+		}
+		if sibling.capturing {
+			if _, reason, valid := parseDSMLToolCalls(sibling.captured.String(), f.allowed); valid {
+				sibling.resetCapture()
+			} else {
+				logger.FromContext(ctx).Warn(ctx, "openai: unrecoverable DSML block left in stream",
+					"source", siblingSource, "recoveredFrom", f.earlySource, "reason", reason)
+			}
+		}
+		f.FlushAll(ch)
+		emitRecoveredToolCalls(f.earlyRecovered, lastFinishReason, ch)
+		logger.FromContext(ctx).Warn(ctx, "openai: recovered tool calls from mid-stream leaked DSML block",
+			"source", f.earlySource, "count", len(f.earlyRecovered), "firstTool", f.earlyRecovered[0].Function.Name)
+		return
+	}
+
 	if f.sawStructuredToolCall || isTruncatedFinishReason(*lastFinishReason) {
 		if !f.sawStructuredToolCall && isTruncatedFinishReason(*lastFinishReason) {
 			if f.text.capturing {
@@ -764,7 +1149,7 @@ func (f *dsmlStreamFilter) Finish(ctx context.Context, lastFinishReason *string,
 	}
 
 	recovered, source, remainingText, remainingThinking, ok := pickDSMLRecovery(
-		ctx, textCand, thinkCand, f.allowed,
+		ctx, textCand, thinkCand, f.allowed, false,
 	)
 
 	if ok {
@@ -789,29 +1174,7 @@ func (f *dsmlStreamFilter) Finish(ctx context.Context, lastFinishReason *string,
 	f.FlushAll(ch)
 
 	if ok {
-		for idx := range recovered {
-			tc := recovered[idx]
-			ch <- StreamEvent{
-				Type:      StreamEventToolUseStart,
-				ToolIndex: idx,
-				ToolCall: &ToolCall{
-					ID:   tc.ID,
-					Type: tc.Type,
-					Function: ToolCallFunction{
-						Name: tc.Function.Name,
-					},
-				},
-			}
-			if tc.Function.Arguments != "" {
-				ch <- StreamEvent{
-					Type:       StreamEventInputJSONDelta,
-					ToolIndex:  idx,
-					InputDelta: tc.Function.Arguments,
-				}
-			}
-		}
-		*lastFinishReason = dsmlFinishReasonToolCalls
-		ch <- StreamEvent{Type: StreamEventMessageDelta, FinishReason: *lastFinishReason}
+		emitRecoveredToolCalls(recovered, lastFinishReason, ch)
 		logger.FromContext(ctx).Warn(ctx, "openai: recovered tool calls from leaked DSML block",
 			"source", source, "count", len(recovered), "firstTool", recovered[0].Function.Name)
 		return

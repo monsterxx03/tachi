@@ -402,6 +402,11 @@ func (p *OpenAIProvider) CreateChatStream(ctx context.Context, messages []Messag
 			}
 
 			emitOpenAIStreamChunk(ctx, resp, &lastFinishReason, &lastUsage, dsmlFilter, ch)
+			if dsmlFilter != nil && dsmlFilter.ShouldStop() {
+				dsmlFilter.Finish(ctx, &lastFinishReason, ch)
+				ch <- StreamEvent{Type: StreamEventDone, FinishReason: lastFinishReason, Usage: lastUsage}
+				return
+			}
 		}
 	}()
 
@@ -434,23 +439,27 @@ func emitOpenAIStreamChunk(ctx context.Context, resp openai.ChatCompletionStream
 	choice := resp.Choices[0]
 	delta := choice.Delta
 
+	if choice.FinishReason != "" {
+		*lastFinishReason = string(choice.FinishReason)
+	}
+
 	if len(delta.ToolCalls) > 0 && dsmlFilter != nil {
-		dsmlFilter.OnStructuredToolCall(ch)
+		dsmlFilter.OnStructuredToolCall(ctx, ch)
 	}
 
 	// Emit reasoning_content from streaming deltas as thinking events
 	// (o1/o3/o4, DeepSeek reasoning models, etc.)
 	if delta.ReasoningContent != "" {
 		if dsmlFilter != nil {
-			dsmlFilter.FeedThinking(ctx, delta.ReasoningContent, ch)
+			dsmlFilter.FeedThinking(ctx, delta.ReasoningContent, isTruncatedFinishReason(*lastFinishReason), ch)
 		} else {
 			ch <- StreamEvent{Type: StreamEventThinkingDelta, ThinkingDelta: delta.ReasoningContent}
 		}
 	}
 
-	if delta.Content != "" {
+	if delta.Content != "" && (dsmlFilter == nil || !dsmlFilter.ShouldStop()) {
 		if dsmlFilter != nil {
-			dsmlFilter.FeedText(ctx, delta.Content, ch)
+			dsmlFilter.FeedText(ctx, delta.Content, isTruncatedFinishReason(*lastFinishReason), ch)
 		} else {
 			ch <- StreamEvent{Type: StreamEventTextDelta, TextDelta: delta.Content}
 		}
@@ -480,7 +489,6 @@ func emitOpenAIStreamChunk(ctx context.Context, resp openai.ChatCompletionStream
 	}
 
 	if choice.FinishReason != "" {
-		*lastFinishReason = string(choice.FinishReason)
 		if dsmlFilter == nil || !dsmlFilter.DeferFinish() {
 			ch <- StreamEvent{
 				Type:         StreamEventMessageDelta,
