@@ -208,10 +208,17 @@ func snapshotWindow(ctx context.Context, win computer.Window, mode string) (stri
 // settleAfterActions waits for the window's UI to go quiet after an action sequence, before
 // a trailing snapshot. 指纹连续两次采样一致（约 300ms 没变）就返回，最多 2.5 秒。
 func settleAfterActions(ctx context.Context, win computer.Window) {
-	// 只在「末尾要自动快照」时用：动作做完后等这棵辅助功能树安静下来——两次连续采样
-	// 一致（约 300ms 没变）就返回，最多等 2.5 秒；指纹读失败（权限/应用异常）就只睡 250ms。
-	// 这一步把模型原来手动排队的 wait 1-2s 省掉了。
-	const maxWait = 2500 * time.Millisecond
+	// 动作做完后，末尾自动快照前先等界面「反应完」：
+	//   阶段一：等它开始变（最多 1s）——网络慢时 UI 可能 0.5–1s 才开始变，太早采样会以为
+	//           没变化而提前截图；模型原来就是靠手动加 wait 1.5s 补这个的。
+	//   阶段二：一旦变了，再等连续两次采样一致（约 300ms 安静）或总时长到 3s。
+	// 指纹读失败（权限/应用异常）就只睡 250ms。
+	const (
+		maxWait         = 3 * time.Second
+		step            = 150 * time.Millisecond
+		firstChangeWait = time.Second
+		quietTicks      = 2
+	)
 	start := time.Now()
 	prev, err := computer.WindowFingerprint(win)
 	if err != nil {
@@ -221,12 +228,13 @@ func settleAfterActions(ctx context.Context, win computer.Window) {
 		}
 		return
 	}
+	changed := false
 	stable := 0
 	for time.Since(start) < maxWait {
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(150 * time.Millisecond):
+		case <-time.After(step):
 		}
 		cur, ferr := computer.WindowFingerprint(win)
 		if ferr != nil {
@@ -236,9 +244,14 @@ func settleAfterActions(ctx context.Context, win computer.Window) {
 			stable++
 		} else {
 			prev = cur
+			changed = true
 			stable = 0
 		}
-		if stable >= 2 && time.Since(start) >= 300*time.Millisecond {
+		if changed {
+			if stable >= quietTicks {
+				return
+			}
+		} else if time.Since(start) >= firstChangeWait {
 			return
 		}
 	}
@@ -442,7 +455,7 @@ func (t ComputerActTool) Description() string {
 		"press (alias for click with ref), drag, scroll, type, paste, key, wait. " +
 		"Coordinates are screen points — from a screenshot: window top-left + image pixel. " +
 		"Input goes to the frontmost app: the target is activated automatically when needed (no separate activate step), typing also requires this window to be the app's focused window, and a click point covered by another window is refused — that error names the covering window, so if it is the app's own popup/panel, snapshot its window_id and target that instead. " +
-		"Batch several actions into one call and verify with the optional 'snapshot' field (tree|screenshot): after the actions succeed the tool waits for the UI to settle and appends a fresh snapshot in the same result — one call = act + verify; use it instead of wait + ComputerSnapshot. " +
+		"Batch several actions into one call and verify with the optional 'snapshot' field (tree|screenshot): after the actions succeed the tool itself waits for the UI to react and settle (up to ~1s for a change, then until it is quiet), then appends a fresh snapshot in the same result — one call = act + verify; do NOT add a trailing wait or a separate ComputerSnapshot after it. " +
 		"If text does not appear after 'type' (Electron/Chromium apps ignore Unicode key events), use 'paste'. " +
 		"Use these tools rather than osascript / System Events. " +
 		"If a login screen, password field, verification code, payment confirmation, biometric prompt or an unexpected system dialog appears, do NOT operate it — call ComputerHandoff instead. " +
@@ -476,11 +489,13 @@ func (t ComputerActTool) Properties() map[string]PropertySchema {
 					"button":    map[string]any{"type": "string", "enum": []string{"left", "right", "middle"}, "description": "Mouse button for click (default left)"},
 					"count":     map[string]any{"type": "integer", "description": "Click count for click: 1 (default) or 2 (double-click)"},
 					"dx":        map[string]any{"type": "integer", "description": "Horizontal scroll lines (scroll)"},
-					"dy":        map[string]any{"type": "integer", "description": "Vertical scroll lines (scroll); positive scrolls up"},
+					"dy":        map[string]any{"type": "integer", "description": "Vertical scroll lines (scroll); positive scrolls up, negative scrolls down"},
+					"direction": map[string]any{"type": "string", "enum": []string{"up", "down", "left", "right"}, "description": "Shorthand for scroll instead of dx/dy: scroll this way by 'amount' lines"},
+					"amount":    map[string]any{"type": "integer", "description": "Number of lines for scroll with 'direction' (default 6, max 50)"},
 					"text":      map[string]any{"type": "string", "description": "Text for type or paste"},
 					"key":       map[string]any{"type": "string", "description": "Key name for key: return, tab, escape, space, delete, up/down/left/right, home/end/pageup/pagedown, a-z, 0-9, punctuation"},
 					"modifiers": map[string]any{"type": "array", "items": map[string]any{"type": "string", "enum": []string{"cmd", "ctrl", "shift", "alt"}}, "description": "Modifier keys held during key"},
-					"seconds":   map[string]any{"type": "number", "description": "Seconds for wait (default 0.3, max 10) — only needed between two actions in one call when the UI must react before the next step"},
+					"seconds":   map[string]any{"type": "number", "description": "Seconds for wait (default 0.3, max 10) — only between two actions in one call when the next action depends on the UI reacting; a trailing wait before snapshot is not needed (the trailing snapshot waits for the UI itself)"},
 				},
 				"required": []string{"type"},
 			},
@@ -501,8 +516,14 @@ type computerAction struct {
 	Y         *float64 `json:"y,omitempty"`
 	X2        *float64 `json:"x2,omitempty"`
 	Y2        *float64 `json:"y2,omitempty"`
+	FromX     *float64 `json:"from_x,omitempty"`
+	FromY     *float64 `json:"from_y,omitempty"`
+	ToX       *float64 `json:"to_x,omitempty"`
+	ToY       *float64 `json:"to_y,omitempty"`
 	Dx        int      `json:"dx,omitempty"`
 	Dy        int      `json:"dy,omitempty"`
+	Direction string   `json:"direction,omitempty"`
+	Amount    int      `json:"amount,omitempty"`
 	Text      string   `json:"text,omitempty"`
 	Key       string   `json:"key,omitempty"`
 	Modifiers []string `json:"modifiers,omitempty"`
@@ -749,11 +770,11 @@ func actionClick(win computer.Window, a computerAction) (string, error) {
 }
 
 func actionDrag(win computer.Window, a computerAction) (string, error) {
-	x1, y1, err := actionPoint(win, a.FromRef, a.X, a.Y, "drag start")
+	x1, y1, err := actionPoint(win, a.FromRef, a.X, a.Y, a.FromX, a.FromY, "drag start")
 	if err != nil {
 		return "", err
 	}
-	x2, y2, err := actionPoint(win, a.ToRef, a.X2, a.Y2, "drag destination")
+	x2, y2, err := actionPoint(win, a.ToRef, a.X2, a.Y2, a.ToX, a.ToY, "drag destination")
 	if err != nil {
 		return "", err
 	}
@@ -773,8 +794,32 @@ func actionDrag(win computer.Window, a computerAction) (string, error) {
 }
 
 func actionScroll(win computer.Window, a computerAction) (string, error) {
-	if a.Dx == 0 && a.Dy == 0 {
-		return "", errors.New("scroll needs dx or dy")
+	dx, dy := a.Dx, a.Dy
+	// 自然语言写法（{'direction':'down','amount':12}）也认：模型第一次写 scroll 时很自然
+	// 会这么写（轨迹里就写了一次然后吃了个错）。
+	if dx == 0 && dy == 0 && strings.TrimSpace(a.Direction) != "" {
+		amount := a.Amount
+		if amount <= 0 {
+			amount = 6
+		}
+		if amount > 50 {
+			amount = 50
+		}
+		switch strings.ToLower(strings.TrimSpace(a.Direction)) {
+		case "up":
+			dy = amount
+		case "down":
+			dy = -amount
+		case "left":
+			dx = -amount
+		case "right":
+			dx = amount
+		default:
+			return "", fmt.Errorf("unknown scroll direction %q (want up, down, left or right)", a.Direction)
+		}
+	}
+	if dx == 0 && dy == 0 {
+		return "", errors.New("scroll needs dx or dy (positive dy scrolls up, negative scrolls down) or direction up/down/left/right")
 	}
 	x, y := win.X+win.Width/2, win.Y+win.Height/2
 	switch {
@@ -790,21 +835,26 @@ func actionScroll(win computer.Window, a computerAction) (string, error) {
 	if err := requireClickTarget(win, x, y); err != nil {
 		return "", err
 	}
-	if err := computer.Scroll(x, y, a.Dx, a.Dy); err != nil {
+	if err := computer.Scroll(x, y, dx, dy); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("scrolled dx=%d dy=%d at %.0f,%.0f", a.Dx, a.Dy, x, y), nil
+	return fmt.Sprintf("scrolled dx=%d dy=%d at %.0f,%.0f", dx, dy, x, y), nil
 }
 
 // actionPoint resolves a ref or an x+y pair into one screen point.
-func actionPoint(win computer.Window, ref string, x, y *float64, what string) (float64, float64, error) {
+func actionPoint(win computer.Window, ref string, x, y, altX, altY *float64, what string) (float64, float64, error) {
 	if ref != "" {
 		return computer.RefCenter(win.ID, ref)
 	}
-	if x == nil || y == nil {
-		return 0, 0, fmt.Errorf("%s needs a ref or x+y", what)
+	if x != nil && y != nil {
+		return *x, *y, nil
 	}
-	return *x, *y, nil
+	// from_x/from_y 与 to_x/to_y 也认：模型自然地会这么写（轨迹里先试了 from_x/from_y、
+	// 再试了 x/to_x，两次都被拒）。
+	if altX != nil && altY != nil {
+		return *altX, *altY, nil
+	}
+	return 0, 0, fmt.Errorf("%s needs a ref or x+y (or the from_x/from_y / to_x/to_y aliases)", what)
 }
 
 // 合成输入落到哪里不由我们指定：点击落在指针下最前面的窗口，键盘落在最前面应用的焦点窗口。
@@ -838,8 +888,19 @@ func requireClickTarget(win computer.Window, x, y float64) error {
 		return fmt.Errorf("no window covers the point %.0f,%.0f", x, y)
 	}
 	if top.ID != win.ID {
-		return fmt.Errorf("the point %.0f,%.0f is covered by another window: id=%d %q %q — not clicking there. If it is the app's own popup/panel, take ComputerSnapshot on that window_id and target it instead; otherwise activate the window or choose a different target",
-			x, y, top.ID, top.App, oneLine(top.Title, 40))
+		if x < win.X || x >= win.X+win.Width || y < win.Y || y >= win.Y+win.Height {
+			return fmt.Errorf("the point %.0f,%.0f is outside the target window (its screen bounds are %.0f,%.0f %.0fx%.0f) — coordinates are screen points: window top-left + image pixel",
+				x, y, win.X, win.Y, win.Width, win.Height)
+		}
+		title := oneLine(top.Title, 40)
+		hint := "If it is the app's own popup/panel, take ComputerSnapshot on that window_id and target it instead; otherwise activate the window or choose a different target"
+		if title == "" {
+			// 空标题的窗口多半是 Electron 应用那种临时浮层/遮罩：快照它看看是什么，或者
+			// 直接按 Escape 关掉（在原来那个窗口上按）再点。
+			hint = "It has no title — it may be a transient overlay of the same app: take ComputerSnapshot on that window_id to see what it is, or dismiss it with the key action Escape on the window you were targeting and try again"
+		}
+		return fmt.Errorf("the point %.0f,%.0f is covered by another window: id=%d %q %q — not clicking there. %s",
+			x, y, top.ID, top.App, title, hint)
 	}
 	return nil
 }

@@ -73,6 +73,31 @@ func expireLinger(gen uint64) {
 	}
 }
 
+// SetBeginHook installs a callback run synchronously at the start of every operation / handoff,
+// before the first action. The desktop uses it to move its own main window out of the way:
+// the observer is pumped on another goroutine, so without a synchronous hook the first click
+// could still find the Tachi window sitting on the point ("covered by Tachi") — that happened
+// in a real Numbers trace when the linger had just restored the window.
+func SetBeginHook(fn func(Window)) {
+	beginHook.mu.Lock()
+	beginHook.fn = fn
+	beginHook.mu.Unlock()
+}
+
+var beginHook struct {
+	mu sync.Mutex
+	fn func(Window)
+}
+
+func runBeginHook(win Window) {
+	beginHook.mu.Lock()
+	fn := beginHook.fn
+	beginHook.mu.Unlock()
+	if fn != nil {
+		fn(win)
+	}
+}
+
 // Touch marks computer-use activity on a window: the status bar and the desktop's window
 // avoidance stay up across tool calls instead of flickering once per action.
 //
@@ -142,6 +167,7 @@ func BeginOperation(win Window) bool {
 	broadcastLocked()
 	st, obs := ctl.st, ctl.observer
 	ctl.mu.Unlock()
+	runBeginHook(win)
 	startActivityWatch()
 	if obs != nil {
 		obs(st)
@@ -181,6 +207,7 @@ func BeginHandoff(win Window, prompt string) bool {
 	broadcastLocked()
 	st, obs := ctl.st, ctl.observer
 	ctl.mu.Unlock()
+	runBeginHook(win)
 	if obs != nil {
 		obs(st)
 	}

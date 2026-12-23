@@ -119,6 +119,7 @@ func (u *computerUI) install(app *application.App, desk *desktopApp) {
 
 	computer.SetObserver(u.observe)
 	computer.SetCueObserver(u.showCue)
+	computer.SetBeginHook(u.avoidNow)
 	go u.pump()
 }
 
@@ -205,17 +206,37 @@ func (u *computerUI) place() {
 // avoid minimises Tachi's main window when it overlaps the window being operated, so the
 // agent cannot click its own app (and the user can watch the operated app instead).
 func (u *computerUI) avoid(win computer.Window) {
+	u.avoidLocked(win)
+}
+
+// avoidLocked minimises Tachi's main window when it overlaps the window being operated.
+// Caller holds u.mu. Returns whether it minimised just now.
+func (u *computerUI) avoidLocked(win computer.Window) bool {
 	if u.avoided || u.desk == nil || u.desk.window == nil || win.Width <= 0 || win.Height <= 0 {
-		return
+		return false
 	}
 	if !u.desk.window.IsVisible() {
-		return
+		return false
 	}
 	if !rectsOverlap(u.desk.window.Bounds(), win) {
-		return
+		return false
 	}
 	u.desk.window.Minimise()
 	u.avoided = true
+	return true
+}
+
+// avoidNow is the synchronous begin-hook (computer.SetBeginHook): the tool goroutine calls it
+// before the first action, so that action cannot race the async pump and find Tachi's own
+// window still covering the click point. Minimise() is synchronous; the short sleep lets the
+// window server drop the window from the on-screen order before TopWindowAt looks again.
+func (u *computerUI) avoidNow(win computer.Window) {
+	u.mu.Lock()
+	did := u.avoidLocked(win)
+	u.mu.Unlock()
+	if did {
+		time.Sleep(60 * time.Millisecond)
+	}
 }
 
 func (u *computerUI) restore() {
