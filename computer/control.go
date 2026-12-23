@@ -71,6 +71,8 @@ func expireLinger(gen uint64) {
 	if obs != nil {
 		obs(st)
 	}
+	// 活跃期结束：虚拟桌面上没窗口、也没人围观时就把那块屏收掉（共享屏，有窗口时留着）。
+	CloseVirtualDisplayIfIdle()
 }
 
 // SetBeginHook installs a callback run synchronously at the start of every operation / handoff,
@@ -153,8 +155,14 @@ func CurrentState() State {
 // It returns false when another sequence is already running — one operation at a time for the
 // whole process (two sessions interleaving would otherwise clear each other's state, hide the
 // bar, turn off the activity watcher and make Stop a no-op while clicks are still going out).
-// On success the activity watcher starts and State stops being zero (the bar appears on that).
-func BeginOperation(win Window) bool {
+// On success State stops being zero (the bar appears on that).
+//
+// watchUserInput controls the activity watcher (moving the mouse / pressing a key pauses the
+// sequence): true for normal operations, false for background-only ones
+// (computer.background_only) — those use only background paths (AX press, post-to-pid text,
+// AX value set, `open -g`) that never bring the app to the front or touch the real pointer,
+// so the user going about their own work is not a conflict and must not pause it.
+func BeginOperation(win Window, watchUserInput bool) bool {
 	ctl.mu.Lock()
 	if ctl.st.Active {
 		ctl.mu.Unlock()
@@ -168,7 +176,9 @@ func BeginOperation(win Window) bool {
 	st, obs := ctl.st, ctl.observer
 	ctl.mu.Unlock()
 	runBeginHook(win)
-	startActivityWatch()
+	if watchUserInput {
+		startActivityWatch()
+	}
 	if obs != nil {
 		obs(st)
 	}

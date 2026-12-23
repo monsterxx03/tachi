@@ -20,7 +20,7 @@ func TestControlLifecycle(t *testing.T) {
 	SetObserver(func(st State) { seen = append(seen, st) })
 	defer SetObserver(nil)
 
-	BeginOperation(Window{App: "Notes"})
+	BeginOperation(Window{App: "Notes"}, true)
 	if st := CurrentState(); !st.Active || st.App != "Notes" {
 		t.Fatalf("after BeginOperation: %+v", st)
 	}
@@ -85,7 +85,7 @@ func TestPauseStopWhenIdleAreNoops(t *testing.T) {
 
 func TestWaitWhilePausedHonoursContext(t *testing.T) {
 	noWatch(t)
-	BeginOperation(Window{App: "X"})
+	BeginOperation(Window{App: "X"}, true)
 	defer EndOperation()
 	Pause("paused")
 	ctx, cancel := context.WithCancel(context.Background())
@@ -97,7 +97,7 @@ func TestWaitWhilePausedHonoursContext(t *testing.T) {
 
 func TestCorrectCarriesSentence(t *testing.T) {
 	noWatch(t)
-	BeginOperation(Window{App: "X"})
+	BeginOperation(Window{App: "X"}, true)
 	defer EndOperation()
 	Pause("paused")
 
@@ -132,11 +132,11 @@ func TestCorrectWhenIdleIsNoop(t *testing.T) {
 
 func TestSecondOperationIsRefused(t *testing.T) {
 	noWatch(t)
-	if !BeginOperation(Window{App: "A"}) {
+	if !BeginOperation(Window{App: "A"}, true) {
 		t.Fatal("first BeginOperation was refused")
 	}
 	defer EndOperation()
-	if BeginOperation(Window{App: "B"}) {
+	if BeginOperation(Window{App: "B"}, true) {
 		t.Fatal("a second operation must be refused while one is running")
 	}
 	if BeginHandoff(Window{App: "B"}, "p") {
@@ -146,14 +146,14 @@ func TestSecondOperationIsRefused(t *testing.T) {
 		t.Errorf("the refused begin must not touch the running state: %+v", st)
 	}
 	EndOperation()
-	if !BeginOperation(Window{App: "B"}) {
+	if !BeginOperation(Window{App: "B"}, true) {
 		t.Fatal("lease should be free again after EndOperation")
 	}
 }
 
 func TestTouchKeepsLingeringAcrossCalls(t *testing.T) {
 	noWatch(t)
-	BeginOperation(Window{App: "Notes", Title: "N"})
+	BeginOperation(Window{App: "Notes", Title: "N"}, true)
 	EndOperation()
 	if st := CurrentState(); !st.Lingering || st.App != "Notes" {
 		t.Fatalf("after EndOperation: %+v", st)

@@ -52,6 +52,10 @@ type computerViewHost struct {
 	capture *computer.DisplayCapture
 	stop    chan struct{} // 停 pump goroutine；只在 capture 非 nil 时非 nil
 	profile string        // 当前采集档位（computerViewProfiles 的键）
+
+	// onViewersChange runs after the first viewer connects or the last one leaves (set by
+	// computerViewStreamURL). The desktop uses it to let the floating bar yield to the panel.
+	onViewersChange func()
 }
 
 // computerViewConn 是一条面板连接。frames 是「最新一帧」槽（1 缓冲，旧帧被新帧替换），
@@ -206,8 +210,10 @@ func (h *computerViewHost) stopCaptureOnlyLocked() {
 func (h *computerViewHost) stopCaptureLocked() {
 	h.stopCaptureOnlyLocked()
 	if h.vd != nil {
-		_ = h.vd.Close()
-		h.vd = nil
+		// 虚拟屏是共享的：AI 起的应用窗口可能还停在上面，只在没人采集且没窗口时才收。
+		if computer.CloseVirtualDisplayIfIdle() {
+			h.vd = nil
+		}
 	}
 }
 
@@ -257,21 +263,43 @@ func (h *computerViewHost) broadcast(frame []byte) {
 
 func (h *computerViewHost) attach(c *computerViewConn) error {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	if err := h.startCaptureLocked(); err != nil {
+		h.mu.Unlock()
 		return err
 	}
+	wasEmpty := len(h.conns) == 0
 	h.conns[c] = struct{}{}
+	h.mu.Unlock()
+	if wasEmpty {
+		h.notifyViewers()
+	}
 	return nil
 }
 
 func (h *computerViewHost) detach(c *computerViewConn) {
 	h.mu.Lock()
 	delete(h.conns, c)
-	if len(h.conns) == 0 {
+	empty := len(h.conns) == 0
+	if empty {
 		h.stopCaptureLocked()
 	}
 	h.mu.Unlock()
+	if empty {
+		h.notifyViewers()
+	}
+}
+
+// hasViewers reports whether the side-panel viewer is connected (the panel is open).
+func (h *computerViewHost) hasViewers() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.conns) > 0
+}
+
+func (h *computerViewHost) notifyViewers() {
+	if h.onViewersChange != nil {
+		h.onViewersChange()
+	}
 }
 
 // setProfile 换采集档位（standard / hd）：正在采集就按新档位重启（虚拟屏不动）。
@@ -419,9 +447,23 @@ func (d *desktopApp) computerViewStreamURL() (string, error) {
 		if err != nil {
 			return "", err
 		}
+		host.onViewersChange = func() {
+			if d.refreshComputerBar != nil {
+				d.refreshComputerBar()
+			}
+		}
 		d.computerView = host
 	}
 	return d.computerView.url, nil
+}
+
+// computerViewActive reports whether the right-side computer-view panel currently has a
+// viewer connected (the panel is open and showing the virtual desktop).
+func (d *desktopApp) computerViewActive() bool {
+	d.computerViewMu.Lock()
+	h := d.computerView
+	d.computerViewMu.Unlock()
+	return h != nil && h.hasViewers()
 }
 
 // closeComputerView 在应用退出时关掉围观流（停采集、收虚拟屏）。

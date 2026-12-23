@@ -467,7 +467,7 @@ var settingsTable = []settingApply{
 		Key:      "computer.background_only",
 		Category: catTools,
 		Mode:     applyPush,
-		Note:     "只允许后台操作：不切前台、不动鼠标指针。点击只走辅助功能的按坐标命中（画布、自绘控件这类没有辅助功能动作的界面会直接报错）；拖拽、滚动、快捷键仍需要前台，会报错而不是偷偷切过去；启动应用（launch_app）在这种模式下改用后台方式启动，不抢焦点。默认关（允许回退到前台合成输入）。",
+		Note:     "只允许后台操作：不切前台、不动鼠标指针。点击只走辅助功能的按坐标命中（画布、自绘控件这类没有辅助功能动作的界面会直接报错）；拖拽、滚动、快捷键仍需要前台，会报错而不是偷偷切过去；启动应用（launch_app）在这种模式下改用后台方式启动，不抢焦点，并把新窗口搬到虚拟桌面上（与右侧「电脑画面」面板同一块屏，不占你的屏幕；系统不支持时留在当前屏幕的后面）。默认关（允许回退到前台合成输入）。",
 		Apply: func(d *desktopApp, _ *config.Config) error {
 			return pushError("电脑操作", d.applyToLiveAgents(func(a *agent.AIAgent) error {
 				return a.ReloadTools()

@@ -148,6 +148,11 @@ type desktopApp struct {
 	computerViewMu sync.Mutex
 	computerView   *computerViewHost
 
+	// refreshComputerBar is set once the desktop UI is installed (computer_bar.go): it
+	// re-applies the current computer state, so the floating bar hides while the computer-view
+	// panel is open and comes back when it closes. Nil on headless builds.
+	refreshComputerBar func()
+
 	// cfg is the process-wide configuration. Read it through config() and change
 	// it through withConfig(); see those for the two rules that make it safe.
 	//

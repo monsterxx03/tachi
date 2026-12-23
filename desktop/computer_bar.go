@@ -181,6 +181,15 @@ func (u *computerUI) apply(st computer.State) {
 	// 模型一步一个 ComputerAct 时，中间夹着思考和截图——按调用开关会每 1~2 秒闪一次，
 	// 主窗口还会跟着反复最小化/还原。
 	if st.Active || st.Lingering {
+		// 右侧「电脑画面」面板开着时，状态/按钮/纠正都在面板自己的顶栏上——不再另弹一条浮条。
+		if u.viewPanelActive() {
+			if u.shown {
+				u.bar.Hide()
+				u.shown = false
+			}
+			u.avoid(st.Window)
+			return
+		}
 		w, h := barSizeFor(st)
 		if !u.shown {
 			u.placeSize(w, h)
@@ -197,6 +206,18 @@ func (u *computerUI) apply(st computer.State) {
 		u.shown = false
 	}
 	u.restore()
+}
+
+// viewPanelActive reports whether the right-side computer-view panel is open (a viewer is
+// connected). Called from apply, which holds u.mu; the view host never calls back into u.mu.
+func (u *computerUI) viewPanelActive() bool {
+	return u.desk != nil && u.desk.computerViewActive()
+}
+
+// refresh re-applies the current state — the view panel's open/closed transition calls it so
+// the floating bar yields to the panel and returns when the panel closes.
+func (u *computerUI) refresh() {
+	u.observe(computer.CurrentState())
 }
 
 // placeSize puts the bar at the top centre of the main screen's work area (the same

@@ -354,6 +354,7 @@ func main() {
 	// 电脑操作的状态浮条（computer_bar.go）：第三个隐藏窗口 + 主窗口避让。观察者在这里接上。
 	computerPanel := newComputerUI()
 	computerPanel.install(app, desk)
+	desk.refreshComputerBar = computerPanel.refresh
 
 	// Clicking the Dock icon while every window is hidden. The framework's own answer
 	// (events_common_darwin.go) is to show EVERY hidden window of the app — and since the launcher

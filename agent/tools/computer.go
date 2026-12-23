@@ -620,9 +620,10 @@ func (t ComputerActTool) ExecuteContext(ctx context.Context, args string) (strin
 		return "", fmt.Errorf("%s is on the red-line deny list: it cannot be operated or screenshotted", win.App)
 	}
 
-	// 操作开始：拿到进程内唯一的那份 lease（另一个会话正在操作就拒绝）；浮条出现，用户活动
-	// 监听开始（这段期间动键鼠会暂停）。
-	if !computer.BeginOperation(*win) {
+	// 操作开始：拿到进程内唯一的那份 lease（另一个会话正在操作就拒绝）；浮条出现；
+	// 非后台模式才开用户活动监听（这段期间动键鼠会暂停）——background_only 下每一步都是
+	// 不抢前台、不动指针的后台路径，用户在自己屏幕上动键鼠不算冲突，不暂停。
+	if !computer.BeginOperation(*win, !t.BackgroundOnly) {
 		return "", errors.New("another computer-use action sequence is already running — wait until it finishes before starting another")
 	}
 	defer computer.EndOperation()

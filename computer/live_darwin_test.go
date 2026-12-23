@@ -111,8 +111,8 @@ func TestLiveVirtualDisplay(t *testing.T) {
 	if b.Width != VirtualDisplayWidth || b.Height != VirtualDisplayHeight {
 		t.Errorf("virtual display bounds = %+v, want %dx%d", b, VirtualDisplayWidth, VirtualDisplayHeight)
 	}
-	if _, err := StartVirtualDisplay(); err == nil {
-		t.Errorf("a second StartVirtualDisplay must be refused while the first is open")
+	if same, serr := StartVirtualDisplay(); serr != nil || same != vd {
+		t.Errorf("a second StartVirtualDisplay must hand back the same shared display, got %v err=%v", same, serr)
 	}
 
 	// 采集这块虚拟屏：来几帧 JPEG，尺寸就是请求的 960×540。

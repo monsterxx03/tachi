@@ -36,6 +36,10 @@ export function ComputerViewPanel({ width, onResizeCommit, onClose }: Props) {
   const [error, setError] = useState('')
   // 采集档位：标清 960×540@10 / 高清 1920×1080@15（服务端按档位重启采集）。
   const [level, setLevel] = useState<Level>('standard')
+  const [busy, setBusy] = useState('')
+  const [editing, setEditing] = useState(false)
+  const [note, setNote] = useState('')
+  const inputRef = useRef<HTMLInputElement | null>(null)
   const wsRef = useRef<WebSocket | null>(null)
   const levelRef = useRef<Level>(level)
   useEffect(() => { levelRef.current = level }, [level])
@@ -198,11 +202,43 @@ export function ComputerViewPanel({ width, onResizeCommit, onClose }: Props) {
   }, [shownWidth, onResizeCommit])
 
   const paused = !!bar?.paused
-  const status = bar?.active
-    ? paused
-      ? `已暂停${bar.reason ? `：${bar.reason}` : ''}`
-      : `正在操作${bar.app ? `：${bar.app}` : ''}${bar.action ? ` · ${bar.action}` : ''}`
-    : '空闲'
+  useEffect(() => {
+    if (!paused) {
+      setEditing(false)
+      setNote('')
+    }
+  }, [paused])
+  useEffect(() => {
+    if (editing) inputRef.current?.focus()
+  }, [editing])
+
+  const act = useCallback(async (what: 'Pause' | 'Resume' | 'Stop') => {
+    setBusy(what)
+    try {
+      await ComputerService[what]()
+    } finally {
+      setBusy('')
+    }
+  }, [])
+
+  const sendCorrection = useCallback(async () => {
+    const text = note.trim()
+    if (!text) return
+    setBusy('Correct')
+    try {
+      await ComputerService.Correct(text)
+      setEditing(false)
+      setNote('')
+    } finally {
+      setBusy('')
+    }
+  }, [note])
+
+  const status = bar?.paused
+    ? `${bar.handoff ? '需要你处理：' : '已暂停：'}${bar.reason || '等待你决定'}`
+    : bar?.active
+      ? `正在操作${bar.app ? `：${bar.app}` : ''}${bar.action ? ` · ${bar.action}` : ''}`
+      : '空闲'
 
   return (
     <aside ref={panelRef} className={`terminal-panel computer-view-panel${dragging ? ' is-dragging' : ''}`}
@@ -230,16 +266,38 @@ export function ComputerViewPanel({ width, onResizeCommit, onClose }: Props) {
             {level === 'hd' ? '高清' : '标清'}
           </button>
           {paused ? (
-            <button className="btn" onClick={() => { void ComputerService.Resume() }}>继续</button>
+            <>
+              <button className="btn" title="插一句话纠正它" onClick={() => setEditing(true)}>纠正</button>
+              <button className="btn" disabled={!!busy} onClick={() => { void act('Resume') }}>继续</button>
+            </>
           ) : (
-            <button className="btn" onClick={() => { void ComputerService.Pause() }}>暂停</button>
+            <button className="btn" disabled={!!busy} onClick={() => { void act('Pause') }}>暂停</button>
           )}
-          <button className="btn" onClick={() => { void ComputerService.Stop() }}>停止</button>
+          <button className="btn" disabled={!!busy} onClick={() => { void act('Stop') }}>停止</button>
           <button className="terminal-icon-btn" title="关闭电脑画面" aria-label="关闭电脑画面" onClick={onClose}>
             <Icon as={X} size={ICON_SM} />
           </button>
         </div>
       </div>
+      {paused && editing ? (
+        <div className="computer-view-correct">
+          <input
+            ref={inputRef}
+            className="computer-view-correct-input"
+            value={note}
+            placeholder="告诉它哪里不对、该怎么改…"
+            disabled={!!busy}
+            onChange={(e) => setNote(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return
+              if (e.key === 'Enter') { e.preventDefault(); void sendCorrection() }
+              if (e.key === 'Escape') { e.preventDefault(); setEditing(false) }
+            }}
+          />
+          <button className="btn" disabled={!!busy || !note.trim()} onClick={() => void sendCorrection()}>发送</button>
+          <button className="btn" disabled={!!busy} onClick={() => setEditing(false)}>取消</button>
+        </div>
+      ) : null}
       {error ? <div className="computer-view-error">{error}</div> : null}
       <div className="computer-view-body">
         <canvas ref={canvasRef} />

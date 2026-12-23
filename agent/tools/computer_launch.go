@@ -14,8 +14,8 @@ import (
 // ComputerLaunchAppTool finds an installed application by an approximate name and launches it.
 type ComputerLaunchAppTool struct {
 	DenyApps []string
-	// BackgroundOnly opens the app with `open -g` so it does not come to the front
-	// (config computer.background_only).
+	// BackgroundOnly opens the app with `open -g` (does not steal focus) and moves its new
+	// window onto the virtual desktop when available (config computer.background_only).
 	BackgroundOnly bool
 }
 
@@ -25,8 +25,8 @@ func (t ComputerLaunchAppTool) Description() string {
 		"'app' may be an approximate name: case, spaces, underscores and dots are ignored, substrings and in-order subsequences match, and the bundle id is searched too (e.g. \"alpha test\" finds Alpha_test, \"gc\" finds Google Chrome). " +
 		"Red-line apps (Tachi itself, password managers, System Settings, …) are refused. " +
 		"If several apps match equally, nothing is launched and the candidates are listed so you can be more specific. " +
-		"The app is brought to the front normally; in background-only mode (computer.background_only) it is opened in the background instead (does not steal focus). " +
-		"Returns the matched app and the window_id(s) of its on-screen window once one appears — ready for ComputerSnapshot / ComputerAct."
+		"The app is brought to the front normally; in background-only mode (computer.background_only) it is opened in the background and its new window is moved onto Tachi's virtual desktop (the screen the computer-view panel shows, not the user's screen) when that is available. " +
+		"Returns the matched app and the window_id(s) of its window once one appears — ready for ComputerSnapshot / ComputerAct."
 }
 func (t ComputerLaunchAppTool) Properties() map[string]PropertySchema {
 	return map[string]PropertySchema{
@@ -83,6 +83,25 @@ func (t ComputerLaunchAppTool) ExecuteContext(ctx context.Context, args string) 
 		return "", fmt.Errorf("%s (%s) is on the red-line deny list (%s): it cannot be launched or operated. Only the user can change that list in config",
 			top.Name, top.Bundle, reason)
 	}
+	// 后台模式（computer.background_only）：把应用起在虚拟桌面上（与右侧「电脑画面」面板同一块
+	// 屏），不占用户的屏幕。系统不支持虚拟屏时退化成原来的后台启动（留在用户当前屏幕上）。
+	// 只搬这次新出现的窗口——应用本来就开着、已有窗口在用户屏上的，不动。
+	useVirtual := false
+	existing := map[uint32]bool{}
+	if t.BackgroundOnly {
+		if all, werr := computer.Windows(); werr == nil {
+			for _, w := range all {
+				if w.Layer == 0 && w.OnScreen && windowMatchesApp(w, top.AppInfo) {
+					existing[w.ID] = true
+				}
+			}
+		}
+		if computer.VirtualDisplayAvailable() {
+			if _, verr := computer.StartVirtualDisplay(); verr == nil {
+				useVirtual = true
+			}
+		}
+	}
 	if err := computer.LaunchApp(top.AppInfo, t.BackgroundOnly); err != nil {
 		return "", err
 	}
@@ -110,13 +129,39 @@ func (t ComputerLaunchAppTool) ExecuteContext(ctx context.Context, args string) 
 	if len(wins) == 0 {
 		return fmt.Sprintf("Launched %q (%s), but no on-screen window has appeared yet — call ComputerListWindows once a window shows up.", top.Name, top.Bundle), nil
 	}
+	// 新窗口搬到虚拟桌面上；后面的 bounds 用搬完的位置，模型算点击坐标才对得上。
+	moved := map[uint32]computer.Bounds{}
+	var moveErrs []string
+	if useVirtual {
+		for _, w := range wins {
+			if existing[w.ID] {
+				continue
+			}
+			b, merr := computer.MoveWindowToVirtualDisplay(w)
+			if merr != nil {
+				moveErrs = append(moveErrs, fmt.Sprintf("window_id=%d: %v", w.ID, merr))
+				continue
+			}
+			moved[w.ID] = b
+		}
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Launched %q (%s). Windows on screen:\n", top.Name, top.Bundle)
 	for i, w := range wins {
 		if i >= 6 {
 			break
 		}
-		fmt.Fprintf(&b, "  window_id=%d  title=%q  bounds=%d,%d %dx%d\n", w.ID, oneLine(w.Title, 50), int(w.X), int(w.Y), int(w.Width), int(w.Height))
+		x, y, ww, wh := w.X, w.Y, w.Width, w.Height
+		if mb, ok := moved[w.ID]; ok {
+			x, y, ww, wh = mb.X, mb.Y, mb.Width, mb.Height
+		}
+		fmt.Fprintf(&b, "  window_id=%d  title=%q  bounds=%d,%d %dx%d\n", w.ID, oneLine(w.Title, 50), int(x), int(y), int(ww), int(wh))
+	}
+	if len(moved) > 0 {
+		b.WriteString("Moved onto Tachi's virtual desktop (the same screen the computer-view panel shows; bounds are in that screen's coordinates).\n")
+	}
+	for _, me := range moveErrs {
+		fmt.Fprintf(&b, "Could not move %s onto the virtual desktop: %s\n", me, "it stays on the current screen")
 	}
 	b.WriteString("Use ComputerSnapshot or ComputerAct with one of those window_ids.")
 	return b.String(), nil

@@ -81,6 +81,7 @@ func StartDisplayCapture(displayID uint32, opts CaptureOptions) (*DisplayCapture
 		stop:      make(chan struct{}),
 		done:      make(chan struct{}),
 	}
+	noteDisplayCapture(+1)
 	go c.loop(o)
 	return c, nil
 }
@@ -93,6 +94,7 @@ func (c *DisplayCapture) Frames() <-chan []byte { return c.frames }
 func (c *DisplayCapture) DisplayID() uint32 { return c.displayID }
 
 func (c *DisplayCapture) loop(o CaptureOptions) {
+	defer noteDisplayCapture(-1)
 	defer close(c.done)
 	defer close(c.frames)
 	interval := time.Second / time.Duration(o.FPS)
@@ -135,6 +137,25 @@ func (c *DisplayCapture) publish(data []byte) {
 	case c.frames <- data:
 	default:
 	}
+}
+
+// displayCaptureActive reports whether any display capture is running in this process (a
+// capture holds the virtual display open while the side-panel viewer watches it).
+func displayCaptureActive() bool {
+	displayCaptureCount.Lock()
+	defer displayCaptureCount.Unlock()
+	return displayCaptureCount.n > 0
+}
+
+func noteDisplayCapture(delta int) {
+	displayCaptureCount.Lock()
+	displayCaptureCount.n += delta
+	displayCaptureCount.Unlock()
+}
+
+var displayCaptureCount struct {
+	sync.Mutex
+	n int
 }
 
 // Close stops the capture loop and waits for it to exit. Idempotent.

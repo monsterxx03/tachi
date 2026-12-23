@@ -2585,3 +2585,23 @@ body.is-resizing-y .jump-latest {
 }
 .computer-view-note { position: absolute; left: 12px; bottom: 12px; }
 .computer-view-error { color: var(--amber); }
+.computer-view-correct {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.computer-view-correct-input {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 4px 8px;
+  font: inherit;
+  font-size: var(--fs-ui);
+  color: var(--text);
+  background: var(--app-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  outline: none;
+}
+.computer-view-correct-input:focus { border-color: var(--accent); }
