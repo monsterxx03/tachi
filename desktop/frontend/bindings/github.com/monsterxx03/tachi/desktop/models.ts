@@ -2419,6 +2419,27 @@ export interface StartShellResultVO {
 }
 
 /**
+ * TabMatchVO is one #t: completion match: a tab open in the built-in browser for
+ * the session the picker belongs to.
+ */
+export interface TabMatchVO {
+    "id": string;
+    "title": string;
+    "url": string;
+
+    /**
+     * Ref is the complete reference to insert (atfile.RefForTab), so a row the popup offered is
+     * a reference the expansion reads back.
+     */
+    "ref": string;
+
+    /**
+     * Active marks the tab the panel is showing now (a moment's fact, shown on the row only).
+     */
+    "active": boolean;
+}
+
+/**
  * TerminalEntryVO is one selectable terminal in a session's terminal panel.
  */
 export interface TerminalEntryVO {

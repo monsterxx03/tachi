@@ -567,25 +567,14 @@ func (m *Manager) newTabForScopeLocked(scope, url string) (*Page, error) {
 	display := m.shouldDisplayScopeLocked(scope)
 	params := map[string]any{"url": url}
 	if m.attached.Load() {
-		// In attach mode, open the conversation's first Tachi-created tab in a
-		// dedicated Chrome window so we never steal tab focus in the user's own
-		// browsing window.
-		hasOwnedTab := false
-		m.pagesMu.RLock()
-		for _, p := range m.pages {
-			if p != nil && !p.Claimed && (scope == "" || p.Owner == scope) {
-				hasOwnedTab = true
-				break
-			}
-		}
-		m.pagesMu.RUnlock()
-		if !hasOwnedTab {
-			params["newWindow"] = true
-			if m.viewportSet {
-				params["width"] = m.viewport.Width
-				params["height"] = m.viewport.Height + 88
-			}
-		}
+		// In attach mode the browser is the user's daily Chrome, and creating a tab in the
+		// foreground (or in a new window — a fresh window raises itself just the same) pulls the
+		// Chrome window forward and takes keyboard focus away from Tachi. That is the same rule
+		// presentPageLocked follows when it emulates focus instead of activating the target. So
+		// the tab is created in the BACKGROUND in whatever window the user already has: it lands
+		// in their tab strip without changing what they are looking at, and the panel still
+		// renders it because streaming a background tab enables focus emulation.
+		params["background"] = true
 	} else if scope != "" {
 		// In --headless=new, multiple tabs inside the same BrowserWindow mark
 		// inactive tabs as occluded, stalling Input.* dispatches for ~5s per

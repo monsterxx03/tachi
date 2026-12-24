@@ -25,12 +25,13 @@ import {
   type PermissionRequest,
 } from './types'
 import type { SteerVisual } from './useTranscript'
-import type { AgentMatchVO, CommandVO, SessionMatchVO, SessionRootsVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
+import type { AgentMatchVO, CommandVO, SessionMatchVO, SessionRootsVO, TabMatchVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import { oneOffRunFrom, type OneOffRun } from './agentEvents'
 import {
   HASH_REF_MARK,
   HASH_AGENT_PREFIX,
   HASH_SESSION_PREFIX,
+  HASH_TAB_PREFIX,
   atRefAt,
   countAtRefs,
   hashNamespace,
@@ -357,6 +358,20 @@ function agentAtMatch(a: AgentMatchVO): AtMatch {
   }
 }
 
+// tabAtMatch maps a backend browser-tab match into a popup row: the TITLE is what the row reads
+// (falling back to the URL for a tab that has no title yet) and the NOTE is the URL, plus a word
+// when this is the tab the panel is showing. What the row inserts is the #t: reference; the
+// title + URL the model receives are filled in at expansion time.
+function tabAtMatch(t: TabMatchVO): AtMatch {
+  return {
+    path: t.title || t.url || '(untitled)',
+    isDir: false,
+    ref: t.ref,
+    kind: 'tab',
+    note: t.url + (t.active ? ' · 当前标签' : ''),
+  }
+}
+
 // HASH_PREFIX_CANDIDATES is the picker's opening list for '#': the namespaces themselves, offered
 // the moment the mark is typed so the spelling does not have to be remembered. They are built here
 // rather than fetched, because they are two constants and a request would arrive after the keystroke
@@ -365,6 +380,7 @@ function agentAtMatch(a: AgentMatchVO): AtMatch {
 const HASH_PREFIX_CANDIDATES = [
   { ref: HASH_REF_MARK + HASH_AGENT_PREFIX, note: 'agent：另一台机器上的 Tachi 节点，可把活派过去' },
   { ref: HASH_REF_MARK + HASH_SESSION_PREFIX, note: 'session：另一段对话（只引用它的位置，不内联全文）' },
+  { ref: HASH_REF_MARK + HASH_TAB_PREFIX, note: 'tab：内置浏览器里打开的标签页（引用它的标题和 URL）' },
 ]
 
 // hashPrefixMatches narrows those two rows by what has been typed after the mark. Picking one OPENS
@@ -543,7 +559,9 @@ export function useComposer(deps: ComposerDeps) {
           const { ns, rest } = hashNamespace(query)
           search = ns === 'sessions'
             ? AgentService.SearchSessions(sid, rest, AT_MAX_RESULTS).then((res) => (res || []).map(sessionAtMatch))
-            : AgentService.SearchAgents(rest, AT_MAX_RESULTS).then((res) => (res || []).map(agentAtMatch))
+            : ns === 'tabs'
+              ? AgentService.SearchBrowserTabs(sid, rest, AT_MAX_RESULTS).then((res) => (res || []).map(tabAtMatch))
+              : AgentService.SearchAgents(rest, AT_MAX_RESULTS).then((res) => (res || []).map(agentAtMatch))
         } else {
           search = AgentService.SearchFiles(sid, query, AT_MAX_RESULTS).then((res) => res || [])
         }

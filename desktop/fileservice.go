@@ -22,6 +22,8 @@ import (
 	"github.com/monsterxx03/tachi/agent/agentref"
 	"github.com/monsterxx03/tachi/agent/atfile"
 	"github.com/monsterxx03/tachi/agent/sessionref"
+	"github.com/monsterxx03/tachi/agent/tabref"
+	"github.com/monsterxx03/tachi/browser"
 	"github.com/monsterxx03/tachi/config"
 	"github.com/monsterxx03/tachi/llm"
 	"github.com/monsterxx03/tachi/node"
@@ -264,6 +266,58 @@ func (s *AgentService) SearchSessions(exclude, query string, limit int) []Sessio
 			Date:       t.UpdatedAt.Format(strutil.TimeFormatDateTimeShort),
 			Ref:        atfile.RefForSession(t.ID),
 			WorkingDir: t.WorkingDir,
+		}
+	}
+	return matches
+}
+
+// tabSource builds the #t: resolver over the open tabs of one conversation's browser scope —
+// the same scope the browser panel and the agent's browser tools use (resolveBrowserScope maps
+// a session id to its logical conversation id). The list is read fresh per call, so a tab opened
+// or closed after the picker opened shows up on the next search.
+func (d *desktopApp) tabSource(sessionID string) *tabref.Source {
+	scope := d.resolveBrowserScope(sessionID)
+	if scope == "" {
+		// No conversation yet: there are no tabs to name (and StateForScope("") would
+		// list every scope's tabs, which is not what a reference may carry).
+		return tabref.New(nil)
+	}
+	return tabref.New(func() []tabref.Tab {
+		st := browser.Default().StateForScope(scope)
+		tabs := make([]tabref.Tab, 0, len(st.Tabs))
+		for _, tab := range st.Tabs {
+			tabs = append(tabs, tabref.Tab{ID: tab.ID, Title: tab.Title, URL: tab.URL, Active: tab.Active})
+		}
+		return tabs
+	})
+}
+
+// TabMatchVO is one #t: completion match: a tab open in the built-in browser for
+// the session the picker belongs to.
+type TabMatchVO struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	URL   string `json:"url"`
+	// Ref is the complete reference to insert (atfile.RefForTab), so a row the popup offered is
+	// a reference the expansion reads back.
+	Ref string `json:"ref"`
+	// Active marks the tab the panel is showing now (a moment's fact, shown on the row only).
+	Active bool `json:"active"`
+}
+
+// SearchBrowserTabs returns #t: completion matches for a session: the tabs open
+// in the built-in browser under this conversation's scope, ranked by title, URL
+// or id. No browser running (or no tabs open) is an empty list, not an error.
+func (s *AgentService) SearchBrowserTabs(sessionID, query string, limit int) []TabMatchVO {
+	targets := s.desk.tabSource(sessionID).Search(query, limit)
+	matches := make([]TabMatchVO, len(targets))
+	for i, t := range targets {
+		matches[i] = TabMatchVO{
+			ID:     t.ID,
+			Title:  t.Title,
+			URL:    t.URL,
+			Ref:    atfile.RefForTab(t.ID),
+			Active: t.Active,
 		}
 	}
 	return matches

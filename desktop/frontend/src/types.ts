@@ -201,7 +201,7 @@ export interface AtMatch {
   root?: string
   // kind marks which namespace a row came from — it is what the picker's header and its row tags
   // read, so the header cannot disagree with the rows. Files leave it unset.
-  kind?: 'session' | 'agent' | 'prefix'
+  kind?: 'session' | 'agent' | 'tab' | 'prefix'
   // date is a session row's last update; a file row carries a path instead.
   date?: string
   // workingDir is the directory that conversation ran in — what tells two

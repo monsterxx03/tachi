@@ -176,7 +176,7 @@ func (d *desktopApp) steerFrom(sessionID, text, display string, origin messageOr
 	}
 	// An empty steer stays empty: it is the "nothing queued" signal that
 	// unblocks the agent loop.
-	expanded := atfile.Expand(root, text, atfile.Options{Sessions: d.sessionSource(), Agents: d.agentSource()})
+	expanded := atfile.Expand(root, text, atfile.Options{Sessions: d.sessionSource(), Agents: d.agentSource(), Tabs: d.tabSource(sessionID)})
 	// The expansion happens outside the lock, so the point is claimed in the same breath the
 	// value is written: the grace fallback, or another screen, may have answered in between.
 	d.mu.Lock()
@@ -295,7 +295,7 @@ func (d *desktopApp) startTurnFrom(id, text, display string, origin messageOrigi
 	// messages, so expanding the merged text would inline the same files twice.
 	// References resolve against the session's working directory (the root the
 	// tools run in), never the app bundle's cwd.
-	expanded := atfile.Expand(d.expansionRoot(r), text, atfile.Options{Sessions: d.sessionSource(), Agents: d.agentSource()})
+	expanded := atfile.Expand(d.expansionRoot(r), text, atfile.Options{Sessions: d.sessionSource(), Agents: d.agentSource(), Tabs: d.tabSource(id)})
 	return d.launchTurn(id, r, ctx, steerCh, turnDone, expanded.Text, display, expanded.Images, origin)
 }
 

@@ -1260,7 +1260,7 @@ func (d *desktopApp) startSkillTurn(id, skillName, extraArgs, display string, or
 	expandedArgs := extraArgs
 	var pendingImages []llm.ContentPart
 	if extraArgs != "" {
-		exp := atfile.Expand(d.expansionRoot(r), extraArgs, atfile.Options{Sessions: d.sessionSource(), Agents: d.agentSource()})
+		exp := atfile.Expand(d.expansionRoot(r), extraArgs, atfile.Options{Sessions: d.sessionSource(), Agents: d.agentSource(), Tabs: d.tabSource(id)})
 		expandedArgs = exp.Text
 		pendingImages = exp.Images
 	}

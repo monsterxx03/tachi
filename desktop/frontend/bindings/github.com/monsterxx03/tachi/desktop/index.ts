@@ -108,6 +108,7 @@ export type {
     SettingsRemovalVO,
     SettingsSchemaVO,
     StartShellResultVO,
+    TabMatchVO,
     TerminalEntryVO,
     TerminalFrameVO,
     TerminalSnapshotVO,

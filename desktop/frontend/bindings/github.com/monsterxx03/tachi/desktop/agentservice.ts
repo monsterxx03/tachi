@@ -1438,6 +1438,15 @@ export function SearchAgents(query: string, limit: number): $CancellablePromise<
 }
 
 /**
+ * SearchBrowserTabs returns #t: completion matches for a session: the tabs open
+ * in the built-in browser under this conversation's scope, ranked by title, URL
+ * or id. No browser running (or no tabs open) is an empty list, not an error.
+ */
+export function SearchBrowserTabs(sessionID: string, query: string, limit: number): $CancellablePromise<$models.TabMatchVO[] | null> {
+    return $Call.ByID(2465536956, sessionID, query, limit);
+}
+
+/**
  * SearchFiles returns @-file completion matches for a session.
  * 
  * The whole root set is searched (primary + the session's additional roots): an

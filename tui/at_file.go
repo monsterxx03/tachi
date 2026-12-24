@@ -151,6 +151,11 @@ func (i *InputArea) atRowsFor(mark byte, query string) []atMatch {
 		return i.atAgentRows(rest)
 	case atfile.HashNamespaceSessions:
 		return i.atSessionRows(rest)
+	case atfile.HashNamespaceTabs:
+		// Browser tabs only exist in the desktop app (browser tools are enabled there
+		// and its panel is their interface): this picker has none, so the namespace
+		// stays empty rather than offering something that expands to nothing.
+		return nil
 	case atfile.HashNamespaceCandidates:
 		return i.atPrefixRows(query)
 	default:
@@ -277,8 +282,9 @@ func managedRowSuffix(kind string) string {
 // ExpandAtReferences expands the references in a user message for the LLM: '@' names a path (text
 // files and directories are inlined, images become content parts for multi-modal input, binaries
 // are annotated by path), and '#' names an entity — #s: becomes a pointer to another conversation's
-// transcript, #a: a pointer to a node and what to do with it. Neither entity is ever inlined. The
-// TUI keeps displaying the unexpanded text.
+// transcript, #a: a pointer to a node and what to do with it, #t: a pointer to a built-in browser
+// tab. Neither entity is ever inlined. The TUI keeps displaying the unexpanded text; #t: is
+// desktop-only (no browser tabs here), so Options.Tabs is nil and it stays verbatim.
 func (m *Model) ExpandAtReferences(message string) atfile.Result {
 	cwd, _ := os.Getwd()
 	result := atfile.Expand(cwd, message, atfile.Options{

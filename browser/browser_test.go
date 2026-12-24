@@ -1787,6 +1787,109 @@ func TestAttachClaimKeepsUserTabInFront(t *testing.T) {
 	}
 }
 
+// TestAttachNewTabNeverRaisesDailyChrome verifies that opening a tab from Tachi in attach mode
+// leaves the user's daily Chrome exactly as it was: the tab lands in the user's existing window
+// (no dedicated window, which would raise itself) and in the background (the user's tab stays
+// the visible one). Focus stealing is a GUI effect that cannot be asserted headlessly; this pins
+// the two CDP choices that cause it.
+func TestAttachNewTabNeverRaisesDailyChrome(t *testing.T) {
+	chromePath, err := findChrome()
+	if err != nil {
+		t.Skip("no Chrome found:", err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<html><head><title>UserTab</title></head><body><h1>user</h1></body></html>`))
+	}))
+	defer srv.Close()
+
+	extDir := t.TempDir()
+	extCmd, extExit, extWS, err := launchChrome(chromePath, extDir)
+	if err != nil {
+		t.Fatalf("launch external chrome: %v", err)
+	}
+	extConn, err := dialCDP(extWS, nil)
+	if err != nil {
+		_ = extCmd.Process.Kill()
+		<-extExit
+		t.Fatalf("dial external chrome: %v", err)
+	}
+	defer closeExternalChrome(extConn, extCmd, extExit)
+
+	var userTab struct {
+		TargetID string `json:"targetId"`
+	}
+	if err := extConn.call("", "Target.createTarget", map[string]any{"url": srv.URL + "/user"}, &userTab); err != nil {
+		t.Fatalf("create user tab: %v", err)
+	}
+	if err := extConn.call("", "Target.activateTarget", map[string]any{"targetId": userTab.TargetID}, nil); err != nil {
+		t.Fatalf("activate user tab: %v", err)
+	}
+	time.Sleep(400 * time.Millisecond)
+
+	m := New(t.TempDir())
+	m.SetAttachURL(extWS)
+	m.SetMode(ModeAttach)
+	defer m.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	scoped := WithScope(ctx, "conv-newtab")
+	m.SetViewScope("conv-newtab")
+	if err := m.EnsureStartedContext(ctx); err != nil {
+		t.Fatalf("EnsureStartedContext: %v", err)
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := m.NewTab(scoped); err != nil {
+			t.Fatalf("NewTab #%d: %v", i+1, err)
+		}
+	}
+
+	// The user's own tab is still the one on screen in their Chrome.
+	var att struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := extConn.call("", "Target.attachToTarget", map[string]any{"targetId": userTab.TargetID, "flatten": true}, &att); err != nil {
+		t.Fatalf("attach user tab: %v", err)
+	}
+	var eval struct {
+		Result struct {
+			Value string `json:"value"`
+		} `json:"result"`
+	}
+	if err := extConn.call(att.SessionID, "Runtime.evaluate", map[string]any{
+		"expression":    "document.visibilityState",
+		"returnByValue": true,
+	}, &eval); err != nil {
+		t.Fatalf("evaluate visibilityState: %v", err)
+	}
+	if eval.Result.Value != "visible" {
+		t.Errorf("user's active tab visibilityState = %q, want visible: a Tachi tab must not take the user's place", eval.Result.Value)
+	}
+
+	// Every tab Tachi opened lives in the user's window — a new window would be raised in front.
+	st := m.StateForScope("conv-newtab")
+	if len(st.Tabs) != 2 {
+		t.Fatalf("expected 2 owned tabs, got %d: %+v", len(st.Tabs), st.Tabs)
+	}
+	windowOf := func(targetID string) int {
+		t.Helper()
+		var res struct {
+			WindowID int `json:"windowId"`
+		}
+		if err := extConn.call("", "Browser.getWindowForTarget", map[string]any{"targetId": targetID}, &res); err != nil {
+			t.Fatalf("getWindowForTarget(%s): %v", targetID, err)
+		}
+		return res.WindowID
+	}
+	userWin := windowOf(userTab.TargetID)
+	for _, tab := range st.Tabs {
+		if w := windowOf(tab.ID); w != userWin {
+			t.Errorf("tab %s is in window %d, want the user's window %d (a new window raises Chrome and steals focus)", tab.ID, w, userWin)
+		}
+	}
+}
+
 // TestAudioMuteToggle verifies that managed Chrome starts muted by default,
 // keeps media elements muted even when page scripts try to unmute them, and
 // dynamically unmutes/re-mutes live pages and subsequent navigations without

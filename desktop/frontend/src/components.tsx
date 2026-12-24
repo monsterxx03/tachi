@@ -1387,14 +1387,14 @@ function AtFilePicker({ mark, query, items, selected, loading, refCount, onPick,
   const listRef = useRef<HTMLDivElement>(null)
   const ns = mark === HASH_REF_MARK ? hashNamespace(query).ns : null
   const title = mark === HASH_REF_MARK
-    ? ns === 'agents' ? '# 节点' : ns === 'sessions' ? '# 会话' : '# 引用'
+    ? ns === 'agents' ? '# 节点' : ns === 'sessions' ? '# 会话' : ns === 'tabs' ? '# 浏览器标签' : '# 引用'
     : '@ 文件'
   const empty = mark === HASH_REF_MARK
     // The node namespace lists what this machine can NAME, which is not the same as what is
     // configured: a peer that has never been reached outbound has no identity to insert, so an empty
     // list here is not "nothing is configured" — that would be the one thing a list of nodes may not
     // imply (agentref.Search). One sentence that is true of both.
-    ? ns === 'agents' ? '还没连上过任何节点' : '无匹配会话'
+    ? ns === 'agents' ? '还没连上过任何节点' : ns === 'tabs' ? '当前对话没有开着的浏览器标签' : '无匹配会话'
     : '无匹配文件'
   // Keep the highlighted row in view while arrowing through a long list.
   useEffect(() => {
@@ -1438,6 +1438,7 @@ function AtFilePicker({ mark, query, items, selected, loading, refCount, onPick,
               <span className="at-picker-path">{m.path}</span>
               {m.isDir ? <span className="at-picker-tag">目录</span> : null}
               {m.kind === 'session' ? <span className="at-picker-tag">会话</span> : null}
+              {m.kind === 'tab' ? <span className="at-picker-tag">标签</span> : null}
               {m.kind === 'agent' && m.reach ? <span className="at-picker-tag">{m.reach}</span> : null}
               {m.note ? <span className="at-picker-note">{m.note}</span> : null}
             </div>

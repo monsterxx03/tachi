@@ -820,15 +820,17 @@ export function isRefBoundary(ch: string): boolean {
 export const FILE_REF_MARK = '@'
 export const HASH_REF_MARK = '#'
 
-// HASH_AGENT_PREFIX and HASH_SESSION_PREFIX mirror agent/atfile.AgentRefPrefix and SessionRefPrefix:
-// "#a:<node id>" names a node this machine may delegate to, "#s:<id>" another conversation. The
-// spelling has to match the Go side exactly — the popup inserts it and the expansion reads it back —
-// and only the backend knows what a reference expands to (a pointer, never the content).
+// HASH_AGENT_PREFIX, HASH_SESSION_PREFIX and HASH_TAB_PREFIX mirror agent/atfile.AgentRefPrefix,
+// SessionRefPrefix and TabRefPrefix: "#a:<node id>" names a node this machine may delegate to,
+// "#s:<id>" another conversation, "#t:<tab id>" a tab open in the built-in browser. The spelling
+// has to match the Go side exactly — the popup inserts it and the expansion reads it back — and
+// only the backend knows what a reference expands to (a pointer, never the content).
 export const HASH_AGENT_PREFIX = 'a:'
 export const HASH_SESSION_PREFIX = 's:'
+export const HASH_TAB_PREFIX = 't:'
 
 // HashNamespace is what a '#' query is asking about, mirroring atfile.HashNamespace.
-export type HashNamespace = 'none' | 'candidates' | 'agents' | 'sessions'
+export type HashNamespace = 'none' | 'candidates' | 'agents' | 'sessions' | 'tabs'
 
 // hashNamespace mirrors agent/atfile.HashQueryNamespace: which namespace a '#' query opens, and
 // what is left to search for inside it. A query that matches no namespace — and no PREFIX of one —
@@ -838,7 +840,8 @@ export type HashNamespace = 'none' | 'candidates' | 'agents' | 'sessions'
 export function hashNamespace(query: string): { ns: HashNamespace; rest: string } {
   if (query.startsWith(HASH_AGENT_PREFIX)) return { ns: 'agents', rest: query.slice(HASH_AGENT_PREFIX.length) }
   if (query.startsWith(HASH_SESSION_PREFIX)) return { ns: 'sessions', rest: query.slice(HASH_SESSION_PREFIX.length) }
-  for (const prefix of [HASH_AGENT_PREFIX, HASH_SESSION_PREFIX]) {
+  if (query.startsWith(HASH_TAB_PREFIX)) return { ns: 'tabs', rest: query.slice(HASH_TAB_PREFIX.length) }
+  for (const prefix of [HASH_AGENT_PREFIX, HASH_SESSION_PREFIX, HASH_TAB_PREFIX]) {
     if (prefix.startsWith(query)) return { ns: 'candidates', rest: '' }
   }
   return { ns: 'none', rest: '' }
@@ -875,7 +878,7 @@ export function countAtRefs(value: string): number {
     if (c === HASH_REF_MARK) {
       const end = atRefEnd(value, i)
       const body = value.slice(i + 1, end)
-      if (body.startsWith(HASH_AGENT_PREFIX) || body.startsWith(HASH_SESSION_PREFIX)) n++
+      if (body.startsWith(HASH_AGENT_PREFIX) || body.startsWith(HASH_SESSION_PREFIX) || body.startsWith(HASH_TAB_PREFIX)) n++
     }
   }
   return n
