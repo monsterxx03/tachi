@@ -409,7 +409,12 @@ func (q *browserInputQueue) apply(ctx context.Context, msg browserInputMsg) {
 		case "down":
 			q.move.pop()
 			m.MouseMoveButtonsContext(ctx, msg.X, msg.Y, 0)
-			m.MouseDownAtContext(ctx, msg.X, msg.Y, button, count, msg.Buttons)
+			// A left press on a native <select> is reported instead of dispatched: its popup is
+			// browser UI (invisible headless, window-raising in the user's own Chrome), so the
+			// panel draws its own dropdown and answers with select_choose.
+			if info := m.PanelMouseDown(ctx, msg.X, msg.Y, button, count, msg.Buttons); info != nil {
+				q.conn.sendJSON(map[string]any{"type": "select_open", "x": msg.X, "y": msg.Y, "options": info.Options})
+			}
 		case "up":
 			if mv := q.move.pop(); mv != nil {
 				m.MouseMoveButtonsContext(ctx, mv.X, mv.Y, mv.Buttons)
@@ -417,6 +422,10 @@ func (q *browserInputQueue) apply(ctx context.Context, msg browserInputMsg) {
 			m.MouseUpAtContext(ctx, msg.X, msg.Y, button, count, msg.Buttons)
 		case "wheel":
 			m.WheelContext(ctx, msg.X, msg.Y, msg.DeltaX, msg.DeltaY)
+		}
+	case "select_choose":
+		if err := m.ChooseSelectOption(ctx, msg.X, msg.Y, msg.Index); err != nil {
+			q.conn.sendJSON(map[string]any{"type": "error", "message": err.Error()})
 		}
 	case "key":
 		if len(msg.Modifiers) > 0 {
@@ -707,7 +716,7 @@ func (s *browserStreamServer) handleWS(w http.ResponseWriter, r *http.Request) {
 
 // browserInputMsg is one JSON message from the browser panel.
 type browserInputMsg struct {
-	Type       string   `json:"type"`   // ping | ack | scope | mode | mute | takeover | reconnect | refresh_stream | external_tabs | resize | mouse | key | text | copy | cut | inspect_hover | inspect_pick | inspect_marquee | nav | back | forward | reload | tab | handoff | dialog | download
+	Type       string   `json:"type"`   // ping | ack | scope | mode | mute | takeover | reconnect | refresh_stream | external_tabs | resize | mouse | key | text | copy | cut | inspect_hover | inspect_pick | inspect_marquee | select_choose | nav | back | forward | reload | tab | handoff | dialog | download
 	Action     string   `json:"action"` // mouse: move/down/up/wheel; tab: new/select/close/claim; handoff: done/cancel; dialog: accept/dismiss; download: dismiss
 	Scope      string   `json:"scope"`
 	Mode       string   `json:"mode"`
@@ -728,6 +737,7 @@ type browserInputMsg struct {
 	Height     int      `json:"height"`
 	DPR        float64  `json:"dpr"`
 	ID         string   `json:"id"`
+	Index      int      `json:"index"` // select_choose: the option the panel's dropdown picked
 }
 
 type browserPanelSession struct {

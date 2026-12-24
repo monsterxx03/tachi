@@ -26,6 +26,15 @@ const HEARTBEAT_TIMEOUT_MS = 5000
 const CHROME_REMOTE_DEBUG_URL = 'chrome://inspect/#remote-debugging'
 // A pick-mode press that moves at least this far (CSS px) is a marquee drag, not a click.
 const MARQUEE_MIN_CLIENT_PX = 6
+// The panel's own dropdown for a native <select> (its native popup is browser UI: invisible in a
+// headless screencast and a window-raising menu in the user's own Chrome).
+const SELECT_MENU_WIDTH = 240
+const SELECT_MENU_MAX_HEIGHT = 240
+// The panel's own right-click menu (a native context menu is browser UI: invisible headless and a
+// window-raising menu in the user's own Chrome — and forwarding the right press + moves into the
+// page makes Blink drag-select text). Clamped inside the view on open, so the size is declared once.
+const CTX_MENU_WIDTH = 190
+const CTX_MENU_HEIGHT = 230
 
 const clampPanelWidth = (px: number, room: number) => clampSharedWidth(px, room, WIDE_PANEL_MIN_WIDTH)
 const panelRoom = () => widePanelRoom()
@@ -74,6 +83,23 @@ type ElementPreview = {
   rect: ElementRect
   pageW?: number
   pageH?: number
+}
+// SelectOption mirrors browser.SelectOption: one row of the panel's dropdown for a native <select>.
+type SelectOption = {
+  index: number
+  label: string
+  selected?: boolean
+  disabled?: boolean
+}
+type SelectMenuState = {
+  // The page point the press landed on: sent back with the pick, so the backend re-locates the
+  // same <select> and sets it.
+  x: number
+  y: number
+  // Where the menu draws (overlay pixels inside .browser-view).
+  left: number
+  top: number
+  options: SelectOption[]
 }
 type PickedElement = {
   ref?: string
@@ -136,6 +162,9 @@ type ServerMessage = {
   preview?: ElementPreview | null
   element?: PickedElement
   elements?: PickedElement[]
+  x?: number
+  y?: number
+  options?: SelectOption[]
   starting?: boolean
   loading?: boolean
   message?: string
@@ -705,6 +734,8 @@ export function BrowserPanel({
   const [cues, setCues] = useState<RenderedCue[]>([])
   const [pick, setPick] = useState<PickState>(IDLE_PICK)
   const [marquee, setMarquee] = useState<MarqueeBox | null>(null)
+  const [selectMenu, setSelectMenu] = useState<SelectMenuState | null>(null)
+  const [ctxMenu, setCtxMenu] = useState<{ left: number; top: number } | null>(null)
   const pickDragRef = useRef<PickDrag | null>(null)
   const [room, setRoom] = useState(panelRoom)
   const [dragging, setDragging] = useState(false)
@@ -744,6 +775,8 @@ export function BrowserPanel({
   const sessionIdRef = useLatest(sessionId)
   const onPickElementRef = useLatest(onPickElement)
   const pickRef = useLatest(pick)
+  const selectMenuRef = useLatest(selectMenu)
+  const ctxMenuRef = useLatest(ctxMenu)
   const importDrawerRef = useLatest(importDrawer)
 
   useLayoutEffect(() => {
@@ -815,6 +848,8 @@ export function BrowserPanel({
     if (prevSessionRef.current === sessionId) return
     prevSessionRef.current = sessionId
     exitPickMode()
+    setSelectMenu(null)
+    setCtxMenu(null)
     clearCanvas()
     setCues([])
     setErrorMsg('')
@@ -1038,6 +1073,31 @@ export function BrowserPanel({
         }
         return
       }
+      case 'select_open': {
+        const options = Array.isArray(msg.options) ? msg.options : []
+        // The backend swallowed the press (no mousePressed reached the page), so drop the
+        // frontend's pressed state: the coming release must not send a phantom mouseup.
+        pressedRef.current = false
+        if (moveRaf.current) {
+          cancelAnimationFrame(moveRaf.current)
+          moveRaf.current = 0
+        }
+        pendingMove.current = null
+        if (options.length === 0) return
+        const at = pageToOverlay(typeof msg.x === 'number' ? msg.x : 0, typeof msg.y === 'number' ? msg.y : 0)
+        if (!at) return
+        const vr = viewRef.current?.getBoundingClientRect()
+        const viewW = vr?.width ?? SELECT_MENU_WIDTH + 8
+        const viewH = vr?.height ?? SELECT_MENU_MAX_HEIGHT + 8
+        setSelectMenu({
+          x: typeof msg.x === 'number' ? msg.x : 0,
+          y: typeof msg.y === 'number' ? msg.y : 0,
+          left: Math.max(4, Math.min(at.px, viewW - SELECT_MENU_WIDTH - 4)),
+          top: Math.max(4, Math.min(at.py + 2, viewH - SELECT_MENU_MAX_HEIGHT - 4)),
+          options,
+        })
+        return
+      }
       case 'status':
         setStarting(!!msg.starting)
         if (msg.starting) {
@@ -1068,7 +1128,7 @@ export function BrowserPanel({
         if (msg.text) copyText(msg.text)
         return
     }
-  }, [clearCanvas, clearPickTimer, exitPickMode, onPickElementRef, pickRef, pushCue, rectToOverlay])
+  }, [clearCanvas, clearPickTimer, exitPickMode, onPickElementRef, pageToOverlay, pickRef, pushCue, rectToOverlay])
 
   useBrowserSocket(wsRef, sessionIdRef, {
     onOpen: () => {
@@ -1081,6 +1141,8 @@ export function BrowserPanel({
     onDisconnect: () => {
       setConn('reconnecting')
       setLoading(false)
+      setSelectMenu(null)
+      setCtxMenu(null)
       setImportDrawer((prev) => (prev.loading ? { ...prev, loading: false } : prev))
     },
     onReconnectScheduled: () => setConn('reconnecting'),
@@ -1171,6 +1233,14 @@ export function BrowserPanel({
       if (e.key !== 'Escape' || e.defaultPrevented || imeActive(e)) return
       if (panelRef.current?.closest('[inert]')) return
       e.preventDefault()
+      if (selectMenu) {
+        setSelectMenu(null)
+        return
+      }
+      if (ctxMenu) {
+        setCtxMenu(null)
+        return
+      }
       if (pickRef.current.on) {
         exitPickMode()
         return
@@ -1179,7 +1249,7 @@ export function BrowserPanel({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [exitPickMode, onClose, pickRef])
+  }, [ctxMenu, exitPickMode, onClose, pickRef, selectMenu])
 
   const queueMouseMove = useCallback((clientX: number, clientY: number, buttons: number) => {
     const { x, y } = coords({ clientX, clientY })
@@ -1266,7 +1336,25 @@ export function BrowserPanel({
     }, INSPECT_PICK_TIMEOUT_MS)
   }, [clearPickTimer, pickRef])
 
+  // openCtxMenu puts the panel's own right-click menu at the pointer, clamped inside the view.
+  const openCtxMenu = useCallback((clientX: number, clientY: number) => {
+    const vr = viewRef.current?.getBoundingClientRect()
+    if (!vr) return
+    setCtxMenu({
+      left: Math.max(4, Math.min(clientX - vr.left, vr.width - CTX_MENU_WIDTH - 4)),
+      top: Math.max(4, Math.min(clientY - vr.top, vr.height - CTX_MENU_HEIGHT - 4)),
+    })
+  }, [])
+
   const onMouseDown = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (selectMenuRef.current) {
+      // The panel's own dropdown is open: a press on the page only dismisses it (like a native
+      // menu) and does not also become a click.
+      e.preventDefault()
+      e.stopPropagation()
+      setSelectMenu(null)
+      return
+    }
     if (pickRef.current.on) {
       e.preventDefault()
       e.stopPropagation()
@@ -1338,14 +1426,22 @@ export function BrowserPanel({
       return
     }
     e.preventDefault()
-    // Right-click in attach mode is swallowed: the page lives in the user's DAILY Chrome, so a
-    // forwarded right-press pops THAT Chrome's native context menu — which pulls the Chrome
-    // window (and keyboard focus) to the front, the one thing attach mode must never do
-    // (browser/events.go's presentPageLocked avoids Target.activateTarget for the same reason).
-    // The menu is browser UI, not page content, so it never shows in the panel's frames anyway.
-    // In managed mode the press still reaches the page (a site's own JS context menu renders
-    // in the page and is captured).
-    if (e.button === 2 && stateRef.current.mode === 'attach') return
+    // Right-click opens the panel's own menu, in BOTH modes — the press is never forwarded to the
+    // page. A native context menu is browser UI: invisible in a headless screencast, and a menu
+    // drawn in the user's daily Chrome (attach) that raises that window and steals focus. And a
+    // forwarded right press followed by any pointer move makes Blink drag-select text — the whole
+    // page could end up selected. (Pick mode handled right-click above: it cancels the pick.)
+    if (e.button === 2) {
+      e.stopPropagation()
+      openCtxMenu(e.clientX, e.clientY)
+      return
+    }
+    if (ctxMenuRef.current) {
+      // The menu is open: a left press on the page only dismisses it, like any popup.
+      e.stopPropagation()
+      setCtxMenu(null)
+      return
+    }
     // Move the hidden IME textarea to the click point so the OS CJK candidate
     // popup appears near the clicked field instead of the top-left corner.
     const view = viewRef.current
@@ -1360,7 +1456,7 @@ export function BrowserPanel({
     pressedButtonRef.current = buttonName(e.button)
     lastPointRef.current = { clientX: e.clientX, clientY: e.clientY }
     sendPointerButton('down', e)
-  }, [beginPickRequest, coords, exitPickMode, focusIme, pageToOverlay, pickRef, send, sendPointerButton, stateRef])
+  }, [beginPickRequest, coords, ctxMenuRef, exitPickMode, focusIme, openCtxMenu, pageToOverlay, pickRef, selectMenuRef, send, sendPointerButton, stateRef])
 
   // releasePointer ends the press that started on the canvas: flush the last coalesced move, then
   // send the mouseup for the button that started it. Used by the window's own mouseup AND by the
@@ -1593,7 +1689,12 @@ export function BrowserPanel({
 
   return (
     <aside ref={panelRef} className={`terminal-panel browser-panel${dragging ? ' is-dragging' : ''}`}
-      style={{ width: `${shownWidth}px` }} aria-label="内置浏览器" onKeyDown={onPanelKeyDown}>
+      style={{ width: `${shownWidth}px` }} aria-label="内置浏览器" onKeyDown={onPanelKeyDown}
+      onMouseDown={(e) => {
+        const t = e.target as HTMLElement
+        if (!t.closest?.('.browser-select-menu')) setSelectMenu(null)
+        if (!t.closest?.('.browser-context-menu')) setCtxMenu(null)
+      }}>
       <div
         className={`terminal-resizer ${dragging ? 'is-dragging' : ''}`}
         role="separator"
@@ -1643,6 +1744,8 @@ export function BrowserPanel({
               if (pick.on) exitPickMode()
               else {
                 setErrorMsg('')
+                setSelectMenu(null)
+                setCtxMenu(null)
                 setPick({ on: true, picking: false, box: null, picked: [] })
               }
             }}
@@ -1799,8 +1902,66 @@ export function BrowserPanel({
           onMouseMove={onMouseMove}
           onMouseLeave={onMouseLeave}
           onMouseDown={onMouseDown}
-          onContextMenu={(e) => e.preventDefault()}
+          onContextMenu={(e) => { e.preventDefault(); setSelectMenu(null) }}
         />
+        {selectMenu ? (
+          <div
+            className="browser-select-menu"
+            role="listbox"
+            aria-label="选择选项"
+            style={{ left: `${selectMenu.left}px`, top: `${selectMenu.top}px` }}
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            {selectMenu.options.map((opt) => (
+              <button
+                key={opt.index}
+                type="button"
+                role="option"
+                aria-selected={!!opt.selected}
+                disabled={!!opt.disabled}
+                className={`browser-select-option${opt.selected ? ' is-selected' : ''}`}
+                title={opt.label}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  send({ type: 'select_choose', x: selectMenu.x, y: selectMenu.y, index: opt.index })
+                  setSelectMenu(null)
+                  focusIme()
+                }}
+              >
+                {opt.label || ' '}
+              </button>
+            ))}
+          </div>
+        ) : null}
+        {ctxMenu ? (
+          <div
+            className="browser-context-menu"
+            role="menu"
+            aria-label="网页右键菜单"
+            style={{ left: `${ctxMenu.left}px`, top: `${ctxMenu.top}px` }}
+            onMouseDown={(e) => e.stopPropagation()}
+            onContextMenu={(e) => e.preventDefault()}
+          >
+            <button type="button" role="menuitem" className="browser-context-item"
+              onClick={() => { setCtxMenu(null); send({ type: 'back' }) }}>后退</button>
+            <button type="button" role="menuitem" className="browser-context-item"
+              onClick={() => { setCtxMenu(null); send({ type: 'forward' }) }}>前进</button>
+            <button type="button" role="menuitem" className="browser-context-item"
+              onClick={() => { setCtxMenu(null); send({ type: 'reload' }) }}>刷新</button>
+            <div className="browser-context-sep" role="separator" />
+            <button type="button" role="menuitem" className="browser-context-item"
+              onClick={() => { setCtxMenu(null); send({ type: 'key', key: 'a', modifiers: [IS_MAC ? 'cmd' : 'ctrl'] }) }}>全选页面内容</button>
+            <button type="button" role="menuitem" className="browser-context-item"
+              onClick={() => { setCtxMenu(null); send({ type: 'copy' }) }}>复制选中文字</button>
+            <button type="button" role="menuitem" className="browser-context-item"
+              disabled={!state.url}
+              onClick={() => { setCtxMenu(null); copyText(state.url) }}>复制页面地址</button>
+            <div className="browser-context-sep" role="separator" />
+            <button type="button" role="menuitem" className="browser-context-item"
+              disabled={!canOpenExternal}
+              onClick={() => { setCtxMenu(null); openExternal() }}>在系统浏览器中打开</button>
+          </div>
+        ) : null}
         {pick.on && (pick.box || pick.picked.length > 0 || marquee) ? (
           <div className="browser-pick-layer" aria-hidden="true">
             {pick.picked.map((p) => (

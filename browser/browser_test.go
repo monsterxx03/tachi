@@ -2616,6 +2616,119 @@ func TestPickElementsInRect(t *testing.T) {
 	}
 }
 
+// TestPanelSelectDropdown pins the panel's own dropdown for native <select> elements: a panel
+// left-press on a single-line select reports its options instead of dispatching the press (the
+// native popup is browser UI — invisible headless, window-raising in attach mode), choosing an
+// option sets it and fires input/change, and everything else still gets a normal mousePressed.
+func TestPanelSelectDropdown(t *testing.T) {
+	if _, err := findChrome(); err != nil {
+		t.Skip("no local Chrome found")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<!doctype html>
+<html><head><title>SelectTest</title><style>
+  body { margin: 0; }
+  #sel { position: fixed; left: 40px; top: 40px; width: 200px; height: 32px; }
+  #btn { position: fixed; left: 40px; top: 100px; width: 120px; height: 32px; }
+  #multi { position: fixed; left: 40px; top: 160px; width: 120px; height: 80px; }
+</style></head>
+<body>
+  <select id="sel"><option value="a">甲</option><option value="b" selected>乙</option><option value="c" disabled>丙</option></select>
+  <button id="btn" type="button">按钮</button>
+  <select id="multi" multiple><option value="m1">m1</option><option value="m2">m2</option></select>
+  <script>
+    window.__downs = 0;
+    document.addEventListener('mousedown', function() { window.__downs++; });
+    window.__changes = [];
+    document.getElementById('sel').addEventListener('input', function(e) { window.__changes.push('input:' + e.target.value); });
+    document.getElementById('sel').addEventListener('change', function(e) { window.__changes.push('change:' + e.target.value); });
+  </script>
+</body></html>`))
+	}))
+	defer srv.Close()
+
+	m := New(t.TempDir())
+	defer m.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	scoped := WithScope(ctx, "conv-select")
+	m.SetViewScope("conv-select")
+	m.SetViewport(800, 600, 1)
+	if _, err := m.Open(scoped, srv.URL, false); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	pageState := func() (downs int, value string, changes []string) {
+		t.Helper()
+		raw, err := m.Eval(scoped, `JSON.stringify({downs: window.__downs, value: document.getElementById('sel').value, changes: window.__changes})`)
+		if err != nil {
+			t.Fatalf("Eval state: %v", err)
+		}
+		var st struct {
+			Downs   int      `json:"downs"`
+			Value   string   `json:"value"`
+			Changes []string `json:"changes"`
+		}
+		if err := json.Unmarshal([]byte(raw), &st); err != nil {
+			t.Fatalf("parse state %q: %v", raw, err)
+		}
+		return st.Downs, st.Value, st.Changes
+	}
+
+	// 1. A left press on the single-line <select> reports its options and sends no press.
+	info := m.PanelMouseDown(scoped, 100, 56, "left", 1, 1)
+	if info == nil {
+		t.Fatal("PanelMouseDown on <select> = nil, want options")
+	}
+	if len(info.Options) != 3 {
+		t.Fatalf("options = %+v, want 3", info.Options)
+	}
+	if info.Options[1].Label != "乙" || !info.Options[1].Selected || info.Options[2].Label != "丙" || !info.Options[2].Disabled {
+		t.Errorf("unexpected options: %+v", info.Options)
+	}
+	if downs, _, _ := pageState(); downs != 0 {
+		t.Errorf("page saw %d mousedowns, want 0: the press must not be dispatched", downs)
+	}
+
+	// 2. Choosing an option sets it and fires input/change (so framework selects update).
+	if err := m.ChooseSelectOption(scoped, 100, 56, 0); err != nil {
+		t.Fatalf("ChooseSelectOption: %v", err)
+	}
+	_, value, changes := pageState()
+	if value != "a" {
+		t.Errorf("select value = %q, want a", value)
+	}
+	if len(changes) != 2 || changes[0] != "input:a" || changes[1] != "change:a" {
+		t.Errorf("events = %v, want [input:a change:a]", changes)
+	}
+
+	// 3. A disabled option is refused.
+	if err := m.ChooseSelectOption(scoped, 100, 56, 2); err == nil {
+		t.Error("ChooseSelectOption on a disabled option succeeded, want an error")
+	}
+	if _, value, _ := pageState(); value != "a" {
+		t.Errorf("select value changed after refused choose: %q", value)
+	}
+
+	// 4. A non-select target still gets a normal mousePressed.
+	if got := m.PanelMouseDown(scoped, 100, 116, "left", 1, 1); got != nil {
+		t.Errorf("PanelMouseDown on <button> = %+v, want nil", got)
+	}
+	if downs, _, _ := pageState(); downs != 1 {
+		t.Errorf("page saw %d mousedowns after button press, want 1", downs)
+	}
+
+	// 5. A <select multiple> is an inline listbox (rendered in the page), not a popup — it is
+	// not intercepted.
+	if got := m.PanelMouseDown(scoped, 100, 200, "left", 1, 1); got != nil {
+		t.Errorf("PanelMouseDown on <select multiple> = %+v, want nil", got)
+	}
+	if downs, _, _ := pageState(); downs != 2 {
+		t.Errorf("page saw %d mousedowns after multiple-select press, want 2", downs)
+	}
+}
+
 func TestScreencastSurvivesScreenshotAndReopen(t *testing.T) {
 	if _, err := findChrome(); err != nil {
 		t.Skip("no local Chrome found")

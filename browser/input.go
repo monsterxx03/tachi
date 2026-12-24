@@ -32,11 +32,6 @@ func (m *Manager) MouseMoveButtonsContext(ctx context.Context, x, y float64, but
 	m.withPage(func(p *Page) { p.mouseMoveButtonsCtx(ctx, x, y, buttons) })
 }
 
-// MouseDownAtContext dispatches a mouse press at (x, y) that cancels if ctx ends.
-func (m *Manager) MouseDownAtContext(ctx context.Context, x, y float64, button string, clickCount, buttons int) {
-	m.withPage(func(p *Page) { p.mouseButtonFullCtx(ctx, "mousePressed", x, y, button, clickCount, buttons) })
-}
-
 // MouseUpAtContext dispatches a mouse release at (x, y) that cancels if ctx ends.
 func (m *Manager) MouseUpAtContext(ctx context.Context, x, y float64, button string, clickCount, buttons int) {
 	m.withPage(func(p *Page) { p.mouseButtonFullCtx(ctx, "mouseReleased", x, y, button, clickCount, buttons) })
