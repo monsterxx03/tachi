@@ -218,22 +218,68 @@ func snapshotWindow(ctx context.Context, win computer.Window, mode string, full 
 	return snapshotTreeOutput(win, wt, full), nil
 }
 
-// settleAfterActions waits for the window's UI to go quiet after an action sequence, before
-// a trailing snapshot. 指纹连续两次采样一致（约 300ms 没变）就返回，最多 2.5 秒。
-func settleAfterActions(ctx context.Context, win computer.Window) {
+// windowProbeState 同时记录辅助功能树指纹与窗口 64×36 灰度像素网格：
+// 标准软件的文字/按钮变化由树指纹兜住，画布、动画、图片加载或自绘界面则靠像素变化兜住。
+type windowProbeState struct {
+	hasTree  bool
+	treeHash uint64
+	visual   []byte
+}
+
+func sampleWindowState(win computer.Window) (windowProbeState, error) {
+	var st windowProbeState
+	var treeErr, visErr error
+	if h, err := computer.WindowFingerprint(win); err == nil {
+		st.hasTree = true
+		st.treeHash = h
+	} else {
+		treeErr = err
+	}
+	if grid, err := computer.WindowVisualGrid(win.ID); err == nil && len(grid) > 0 {
+		st.visual = grid
+	} else {
+		visErr = err
+	}
+	if !st.hasTree && len(st.visual) == 0 {
+		if treeErr != nil {
+			return st, treeErr
+		}
+		return st, visErr
+	}
+	return st, nil
+}
+
+func windowStateChanged(prev, cur windowProbeState) bool {
+	if prev.hasTree && cur.hasTree && prev.treeHash != cur.treeHash {
+		return true
+	}
+	if len(prev.visual) > 0 && len(cur.visual) > 0 && computer.VisualDiff(prev.visual, cur.visual).Changed {
+		return true
+	}
+	return false
+}
+
+// settleAfterActions waits for the window's UI (both accessibility tree and rendered pixels)
+// to finish updating after an action sequence, before a trailing snapshot.
+func settleAfterActions(ctx context.Context, win computer.Window, before *windowProbeState) {
 	// 动作做完后，末尾自动快照前先等界面「反应完」：
-	//   阶段一：等它开始变（最多 1s）——网络慢时 UI 可能 0.5–1s 才开始变，太早采样会以为
-	//           没变化而提前截图；模型原来就是靠手动加 wait 1.5s 补这个的。
-	//   阶段二：一旦变了，再等连续两次采样一致（约 300ms 安静）或总时长到 3s。
-	// 指纹读失败（权限/应用异常）就只睡 250ms。
-	const (
-		maxWait         = 3 * time.Second
-		step            = 150 * time.Millisecond
-		firstChangeWait = time.Second
-		quietTicks      = 2
-	)
+	//   阶段一：如果动作前已经采过基准（before）且现在已经变了，直接进入稳定判定；否则等它
+	//           开始变（最多 1s）——网络慢时 UI 可能 0.5–1s 才开始变，太早采样会以为没变化。
+	//   阶段二：一旦变了，再等树指纹与像素画面连续两次采样都稳定（约 300ms 安静）或总时长到 3s。
+	// 两者都读失败（权限/应用异常）就只睡 250ms。
+	settleWithProbe(ctx, win, before, sampleWindowState, 150*time.Millisecond, time.Second, 3*time.Second, 2)
+}
+
+func settleWithProbe(
+	ctx context.Context,
+	win computer.Window,
+	before *windowProbeState,
+	probe func(computer.Window) (windowProbeState, error),
+	step, firstChangeWait, maxWait time.Duration,
+	quietTicks int,
+) {
 	start := time.Now()
-	prev, err := computer.WindowFingerprint(win)
+	prev, err := probe(win)
 	if err != nil {
 		select {
 		case <-ctx.Done():
@@ -241,7 +287,7 @@ func settleAfterActions(ctx context.Context, win computer.Window) {
 		}
 		return
 	}
-	changed := false
+	changed := before != nil && windowStateChanged(*before, prev)
 	stable := 0
 	for time.Since(start) < maxWait {
 		select {
@@ -249,16 +295,16 @@ func settleAfterActions(ctx context.Context, win computer.Window) {
 			return
 		case <-time.After(step):
 		}
-		cur, ferr := computer.WindowFingerprint(win)
+		cur, ferr := probe(win)
 		if ferr != nil {
 			return
 		}
-		if cur == prev {
-			stable++
-		} else {
+		if windowStateChanged(prev, cur) {
 			prev = cur
 			changed = true
 			stable = 0
+		} else {
+			stable++
 		}
 		if changed {
 			if stable >= quietTicks {
@@ -628,6 +674,15 @@ func (t ComputerActTool) ExecuteContext(ctx context.Context, args string) (strin
 	}
 	defer computer.EndOperation()
 
+	// 需要末尾自动快照时，在动手前采一份基准状态（树指纹 + 像素格）：快速响应的界面在动作
+	// 结束瞬间就已经变完了，有了动手前的基准就不必白等 1 秒才进入安静期判定。
+	var beforeSnap *windowProbeState
+	if snapMode != "" && len(in.Actions) > 0 {
+		if st, serr := sampleWindowState(*win); serr == nil {
+			beforeSnap = &st
+		}
+	}
+
 	var b strings.Builder
 	for i, a := range in.Actions {
 		// 暂停时在这里等：继续 → 往下走；停止 → ErrStopped。
@@ -651,7 +706,7 @@ func (t ComputerActTool) ExecuteContext(ctx context.Context, args string) (strin
 	}
 	if snapMode != "" {
 		// 末尾自动快照：先等界面安静（省掉模型手动 wait），再读一张——一次调用 = 动作 + 验证。
-		settleAfterActions(ctx, *win)
+		settleAfterActions(ctx, *win, beforeSnap)
 		out, serr := snapshotWindow(ctx, *win, snapMode, false)
 		if serr != nil {
 			fmt.Fprintf(&b, "\nThe actions ran, but the trailing snapshot failed: %v\n", serr)
@@ -790,15 +845,31 @@ func actionWaitUntilChange(ctx context.Context, win computer.Window, a computerA
 	if timeout > computerWaitChangeMaxSeconds {
 		timeout = computerWaitChangeMaxSeconds
 	}
-	return waitForChange(ctx, win, time.Duration(timeout*float64(time.Second)), computer.WindowFingerprint)
+	return waitForWindowChange(ctx, win, time.Duration(timeout*float64(time.Second)), sampleWindowState)
 }
 
 // waitForChange 轮询窗口的树指纹，一变就返回；超时返回「没看到变化」。
 func waitForChange(ctx context.Context, win computer.Window, timeout time.Duration, fp func(computer.Window) (uint64, error)) (string, error) {
+	return waitForWindowChange(ctx, win, timeout, func(w computer.Window) (windowProbeState, error) {
+		h, err := fp(w)
+		if err != nil {
+			return windowProbeState{}, err
+		}
+		return windowProbeState{hasTree: true, treeHash: h}, nil
+	})
+}
+
+// waitForWindowChange 同时盯着窗口的树指纹与像素变化，任意一个变了就立刻返回。
+func waitForWindowChange(
+	ctx context.Context,
+	win computer.Window,
+	timeout time.Duration,
+	probe func(computer.Window) (windowProbeState, error),
+) (string, error) {
 	start := time.Now()
-	base, err := fp(win)
+	base, err := probe(win)
 	if err != nil {
-		// 读不到树（权限/应用异常）就没法盯变化：退化成睡完这段时间并说出来。
+		// 树与画面都读不到（权限/应用异常）就没法盯变化：退化成睡完这段时间并说出来。
 		select {
 		case <-ctx.Done():
 			return "", ctx.Err()
@@ -812,11 +883,11 @@ func waitForChange(ctx context.Context, win computer.Window, timeout time.Durati
 			return "", ctx.Err()
 		case <-time.After(computerWaitChangeStep):
 		}
-		cur, ferr := fp(win)
+		cur, ferr := probe(win)
 		if ferr != nil {
 			return fmt.Sprintf("waited %.1fs; could not watch this window for changes: %v", time.Since(start).Seconds(), ferr), nil
 		}
-		if cur != base {
+		if windowStateChanged(base, cur) {
 			return fmt.Sprintf("UI changed after %.1fs", time.Since(start).Seconds()), nil
 		}
 		if time.Since(start) >= timeout {

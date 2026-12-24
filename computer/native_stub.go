@@ -55,3 +55,4 @@ func nativeVirtualDisplayBounds(uint32) Bounds                { return Bounds{} 
 
 func nativeDisplayCaptureAvailable() bool                            { return false }
 func nativeCaptureDisplayJPEG(uint32, int, int, int) ([]byte, error) { return nil, ErrUnsupported }
+func nativeCaptureWindowLuma(uint32, int, int) ([]byte, error)       { return nil, ErrUnsupported }

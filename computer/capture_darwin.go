@@ -103,12 +103,23 @@ static int reach_wait(tachi_reach *r, void **obj, void **err) {
 static SCContentFilter *g_capture_filter = NULL;
 static uint32_t g_capture_display = 0;
 
+static SCContentFilter *g_win_filter = NULL;
+static uint32_t g_win_id = 0;
+
 static void tachi_capture_reset_filter(void) {
     if (g_capture_filter) {
         [g_capture_filter release];
         g_capture_filter = NULL;
     }
     g_capture_display = 0;
+}
+
+static void tachi_win_capture_reset_filter(void) {
+    if (g_win_filter) {
+        [g_win_filter release];
+        g_win_filter = NULL;
+    }
+    g_win_id = 0;
 }
 
 static int32_t tachi_display_capture_available(void) {
@@ -156,6 +167,136 @@ static SCContentFilter *tachi_capture_filter_for(uint32_t displayID) {
         return g_capture_filter;
     }
     return NULL;
+}
+
+// tachi_win_capture_filter_for 取（必要时建）单个 windowID 的独立 SCContentFilter；
+// 抓单个窗口本身（不含菜单栏、浮条或其它窗口），即使窗口在虚拟屏上或被遮挡也能抓到。
+static SCContentFilter *tachi_win_capture_filter_for(uint32_t windowID) {
+    if (@available(macOS 14.0, *)) {
+        if (g_win_filter && g_win_id == windowID) return g_win_filter;
+        tachi_win_capture_reset_filter();
+        tachi_reach *r = reach_new();
+        if (!r) return NULL;
+        [SCShareableContent getShareableContentExcludingDesktopWindows:NO
+                                                     onScreenWindowsOnly:NO
+                                                       completionHandler:^(SCShareableContent *content, NSError *error) {
+            (void)error;
+            pthread_mutex_lock(&r->mu);
+            if (!r->abandoned) {
+                r->obj = content ? (void *)[content retain] : NULL;
+                r->done = 1;
+                pthread_cond_broadcast(&r->cv);
+            }
+            pthread_mutex_unlock(&r->mu);
+            reach_release(r);
+        }];
+        void *obj = NULL;
+        if (!reach_wait(r, &obj, NULL)) return NULL;
+        SCShareableContent *got = (SCShareableContent *)obj;
+        if (!got) return NULL;
+        SCWindow *target = nil;
+        for (SCWindow *w in [got windows]) {
+            if ([w windowID] == windowID) { target = w; break; }
+        }
+        if (target) {
+            g_win_filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:target];
+            g_win_id = windowID;
+        }
+        [got release];
+        return g_win_filter;
+    }
+    return NULL;
+}
+
+// tachi_capture_window_luma 把单个窗口缩到 width×height 的 8 位灰度格写入 outBuf（长度需 >= width*height）。
+// 不编码 PNG/JPEG、不写临时文件，只用来做像素变化对比。成功返回 1，失败返回 0。
+static int32_t tachi_capture_window_luma(uint32_t windowID, int width, int height,
+                                         unsigned char *outBuf, char *errbuf, size_t errlen) {
+    if (errbuf && errlen) errbuf[0] = 0;
+    if (!outBuf || width <= 0 || height <= 0) {
+        if (errbuf) snprintf(errbuf, errlen, "invalid luma buffer");
+        return 0;
+    }
+    if (!tachi_display_capture_available()) {
+        if (errbuf) snprintf(errbuf, errlen, "window visual capture needs macOS 14 or newer");
+        return 0;
+    }
+    if (@available(macOS 14.0, *)) {
+        NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+        SCContentFilter *filter = tachi_win_capture_filter_for(windowID);
+        if (!filter) {
+            if (errbuf) snprintf(errbuf, errlen, "window %u not found for capture", windowID);
+            [pool drain];
+            return 0;
+        }
+        SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
+        cfg.width = (size_t)width;
+        cfg.height = (size_t)height;
+        cfg.showsCursor = NO;
+        cfg.scalesToFit = YES;
+        if ([cfg respondsToSelector:@selector(setIgnoreShadowsSingleWindow:)]) {
+            cfg.ignoreShadowsSingleWindow = YES;
+        }
+
+        tachi_reach *r = reach_new();
+        if (!r) {
+            [cfg release];
+            [pool drain];
+            return 0;
+        }
+        [SCScreenshotManager captureImageWithFilter:filter
+                                      configuration:cfg
+                                  completionHandler:^(CGImageRef img, NSError *error) {
+            pthread_mutex_lock(&r->mu);
+            if (!r->abandoned) {
+                if (img) r->obj = (void *)CGImageRetain(img);
+                if (error) r->err = (void *)[error retain];
+                r->done = 1;
+                pthread_cond_broadcast(&r->cv);
+            }
+            pthread_mutex_unlock(&r->mu);
+            reach_release(r);
+        }];
+        void *obj = NULL;
+        void *errObj = NULL;
+        int done = reach_wait(r, &obj, &errObj);
+        [cfg release];
+        CGImageRef image = (CGImageRef)obj;
+        NSError *capErr = (NSError *)errObj;
+        if (!done || !image) {
+            if (capErr) {
+                if (errbuf) snprintf(errbuf, errlen, "%s", [[capErr localizedDescription] UTF8String]);
+                [capErr release];
+            } else if (!done) {
+                if (errbuf) snprintf(errbuf, errlen, "window capture timed out");
+            } else if (errbuf) {
+                snprintf(errbuf, errlen, "window capture returned no image");
+            }
+            if (image) CGImageRelease(image);
+            tachi_win_capture_reset_filter();
+            [pool drain];
+            return 0;
+        }
+        if (capErr) [capErr release];
+
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceGray();
+        CGContextRef ctx = cs ? CGBitmapContextCreate(outBuf, (size_t)width, (size_t)height,
+                                                      8, (size_t)width, cs, (CGBitmapInfo)kCGImageAlphaNone) : NULL;
+        if (cs) CGColorSpaceRelease(cs);
+        if (!ctx) {
+            CGImageRelease(image);
+            if (errbuf) snprintf(errbuf, errlen, "could not create grayscale context");
+            [pool drain];
+            return 0;
+        }
+        CGContextSetInterpolationQuality(ctx, kCGInterpolationLow);
+        CGContextDrawImage(ctx, CGRectMake(0, 0, (CGFloat)width, (CGFloat)height), image);
+        CGContextRelease(ctx);
+        CGImageRelease(image);
+        [pool drain];
+        return 1;
+    }
+    return 0;
 }
 
 // tachi_capture_display_jpeg 拍一帧 displayID 的 JPEG（width×height，quality 1-100）。
@@ -281,12 +422,34 @@ import (
 	"sync"
 )
 
-// captureMu 串行化 SCK 调用：C 侧的 filter 缓存是进程级静态，而一个进程同一时刻最多也就
-// 一条采集流在跑。
-var captureMu sync.Mutex
+// captureMu 串行化显示器的 SCK 调用，winCaptureMu 串行化单窗口像素网格探测：
+// 两边各自缓存 filter，互不阻塞（右侧「电脑画面」直播时不会卡住动作后的刷新等待）。
+var (
+	captureMu    sync.Mutex
+	winCaptureMu sync.Mutex
+)
 
 func nativeDisplayCaptureAvailable() bool {
 	return C.tachi_display_capture_available() != 0
+}
+
+func nativeCaptureWindowLuma(windowID uint32, width, height int) ([]byte, error) {
+	winCaptureMu.Lock()
+	defer winCaptureMu.Unlock()
+	buf := make([]byte, width*height)
+	var errbuf [256]C.char
+	ok := C.tachi_capture_window_luma(
+		C.uint32_t(windowID), C.int(width), C.int(height),
+		(*C.uchar)(&buf[0]), &errbuf[0], C.size_t(len(errbuf)),
+	)
+	if ok == 0 {
+		msg := C.GoString(&errbuf[0])
+		if msg == "" {
+			msg = "window visual capture failed"
+		}
+		return nil, errors.New(msg)
+	}
+	return buf, nil
 }
 
 func nativeCaptureDisplayJPEG(displayID uint32, width, height, quality int) ([]byte, error) {

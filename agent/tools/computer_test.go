@@ -308,6 +308,71 @@ func TestWaitForChangeFallsBackWhenItCannotRead(t *testing.T) {
 	}
 }
 
+func makeLumaGrid(val byte) []byte {
+	g := make([]byte, computer.VisualGridWidth*computer.VisualGridHeight)
+	for i := range g {
+		g[i] = val
+	}
+	return g
+}
+
+func TestWaitForWindowChangeDetectsPixelChangeWithStaticTree(t *testing.T) {
+	// 画布/游戏场景：辅助功能树指纹一直不变，但窗口像素变了——必须能感知到。
+	calls := 0
+	probe := func(computer.Window) (windowProbeState, error) {
+		calls++
+		g := makeLumaGrid(100)
+		if calls >= 3 {
+			for i := 0; i < computer.VisualMinChangedCells+2; i++ {
+				g[50+i] = 180
+			}
+		}
+		return windowProbeState{hasTree: true, treeHash: 42, visual: g}, nil
+	}
+	out, err := waitForWindowChange(context.Background(), computer.Window{ID: 1}, 2*time.Second, probe)
+	if err != nil {
+		t.Fatalf("waitForWindowChange: %v", err)
+	}
+	if !strings.Contains(out, "UI changed") {
+		t.Errorf("out = %q, want pixel change detection", out)
+	}
+}
+
+func TestSettleWithProbeWaitsForPixelAnimationToSettle(t *testing.T) {
+	// 模拟动作后画面还在连续刷新（前 3 次像素在变，后 2 次静止）：
+	// settleWithProbe 应等到动画停下且连续 2 次静止才返回。
+	before := windowProbeState{hasTree: true, treeHash: 1, visual: makeLumaGrid(20)}
+	frames := []byte{60, 100, 140, 140, 140}
+	idx := 0
+	probe := func(computer.Window) (windowProbeState, error) {
+		v := frames[len(frames)-1]
+		if idx < len(frames) {
+			v = frames[idx]
+		}
+		idx++
+		return windowProbeState{hasTree: true, treeHash: 1, visual: makeLumaGrid(v)}, nil
+	}
+	settleWithProbe(context.Background(), computer.Window{ID: 1}, &before, probe,
+		10*time.Millisecond, 200*time.Millisecond, time.Second, 2)
+	if idx < 5 {
+		t.Errorf("probe called %d times, want >= 5 (wait for animation to finish + 2 quiet ticks)", idx)
+	}
+}
+
+func TestSettleWithProbeSkipsFirstChangeWaitWhenBeforeAlreadyChanged(t *testing.T) {
+	// 快速响应的界面：动作结束瞬间画面就已经和动手前不同了，不需要白等 firstChangeWait，
+	// 只要确认 2 次安静采样就立刻返回。
+	before := windowProbeState{hasTree: true, treeHash: 1, visual: makeLumaGrid(20)}
+	after := windowProbeState{hasTree: true, treeHash: 1, visual: makeLumaGrid(120)}
+	probe := func(computer.Window) (windowProbeState, error) { return after, nil }
+	start := time.Now()
+	settleWithProbe(context.Background(), computer.Window{ID: 1}, &before, probe,
+		10*time.Millisecond, 500*time.Millisecond, time.Second, 2)
+	if elapsed := time.Since(start); elapsed >= 250*time.Millisecond {
+		t.Errorf("elapsed = %v, should not have waited for firstChangeWait when before already changed", elapsed)
+	}
+}
+
 func TestBackgroundOnlyRefusesForegroundActions(t *testing.T) {
 	win := computer.Window{ID: 1, PID: 12345, App: "Notes", Width: 400, Height: 300}
 	f := 10.0
