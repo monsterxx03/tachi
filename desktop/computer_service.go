@@ -18,6 +18,7 @@ const (
 
 // ComputerBarStateVO 是状态浮条要画的一帧：正在操作谁、哪一步、是否被暂停，以及急停键。
 type ComputerBarStateVO struct {
+	Mode             bool   `json:"mode"`
 	Active           bool   `json:"active"`
 	Lingering        bool   `json:"lingering"`
 	App              string `json:"app"`
@@ -31,9 +32,18 @@ type ComputerBarStateVO struct {
 	OnVirtualDisplay bool   `json:"onVirtualDisplay"`
 }
 
+// EnterComputerModeResultVO 是进入「电脑模式」的检查结果：权限齐就直接进入，缺哪项就指明哪项。
+type EnterComputerModeResultVO struct {
+	OK                   bool   `json:"ok"`
+	Message              string `json:"message,omitempty"`
+	MissingAccessibility bool   `json:"missingAccessibility,omitempty"`
+	MissingScreenCapture bool   `json:"missingScreenCapture,omitempty"`
+}
+
 func computerStateVO(st computer.State) ComputerBarStateVO {
 	onVirtual := computer.WindowOnVirtualDisplay(st.Window) || computer.VirtualDisplayOccupied()
 	return ComputerBarStateVO{
+		Mode:             st.Mode,
 		Active:           st.Active,
 		Lingering:        st.Lingering,
 		App:              st.App,
@@ -58,6 +68,95 @@ func (s *ComputerService) Pause()                    { computer.Pause("你点了
 func (s *ComputerService) Resume()                   { computer.Resume() }
 func (s *ComputerService) Stop()                     { computer.Stop() }
 func (s *ComputerService) Correct(text string)       { computer.Correct(text) }
+
+// EnterMode checks platform support and macOS permissions, then puts the current session into
+// 「电脑模式」 so the bottom floating bar appears immediately and turns use the focused
+// computer-use tool set.
+func (s *ComputerService) EnterMode() EnterComputerModeResultVO {
+	if s.desk == nil || !computer.Available() {
+		return EnterComputerModeResultVO{OK: false, Message: "当前设备不支持电脑模式（仅 macOS 桌面端可用）"}
+	}
+	st := computer.Status()
+	if !st.Accessibility || !st.ScreenCapture {
+		var msg string
+		switch {
+		case !st.Accessibility && !st.ScreenCapture:
+			msg = "进入电脑模式前，需要先授权「辅助功能」和「屏幕录制」"
+		case !st.Accessibility:
+			msg = "进入电脑模式前，需要先授权「辅助功能」"
+		default:
+			msg = "进入电脑模式前，需要先授权「屏幕录制」"
+		}
+		return EnterComputerModeResultVO{
+			OK:                   false,
+			Message:              msg,
+			MissingAccessibility: !st.Accessibility,
+			MissingScreenCapture: !st.ScreenCapture,
+		}
+	}
+	sid := s.desk.currentID()
+	if sid == "" {
+		return EnterComputerModeResultVO{OK: false, Message: "请先打开一个会话"}
+	}
+	s.desk.enterComputerMode(sid)
+	return EnterComputerModeResultVO{OK: true}
+}
+
+// ExitMode leaves 「电脑模式」: stops any running computer action, brings stranded virtual-screen
+// windows back to the main screen, closes the computer-view panel, and hides the floating bar.
+func (s *ComputerService) ExitMode() {
+	if s.desk == nil {
+		computer.SetMode(false)
+		return
+	}
+	s.desk.exitComputerMode()
+}
+
+func (d *desktopApp) isComputerModeSession(id string) bool {
+	if id == "" {
+		return false
+	}
+	d.mu.Lock()
+	on := d.computerModeSession == id
+	d.mu.Unlock()
+	return on
+}
+
+func (d *desktopApp) enterComputerMode(id string) {
+	d.mu.Lock()
+	d.computerModeSession = id
+	d.mu.Unlock()
+	computer.SetMode(true)
+	if d.refreshComputerBar != nil {
+		d.refreshComputerBar()
+	}
+}
+
+func (d *desktopApp) exitComputerMode() {
+	d.mu.Lock()
+	d.computerModeSession = ""
+	d.mu.Unlock()
+	computer.SetMode(false)
+	for _, w := range computer.VirtualDisplayWindows() {
+		_, _ = computer.MoveWindowFromVirtualDisplay(w)
+	}
+	if d.hasUI() {
+		d.emit(uiCloseComputerViewEventName, nil)
+	}
+	if d.refreshComputerBar != nil {
+		d.refreshComputerBar()
+	}
+}
+
+func (d *desktopApp) exitComputerModeOnSwitch(nextID string) {
+	d.mu.Lock()
+	was := d.computerModeSession
+	d.mu.Unlock()
+	if was == "" || was == nextID {
+		return
+	}
+	d.exitComputerMode()
+}
 
 // SwitchToBackground turns on background-only mode immediately (and persists it to config),
 // moves the currently operated window onto the virtual desktop, brings Tachi's main window

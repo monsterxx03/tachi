@@ -177,17 +177,20 @@ func (u *computerUI) apply(st computer.State) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.desk.emit(computerBarEventName, computerStateVO(st))
-	// 浮条与主窗口避让都按「活跃期」（Active 或余辉 Lingering）来，不按单次工具调用：
-	// 模型一步一个 ComputerAct 时，中间夹着思考和截图——按调用开关会每 1~2 秒闪一次，
-	// 主窗口还会跟着反复最小化/还原。
-	if st.Active || st.Lingering {
+	// 浮条在「电脑模式开启」或「活跃期」（Active / Lingering）都显示；
+	// 主窗口避让只在真正动手或余辉期触发，待命时把主窗口还原方便用户继续输入。
+	if st.Mode || st.Active || st.Lingering {
 		// 右侧「电脑画面」面板开着时，状态/按钮/纠正都在面板自己的顶栏上——不再另弹一条浮条。
 		if u.viewPanelActive() {
 			if u.shown {
 				u.bar.Hide()
 				u.shown = false
 			}
-			u.avoid(st.Window)
+			if st.Active || st.Lingering {
+				u.avoid(st.Window)
+			} else {
+				u.restore()
+			}
 			return
 		}
 		w, h := barSizeFor(st)
@@ -198,7 +201,11 @@ func (u *computerUI) apply(st computer.State) {
 		} else if u.barW != w || u.barH != h {
 			u.placeSize(w, h)
 		}
-		u.avoid(st.Window)
+		if st.Active || st.Lingering {
+			u.avoid(st.Window)
+		} else {
+			u.restore()
+		}
 		return
 	}
 	if u.shown {

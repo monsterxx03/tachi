@@ -520,8 +520,9 @@ func (a *AIAgent) buildReminderCollectorFrom(sysCfg SystemReminderConfig) {
 		}
 		a.browserStateReminder = &systemreminder.BrowserStateReminder{
 			Provider: provider,
-			Enabled: func() bool {
-				return a.Config.FullConfig != nil && a.Config.FullConfig.Browser.Enabled
+			EnabledCtx: func(ctx context.Context) bool {
+				return a.Config.FullConfig != nil && a.Config.FullConfig.Browser.Enabled &&
+					toolViewFrom(ctx).admits(tools.ToolNameBrowserOpen)
 			},
 		}
 		reminders = append(reminders, a.browserStateReminder)

@@ -32,6 +32,7 @@ export type {
     CronTurnEvent,
     DirListingVO,
     DroppedFileVO,
+    EnterComputerModeResultVO,
     FileChangeVO,
     FileDiffVO,
     FileDropEvent,

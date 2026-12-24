@@ -81,6 +81,9 @@ func (d *desktopApp) followCompaction(id string) string {
 	if d.activeID == id {
 		d.activeID = next
 	}
+	if d.computerModeSession == id {
+		d.computerModeSession = next
+	}
 	d.mu.Unlock()
 
 	if loser != nil {

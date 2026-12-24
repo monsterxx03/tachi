@@ -70,7 +70,7 @@ export function ComputerCard() {
       {st && st.supported ? (
         <>
           <div className="set-note">
-            上面两个开关只是让模型看到这组工具；真动手之前，macOS 还要求这两项权限。
+            在聊天框底部点「电脑模式」即可开启；首次使用前，macOS 需要授予下面两项权限。
             授权归这个应用，改完升级不用再来一次。
           </div>
           <div className="computer-card-rows">

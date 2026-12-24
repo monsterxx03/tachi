@@ -78,10 +78,11 @@ func (a *AIAgent) checkComputerPermission(ctx context.Context, tc llm.ToolCall, 
 	if tc.Function.Name != tools.ToolNameComputerSnapshot && tc.Function.Name != tools.ToolNameComputerAct {
 		return tools.ToolResult{}, false, nil
 	}
-	// A call to a tool that is not registered is not ours to ask about: the invoke below
-	// will report 「unknown tool」. Asking a user to approve an app for a call that cannot
-	// run would be a card with no consequence.
-	if a.Config.ToolRegistry == nil || a.Config.ToolRegistry.GetTool(tc.Function.Name) == nil {
+	// A call to a tool that is not visible in this run (neither registered nor attached as
+	// a run-scoped Computer Mode extra) is not ours to ask about: the invoke below will
+	// report 「unknown tool」. Asking a user to approve an app for a call that cannot run
+	// would be a card with no consequence.
+	if a.Config.ToolRegistry == nil || !a.resolve(ctx).visible(tc.Function.Name) {
 		return tools.ToolResult{}, false, nil
 	}
 	var in struct {

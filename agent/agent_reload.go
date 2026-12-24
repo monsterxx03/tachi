@@ -108,16 +108,6 @@ func (a *AIAgent) ReloadTools() error {
 			a.UnregisterTool(name)
 		}
 	}
-	// Computer-use tools: same rule as the browser ones — RegisterTools only adds what the
-	// config justifies, so a live session whose switch turns off (or a frontend that cannot
-	// drive the desktop) must lose them explicitly.
-	if !a.Frontend.ComputerToolsEnabled || cfg == nil || !cfg.Computer.Enabled {
-		a.UnregisterTool(tools.ToolNameComputerListWindows)
-		a.UnregisterTool(tools.ToolNameComputerSnapshot)
-		a.UnregisterTool(tools.ToolNameComputerAct)
-		a.UnregisterTool(tools.ToolNameComputerHandoff)
-		a.UnregisterTool(tools.ToolNameComputerLaunchApp)
-	}
 	a.applyAskUserGating()
 	a.applyNotifyGating()
 	return nil

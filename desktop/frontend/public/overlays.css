@@ -218,6 +218,69 @@
 .tasks-btn:hover,
 .tasks-btn:focus-visible { background: var(--hover); color: var(--text); opacity: 1; }
 .tasks-btn:active { transform: scale(0.95); }
+
+.computer-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-dim);
+  opacity: 0.78;
+  font-size: var(--fs-micro);
+  padding: 3px 7px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s var(--ease), color 0.14s var(--ease), border-color 0.14s var(--ease), opacity 0.14s var(--ease), transform 0.08s var(--ease);
+}
+.computer-mode-btn:hover,
+.computer-mode-btn:focus-visible { background: var(--hover); color: var(--text); opacity: 1; }
+.computer-mode-btn:active { transform: scale(0.95); }
+.computer-mode-btn:disabled { opacity: 0.4; cursor: default; }
+.computer-mode-btn.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-line-soft);
+  color: var(--accent-strong);
+  opacity: 1;
+  font-weight: 560;
+}
+.computer-mode-btn.is-active:hover {
+  background: var(--accent-tint-a);
+}
+.computer-mode-ico { display: inline-flex; align-items: center; }
+
+.computer-perm-popover {
+  position: absolute;
+  z-index: 90;
+  width: 300px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-2);
+  background: var(--surface-glass);
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  box-shadow: var(--shadow-lg);
+  color: var(--text);
+  font-size: var(--fs-label);
+}
+.computer-perm-title { font-weight: 600; margin-bottom: 6px; }
+.computer-perm-msg { color: var(--text-dim); line-height: 1.45; margin-bottom: 10px; }
+.computer-perm-actions { display: flex; flex-direction: column; gap: 6px; }
+.computer-perm-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.computer-perm-foot {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
 .tasks-btn.is-active { color: var(--accent-2); opacity: 1; }
 /* 有后台任务在跑时图标慢慢呼吸（不抢眼，只让余光知道还没完）——和 .process-dot 是同一种「还在跑」语言，
    但节奏更缓：这个图标是一个常驻入口，不是某条消息上的进度点。 */

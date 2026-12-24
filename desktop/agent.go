@@ -237,6 +237,10 @@ type desktopApp struct {
 	// caller already holds mu.
 	activeID string
 
+	// computerModeSession is the session currently in 「电脑模式」 ("" when off).
+	// Switching to another session automatically exits Computer Mode. Guarded by mu.
+	computerModeSession string
+
 	// mobile is the LAN interface the phone app connects to (mobile.go): the same
 	// conversations, a third screen. nil = the interface is off. It is replaced by
 	// startMobile/stopMobile and read by every event path that asks "is anyone listening?".

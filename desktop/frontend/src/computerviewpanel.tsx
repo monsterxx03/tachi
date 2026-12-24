@@ -234,6 +234,15 @@ export function ComputerViewPanel({ width, onResizeCommit, onClose }: Props) {
     }
   }, [])
 
+  const exitMode = useCallback(async () => {
+    setBusy('Exit')
+    try {
+      await ComputerService.ExitMode()
+    } finally {
+      setBusy('')
+    }
+  }, [])
+
   const sendCorrection = useCallback(async () => {
     const text = note.trim()
     if (!text) return
@@ -279,6 +288,16 @@ export function ComputerViewPanel({ width, onResizeCommit, onClose }: Props) {
               onClick={() => { void switchToForeground() }}
             >
               {busy === 'Foreground' ? '切换中…' : '切前台'}
+            </button>
+          ) : null}
+          {bar?.mode ? (
+            <button
+              className="btn"
+              disabled={!!busy}
+              title="退出电脑模式，恢复常规对话工具"
+              onClick={() => { void exitMode() }}
+            >
+              退出模式
             </button>
           ) : null}
           <button

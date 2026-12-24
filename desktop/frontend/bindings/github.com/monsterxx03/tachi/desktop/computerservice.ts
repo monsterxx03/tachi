@@ -18,6 +18,23 @@ export function Correct(text: string): $CancellablePromise<void> {
     return $Call.ByID(3412456194, text);
 }
 
+/**
+ * EnterMode checks platform support and macOS permissions, then puts the current session into
+ * 「电脑模式」 so the bottom floating bar appears immediately and turns use the focused
+ * computer-use tool set.
+ */
+export function EnterMode(): $CancellablePromise<$models.EnterComputerModeResultVO> {
+    return $Call.ByID(1629288505);
+}
+
+/**
+ * ExitMode leaves 「电脑模式」: stops any running computer action, brings stranded virtual-screen
+ * windows back to the main screen, closes the computer-view panel, and hides the floating bar.
+ */
+export function ExitMode(): $CancellablePromise<void> {
+    return $Call.ByID(2700095655);
+}
+
 export function Pause(): $CancellablePromise<void> {
     return $Call.ByID(2722470654);
 }

@@ -197,3 +197,65 @@ func TestClearSessionDropsComputerApprovals(t *testing.T) {
 		t.Error("a new conversation must ask again")
 	}
 }
+
+func TestComputerModeToolViewHidesBrowserAndBash(t *testing.T) {
+	a := computerGateAgent(t)
+	a.Frontend.BrowserToolsEnabled = true
+	a.Config.FullConfig.Browser.Enabled = true
+	a.RegisterTools()
+
+	// 常规模式下不注册电脑操作工具，浏览器与命令行正常可见。
+	if a.resolve(t.Context()).visible(tools.ToolNameComputerAct) {
+		t.Fatal("normal mode must not expose computer-use tools")
+	}
+	if !a.resolve(t.Context()).visible(tools.ToolNameBrowserOpen) || !a.resolve(t.Context()).visible(tools.ToolNameBash) {
+		t.Fatal("normal mode should keep browser and bash tools")
+	}
+
+	// 电脑模式的 run view：只保留电脑操作 + Read/Write/AskUser/SendFile，屏蔽浏览器与命令行。
+	view := buildToolView(applyRunOptions([]RunOption{
+		WithToolSet(tools.ToolNameRead, tools.ToolNameWrite, tools.ToolNameAskUser, tools.ToolNameNotifyUser),
+		WithExtraTools(
+			tools.ComputerListWindowsTool{},
+			tools.ComputerSnapshotTool{},
+			tools.ComputerActTool{},
+			tools.ComputerHandoffTool{},
+			tools.ComputerLaunchAppTool{},
+			tools.NewSendFileTool(),
+		),
+	}))
+	ctx := withToolView(t.Context(), view)
+	r := a.resolve(ctx)
+	for _, want := range []string{
+		tools.ToolNameComputerListWindows,
+		tools.ToolNameComputerSnapshot,
+		tools.ToolNameComputerAct,
+		tools.ToolNameComputerHandoff,
+		tools.ToolNameComputerLaunchApp,
+		tools.ToolNameRead,
+		tools.ToolNameWrite,
+		tools.ToolNameAskUser,
+		tools.ToolNameSendFile,
+	} {
+		if !r.visible(want) {
+			t.Errorf("computer mode should expose %s", want)
+		}
+	}
+	for _, hide := range []string{
+		tools.ToolNameBrowserOpen,
+		tools.ToolNameBrowserSnapshot,
+		tools.ToolNameBrowserAct,
+		tools.ToolNameBash,
+		tools.ToolNameWebFetch,
+		tools.ToolNameEdit,
+		tools.ToolNameGlob,
+		tools.ToolNameGrep,
+	} {
+		if r.visible(hide) {
+			t.Errorf("computer mode must hide %s", hide)
+		}
+	}
+	if view.admitsMCP() {
+		t.Error("computer mode must not admit MCP tools")
+	}
+}

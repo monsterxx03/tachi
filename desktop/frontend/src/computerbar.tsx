@@ -89,6 +89,16 @@ export default function ComputerBar() {
     }
   }, [])
 
+  const exitMode = useCallback(async () => {
+    setBusy('Exit')
+    setBgError('')
+    try {
+      await ComputerService.ExitMode()
+    } finally {
+      setBusy('')
+    }
+  }, [])
+
   const sendCorrection = useCallback(async () => {
     const text = note.trim()
     if (!text) return
@@ -102,7 +112,7 @@ export default function ComputerBar() {
     }
   }, [note])
 
-  if (!st || (!st.active && !st.lingering)) {
+  if (!st || (!st.mode && !st.active && !st.lingering)) {
     return <div className="computer-bar is-idle" />
   }
 
@@ -127,19 +137,34 @@ export default function ComputerBar() {
     </button>
   ) : null
 
-  // 余辉期（最后一个动作刚做完、模型还在想下一步）：保留安静胶囊，但仍留着前/后台切换按钮，
-  // 免得模型思考空档里点不到。
-  if (!st.active && st.lingering) {
+  const exitBtn = st.mode ? (
+    <button
+      className="computer-bar-btn"
+      disabled={!!busy}
+      onClick={() => void exitMode()}
+      title="退出电脑模式，恢复常规对话工具"
+    >
+      退出
+    </button>
+  ) : null
+
+  // 待命（电脑模式开着但此刻没在执行动作）或余辉期：横显一条干净状态条，带前/后台切换与「退出」。
+  if (!st.active && (st.mode || st.lingering)) {
+    const label = bgError
+      || (st.lingering && st.app ? `电脑模式 · ${st.app}` : '电脑模式 · 待命')
     return (
-      <div className="computer-bar is-lingering">
+      <div className={`computer-bar${st.mode ? ' is-standby' : ' is-lingering'}`}>
         <span className="computer-bar-dot" aria-hidden="true" />
         <div className="computer-bar-text">
-          <span className="computer-bar-main">
-            {bgError || `Tachi 电脑操作${st.app ? ` · ${st.app}` : ''}`}
-          </span>
+          <span className="computer-bar-main">{label}</span>
         </div>
-        {modeBtn ? <div className="computer-bar-actions">{modeBtn}</div> : null}
-        {st.stopHotkey ? <span className="computer-bar-key" title="全局急停快捷键">{st.stopHotkey}</span> : null}
+        {modeBtn || exitBtn ? (
+          <div className="computer-bar-actions">
+            {modeBtn}
+            {exitBtn}
+          </div>
+        ) : null}
+        {st.lingering && st.stopHotkey ? <span className="computer-bar-key" title="全局急停快捷键">{st.stopHotkey}</span> : null}
       </div>
     )
   }

@@ -44,8 +44,8 @@ func TestBarPositionBottomCentre(t *testing.T) {
 }
 
 func TestComputerStateVOCarriesHotkey(t *testing.T) {
-	vo := computerStateVO(computer.State{Active: true, App: "Notes", Action: "正在点击…", Paused: true, PauseReason: "测试"})
-	if !vo.Active || vo.App != "Notes" || vo.Action != "正在点击…" || !vo.Paused || vo.Reason != "测试" {
+	vo := computerStateVO(computer.State{Mode: true, Active: true, App: "Notes", Action: "正在点击…", Paused: true, PauseReason: "测试"})
+	if !vo.Mode || !vo.Active || vo.App != "Notes" || vo.Action != "正在点击…" || !vo.Paused || vo.Reason != "测试" {
 		t.Errorf("vo = %+v", vo)
 	}
 	if vo.StopHotkey == "" {
@@ -53,5 +53,29 @@ func TestComputerStateVOCarriesHotkey(t *testing.T) {
 	}
 	if vo.CanBackground != computer.VirtualDisplayAvailable() {
 		t.Errorf("CanBackground = %v, want %v", vo.CanBackground, computer.VirtualDisplayAvailable())
+	}
+}
+
+func TestComputerModeAutoExitsOnSessionSwitch(t *testing.T) {
+	d := &desktopApp{}
+	d.enterComputerMode("s1")
+	if !d.isComputerModeSession("s1") || d.isComputerModeSession("s2") {
+		t.Fatalf("expected s1 in computer mode")
+	}
+	if !computer.CurrentState().Mode {
+		t.Fatalf("computer.State.Mode should be true after enterComputerMode")
+	}
+	// 切到同一会话不退出。
+	d.exitComputerModeOnSwitch("s1")
+	if !d.isComputerModeSession("s1") {
+		t.Fatalf("switching to the same session should keep computer mode")
+	}
+	// 切到别的会话自动退出。
+	d.exitComputerModeOnSwitch("s2")
+	if d.isComputerModeSession("s1") || d.isComputerModeSession("s2") {
+		t.Fatalf("switching to another session must exit computer mode")
+	}
+	if computer.CurrentState().Mode {
+		t.Fatalf("computer.State.Mode should be false after session switch")
 	}
 }

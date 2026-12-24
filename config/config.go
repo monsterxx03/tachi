@@ -350,12 +350,9 @@ type BrowserConfig struct {
 	Mode    string `yaml:"mode,omitempty"` // managed (default) | attach (connect to user's daily Chrome)
 }
 
-// ComputerConfig is the macOS 「电脑操作」 capability: reading other apps' windows,
-// clicking and typing in them. Enabled starts off and stays off unless the user turns it
-// on. There is no separate phone switch: the phone gets the same capability, the same
-// red lines and the same per-app approval card (which it can answer) as the desktop.
+// ComputerConfig holds preferences for macOS 「电脑操作」 (entered on demand via the
+// desktop composer's 「电脑模式」 toggle once system permissions are granted).
 type ComputerConfig struct {
-	Enabled  bool     `yaml:"enabled,omitempty"`
 	DenyApps []string `yaml:"deny_apps,omitempty"` // extra bundle-id globs added to the built-in red line
 	// BackgroundOnly refuses anything that would bring the target app to the front or move
 	// the pointer: a click only tries the background accessibility hit-test (so canvas /

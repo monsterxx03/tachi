@@ -12,6 +12,7 @@ import (
 
 // State 是电脑操作此刻在做什么——给画它的人（桌面的状态浮条）看的那一份。
 type State struct {
+	Mode        bool   // 电脑模式已开启（浮条常驻待命，直到退出或切换会话）
 	Active      bool   // 一条 ComputerAct 的动作序列正在跑
 	Lingering   bool   // 最近有电脑工具活动、还在余辉期（浮条与避让保持，不随单次调用闪）
 	App         string // 正在（或刚才）操作的应用名
@@ -180,6 +181,43 @@ func SetObserver(fn func(State)) {
 	ctl.mu.Unlock()
 }
 
+// SetMode turns Computer Mode on or off. When on, the floating status bar stays visible at
+// the bottom of the screen in standby even between operations. Turning it off also stops any
+// active or lingering operation.
+func SetMode(on bool) {
+	ctl.mu.Lock()
+	if ctl.st.Mode == on && (on || (!ctl.st.Active && !ctl.st.Lingering)) {
+		ctl.mu.Unlock()
+		return
+	}
+	ctl.st.Mode = on
+	if !on {
+		if ctl.st.Active {
+			ctl.stopped = true
+		} else {
+			ctl.stopped = false
+			ctl.st.Lingering = false
+			ctl.st.App = ""
+			ctl.st.Window = Window{}
+			ctl.lingerGen++
+		}
+		ctl.st.Paused = false
+		ctl.st.Handoff = false
+		ctl.st.PauseReason = ""
+		ctl.correction = ""
+		ctl.relocatedNotice = ""
+		broadcastLocked()
+	}
+	st, obs := ctl.st, ctl.observer
+	ctl.mu.Unlock()
+	if !on {
+		stopActivityWatch()
+	}
+	if obs != nil {
+		obs(st)
+	}
+}
+
 // CurrentState returns a copy of the state right now.
 func CurrentState() State {
 	ctl.mu.Lock()
@@ -208,9 +246,10 @@ func BeginOperation(win Window, watchUserInput bool) bool {
 		ctl.mu.Unlock()
 		return false
 	}
+	mode := ctl.st.Mode
 	paused, reason := ctl.st.Paused, ctl.st.PauseReason
 	stopped, correction, relocated := ctl.stopped, ctl.correction, ctl.relocatedNotice
-	ctl.st = State{Active: true, Lingering: true, App: win.App, Window: win}
+	ctl.st = State{Mode: mode, Active: true, Lingering: true, App: win.App, Window: win}
 	if paused {
 		ctl.st.Paused = true
 		ctl.st.PauseReason = reason
@@ -257,7 +296,8 @@ func BeginHandoff(win Window, prompt string) bool {
 		ctl.mu.Unlock()
 		return false
 	}
-	ctl.st = State{Active: true, Lingering: true, App: win.App, Window: win, Paused: true, Handoff: true, PauseReason: prompt}
+	mode := ctl.st.Mode
+	ctl.st = State{Mode: mode, Active: true, Lingering: true, App: win.App, Window: win, Paused: true, Handoff: true, PauseReason: prompt}
 	ctl.stopped = false
 	ctl.correction = ""
 	touchLingerLocked()

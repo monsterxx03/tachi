@@ -448,21 +448,6 @@ var settingsTable = []settingApply{
 		},
 	},
 	{
-		Key:      "computer.enabled",
-		Category: catTools,
-		Mode:     applyPush,
-		Note:     "电脑操作（看窗口、点按钮、截屏）的总开关，默认关；只在 macOS 桌面端生效，要先在系统设置里给 Tachi 授权「辅助功能」与「屏幕录制」。",
-		Apply: func(d *desktopApp, cfg *config.Config) error {
-			computer.SetBackgroundMode(cfg.Computer.BackgroundOnly)
-			if d.refreshComputerBar != nil {
-				d.refreshComputerBar()
-			}
-			return pushError("电脑操作", d.applyToLiveAgents(func(a *agent.AIAgent) error {
-				return a.ReloadTools()
-			}))
-		},
-	},
-	{
 		Key:      "computer.deny_apps",
 		Category: catTools,
 		Mode:     applyLazy,

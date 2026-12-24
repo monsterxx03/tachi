@@ -42,6 +42,9 @@ type BrowserStateReminder struct {
 	// Checked dynamically on every generation because config.browser.enabled can
 	// be toggled at runtime. Nil means always enabled.
 	Enabled func() bool
+	// EnabledCtx, when set, is checked with the turn's context so runs whose toolView
+	// hides BrowserOpen (e.g. Computer Mode) do not get nudged to use built-in browser tabs.
+	EnabledCtx func(context.Context) bool
 
 	mu   sync.Mutex
 	last map[string]string
@@ -55,11 +58,11 @@ func (r *BrowserStateReminder) Reset() {
 	r.mu.Unlock()
 }
 
-func (r *BrowserStateReminder) Generate(_ context.Context, rctx Context) []string {
+func (r *BrowserStateReminder) Generate(ctx context.Context, rctx Context) []string {
 	if r.Provider == nil || rctx.IsOneOff || rctx.IsToolResult {
 		return nil
 	}
-	if r.Enabled != nil && !r.Enabled() {
+	if (r.Enabled != nil && !r.Enabled()) || (r.EnabledCtx != nil && !r.EnabledCtx(ctx)) {
 		r.mu.Lock()
 		r.last = nil
 		r.mu.Unlock()

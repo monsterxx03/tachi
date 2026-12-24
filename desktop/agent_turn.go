@@ -350,17 +350,43 @@ func (d *desktopApp) launchTurn(
 			agent.WithExtraTools(tools.NewSendFileTool()),
 			agent.WithDisplayUserMessage(rawText),
 		}
-		// The Cron tool is available in a normal turn when this process actually
-		// schedules. It is run-scoped (the closure names this conversation), so a
-		// cached agent never carries it into another session.
-		if sched := d.cronScheduler(); sched != nil {
-			ropts = append(ropts, agent.WithExtraTools(d.newDesktopCronTool(id)))
-		}
-		// Delegation rides as its own option: it brings both the two tools and the reminders that
-		// describe nodes and outstanding work, and it is the run-scoped gate (§10.2.1) — a run
-		// that does not pass it can neither call the tools nor be told about them.
-		if delegator := d.delegatorFor(d.config()); delegator != nil {
-			ropts = append(ropts, agent.WithDelegation(delegator))
+		if d.isComputerModeSession(id) {
+			// 「电脑模式」：只给电脑操作全套 + 基础文件读写/发文件/提问/通知，屏蔽内置浏览器、
+			// 命令行、网页检索、写代码工具、MCP、定时与跨机委派，避免工具打架。
+			var denyApps []string
+			var backgroundOnly bool
+			if cfg := d.config(); cfg != nil {
+				denyApps = cfg.Computer.DenyApps
+				backgroundOnly = cfg.Computer.BackgroundOnly
+			}
+			ropts = append(ropts,
+				agent.WithToolSet(
+					tools.ToolNameRead,
+					tools.ToolNameWrite,
+					tools.ToolNameAskUser,
+					tools.ToolNameNotifyUser,
+				),
+				agent.WithExtraTools(
+					tools.ComputerListWindowsTool{DenyApps: denyApps},
+					tools.ComputerSnapshotTool{DenyApps: denyApps},
+					tools.ComputerActTool{DenyApps: denyApps, BackgroundOnly: backgroundOnly},
+					tools.ComputerHandoffTool{DenyApps: denyApps},
+					tools.ComputerLaunchAppTool{DenyApps: denyApps, BackgroundOnly: backgroundOnly},
+				),
+			)
+		} else {
+			// The Cron tool is available in a normal turn when this process actually
+			// schedules. It is run-scoped (the closure names this conversation), so a
+			// cached agent never carries it into another session.
+			if sched := d.cronScheduler(); sched != nil {
+				ropts = append(ropts, agent.WithExtraTools(d.newDesktopCronTool(id)))
+			}
+			// Delegation rides as its own option: it brings both the two tools and the reminders that
+			// describe nodes and outstanding work, and it is the run-scoped gate (§10.2.1) — a run
+			// that does not pass it can neither call the tools nor be told about them.
+			if delegator := d.delegatorFor(d.config()); delegator != nil {
+				ropts = append(ropts, agent.WithDelegation(delegator))
+			}
 		}
 		if len(pendingImages) > 0 {
 			ropts = append(ropts, agent.WithPendingImages(pendingImages))

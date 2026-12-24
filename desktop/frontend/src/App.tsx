@@ -1,6 +1,6 @@
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Dialogs, Events } from '@wailsio/runtime'
-import { AgentService } from '../bindings/github.com/monsterxx03/tachi/desktop'
+import { AgentService, ComputerService } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import {
   THINKING_LEVELS,
   THINKING_LEVEL_LABEL,
@@ -40,7 +40,7 @@ import { useFileTree, type OpenFile } from './useFileTree'
 import { RewindChainOverlay } from './rewindchain'
 import { SearchPalette, ModelPalette, type ProjectChoice, type SearchTab } from './palette'
 import type { OneOffRun } from './agentEvents'
-import type { BackgroundTaskVO, OneOffVO, PeerBoardVO, ProjectVO, RewindPreviewVO, RewindTurnVO, CronJobVO, CronTargetVO, FileMatchVO, TurnChangesVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
+import type { BackgroundTaskVO, ComputerBarStateVO, EnterComputerModeResultVO, OneOffVO, PeerBoardVO, ProjectVO, RewindPreviewVO, RewindTurnVO, CronJobVO, CronTargetVO, FileMatchVO, TurnChangesVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import { PlanChip, PlanInlineCard, PlanPanel } from './plan'
 import { SettingsPage } from './settings'
 import { RemotePage } from './remote'
@@ -1196,6 +1196,72 @@ function App() {
   // Pulled on session switch, panel open, and `agent:tasks_changed`; never polled.
   const [tasksOpen, setTasksOpen] = useState(false)
   const tasksPopover = usePopoverPosition(tasksOpen)
+  // 「电脑模式」：仅 macOS 桌面端显示，点一下检查权限并开启（底部浮条自动常驻；切会话自动退出）。
+  const [computerSupported, setComputerSupported] = useState(false)
+  const [computerMode, setComputerMode] = useState(false)
+  const [computerPermBlock, setComputerPermBlock] = useState<EnterComputerModeResultVO | null>(null)
+  const computerPermPopover = usePopoverPosition(!!computerPermBlock)
+  useEffect(() => {
+    AgentService.GetComputerStatus().then((st) => setComputerSupported(!!st?.supported)).catch(() => {})
+    ComputerService.State().then((st) => setComputerMode(!!st?.mode)).catch(() => {})
+    const off = Events.On('computer:bar', (ev: { data?: ComputerBarStateVO }) => {
+      if (ev?.data) setComputerMode(!!ev.data.mode)
+    })
+    return () => { off?.() }
+  }, [])
+  const toggleComputerMode = useCallback(async () => {
+    if (computerMode) {
+      setComputerPermBlock(null)
+      await ComputerService.ExitMode().catch(() => {})
+      setComputerMode(false)
+      return
+    }
+    try {
+      const res = await ComputerService.EnterMode()
+      if (res?.ok) {
+        setComputerMode(true)
+        setComputerPermBlock(null)
+      } else {
+        setComputerPermBlock(res || { ok: false, message: '无法进入电脑模式' })
+      }
+    } catch (err) {
+      const msg = typeof err === 'string' ? err : err instanceof Error ? err.message : ''
+      setComputerPermBlock({ ok: false, message: msg || '无法进入电脑模式' })
+    }
+  }, [computerMode])
+  // 缺权限提示卡开着时：点外部/Esc 关闭；从系统设置切回 Tachi 时自动重测权限。
+  useEffect(() => {
+    if (!computerPermBlock) return
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Node | null
+      if (!t || computerPermPopover.isInside(t) || (t as Element).closest?.('.computer-mode-btn')) return
+      setComputerPermBlock(null)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setComputerPermBlock(null)
+    }
+    const onFocus = () => {
+      void AgentService.GetComputerStatus().then((st) => {
+        if (st?.accessibility && st?.screenCapture) {
+          void toggleComputerMode()
+        } else if (st) {
+          setComputerPermBlock((prev) => prev ? {
+            ...prev,
+            missingAccessibility: !st.accessibility,
+            missingScreenCapture: !st.screenCapture,
+          } : null)
+        }
+      }).catch(() => {})
+    }
+    window.addEventListener('mousedown', onDown)
+    window.addEventListener('keydown', onKey)
+    window.addEventListener('focus', onFocus)
+    return () => {
+      window.removeEventListener('mousedown', onDown)
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('focus', onFocus)
+    }
+  }, [computerPermBlock, computerPermPopover, toggleComputerMode])
   const [bgTasks, setBgTasks] = useState<BackgroundTaskVO[]>([])
   const [tasksNotice, setTasksNotice] = useState('')
   const [stoppingTasks, setStoppingTasks] = useState<Record<string, boolean>>({})
@@ -4442,6 +4508,57 @@ function App() {
                         if (res && res !== 'ok') { refreshProvider(); return }
                         setSkipApproval(skip)
                       }} />
+                    {computerSupported ? (
+                      <span className="popover-anchor" ref={computerPermPopover.anchorRef}>
+                        <button
+                          type="button"
+                          className={`computer-mode-btn${computerMode ? ' is-active' : ''}`}
+                          disabled={!currentId}
+                          title={computerMode ? '已进入电脑模式（点击退出，恢复常规工具）' : '进入电脑模式（专注操作本机软件，屏蔽内置浏览器与命令行）'}
+                          aria-pressed={computerMode}
+                          onClick={() => { void toggleComputerMode() }}
+                        >
+                          <span className="computer-mode-ico">
+                            <Icon as={Monitor} size={ICON_XS} />
+                          </span>
+                          <span>电脑模式</span>
+                        </button>
+                        {computerPermBlock ? (
+                          <div
+                            ref={computerPermPopover.panelRef}
+                            style={computerPermPopover.style}
+                            className="popover-panel computer-perm-popover"
+                            role="dialog"
+                            aria-label="需要系统权限"
+                          >
+                            <div className="computer-perm-title">需要系统权限</div>
+                            <div className="computer-perm-msg">{computerPermBlock.message || '开启电脑模式需要先授予 macOS 权限'}</div>
+                            <div className="computer-perm-actions">
+                              {computerPermBlock.missingAccessibility ? (
+                                <div className="computer-perm-row">
+                                  <span>辅助功能</span>
+                                  <button type="button" className="btn" onClick={() => { void AgentService.OpenComputerPermission('accessibility').catch(() => {}) }}>
+                                    前往系统设置
+                                  </button>
+                                </div>
+                              ) : null}
+                              {computerPermBlock.missingScreenCapture ? (
+                                <div className="computer-perm-row">
+                                  <span>屏幕录制</span>
+                                  <button type="button" className="btn" onClick={() => { void AgentService.OpenComputerPermission('screenCapture').catch(() => {}) }}>
+                                    前往系统设置
+                                  </button>
+                                </div>
+                              ) : null}
+                            </div>
+                            <div className="computer-perm-foot">
+                              <button type="button" className="btn ghost" onClick={() => setComputerPermBlock(null)}>取消</button>
+                              <button type="button" className="btn" onClick={() => { void toggleComputerMode() }}>重新检测</button>
+                            </div>
+                          </div>
+                        ) : null}
+                      </span>
+                    ) : null}
                     <span className="status-sep" aria-hidden="true" />
                     <span className="popover-anchor" ref={agentsPopover.anchorRef}>
                       <button className="agents-btn" title="Agents（可委派的节点）" onClick={() => setAgentsOpen((v) => !v)}>

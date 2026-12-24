@@ -989,19 +989,6 @@ func (a *AIAgent) RegisterTools() {
 			a.Config.ToolRegistry.Register(tools.BrowserWaitTool{})
 			a.Config.ToolRegistry.Register(tools.BrowserEvalTool{})
 		}
-
-		// Computer-use tools: only a frontend that can drive the Mac desktop (the desktop
-		// app, macOS, native half built) and only when config.computer.enabled is on
-		// (off by default). The red-line list is read here and by the gate on every call.
-		if a.Frontend.ComputerToolsEnabled && a.Config.FullConfig.Computer.Enabled {
-			denyApps := a.Config.FullConfig.Computer.DenyApps
-			backgroundOnly := a.Config.FullConfig.Computer.BackgroundOnly
-			a.Config.ToolRegistry.Register(tools.ComputerListWindowsTool{DenyApps: denyApps})
-			a.Config.ToolRegistry.Register(tools.ComputerSnapshotTool{DenyApps: denyApps})
-			a.Config.ToolRegistry.Register(tools.ComputerActTool{DenyApps: denyApps, BackgroundOnly: backgroundOnly})
-			a.Config.ToolRegistry.Register(tools.ComputerHandoffTool{DenyApps: denyApps})
-			a.Config.ToolRegistry.Register(tools.ComputerLaunchAppTool{DenyApps: denyApps, BackgroundOnly: backgroundOnly})
-		}
 	}
 
 	// RecordMemory / MemoryRecall — only when memory backend is configured (and dropped here

@@ -178,6 +178,7 @@ export interface CommandVO {
  * ComputerBarStateVO 是状态浮条要画的一帧：正在操作谁、哪一步、是否被暂停，以及急停键。
  */
 export interface ComputerBarStateVO {
+    "mode": boolean;
     "active": boolean;
     "lingering": boolean;
     "app": string;
@@ -399,6 +400,16 @@ export interface DroppedFileVO {
      * bytes (0 for directories)
      */
     "size": number;
+}
+
+/**
+ * EnterComputerModeResultVO 是进入「电脑模式」的检查结果：权限齐就直接进入，缺哪项就指明哪项。
+ */
+export interface EnterComputerModeResultVO {
+    "ok": boolean;
+    "message"?: string;
+    "missingAccessibility"?: boolean;
+    "missingScreenCapture"?: boolean;
 }
 
 /**

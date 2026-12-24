@@ -289,6 +289,7 @@ func (s *AgentService) DeleteSession(id string, alsoWorktree bool) string {
 		d.activeID = ""
 	}
 	d.mu.Unlock()
+	d.exitComputerModeOnSwitch(d.currentID())
 	// Outside the lock: the cancel must not run while d.mu is held (cancelBtw takes it).
 	if note != nil {
 		note.cancel()
@@ -559,6 +560,7 @@ func (s *AgentService) NewSession(projectID string) SessionInfo {
 	r.running = false
 	d.activeID = sess.ID
 	d.mu.Unlock()
+	d.exitComputerModeOnSwitch(sess.ID)
 	d.bindTaskChange(a, sm, sess.ID)
 	d.setSessionState(sess.ID, AgentState{Status: StatusIdle, Label: "空闲", Detail: "新会话"})
 	d.emitSessionsChanged(sess.ID)
@@ -585,6 +587,7 @@ func (s *AgentService) LoadSession(id string, limit int) SessionPage {
 	d.mu.Lock()
 	d.activeID = id
 	d.mu.Unlock()
+	d.exitComputerModeOnSwitch(id)
 
 	// Restore the session's LLM history from its own manager (per-session).
 	var msgs []llm.Message
@@ -650,6 +653,7 @@ func (s *AgentService) ActivateSession(id string) string {
 	d.mu.Lock()
 	d.activeID = id
 	d.mu.Unlock()
+	d.exitComputerModeOnSwitch(id)
 	// The switch repaints the menu bar and re-reports the session on screen, so a state
 	// the frontend never heard about (this session has not changed since the window
 	// loaded) is not left as "whatever was on screen before".

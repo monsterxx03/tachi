@@ -321,3 +321,42 @@ func TestWindowMovedToVirtualDisplayWakesAndClearsOnSnapshot(t *testing.T) {
 	}
 	EndOperation()
 }
+
+func TestSetModePersistsAcrossOperationsAndStopsOnExit(t *testing.T) {
+	noWatch(t)
+	idleControl(t)
+	t.Cleanup(func() { idleControl(t) })
+
+	SetMode(true)
+	if st := CurrentState(); !st.Mode || st.Active {
+		t.Fatalf("after SetMode(true): %+v", st)
+	}
+	BeginOperation(Window{ID: 1, App: "Notes"}, false)
+	if st := CurrentState(); !st.Mode || !st.Active {
+		t.Fatalf("BeginOperation must keep Mode=true: %+v", st)
+	}
+	EndOperation()
+	if st := CurrentState(); !st.Mode || st.Active || !st.Lingering {
+		t.Fatalf("EndOperation must keep Mode=true: %+v", st)
+	}
+
+	// 正在跑时退出电脑模式：立刻停止并唤醒 WaitWhilePaused。
+	BeginOperation(Window{ID: 1, App: "Notes"}, false)
+	Pause("paused")
+	done := make(chan error, 1)
+	go func() { done <- WaitWhilePaused(context.Background()) }()
+	time.Sleep(20 * time.Millisecond)
+	SetMode(false)
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrStopped) {
+			t.Fatalf("WaitWhilePaused = %v, want ErrStopped", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("SetMode(false) did not wake WaitWhilePaused")
+	}
+	if st := CurrentState(); st.Mode {
+		t.Fatalf("Mode still true after SetMode(false): %+v", st)
+	}
+	EndOperation()
+}
