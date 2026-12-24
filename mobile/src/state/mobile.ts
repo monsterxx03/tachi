@@ -75,7 +75,7 @@ export interface MobileApi {
   /** devices 里当前那一台的下标 */
   activeDevice: number;
   conn: WsStatus | 'idle';
-  /** 当前这一台的会话（对话页的 `#s:` 补全、标题查找用）。首页那一列是下面的 overview */
+  /** 当前这一台的会话（对话页的 `@session:` 补全、标题查找用）。首页那一列是下面的 overview */
   sessions: SessionSummary[];
   /**
    * 首页那一列：所有电脑的会话拼在一起，等你的在最上面，每行带着机器名。

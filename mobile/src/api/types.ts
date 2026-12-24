@@ -207,8 +207,8 @@ export interface AgentPanelRow {
   name: string;
   label: string;
   /**
-   * 节点的身份（pin 住的那一个）。`#a:` 引用只认它 —— 而它是空的时候这一行**不能**被当成
-   * 可引用的：一个空的 `#a:` 看着像引用，插进去却解析不了。
+   * 节点的身份（pin 住的那一个）。`@agent:` 引用只认它 —— 而它是空的时候这一行**不能**被当成
+   * 可引用的：一个空的 `@agent:` 看着像引用，插进去却解析不了。
    */
   id: string;
   url: string;

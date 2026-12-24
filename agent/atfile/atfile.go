@@ -1,18 +1,17 @@
-// Package atfile turns @- and #-references in a user message into LLM input.
+// Package atfile turns @-references in a user message into LLM input.
 //
-// There are two marks, and the split is by WHAT the reference names:
+// There is ONE mark, '@', and WHAT it names is decided by the reference's body. A reference starts
+// at the beginning of the message or right after whitespace and runs up to the next whitespace.
 //
-//   - '@' names a PATH. It starts at the beginning of the message or right after whitespace and
-//     runs up to the next whitespace, resolving against a caller-supplied root — the TUI's
-//     working directory, the desktop session's working directory — so that a reference always
-//     points at the same tree the agent's tools operate on. Absolute and ~-rooted references
-//     resolve as-is.
-//   - '#' names an ENTITY somewhere else: a node this machine may delegate to (AgentRefPrefix),
-//     another conversation (SessionRefPrefix), or a tab open in the built-in browser
-//     (TabRefPrefix). It is the same shape, and its namespaces are opened by their prefix and by
-//     NOTHING else — a '#' that is not followed by one of those is ordinary text ("#include",
-//     "#123", a heading). A path is what '@' is for, so a reference's mark says which question
-//     is being asked, and the pickers can route on it.
+//   - agent:<id>, session:<id>, tab:<id> name an ENTITY somewhere else: a node this machine may
+//     delegate to, another conversation, or a tab open in the built-in browser. Only those three
+//     prefixes open a namespace; nothing else does.
+//   - any other body is a PATH, resolved against a caller-supplied root — the TUI's working
+//     directory, the desktop session's working directory — so that a reference always points at
+//     the same tree the agent's tools operate on. Absolute and ~-rooted references resolve as-is.
+//
+// A body that starts with a namespace prefix is ALWAYS an entity reference: a file literally named
+// "agent:foo" cannot be referenced with '@' (there is one mark; the prefixes win).
 //
 // A path reference expands by kind:
 //
@@ -27,7 +26,7 @@
 // exactly as the user typed it, which is also what an unreadable one gets.
 //
 // Only the message handed to the LLM is expanded; frontends keep displaying
-// the raw text the user typed. A message may hold any number of references of either mark:
+// the raw text the user typed. A message may hold any number of references:
 // every one is expanded on its own, and the frontends locate the one the caret is in.
 package atfile
 
@@ -78,90 +77,93 @@ const (
 	maxTabTitleRunes = 80
 )
 
-// The two marks an expansion scan looks for. They are the single source of the
-// spelling: the frontends' pickers insert what these helpers render, and the scan
-// reads back exactly that (see LastRefStart, IsRefBoundary).
-const (
-	// FileRefMark names a path.
-	FileRefMark = '@'
-	// HashRefMark names an entity: a node or another conversation. It is NOT a general-purpose
-	// mark — only the two prefixes below open a namespace, and anything else after it is text.
-	HashRefMark = '#'
-)
+// RefMark is the single mark every reference opens with — a path by default, an entity when its
+// body starts with one of the namespace prefixes below. The pickers insert what the helpers render
+// and the scan reads back exactly that (see LastRefStart, IsRefBoundary).
+const RefMark = '@'
 
-// The '#' namespaces, in the order the pickers offer them when the reader has typed
-// only the mark. Each is a two-character alias rather than a word because these
-// references are typed inline, in the middle of a sentence.
+// The entity namespaces, in the order the pickers offer them when the reader has typed only the
+// mark. Each prefix is followed by a colon and the id ("@agent:<node id>"); a body that starts
+// with one of them is never treated as a path.
 const (
-	// AgentRefPrefix names a node this machine may delegate work to: "#a:<node id>". The id — the
+	// AgentRefPrefix names a node this machine may delegate work to: "@agent:<node id>". The id — the
 	// identity the node proved in a handshake — is the same string DelegateTask's `node` argument
 	// takes, so a reference and the tool call it expands into spell the machine the same way. A
 	// label is NOT accepted here: it is a display string its owner chooses.
-	AgentRefPrefix = "a:"
-	// SessionRefPrefix names another conversation: "#s:<id>". It used to live under '@', and the
-	// mark moved with the split: '@' names paths, and a session is not one.
-	SessionRefPrefix = "s:"
-	// TabRefPrefix names a tab open in the built-in browser: "#t:<tab id>". The id is the
+	AgentRefPrefix = "agent:"
+	// SessionRefPrefix names another conversation: "@session:<id>".
+	SessionRefPrefix = "session:"
+	// TabRefPrefix names a tab open in the built-in browser: "@tab:<tab id>". The id is the
 	// browser's target id (what BrowserTabs prints and takes as tab_id) — only desktop has
 	// browser tabs, so only its picker offers this namespace.
-	TabRefPrefix = "t:"
+	TabRefPrefix = "tab:"
 )
 
 // RefForSession renders the reference text for a session id — the one place
 // that knows the spelling, so a picker's row and the expansion scanner can
 // never disagree about what is inserted.
-func RefForSession(id string) string { return string(HashRefMark) + SessionRefPrefix + id }
+func RefForSession(id string) string { return string(RefMark) + SessionRefPrefix + id }
 
 // RefForAgent renders the reference text for a node id, for the same reason
 // RefForSession exists: a picker row inserts this, and the scan reads it back.
-func RefForAgent(nodeID string) string { return string(HashRefMark) + AgentRefPrefix + nodeID }
+func RefForAgent(nodeID string) string { return string(RefMark) + AgentRefPrefix + nodeID }
 
 // RefForTab renders the reference text for a browser tab id (same reason: the
 // picker inserts it and the scan reads it back).
-func RefForTab(id string) string { return string(HashRefMark) + TabRefPrefix + id }
+func RefForTab(id string) string { return string(RefMark) + TabRefPrefix + id }
 
-// HashNamespace is what a '#' reference's query is asking about. The pickers route
-// on it, and both of them route through HashQueryNamespace rather than each
-// deciding for itself — a popup that offers one thing while the scan expands
-// another is the failure this package exists to prevent.
-type HashNamespace int
+// Namespace is what the text typed after the '@' mark is asking about. The pickers route on
+// it, and every frontend routes through QueryNamespace rather than each deciding for itself — a
+// popup that offers one thing while the scan expands another is the failure this package exists
+// to prevent.
+type Namespace int
 
 const (
-	// HashNamespaceNone means the query is not a '#' reference at all ("#include", "#123"): the
-	// picker stays closed and the text stays as typed.
-	HashNamespaceNone HashNamespace = iota
-	// HashNamespaceCandidates means the reader has typed the mark, or part of a prefix, but not a
-	// whole one yet: offer the namespaces themselves, so "#" + Enter becomes "#a:".
-	HashNamespaceCandidates
-	// HashNamespaceAgents means the query opened the node namespace; the rest is a search term.
-	HashNamespaceAgents
-	// HashNamespaceSessions means the query opened the conversation namespace.
-	HashNamespaceSessions
-	// HashNamespaceTabs means the query opened the built-in browser tab namespace.
-	HashNamespaceTabs
+	// NamespaceNone means the text opens no entity namespace: it is a file search.
+	NamespaceNone Namespace = iota
+	// NamespaceCandidates means the reader has typed only part of a namespace prefix ("", "ag",
+	// "sess"): the picker offers the matching namespaces AND the file matches for the same text.
+	NamespaceCandidates
+	// NamespaceAgents means the query opened the node namespace; the rest is a search term.
+	NamespaceAgents
+	// NamespaceSessions means the query opened the conversation namespace.
+	NamespaceSessions
+	// NamespaceTabs means the query opened the built-in browser tab namespace.
+	NamespaceTabs
 )
 
-// HashQueryNamespace routes what the reader has typed after a '#': which namespace
-// is open, and what is left to search for inside it. A query that matches no
-// namespace (and no PREFIX of one) is HashNamespaceNone — the rule that keeps
-// "#include" and "#123" out of the picker, and the reason a '#' reference is only
-// a reference once its prefix is complete.
-func HashQueryNamespace(query string) (HashNamespace, string) {
+// QueryNamespace routes what the reader has typed after '@': which entity namespace it opens (if
+// any), and what is left to search for inside it. A complete prefix opens its namespace; a partial
+// prefix (including the empty query, i.e. a lone '@') is NamespaceCandidates — the pickers show the
+// namespace rows alongside the file matches for the same text; anything else is NamespaceNone, a
+// plain file search.
+func QueryNamespace(query string) (Namespace, string) {
 	if rest, ok := strings.CutPrefix(query, AgentRefPrefix); ok {
-		return HashNamespaceAgents, rest
+		return NamespaceAgents, rest
 	}
 	if rest, ok := strings.CutPrefix(query, SessionRefPrefix); ok {
-		return HashNamespaceSessions, rest
+		return NamespaceSessions, rest
 	}
 	if rest, ok := strings.CutPrefix(query, TabRefPrefix); ok {
-		return HashNamespaceTabs, rest
+		return NamespaceTabs, rest
 	}
 	for _, prefix := range []string{AgentRefPrefix, SessionRefPrefix, TabRefPrefix} {
 		if strings.HasPrefix(prefix, query) {
-			return HashNamespaceCandidates, ""
+			return NamespaceCandidates, ""
 		}
 	}
-	return HashNamespaceNone, ""
+	return NamespaceNone, ""
+}
+
+// isEntityRef reports whether a reference body names an entity namespace — those bodies are never
+// resolved as paths, even when they do not resolve to an entity.
+func isEntityRef(ref string) bool {
+	for _, prefix := range []string{AgentRefPrefix, SessionRefPrefix, TabRefPrefix} {
+		if strings.HasPrefix(ref, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // Kind describes how an existing path expands.
@@ -195,7 +197,7 @@ type Result struct {
 	Refs int
 }
 
-// SessionTarget describes the session a #s: reference names, as much of it
+// SessionTarget describes the session a @session: reference names, as much of it
 // as the pointer needs. It carries NO content: the reference expands to a pointer
 // into the session store and the model reads the transcript with its own tools.
 // That is deliberate — another conversation's transcript is bulk the reader of
@@ -221,7 +223,7 @@ type SessionTarget struct {
 	Transcript string
 }
 
-// SessionResolver turns the id in a #s: reference into the session it
+// SessionResolver turns the id in a @session: reference into the session it
 // names. A nil resolver leaves session references verbatim, which is what a
 // caller with no session store to hand (and every test that does not care) gets.
 type SessionResolver interface {
@@ -232,7 +234,7 @@ type SessionResolver interface {
 	Resolve(id string) (SessionTarget, bool)
 }
 
-// AgentTarget describes the node a #a: reference names, as much of it as the
+// AgentTarget describes the node a @agent: reference names, as much of it as the
 // pointer needs. Like SessionTarget it carries no content — there is nothing to
 // inline from another machine — and it is what a picker's row and the expanded
 // pointer are both built from, so the two cannot tell different stories about one
@@ -263,7 +265,7 @@ type AgentTarget struct {
 	Checked   bool
 }
 
-// AgentResolver turns the node id in a #a: reference into the node it names.
+// AgentResolver turns the node id in a @agent: reference into the node it names.
 // A nil resolver leaves agent references verbatim, which is what an entry point
 // that cannot delegate gets.
 type AgentResolver interface {
@@ -273,7 +275,7 @@ type AgentResolver interface {
 	Resolve(ref string) (AgentTarget, bool)
 }
 
-// TabTarget describes the tab a #t: reference names, as much as the pointer needs.
+// TabTarget describes the tab a @tab: reference names, as much as the pointer needs.
 // Like the other two targets it is a POINTER, not content: the tab's title and URL are
 // page-reported words, and the model reads or drives the page itself with the browser tools.
 type TabTarget struct {
@@ -285,22 +287,22 @@ type TabTarget struct {
 	Active bool
 }
 
-// TabResolver turns the id in a #t: reference into the tab it names.
+// TabResolver turns the id in a @tab: reference into the tab it names.
 type TabResolver interface {
 	// Resolve accepts the full tab id or an unambiguous prefix of one. A tab that is no
 	// longer open cannot resolve: its reference stays verbatim.
 	Resolve(ref string) (TabTarget, bool)
 }
 
-// Options is what an expansion needs beyond the root its file references resolve
+// Options is what an expansion needs beyond the root its path references resolve
 // against.
 type Options struct {
-	// Sessions resolves #s: references. Nil = they stay verbatim, exactly
+	// Sessions resolves @session: references. Nil = they stay verbatim, exactly
 	// like a path that does not exist.
 	Sessions SessionResolver
-	// Agents resolves #a: references, on the same terms.
+	// Agents resolves @agent: references, on the same terms.
 	Agents AgentResolver
-	// Tabs resolves #t: references, on the same terms. Nil (TUI, cron) leaves
+	// Tabs resolves @tab: references, on the same terms. Nil (TUI, cron) leaves
 	// them verbatim — only desktop has a browser panel whose tabs they could name.
 	Tabs TabResolver
 }
@@ -313,17 +315,15 @@ func IsRefBoundary(b byte) bool {
 	return b == ' ' || b == '\t' || b == '\n' || b == '\r'
 }
 
-// LastRefStart returns the index of the mark ('@' or '#') starting the last
-// reference in s, or -1 when s contains none. Frontends use it to locate the
-// reference the cursor is currently editing, and s[LastRefStart(s)] tells them
-// which mark it is — that is what routes the picker.
+// LastRefStart returns the index of the '@' starting the last reference in s, or -1 when s
+// contains none. Frontends use it to locate the reference the cursor is currently editing.
 //
-// A bare '#' is returned too, because the namespaces have to be OFFERED before
-// one can be typed ("#a:" appears once the reader types "#"). Whether what
-// follows is a reference at all is HashQueryNamespace's call, not this one's.
+// A bare '@' is returned too, because the namespaces have to be OFFERED before one can be typed
+// ("@agent:" appears once the reader types "@"). Whether what follows is an entity namespace or a
+// file search is QueryNamespace's call, not this one's.
 func LastRefStart(s string) int {
 	for i := len(s) - 1; i >= 0; i-- {
-		if (s[i] == FileRefMark || s[i] == HashRefMark) && (i == 0 || IsRefBoundary(s[i-1])) {
+		if s[i] == RefMark && (i == 0 || IsRefBoundary(s[i-1])) {
 			return i
 		}
 	}
@@ -390,7 +390,7 @@ func Expand(root, message string, opts Options) Result {
 
 	for i := 0; i < len(message); {
 		mark := message[i]
-		if (mark != FileRefMark && mark != HashRefMark) || (i > 0 && !IsRefBoundary(message[i-1])) {
+		if mark != RefMark || (i > 0 && !IsRefBoundary(message[i-1])) {
 			b.WriteByte(mark)
 			i++
 			continue
@@ -408,27 +408,26 @@ func Expand(root, message string, opts Options) Result {
 			continue
 		}
 
-		// '#' names an entity, and only two prefixes open a namespace. Anything else after the
-		// mark is ordinary text and is written back as typed: that is what keeps "#include",
-		// "#123" and a Markdown heading out of the expansion entirely, rather than resolving them
-		// against a path they never named.
-		if mark == HashRefMark {
-			if id, ok := strings.CutPrefix(ref, SessionRefPrefix); ok {
-				if expandSessionRef(&b, opts.Sessions, id) {
-					refs++
-					continue
-				}
-			} else if id, ok := strings.CutPrefix(ref, AgentRefPrefix); ok {
-				if expandAgentRef(&b, opts.Agents, id) {
-					refs++
-					continue
-				}
-			} else if id, ok := strings.CutPrefix(ref, TabRefPrefix); ok {
-				if expandTabRef(&b, opts.Tabs, id) {
-					refs++
-					continue
-				}
+		// The three namespace prefixes open an entity; every other body is a path. An entity
+		// reference that does not resolve is written back as typed rather than falling through to
+		// a path lookup: "agent:nas" names an entity even when this machine cannot name it.
+		if id, ok := strings.CutPrefix(ref, SessionRefPrefix); ok {
+			if expandSessionRef(&b, opts.Sessions, id) {
+				refs++
+				continue
 			}
+		} else if id, ok := strings.CutPrefix(ref, AgentRefPrefix); ok {
+			if expandAgentRef(&b, opts.Agents, id) {
+				refs++
+				continue
+			}
+		} else if id, ok := strings.CutPrefix(ref, TabRefPrefix); ok {
+			if expandTabRef(&b, opts.Tabs, id) {
+				refs++
+				continue
+			}
+		}
+		if isEntityRef(ref) {
 			b.WriteByte(mark)
 			b.WriteString(ref)
 			continue
@@ -535,7 +534,7 @@ func expandSessionRef(b *strings.Builder, resolver SessionResolver, id string) b
 	return true
 }
 
-// sessionPointer renders the single line a #s: reference becomes: the id,
+// sessionPointer renders the single line a @session: reference becomes: the id,
 // enough metadata to judge whether this is the conversation the writer meant, and
 // the path to read. It is one line and no content — see SessionTarget.
 func sessionPointer(t SessionTarget) string {
@@ -594,7 +593,7 @@ func expandTabRef(b *strings.Builder, resolver TabResolver, id string) bool {
 	return true
 }
 
-// tabPointer renders the single line a #t: reference becomes: the reference, the
+// tabPointer renders the single line a @tab: reference becomes: the reference, the
 // tab's title and URL (what the reader picked it by), and how to use it. Like the
 // other pointers it is a pointer, not page content, and the page-reported words in
 // it are labelled untrusted for the same reason a session pointer's title is.
@@ -617,7 +616,7 @@ func tabPointer(t TabTarget) string {
 	return b.String()
 }
 
-// agentPointer renders the single line a #a: reference becomes.
+// agentPointer renders the single line a @agent: reference becomes.
 //
 // It carries the IDENTITY, and that is the whole change from carrying a name: the identity is what
 // DelegateTask takes, what the reference itself spells, and the one fact about a peer that cannot be
@@ -626,7 +625,7 @@ func tabPointer(t TabTarget) string {
 // A machine this machine holds no identity for is the one exception, and it is rendered as a
 // NEGATIVE: what to call it, and that it cannot be named yet. Neither a reference nor a tool
 // argument is offered, because a reference carries an identity and there is none to carry — a
-// `#a:` with nothing after it is a mark that only looks like something a reader could use. Only
+// `@agent:` with nothing after it is a mark that only looks like something a reader could use. Only
 // outbound contact writes an identity, so this is what a config line nobody has reached looks like;
 // no resolver that runs today can hand one back (agentref refuses them at the row, atfile keeps the
 // text visible), which is why this is written as a statement rather than as a fix-up.

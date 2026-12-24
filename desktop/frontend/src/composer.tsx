@@ -28,13 +28,13 @@ import type { SteerVisual } from './useTranscript'
 import type { AgentMatchVO, CommandVO, SessionMatchVO, SessionRootsVO, TabMatchVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import { oneOffRunFrom, type OneOffRun } from './agentEvents'
 import {
-  HASH_REF_MARK,
-  HASH_AGENT_PREFIX,
-  HASH_SESSION_PREFIX,
-  HASH_TAB_PREFIX,
+  REF_MARK,
+  REF_AGENT_PREFIX,
+  REF_SESSION_PREFIX,
+  REF_TAB_PREFIX,
   atRefAt,
   countAtRefs,
-  hashNamespace,
+  refNamespace,
   imeActive,
   listNav,
   toLocalAsset,
@@ -360,7 +360,7 @@ function agentAtMatch(a: AgentMatchVO): AtMatch {
 
 // tabAtMatch maps a backend browser-tab match into a popup row: the TITLE is what the row reads
 // (falling back to the URL for a tab that has no title yet) and the NOTE is the URL, plus a word
-// when this is the tab the panel is showing. What the row inserts is the #t: reference; the
+// when this is the tab the panel is showing. What the row inserts is the @tab: reference; the
 // title + URL the model receives are filled in at expansion time.
 function tabAtMatch(t: TabMatchVO): AtMatch {
   return {
@@ -372,23 +372,23 @@ function tabAtMatch(t: TabMatchVO): AtMatch {
   }
 }
 
-// HASH_PREFIX_CANDIDATES is the picker's opening list for '#': the namespaces themselves, offered
-// the moment the mark is typed so the spelling does not have to be remembered. They are built here
-// rather than fetched, because they are two constants and a request would arrive after the keystroke
-// that asked for them. The words mirror agentref.PrefixCandidates (the TUI's copy): one fact, one
-// sentence, two renderers.
-const HASH_PREFIX_CANDIDATES = [
-  { ref: HASH_REF_MARK + HASH_AGENT_PREFIX, note: 'agent：另一台机器上的 Tachi 节点，可把活派过去' },
-  { ref: HASH_REF_MARK + HASH_SESSION_PREFIX, note: 'session：另一段对话（只引用它的位置，不内联全文）' },
-  { ref: HASH_REF_MARK + HASH_TAB_PREFIX, note: 'tab：内置浏览器里打开的标签页（引用它的标题和 URL）' },
+// REF_PREFIX_CANDIDATES is the picker's namespace rows for '@': offered (ahead of the file
+// matches for the same text) the moment the mark or part of a prefix is typed, so the spelling
+// does not have to be remembered. They are built here rather than fetched, because they are three
+// constants and a request would arrive after the keystroke that asked for them. The words mirror
+// agentref.PrefixCandidates (the TUI's copy): one fact, one sentence, two renderers.
+const REF_PREFIX_CANDIDATES = [
+  { ref: REF_MARK + REF_AGENT_PREFIX, note: 'agent：另一台机器上的 Tachi 节点，可把活派过去' },
+  { ref: REF_MARK + REF_SESSION_PREFIX, note: 'session：另一段对话（只引用它的位置，不内联全文）' },
+  { ref: REF_MARK + REF_TAB_PREFIX, note: 'tab：内置浏览器里打开的标签页（引用它的标题和 URL）' },
 ]
 
-// hashPrefixMatches narrows those two rows by what has been typed after the mark. Picking one OPENS
-// that namespace instead of finishing the reference (a 'prefix' row): the popup stays up on the new
-// prefix, which is what makes "#" → "#a:" → the node list one gesture.
-function hashPrefixMatches(query: string): AtMatch[] {
-  const typed = HASH_REF_MARK + query
-  return HASH_PREFIX_CANDIDATES.filter((c) => c.ref.startsWith(typed)).map((c) => ({
+// refPrefixMatches narrows those rows by what has been typed after the mark. Picking one OPENS
+// that namespace instead of finishing the reference (a 'prefix' row): the popup stays up on the
+// new prefix, which is what makes "@" → "@agent:" → the node list one gesture.
+function refPrefixMatches(query: string): AtMatch[] {
+  const typed = REF_MARK + query
+  return REF_PREFIX_CANDIDATES.filter((c) => c.ref.startsWith(typed)).map((c) => ({
     path: c.ref,
     isDir: false,
     ref: c.ref,
@@ -531,11 +531,14 @@ export function useComposer(deps: ComposerDeps) {
     setAt(null)
   }, [])
 
-  // scheduleAtSearch runs the (debounced) backend search for a reference being typed. The MARK says
-  // which kind of question it is and, for '#', the query's prefix says which namespace: '@' asks for
-  // paths, "#a:" for this machine's nodes, "#s:" for other conversations. Every namespace answers
-  // with the SAME row shape, because every row is just a reference to be inserted.
+  // scheduleAtSearch runs the (debounced) backend search for the reference being typed. What
+  // follows the '@' mark says which namespace: "agent:" this machine's nodes, "session:" other
+  // conversations, "tab:" the built-in browser's tabs; a partial prefix (including the bare mark)
+  // offers the namespace rows alongside the file matches for the same text; anything else searches
+  // paths. Every namespace answers with the SAME row shape, because every row is just a reference
+  // to be inserted.
   const scheduleAtSearch = useCallback((mark: string, query: string) => {
+    if (mark !== REF_MARK) return
     const sid = currentId
     atQueryRef.current = query
     if (atTimerRef.current !== null) window.clearTimeout(atTimerRef.current)
@@ -548,20 +551,28 @@ export function useComposer(deps: ComposerDeps) {
         if (seq !== atSeqRef.current) return // superseded by a newer query
         setAt((p) => (p && p.query === query ? { ...p, items, idx: 0, loading: false } : p))
       }
-      // The namespaces themselves are local: no round trip for two constants.
-      if (mark === HASH_REF_MARK && hashNamespace(query).ns === 'candidates') {
-        applyResult(hashPrefixMatches(query))
+      const { ns, rest } = refNamespace(query)
+      // The namespace rows are local: no round trip for three constants. On a partial prefix they
+      // are listed ahead of the file matches for the same text — one list, namespaces first.
+      if (ns === 'candidates') {
+        const rows = refPrefixMatches(query)
+        try {
+          AgentService.SearchFiles(sid, query, AT_MAX_RESULTS)
+            .then((res) => applyResult([...rows, ...((res || []) as AtMatch[])]))
+            .catch(() => applyResult(rows))
+        } catch {
+          applyResult(rows)
+        }
         return
       }
       try {
         let search: Promise<AtMatch[]>
-        if (mark === HASH_REF_MARK) {
-          const { ns, rest } = hashNamespace(query)
-          search = ns === 'sessions'
-            ? AgentService.SearchSessions(sid, rest, AT_MAX_RESULTS).then((res) => (res || []).map(sessionAtMatch))
-            : ns === 'tabs'
-              ? AgentService.SearchBrowserTabs(sid, rest, AT_MAX_RESULTS).then((res) => (res || []).map(tabAtMatch))
-              : AgentService.SearchAgents(rest, AT_MAX_RESULTS).then((res) => (res || []).map(agentAtMatch))
+        if (ns === 'sessions') {
+          search = AgentService.SearchSessions(sid, rest, AT_MAX_RESULTS).then((res) => (res || []).map(sessionAtMatch))
+        } else if (ns === 'tabs') {
+          search = AgentService.SearchBrowserTabs(sid, rest, AT_MAX_RESULTS).then((res) => (res || []).map(tabAtMatch))
+        } else if (ns === 'agents') {
+          search = AgentService.SearchAgents(rest, AT_MAX_RESULTS).then((res) => (res || []).map(agentAtMatch))
         } else {
           search = AgentService.SearchFiles(sid, query, AT_MAX_RESULTS).then((res) => res || [])
         }
@@ -584,11 +595,7 @@ export function useComposer(deps: ComposerDeps) {
       closeAt()
       return
     }
-    if (ref.mark === HASH_REF_MARK && hashNamespace(ref.query).ns === 'none') {
-      closeAt()
-      return
-    }
-    if (ref.mark === HASH_REF_MARK) {
+    if (refNamespace(ref.query).ns === 'candidates' || refNamespace(ref.query).ns === 'agents') {
       try {
         void Promise.resolve(AgentService.WarmAgents()).catch(() => {})
       } catch {
@@ -2128,7 +2135,6 @@ export function Composer({ api, running, cronRunning, onStop, onPageTurn, status
         )}
         {at && (
           <AtFilePicker
-            mark={at.mark}
             query={at.query}
             items={at.items}
             selected={at.idx}

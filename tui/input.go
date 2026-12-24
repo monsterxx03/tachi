@@ -44,8 +44,8 @@ type InputArea struct {
 	completions []Command
 	selectedIdx int
 
-	// @-completions: ONE popup that serves both marks — '@' names a path, '#' names an entity
-	// (@a: a node, #s: a conversation, see agent/atfile). A row carries the text it inserts, so
+	// @-completions: ONE popup — '@' names a path by default and an entity when its body starts with a namespace prefix
+	// (@a: a node, @session: a conversation, see agent/atfile). A row carries the text it inserts, so
 	// the popup and the expansion can never disagree about a reference.
 	atQuery       string
 	atMark        byte
@@ -58,8 +58,8 @@ type InputArea struct {
 	// namespace offers nothing (a frontend with no session store, most tests).
 	sessions *sessionref.Source
 	// agents resolves and searches this machine's nodes. nil = the node namespace offers
-	// nothing, which is what an entry point with no node side gets — the '#' picker then offers
-	// only the conversation namespace, and a "#a:" reference stays as typed.
+	// nothing, which is what an entry point with no node side gets — the picker then offers
+	// only the conversation namespace, and a "@agent:" reference stays as typed.
 	agents *agentref.Source
 	// currentSessionID is left out of session completion: the picker opens
 	// INSIDE a conversation, and referencing that same one is never what the
@@ -169,7 +169,7 @@ func (i *InputArea) SetSkills(names []string, descs map[string]string) {
 	i.skillDescs = descs
 }
 
-// SetSessionSource supplies the store #s: completion searches and
+// SetSessionSource supplies the store @session: completion searches and
 // references resolve against. Without one the session namespace offers nothing.
 func (i *InputArea) SetSessionSource(s *sessionref.Source) { i.sessions = s }
 
@@ -177,7 +177,7 @@ func (i *InputArea) SetSessionSource(s *sessionref.Source) { i.sessions = s }
 // send time rather than while typing.
 func (i *InputArea) SessionSource() *sessionref.Source { return i.sessions }
 
-// SetAgentSource supplies the nodes #a: completion searches and references
+// SetAgentSource supplies the nodes @agent: completion searches and references
 // resolve against. Without one the node namespace offers nothing — and the '#'
 // picker still offers it, because the namespace list is what tells the reader the
 // spelling exists; it just comes back empty.
@@ -527,7 +527,7 @@ func (i *InputArea) applyAtCompletion() {
 	// A namespace row OPENS a reference rather than finishing it, so nothing separates it from
 	// what the reader types next — and the popup stays up, re-reading the same reference with its
 	// new prefix. Inserting a trailing space there would end the reference on the spot and leave
-	// the reader with "#a: " and no list.
+	// the reader with "@agent: " and no list.
 	sep := " "
 	if match.Prefix {
 		sep = ""
@@ -797,8 +797,8 @@ func formatSkillCompletionDesc(desc string) string {
 }
 
 // updateAtCompletions refreshes the reference-completion popup for the reference
-// being typed. WHICH mark it is ('@' or '#') and what was typed after it pick the
-// namespace, and every namespace produces the same rows, so the popup's keys and
+// being typed. What was typed after the '@' mark picks the namespace (a file search
+// otherwise), and every namespace produces the same rows, so the popup's keys and
 // rendering stay one implementation.
 func (i *InputArea) updateAtCompletions(val string) {
 	atPos := atfile.LastRefStart(val)
@@ -816,7 +816,7 @@ func (i *InputArea) updateAtCompletions(val string) {
 	}
 
 	// The mark is part of the identity of what is being typed, not just the query: "@a:x" and
-	// "#a:x" are different questions with different answers.
+	// "@agent:x" are different questions with different answers.
 	if query == i.atQuery && mark == i.atMark && i.atMatches != nil {
 		return // No change, skip search
 	}
@@ -918,15 +918,16 @@ func (i InputArea) View() string {
 // from what is being typed rather than stored beside the rows, so the header cannot
 // disagree with what was searched.
 func (i InputArea) atHeader() string {
-	if i.atMark != atfile.HashRefMark {
-		return "@ 文件"
-	}
-	switch ns, _ := atfile.HashQueryNamespace(i.atQuery); ns {
-	case atfile.HashNamespaceAgents:
-		return "# 节点"
-	case atfile.HashNamespaceSessions:
-		return "# 会话"
+	switch ns, _ := atfile.QueryNamespace(i.atQuery); ns {
+	case atfile.NamespaceAgents:
+		return "@ 节点"
+	case atfile.NamespaceSessions:
+		return "@ 会话"
+	case atfile.NamespaceTabs:
+		return "@ 浏览器标签"
+	case atfile.NamespaceCandidates:
+		return "@ 引用"
 	default:
-		return "# 引用"
+		return "@ 文件"
 	}
 }

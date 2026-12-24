@@ -107,7 +107,7 @@ type PeerBoardRowVO struct {
 	// Ref is the reference that names this node in a message (atfile.RefForAgent), so the panel can
 	// offer the same spelling the picker inserts. It is EMPTY for a node this machine holds no
 	// identity for, and that is the same answer the picker gives (agentref.Search): there is nothing
-	// to insert, and a bare "#a:" would be a mark that only looks like one. The identity column
+	// to insert, and a bare "@agent:" would be a mark that only looks like one. The identity column
 	// beside it says why.
 	Ref string `json:"ref"`
 }
@@ -164,7 +164,7 @@ func (s *AgentService) RefreshPeerBoard() PeerBoardVO {
 }
 
 // refForRow is the reference a panel row offers: the node's identity, or NOTHING when this machine
-// holds none for it. An empty identity rendered as a reference would be `#a:` — a mark with nothing
+// holds none for it. An empty identity rendered as a reference would be `@agent:` — a mark with nothing
 // after it, which inserts text the expansion cannot resolve and the reader would only have to delete
 // (the picker refuses such a row for the same reason, agentref.Search). The row's identity column
 // says the fact instead.
@@ -194,7 +194,7 @@ func boardVO(list *node.PeerList) PeerBoardVO {
 			Card:        cardVO(d.Card),
 			// The reference names the node by IDENTITY, because that is what a tool argument takes;
 			// the label rides along only as something to read. A node with no identity has no
-			// reference to give — the panel leaves the field empty rather than handing out a `#a:`
+			// reference to give — the panel leaves the field empty rather than handing out a `@agent:`
 			// with nothing after it, which is what the picker does too (agentref.Search).
 			Ref: refForRow(d.NodeID),
 			// The words come from agentref, the same ones the picker's rows use: one fact, one

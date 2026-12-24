@@ -1,4 +1,4 @@
-// Package agentref resolves #a: references and backs the node picker: "which of
+// Package agentref resolves @agent: references and backs the node picker: "which of
 // my machines is this node" is answered from what THIS machine knows about its
 // peers, never from what a peer says about itself.
 //
@@ -112,7 +112,7 @@ func (s *Source) Warm() {
 // A node this machine holds no identity for is deliberately not offered here, and that is not the
 // "never hide a peer" rule being broken (that rule is the REMINDER's and the board's, which list it
 // with the reason): this picker exists to INSERT a reference, a reference carries an identity, and a
-// row whose selection could only leave a dangling "#a:" in the message would be worse than no row —
+// row whose selection could only leave a dangling "@agent:" in the message would be worse than no row —
 // the reader would have to delete it. The machine is one probe away from being nameable, and the
 // probe is exactly what opening this picker starts (Warm).
 func (s *Source) Search(query string, limit int) []atfile.AgentTarget {
@@ -155,7 +155,7 @@ func (s *Source) Search(query string, limit int) []atfile.AgentTarget {
 	return targets
 }
 
-// Resolve returns the node a #a: reference names: a node id, in full or as an unambiguous PREFIX of
+// Resolve returns the node a @agent: reference names: a node id, in full or as an unambiguous PREFIX of
 // one, because a reader who saw an id in a transcript or on a picker row may well have copied only
 // its front.
 //
@@ -254,12 +254,12 @@ func PrefixCandidates() []PrefixCandidate {
 	return []PrefixCandidate{
 		{
 			Ref:   atfile.RefForAgent(""),
-			Title: string(atfile.HashRefMark) + atfile.AgentRefPrefix,
+			Title: atfile.RefForAgent(""),
 			Note:  "agent：另一台机器上的 Tachi 节点，可把活派过去",
 		},
 		{
 			Ref:   atfile.RefForSession(""),
-			Title: string(atfile.HashRefMark) + atfile.SessionRefPrefix,
+			Title: atfile.RefForSession(""),
 			Note:  "session：另一段对话（只引用它的位置，不内联全文）",
 		},
 	}

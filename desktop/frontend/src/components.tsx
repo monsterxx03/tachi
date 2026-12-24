@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent a
 import type { Question } from '../bindings/github.com/monsterxx03/tachi/agent/tools'
 import { AgentService } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import { DiffBlock } from './diff'
-import { HASH_REF_MARK, actOnKey, copyText, fmtDur, fmtShare, hashNamespace, humanize, imeActive, listNav, providerMatches, useFilterInput, type ProviderChoice } from './lib'
+import { actOnKey, copyText, fmtDur, fmtShare, humanize, imeActive, listNav, refNamespace, providerMatches, useFilterInput, type ProviderChoice } from './lib'
 import { isMod, MOD_KEY } from './platform'
 import { usePopoverPosition, type PopoverPosition } from './popover'
 import type { MCPAuthState } from './agentEvents'
@@ -1369,13 +1369,13 @@ function baseName(p: string): string {
 }
 
 // AtFilePicker is the reference picker. It floats above the composer, listing what the
-// backend fuzzy-matched: files under the session's working directory, this machine's nodes ("#a:"),
-// other conversations ("#s:"), or — for the bare '#' — the namespaces themselves. Keyboard
+// backend fuzzy-matched: files under the session's working directory, this machine's nodes
+// ("@agent:"), other conversations ("@session:"), browser tabs ("@tab:"), or — for the bare '@'
+// or a partial prefix — the namespaces themselves ahead of the file matches. Keyboard
 // handling lives in the composer (which owns the caret and the text); this component only renders
-// and reports picks. The namespace follows from the MARK and the query, so the header can never
-// disagree with what was searched.
-function AtFilePicker({ mark, query, items, selected, loading, refCount, onPick, onHover }: {
-  mark: string
+// and reports picks. The namespace follows from what was typed after the mark, so the header can
+// never disagree with what was searched.
+function AtFilePicker({ query, items, selected, loading, refCount, onPick, onHover }: {
   query: string
   items: AtMatch[]
   selected: number
@@ -1385,17 +1385,17 @@ function AtFilePicker({ mark, query, items, selected, loading, refCount, onPick,
   onHover: (index: number) => void
 }) {
   const listRef = useRef<HTMLDivElement>(null)
-  const ns = mark === HASH_REF_MARK ? hashNamespace(query).ns : null
-  const title = mark === HASH_REF_MARK
-    ? ns === 'agents' ? '# 节点' : ns === 'sessions' ? '# 会话' : ns === 'tabs' ? '# 浏览器标签' : '# 引用'
-    : '@ 文件'
-  const empty = mark === HASH_REF_MARK
-    // The node namespace lists what this machine can NAME, which is not the same as what is
-    // configured: a peer that has never been reached outbound has no identity to insert, so an empty
-    // list here is not "nothing is configured" — that would be the one thing a list of nodes may not
-    // imply (agentref.Search). One sentence that is true of both.
-    ? ns === 'agents' ? '还没连上过任何节点' : ns === 'tabs' ? '当前对话没有开着的浏览器标签' : '无匹配会话'
-    : '无匹配文件'
+  const ns = refNamespace(query).ns
+  const title = ns === 'agents' ? '@ 节点' : ns === 'sessions' ? '@ 会话' : ns === 'tabs' ? '@ 浏览器标签'
+    : ns === 'candidates' ? '@ 引用' : '@ 文件'
+  // The node namespace lists what this machine can NAME, which is not the same as what is
+  // configured: a peer that has never been reached outbound has no identity to insert, so an empty
+  // list here is not "nothing is configured" — that would be the one thing a list of nodes may not
+  // imply (agentref.Search). One sentence that is true of both.
+  const empty = ns === 'agents' ? '还没连上过任何节点'
+    : ns === 'tabs' ? '当前对话没有开着的浏览器标签'
+      : ns === 'sessions' ? '无匹配会话'
+        : '无匹配文件'
   // Keep the highlighted row in view while arrowing through a long list.
   useEffect(() => {
     const el = listRef.current?.children[selected] as HTMLElement | undefined
@@ -1956,7 +1956,7 @@ function AgentsPanel({ board, busy, onClose, onRefresh, floating }: {
                   )}
                   {/* The reference is offered only when the backend has one to offer: a node this
                       machine holds no identity for has none (the identity line above says why), and
-                      rendering an empty `#a:` would hand the reader something to insert that the
+                      rendering an empty `@agent:` would hand the reader something to insert that the
                       expansion cannot resolve. */}
                   {p.ref ? (
                     <div className="agents-line">

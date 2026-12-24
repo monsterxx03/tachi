@@ -33,7 +33,7 @@ func TestSearchListsEveryNameableNodeInNameOrder(t *testing.T) {
 
 // A node this machine holds no identity for is not offered as a REFERENCE, and it is not hidden
 // either: this picker inserts identity-carrying references, so a row it offered would leave a
-// dangling "#a:" in the message. The machines this machine knows are still listed — by the reminder
+// dangling "@agent:" in the message. The machines this machine knows are still listed — by the reminder
 // and on the board — with the reason they cannot be pointed at yet.
 func TestSearchSkipsNodesWithNoIdentity(t *testing.T) {
 	src := New(staticPeers(
@@ -125,18 +125,18 @@ func TestPrefixCandidatesAreTheTwoNamespaces(t *testing.T) {
 	candidates := PrefixCandidates()
 
 	assert.Len(t, candidates, 2)
-	assert.Equal(t, "#a:", candidates[0].Ref)
-	assert.Equal(t, "#s:", candidates[1].Ref)
+	assert.Equal(t, "@agent:", candidates[0].Ref)
+	assert.Equal(t, "@session:", candidates[1].Ref)
 	for _, c := range candidates {
 		assert.Equal(t, c.Ref, c.Title)
 		assert.NotEmpty(t, c.Note)
 	}
 
 	// What the rows insert must open the namespace the scan expects.
-	ns, _ := atfile.HashQueryNamespace(strings.TrimPrefix(candidates[0].Ref, "#"))
-	assert.Equal(t, atfile.HashNamespaceAgents, ns)
-	ns, _ = atfile.HashQueryNamespace(strings.TrimPrefix(candidates[1].Ref, "#"))
-	assert.Equal(t, atfile.HashNamespaceSessions, ns)
+	ns, _ := atfile.QueryNamespace(strings.TrimPrefix(candidates[0].Ref, "@"))
+	assert.Equal(t, atfile.NamespaceAgents, ns)
+	ns, _ = atfile.QueryNamespace(strings.TrimPrefix(candidates[1].Ref, "@"))
+	assert.Equal(t, atfile.NamespaceSessions, ns)
 }
 
 // RowNote prefers what the node says about itself and falls back to the configured

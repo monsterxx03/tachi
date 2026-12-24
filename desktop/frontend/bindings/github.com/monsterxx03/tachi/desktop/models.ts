@@ -15,7 +15,7 @@ import * as linediff$0 from "../pkg/linediff/models.js";
 import * as termvt$0 from "../pkg/termvt/models.js";
 
 /**
- * AgentMatchVO is one #a: completion match: a node this machine may delegate work to.
+ * AgentMatchVO is one @agent: completion match: a node this machine may delegate work to.
  * 
  * Every field is already in the words a row shows, including the ones that could have been left to
  * the frontend. That is deliberate: "reachable", "checked" and an identity's short form are the same
@@ -1122,7 +1122,7 @@ export interface PeerBoardRowVO {
      * Ref is the reference that names this node in a message (atfile.RefForAgent), so the panel can
      * offer the same spelling the picker inserts. It is EMPTY for a node this machine holds no
      * identity for, and that is the same answer the picker gives (agentref.Search): there is nothing
-     * to insert, and a bare "#a:" would be a mark that only looks like one. The identity column
+     * to insert, and a bare "@agent:" would be a mark that only looks like one. The identity column
      * beside it says why.
      */
     "ref": string;
@@ -1866,7 +1866,7 @@ export interface SessionInfo {
 }
 
 /**
- * SessionMatchVO is one #s: completion match.
+ * SessionMatchVO is one @session: completion match.
  */
 export interface SessionMatchVO {
     "id": string;
@@ -2419,7 +2419,7 @@ export interface StartShellResultVO {
 }
 
 /**
- * TabMatchVO is one #t: completion match: a tab open in the built-in browser for
+ * TabMatchVO is one @tab: completion match: a tab open in the built-in browser for
  * the session the picker belongs to.
  */
 export interface TabMatchVO {

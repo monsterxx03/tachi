@@ -22,7 +22,7 @@ import (
 const maxSessionRowTitle = 48
 
 // atMatch is one row of the reference-completion popup. Every namespace produces
-// them — files under the working directory, this machine's nodes, the '#' namespaces
+// them — files under the working directory, this machine's nodes, the entity namespaces
 // themselves, other conversations — so the popup, its keys and the insertion have one
 // shape to deal with.
 type atMatch struct {
@@ -31,24 +31,24 @@ type atMatch struct {
 	// spelling, RefForAgent, RefForSession), so what the popup offers is what the
 	// backend expands.
 	Ref string
-	// Label is what the row shows: a path, a node's alias and identity, a '#' namespace,
+	// Label is what the row shows: a path, a node's alias and identity, a namespace prefix,
 	// or a session's date and title.
 	Label string
 	// Note is the row's one-line explanation, when the namespace has something to say about the
-	// row (a near node's own description, what a '#' namespace is for).
+	// row (a near node's own description, what a namespace prefix is for).
 	Note  string
 	IsDir bool
 	// Session, Agent and Prefix mark which namespace a row came from — that is what names the
 	// popup's header, so the header cannot disagree with the rows.
 	Session bool
 	Agent   bool
-	// Prefix marks a row that is a NAMESPACE rather than a target: the '#' picker's opening list.
+	// Prefix marks a row that is a NAMESPACE rather than a target: the picker's opening list.
 	// Picking one OPENS that namespace instead of finishing the reference, so the popup stays up
 	// and nothing separates the inserted text from what comes next.
 	Prefix bool
 }
 
-// newSessionSource wires the #s: namespace to the agent's session store:
+// newSessionSource wires the @session: namespace to the agent's session store:
 // resolving a reference and searching the popup both read through it, and its
 // list is memoized (one snapshot until a write, not one directory walk per
 // keystroke — see docs/agents/session-store.md).
@@ -66,13 +66,13 @@ func newSessionSource(a *agent.AIAgent) *sessionref.Source {
 	return sessionref.New(a.SessionManager().List, dir)
 }
 
-// newAgentSource wires the #a: namespace to this machine's nodes. Reading the list
+// newAgentSource wires the @agent: namespace to this machine's nodes. Reading the list
 // is also what ASKS for a fresh one: the snapshot is instant and may say "checking…", while the
 // probe behind it refreshes in the background (see node.PeerList) — which is the only ordering a
 // keystroke can afford.
 //
 // nil means the node namespace offers nothing, which is what a frontend with no
-// node side gets: the '#' picker still offers the namespace, and it comes back empty.
+// node side gets: the picker still offers the namespace, and it comes back empty.
 func newAgentSource(peers *node.PeerList) *agentref.Source {
 	if peers == nil {
 		return nil
@@ -83,7 +83,7 @@ func newAgentSource(peers *node.PeerList) *agentref.Source {
 	})
 }
 
-// syncAgentSource wires the '#' picker's node namespace to this machine's peers. It is called when
+// syncAgentSource wires the picker's node namespace to this machine's peers. It is called when
 // the config becomes available and when it changes, because the peers list is a leaf the reader can
 // edit while the process runs — and a picker still offering a machine the config no longer names
 // would be lying about what this machine can reach.
@@ -105,7 +105,7 @@ func (m *Model) syncAgentSource() {
 	}
 	peers := node.NewPeerList(node.RowsOf(m.sender), probe, m.agent.Logger())
 	// Ask the nodes who they are NOW, in the background, and this is the whole of the startup
-	// warmup: the first '#' opens on rows that were already answered (Probe is asynchronous and
+	// warmup: the first '@' opens on rows that were already answered (Probe is asynchronous and
 	// rate-limited — node.PeerList), and reading those rows is what resolves the sending side, so
 	// the discovery browser comes up with them. What the round also leaves behind is the pins and
 	// the card cache the first turn's reminder reads (node.DelegatorCache.WarmUp, the same round
@@ -135,41 +135,40 @@ func (m *Model) sender() *node.Sender {
 }
 
 // atRowsFor routes one popup query to its namespace: the mark says which kind of
-// question is being asked ('@' a path, '#' an entity), and for '#' the typed prefix
-// says which namespace. The routing itself lives in atfile, so the TUI and the desktop
+// question is being asked ('@' is a path by default; a namespace prefix makes it an entity). The routing itself lives in atfile, so the TUI and the desktop
 // picker cannot answer the same keystrokes differently.
 func (i *InputArea) atRowsFor(mark byte, query string) []atMatch {
-	if mark != atfile.HashRefMark {
-		return i.atFileRows(query)
+	if mark != atfile.RefMark {
+		return nil
 	}
-	// Typing '#' is the moment to start asking the nodes: the answer is a round trip per node, the
+	// Typing '@' is the moment to start asking the nodes: the answer is a round trip per node, the
 	// reader is about to spend a second choosing a namespace, and the rows that matter are the ones
 	// they see when they get there.
 	i.agents.Warm()
-	switch ns, rest := atfile.HashQueryNamespace(query); ns {
-	case atfile.HashNamespaceAgents:
+	switch ns, rest := atfile.QueryNamespace(query); ns {
+	case atfile.NamespaceAgents:
 		return i.atAgentRows(rest)
-	case atfile.HashNamespaceSessions:
+	case atfile.NamespaceSessions:
 		return i.atSessionRows(rest)
-	case atfile.HashNamespaceTabs:
+	case atfile.NamespaceTabs:
 		// Browser tabs only exist in the desktop app (browser tools are enabled there
 		// and its panel is their interface): this picker has none, so the namespace
 		// stays empty rather than offering something that expands to nothing.
 		return nil
-	case atfile.HashNamespaceCandidates:
-		return i.atPrefixRows(query)
+	case atfile.NamespaceCandidates:
+		// Namespaces first, then the file matches for the same text — one list, so typing '@'
+		// still lists the working directory and a partial prefix still offers its namespace.
+		return append(i.atPrefixRows(query), i.atFileRows(query)...)
 	default:
-		// Not a reference at all ("#include", "#123"): nothing to offer, and the popup stays
-		// closed so ordinary text is not interrupted.
-		return nil
+		return i.atFileRows(query)
 	}
 }
 
-// atPrefixRows are the '#' namespaces themselves, offered as soon as the mark is typed
+// atPrefixRows are the entity namespaces themselves, offered as soon as the mark is typed
 // so the reader does not have to remember the spelling. Typing part of a prefix narrows this
-// list, which is what makes "#" → "#a:" → the node list feel like one gesture.
+// list, which is what makes "@" → "@agent:" → the node list feel like one gesture.
 func (i *InputArea) atPrefixRows(query string) []atMatch {
-	typed := string(atfile.HashRefMark) + query
+	typed := string(atfile.RefMark) + query
 	var rows []atMatch
 	for _, c := range agentref.PrefixCandidates() {
 		if !strings.HasPrefix(c.Title, typed) {
@@ -270,7 +269,7 @@ func sessionRowLabel(t atfile.SessionTarget) string {
 }
 
 // managedRowSuffix is the marking a picker row carries for a session a subsystem owns, empty for
-// an ordinary conversation. One spelling, used by the session picker and the #s: parser
+// an ordinary conversation. One spelling, used by the session picker and the @session: parser
 // alike — a second one is how the two would start disagreeing.
 func managedRowSuffix(kind string) string {
 	if kind == "" {
@@ -281,9 +280,9 @@ func managedRowSuffix(kind string) string {
 
 // ExpandAtReferences expands the references in a user message for the LLM: '@' names a path (text
 // files and directories are inlined, images become content parts for multi-modal input, binaries
-// are annotated by path), and '#' names an entity — #s: becomes a pointer to another conversation's
-// transcript, #a: a pointer to a node and what to do with it, #t: a pointer to a built-in browser
-// tab. Neither entity is ever inlined. The TUI keeps displaying the unexpanded text; #t: is
+// are annotated by path), and a namespace prefix names an entity — @session: becomes a pointer to another conversation's
+// transcript, @agent: a pointer to a node and what to do with it, @tab: a pointer to a built-in browser
+// tab. Neither entity is ever inlined. The TUI keeps displaying the unexpanded text; @tab: is
 // desktop-only (no browser tabs here), so Options.Tabs is nil and it stays verbatim.
 func (m *Model) ExpandAtReferences(message string) atfile.Result {
 	cwd, _ := os.Getwd()

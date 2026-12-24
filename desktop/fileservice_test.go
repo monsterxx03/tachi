@@ -213,7 +213,7 @@ func useTestConfigBase(t *testing.T) {
 	t.Cleanup(func() { config.SetBaseDir("") })
 }
 
-// TestSearchAgentsDescribesEachNode pins what a #a: row says, because THREE frontends have to say
+// TestSearchAgentsDescribesEachNode pins what a @agent: row says, because THREE frontends have to say
 // the same thing about the same node: what the node is CALLED, the identity only THIS machine can
 // vouch for — which is also what the row's reference and a tool argument carry — and what the last
 // look found.
@@ -257,7 +257,7 @@ func TestSearchAgentsDescribesEachNode(t *testing.T) {
 	if !ok {
 		t.Fatalf("no row for ugreen-nas: %+v", rows)
 	}
-	if nas.Ref != "#a:cd726b446c34386ece70d88fdd5fbf2a" {
+	if nas.Ref != "@agent:cd726b446c34386ece70d88fdd5fbf2a" {
 		t.Errorf("ref = %q, want the identity the expansion reads back", nas.Ref)
 	}
 	if nas.NodeID != "cd726b446c34386ece70d88fdd5fbf2a" || nas.IDLabel != "cd726b44" {
@@ -277,7 +277,7 @@ func TestSearchAgentsDescribesEachNode(t *testing.T) {
 	if vps.NodeID != "ab12cd34ab12cd34ab12cd34ab12cd34" || vps.IDLabel != "ab12cd34" {
 		t.Errorf("identity = %q/%q, want the pinned id and its short form", vps.NodeID, vps.IDLabel)
 	}
-	if vps.Ref != "#a:ab12cd34ab12cd34ab12cd34ab12cd34" {
+	if vps.Ref != "@agent:ab12cd34ab12cd34ab12cd34ab12cd34" {
 		t.Errorf("ref = %q, want the identity", vps.Ref)
 	}
 
@@ -312,7 +312,7 @@ func TestPeerBoardShowsWhatThisMachineKnows(t *testing.T) {
 		t.Fatalf("board has %d rows, want one per configured peer: %+v", len(board.Peers), board)
 	}
 	row := board.Peers[0]
-	if row.Name != "ugreen-nas" || row.Ref != "#a:cd726b446c34386ece70d88fdd5fbf2a" {
+	if row.Name != "ugreen-nas" || row.Ref != "@agent:cd726b446c34386ece70d88fdd5fbf2a" {
 		t.Errorf("row = %+v, want what the node is called and the identity a tool argument takes", row)
 	}
 	if row.URL != "https://127.0.0.1:1" {

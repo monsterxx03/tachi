@@ -1,8 +1,8 @@
-// Package tabref resolves #t: references and backs the browser-tab picker:
+// Package tabref resolves @tab: references and backs the browser-tab picker:
 // "which tab is this" is answered from the built-in browser's own tab list for
 // the conversation's scope, never from a second copy of it.
 //
-// A tab is a POINTER, not content, exactly like #s: and #a: — a row carries its
+// A tab is a POINTER, not content, exactly like @session: and @agent: — a row carries its
 // title and URL (what a reader picks it by), and the model reads or drives the
 // page itself with the browser tools (BrowserTabs / BrowserSnapshot / BrowserAct).
 // A tab that has closed by the time a message is sent does not resolve, and its

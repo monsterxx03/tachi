@@ -1425,7 +1425,7 @@ export function SaveSettings(updates: { [_ in string]?: any } | null, appends: s
 }
 
 /**
- * SearchAgents returns #a: completion matches: the nodes this machine may delegate to, ranked by
+ * SearchAgents returns @agent: completion matches: the nodes this machine may delegate to, ranked by
  * the alias the reader is typing.
  * 
  * It never waits for the network. The list itself is configuration plus the pinned identities (both
@@ -1438,7 +1438,7 @@ export function SearchAgents(query: string, limit: number): $CancellablePromise<
 }
 
 /**
- * SearchBrowserTabs returns #t: completion matches for a session: the tabs open
+ * SearchBrowserTabs returns @tab: completion matches for a session: the tabs open
  * in the built-in browser under this conversation's scope, ranked by title, URL
  * or id. No browser running (or no tabs open) is an empty list, not an error.
  */
@@ -1467,7 +1467,7 @@ export function SearchFiles(sessionID: string, query: string, limit: number): $C
 }
 
 /**
- * SearchSessions returns #s: completion matches: other conversations, ranked
+ * SearchSessions returns @session: completion matches: other conversations, ranked
  * by the store (title, id, working directory). exclude is the session the composer
  * belongs to — offering the conversation you are already in says nothing and
  * references itself.

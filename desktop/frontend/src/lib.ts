@@ -814,47 +814,46 @@ export function isRefBoundary(ch: string): boolean {
   return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r'
 }
 
-// FILE_REF_MARK names a path; HASH_REF_MARK names an entity (agent/atfile.FileRefMark, HashRefMark).
-// The split is what keeps a '#include' or an issue number out of the picker entirely: only the two
-// prefixes below open a namespace, and anything else after the mark is ordinary text.
-export const FILE_REF_MARK = '@'
-export const HASH_REF_MARK = '#'
+// REF_MARK opens every reference (agent/atfile.RefMark): a path by default, an entity when the
+// text after it starts with one of the three prefixes below. A reference begins at the start of
+// the text or after whitespace and runs to the next whitespace. '#' is no longer a reference mark.
+export const REF_MARK = '@'
 
-// HASH_AGENT_PREFIX, HASH_SESSION_PREFIX and HASH_TAB_PREFIX mirror agent/atfile.AgentRefPrefix,
-// SessionRefPrefix and TabRefPrefix: "#a:<node id>" names a node this machine may delegate to,
-// "#s:<id>" another conversation, "#t:<tab id>" a tab open in the built-in browser. The spelling
-// has to match the Go side exactly — the popup inserts it and the expansion reads it back — and
-// only the backend knows what a reference expands to (a pointer, never the content).
-export const HASH_AGENT_PREFIX = 'a:'
-export const HASH_SESSION_PREFIX = 's:'
-export const HASH_TAB_PREFIX = 't:'
+// REF_AGENT_PREFIX, REF_SESSION_PREFIX and REF_TAB_PREFIX mirror agent/atfile.AgentRefPrefix,
+// SessionRefPrefix and TabRefPrefix: "@agent:<node id>" names a node this machine may delegate
+// to, "@session:<id>" another conversation, "@tab:<tab id>" a tab open in the built-in browser.
+// The spelling has to match the Go side exactly — the popup inserts it and the expansion reads it
+// back — and only the backend knows what a reference expands to (a pointer, never the content).
+export const REF_AGENT_PREFIX = 'agent:'
+export const REF_SESSION_PREFIX = 'session:'
+export const REF_TAB_PREFIX = 'tab:'
 
-// HashNamespace is what a '#' query is asking about, mirroring atfile.HashNamespace.
-export type HashNamespace = 'none' | 'candidates' | 'agents' | 'sessions' | 'tabs'
+// RefNamespace is what the text after the mark is asking about, mirroring atfile.Namespace.
+export type RefNamespace = 'none' | 'candidates' | 'agents' | 'sessions' | 'tabs'
 
-// hashNamespace mirrors agent/atfile.HashQueryNamespace: which namespace a '#' query opens, and
-// what is left to search for inside it. A query that matches no namespace — and no PREFIX of one —
-// is 'none', which is the whole rule that keeps ordinary '#' text out of the picker. It lives here
-// as the Go one lives in atfile: one rule, so the two frontends cannot answer the same keystrokes
-// differently from each other or from the expansion.
-export function hashNamespace(query: string): { ns: HashNamespace; rest: string } {
-  if (query.startsWith(HASH_AGENT_PREFIX)) return { ns: 'agents', rest: query.slice(HASH_AGENT_PREFIX.length) }
-  if (query.startsWith(HASH_SESSION_PREFIX)) return { ns: 'sessions', rest: query.slice(HASH_SESSION_PREFIX.length) }
-  if (query.startsWith(HASH_TAB_PREFIX)) return { ns: 'tabs', rest: query.slice(HASH_TAB_PREFIX.length) }
-  for (const prefix of [HASH_AGENT_PREFIX, HASH_SESSION_PREFIX, HASH_TAB_PREFIX]) {
+// refNamespace mirrors agent/atfile.QueryNamespace: a complete prefix opens its entity namespace;
+// a partial prefix (including the empty text — a bare '@') is 'candidates', where the picker
+// offers the matching namespaces AND the file matches for the same text; anything else is 'none',
+// a plain file search. One rule, so the frontends cannot answer the same keystrokes differently
+// from each other or from the expansion.
+export function refNamespace(query: string): { ns: RefNamespace; rest: string } {
+  if (query.startsWith(REF_AGENT_PREFIX)) return { ns: 'agents', rest: query.slice(REF_AGENT_PREFIX.length) }
+  if (query.startsWith(REF_SESSION_PREFIX)) return { ns: 'sessions', rest: query.slice(REF_SESSION_PREFIX.length) }
+  if (query.startsWith(REF_TAB_PREFIX)) return { ns: 'tabs', rest: query.slice(REF_TAB_PREFIX.length) }
+  for (const prefix of [REF_AGENT_PREFIX, REF_SESSION_PREFIX, REF_TAB_PREFIX]) {
     if (prefix.startsWith(query)) return { ns: 'candidates', rest: '' }
   }
   return { ns: 'none', rest: '' }
 }
 
-// atRefAt returns the reference the caret sits in — its start index, the mark it opens with, and the
-// query typed after it — or null when the caret is not inside one. Both marks are returned: a bare
-// '#' is a reference being started, and whether what follows is one at all is hashNamespace's call.
+// atRefAt returns the reference the caret sits in — its start index, the mark, and the text typed
+// after it — or null when the caret is not inside one. A bare '@' is a reference being started;
+// whether it is an entity namespace or a file search is refNamespace's call.
 export function atRefAt(value: string, caret: number): { start: number; mark: string; query: string } | null {
   for (let i = caret - 1; i >= 0; i--) {
     const c = value[i]
-    if (c === FILE_REF_MARK || c === HASH_REF_MARK) {
-      if (i > 0 && !isRefBoundary(value[i - 1])) return null // attached to a word (e.g. an email, C#)
+    if (c === REF_MARK) {
+      if (i > 0 && !isRefBoundary(value[i - 1])) return null // attached to a word (e.g. an email)
       return { start: i, mark: c, query: value.slice(i + 1, caret) }
     }
     if (isRefBoundary(c)) return null // left the reference without finding its mark
@@ -862,24 +861,13 @@ export function atRefAt(value: string, caret: number): { start: number; mark: st
   return null
 }
 
-// countAtRefs counts the references in value, used for the picker's
-// "already referencing N" hint. A '#' counts only when it opens one of the two
-// namespaces (the same rule the backend expands by): counting every '#' would make the hint lie
-// about a message that says "#include".
+// countAtRefs counts the references in value, used for the picker's "already referencing N" hint.
+// '@' is the one mark now, so every '@' at a boundary counts (a path or an entity).
 export function countAtRefs(value: string): number {
   let n = 0
   for (let i = 0; i < value.length; i++) {
     if (i > 0 && !isRefBoundary(value[i - 1])) continue
-    const c = value[i]
-    if (c === FILE_REF_MARK) {
-      n++
-      continue
-    }
-    if (c === HASH_REF_MARK) {
-      const end = atRefEnd(value, i)
-      const body = value.slice(i + 1, end)
-      if (body.startsWith(HASH_AGENT_PREFIX) || body.startsWith(HASH_SESSION_PREFIX) || body.startsWith(HASH_TAB_PREFIX)) n++
-    }
+    if (value[i] === REF_MARK) n++
   }
   return n
 }

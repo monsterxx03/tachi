@@ -7,7 +7,7 @@
 //     不是等超时）。它给面板三样东西可看，而且每一样都不能靠猜：行里是**本机怎么称呼它**、本机 pin
 //     的身份 —— 这里从来没有连过，所以是「身份未记录」、以及上次探测的结论；展开后的详情里有本机用来
 //     够它的地址（配置的，不是 card 自称的）、它自己的说法（这里没有，因为它没回答），而**没有引用那一
-//     行** —— 引用携带身份，而本机手里没有身份，给一个空的 `#a:` 只会让读者多删一次。刷新是一次真往返，
+//     行** —— 引用携带身份，而本机手里没有身份，给一个空的 `@agent:` 只会让读者多删一次。刷新是一次真往返，
 //     所以它最终说得出「联系不上」，而不是永远停在「检查中…」。
 //
 //   - **会答话的那个**（`smoke-peer`，runner 起的 fixture）。另一半只有答话才看得到，而它是**卡片自己
@@ -109,9 +109,9 @@
   const detail = smoke.text(detailOf('smoke-nas'))
   smoke.check('展开后给出本机够它的地址', detail.indexOf('https://127.0.0.1:1') >= 0, detail)
   // 身份那一栏在**行**上（上面那条断言读过它），所以详情里该没有的那一行是「引用」：引用携带身份，
-  // 手里没有身份就没有可插入的东西，给一个空的 `#a:` 只会让读者多删一次。
-  smoke.check('没有身份就没有引用那一行（空的 #a: 只是个看着像引用的记号）',
-    detailLine('smoke-nas', '引用') === null && detail.indexOf('#a:') < 0, detail)
+  // 手里没有身份就没有可插入的东西，给一个空的 `@agent:` 只会让读者多删一次。
+  smoke.check('没有身份就没有引用那一行（空的 @agent: 只是个看着像引用的记号）',
+    detailLine('smoke-nas', '引用') === null && detail.indexOf('@agent:') < 0, detail)
 
   // ── 刷新是一次真的往返：两个节点各自拿到结论（一个有卡、一个没有） ─────────
   smoke.click('.agents-refresh')
@@ -154,8 +154,8 @@
   // 它答了那次探测，所以本机在握手时 pin 下了它的身份 —— 引用因此有内容，而内容就是那个身份本身：
   // 面板给出的拼写与工具入参要填的是同一个字符串（八位短形式照抄不出全串，所以这里给全串）。
   const peerRef = detailLine('smoke-peer', '引用')
-  smoke.check('答过话的对端，引用就是它的身份（#a:<node id>）',
-    /^#a:[0-9a-f]{32}$/.test(peerRef || ''), String(peerRef))
+  smoke.check('答过话的对端，引用就是它的身份（@agent:<node id>）',
+    /^@agent:[0-9a-f]{32}$/.test(peerRef || ''), String(peerRef))
 
   // 技能是一张 LIST：标签只写一次，每条技能自己一行，名字在行首更亮。
   const keys = Array.from(card.querySelectorAll('.agents-k')).map((el) => smoke.text(el))

@@ -129,7 +129,7 @@ func (d *desktopApp) mobileUploadRefs(sessionID string, names []string) (refs []
 		if statErr != nil || !st.Mode().IsRegular() {
 			return nil, http.StatusConflict, "no_such_upload"
 		}
-		refs = append(refs, string(atfile.FileRefMark)+path)
+		refs = append(refs, string(atfile.RefMark)+path)
 	}
 	return refs, 0, ""
 }

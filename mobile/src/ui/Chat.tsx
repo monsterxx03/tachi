@@ -32,7 +32,7 @@ import type {
 } from '../api/types';
 import type { Live } from '../state/mobile';
 import { buildAskItems, buildItems, buildLiveTail, type Item, type ProcessStep } from '../state/items';
-import { agentRef, candidateNamespaces, hashQuery, hashRefAt, matchAgents, matchSessions, sessionRef, spliceRef } from './refs';
+import { agentRef, candidateNamespaces, matchAgents, matchSessions, queryRef, refAt, sessionRef, spliceRef } from './refs';
 import { EdgeBackZone, useEdgeBack } from './edgeBack';
 import Animated, {
   Easing,
@@ -106,7 +106,7 @@ type Attach = { key: string; name: string; size?: number; file?: UploadedFile; e
 /** 待发送那一条：往上划够这么远 = 现在就发，往下划够这么远 = 删掉 */
 const PENDING_SWIPE = 26;
 
-/** `#s:` 候选最多列几行：手机屏幕就那么大，够不着的那几条不如让读者多打一个字。 */
+/** `@session:` 候选最多列几行：手机屏幕就那么大，够不着的那几条不如让读者多打一个字。 */
 const REF_PICK_LIMIT = 6;
 
 /**
@@ -265,11 +265,11 @@ const Composer = memo(function Composer({
   onClearPending: () => void;
   onSendPendingNow: () => void;
   onStop: () => void;
-  /** `#s:` 的候选：所有对话 */
+  /** `@session:` 的候选：所有对话 */
   sessions: SessionSummary[];
   /** 正在写的这一段：引用自己不会展开出任何有用的东西，所以它不出现在候选里 */
   currentId: string;
-  /** `#a:` 的候选：向那台电脑要一次节点面板（每个会话取一次，失败可重试） */
+  /** `@agent:` 的候选：向那台电脑要一次节点面板（每个会话取一次，失败可重试） */
   loadAgents: () => Promise<AgentPanelRow[]>;
   /** `/` 命令面板的候选：内置命令 + 当前会话启用的技能 */
   loadCommands: () => Promise<{ commands: CommandDef[]; skills: CommandDef[] }>;
@@ -287,7 +287,7 @@ const Composer = memo(function Composer({
   // 输入岛聚焦时换成赤陶的边（桌面 `.composer-box:focus-within` 那圈 --shadow-dock-focus）
   const [focused, setFocused] = useState(false);
   // 光标所在的那个 `#` 查询；null = 没有候选面板。起止点都记下来：插入时要把
-  // `#s:abc` 整段换掉，而不只是接在后面。
+  // `@session:abc` 整段换掉，而不只是接在后面。
   const [refPick, setRefPick] = useState<{ start: number; end: number; query: string } | null>(null);
   const caretRef = useRef(0);
   // 文本的镜像：onSelectionChange 里的闭包可能是上一个 render 的，读 state 会晚一拍。
@@ -405,33 +405,33 @@ const Composer = memo(function Composer({
     [onOpenModelPicker],
   );
 
-  // ── `#s:` 补全 ────────────────────────────────────────────────────────────
-  // 一条对话引用就是一段文本 `#s:<id>`：展开发生在桌面那一侧（agent/atfile），手机只负责
+  // ── `@session:` / `@agent:` 补全 ─────────────────────────────────────────
+  // 一条实体引用就是一段文本 `@session:<id>` / `@agent:<id>`：展开发生在桌面那一侧（agent/atfile），手机只负责
   // 把拼写写对。所以「什么算引用」必须和 desktop/frontend/src/lib.ts、agent/atfile 同一条
   // 规则（都在 refs.ts 里，和它一起被测）。
   const syncPick = useCallback((value: string, caret: number) => {
-    if (!value.includes('#')) {
+    if (!value.includes('@')) {
       setRefPick((p) => (p === null ? p : null));
       return;
     }
-    const ref = hashRefAt(value, caret);
-    if (!ref || hashQuery(ref.query).kind === 'none') {
+    const ref = refAt(value, caret);
+    if (!ref || queryRef(ref.query).kind === 'none') {
       setRefPick((p) => (p === null ? p : null));
       return;
     }
     setRefPick({ start: ref.start, end: caret, query: ref.query });
   }, []);
 
-  const pickKind = refPick ? hashQuery(refPick.query) : { kind: 'none' as const };
+  const pickKind = refPick ? queryRef(refPick.query) : { kind: 'none' as const };
   const rest = 'rest' in pickKind ? pickKind.rest : '';
-  // 还没敲完前缀时（`#`、`#a`、`#s`）按前缀收窄：`#a` 只该列节点、`#s` 只该列会话、`#` 两组都列。
-  // 不收窄的话打进 `#a` 会弹出一列会话，点一行还把它替换成 `#s:<id>`。
+  // 还没敲完前缀时（`@`、`@a`、`@s`）按前缀收窄：`@a` 只该列节点、`@s` 只该列会话、`@` 两组都列。
+  // 不收窄的话打进 `@a` 会弹出一列会话，点一行还把它替换成 `@session:<id>`。
   const want = pickKind.kind === 'candidates'
     ? candidateNamespaces(refPick?.query ?? '')
     : { sessions: pickKind.kind === 'sessions', agents: pickKind.kind === 'agents' };
   // 节点候选取一次就够（那一趟要等网络），但失败要能重试、换会话要重取 —— 节点谁在线、
   // 新 pin 了谁都会变，而宽屏下 Composer 在切会话时不卸载，缓存不能一直沿用。
-  // 手打 `#a:<身份>` 不受这里影响，展开在桌面那一侧。
+  // 手打 `@agent:<身份>` 不受这里影响，展开在桌面那一侧。
   const [agents, setAgents] = useState<AgentPanelRow[]>([]);
   const [agentsLoading, setAgentsLoading] = useState(false);
   // 这两个 ref 都按会话 id 记：宽屏下切会话 Composer 不卸载，上一位的行和标记不能沿用。
@@ -464,7 +464,7 @@ const Composer = memo(function Composer({
       });
   }, [want.agents, currentId, loadAgents]);
 
-  // 两个命名空间各列各的：`#s:` 是其它对话（手机手里就有），`#a:` 是节点（要问一次那台电脑）。
+  // 两个命名空间各列各的：`@session:` 是其它对话（手机手里就有），`@agent:` 是节点（要问一次那台电脑）。
   const sessionRows = useMemo(
     () => (want.sessions ? matchSessions(sessions, rest, currentId, REF_PICK_LIMIT) : []),
     [want.sessions, rest, sessions, currentId],
@@ -805,8 +805,8 @@ const Composer = memo(function Composer({
           )}
         </View>
       ) : null}
-      {/* `#s:` / `#a:` 的候选。它挂在输入行上面而不是浮成一个覆盖层：手机上覆盖层会把正在写
-          的那句话挡住，而读者做选择时正需要看那句话。没匹配时也留一行，否则 `#a` 打完没反应
+      {/* `@session:` / `@agent:` 的候选。它挂在输入行上面而不是浮成一个覆盖层：手机上覆盖层会把正在写
+          的那句话挡住，而读者做选择时正需要看那句话。没匹配时也留一行，否则 `@a` 打完没反应
           读者分不出是「没有节点」还是「没听懂」。 */}
       {!slashOpen && (sessionRows.length > 0 || agentRows.length > 0 || want.sessions || want.agents) ? (
         <View style={[styles.refBar, styles.column, { borderColor: t.border, backgroundColor: t.inputBg }]}>
@@ -1166,9 +1166,9 @@ export const Chat = memo(function Chat({
   reconnecting,
 }: {
   snapshot: Snapshot;
-  /** 全部对话，`#s:` 的候选就来自这里 —— 手机手里本来就有这份列表，不必为补全再问一次服务端。 */
+  /** 全部对话，`@session:` 的候选就来自这里 —— 手机手里本来就有这份列表，不必为补全再问一次服务端。 */
   sessions: SessionSummary[];
-  /** `#a:` 的候选：节点身份只在那台电脑上，所以要问一次（见 `loadPanels`） */
+  /** `@agent:` 的候选：节点身份只在那台电脑上，所以要问一次（见 `loadPanels`） */
   loadAgents: () => Promise<AgentPanelRow[]>;
   /** `/` 斜杠命令候选（内置 + 会话技能） */
   loadCommands: () => Promise<{ commands: CommandDef[]; skills: CommandDef[] }>;

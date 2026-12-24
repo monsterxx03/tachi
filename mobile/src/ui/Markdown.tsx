@@ -278,7 +278,7 @@ const defaultValidateLink = markdownIt.validateLink.bind(markdownIt);
 markdownIt.validateLink = (url: string) =>
   /^file:\/\//i.test(url) || /^tachi-ref:/i.test(url) || defaultValidateLink(url);
 
-// 正文里的 #s:<id> / #a:<id> 是引用，不是普通文字：inline 规则把它们变成一条指向 tachi-ref: 的
+// 正文里的 @session:<id> / @agent:<id> 是引用，不是普通文字：inline 规则把它们变成一条指向 tachi-ref: 的
 // 链接（点击由 onLinkPress 接住），规则和真正做展开的 agent/atfile 同一条 —— 只有会被展开的
 // 那些 token 才会被画成可点的（#include、C# 这些照旧是纯文本）。
 function tachiRefInline(state: {

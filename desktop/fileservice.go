@@ -84,7 +84,7 @@ type searchRoot struct {
 	label string // "" = the primary root
 }
 
-// sessionSource builds the #s: resolver over the app's ONE session store: a
+// sessionSource builds the @session: resolver over the app's ONE session store: a
 // reference expands to a pointer into it, and the picker searches the same list.
 //
 // It is built per call on purpose — a Source holds a lister and a directory, while
@@ -103,7 +103,7 @@ func (d *desktopApp) sessionSource() *sessionref.Source {
 	return sessionref.New(store.ListSessions, dir)
 }
 
-// agentSource builds the #a: resolver over this machine's nodes — the sending side of the same
+// agentSource builds the @agent: resolver over this machine's nodes — the sending side of the same
 // picker the session namespace is the reading side of.
 //
 // The PeerList is kept for the life of the app rather than built per call, and that is load-bearing:
@@ -172,7 +172,7 @@ func (d *desktopApp) peerList() *node.PeerList {
 	return d.peers
 }
 
-// SessionMatchVO is one #s: completion match.
+// SessionMatchVO is one @session: completion match.
 type SessionMatchVO struct {
 	ID    string `json:"id"`
 	Title string `json:"title"`
@@ -186,7 +186,7 @@ type SessionMatchVO struct {
 	WorkingDir string `json:"workingDir"`
 }
 
-// AgentMatchVO is one #a: completion match: a node this machine may delegate work to.
+// AgentMatchVO is one @agent: completion match: a node this machine may delegate work to.
 //
 // Every field is already in the words a row shows, including the ones that could have been left to
 // the frontend. That is deliberate: "reachable", "checked" and an identity's short form are the same
@@ -220,7 +220,7 @@ func (s *AgentService) WarmAgents() {
 	s.desk.agentSource().Warm()
 }
 
-// SearchAgents returns #a: completion matches: the nodes this machine may delegate to, ranked by
+// SearchAgents returns @agent: completion matches: the nodes this machine may delegate to, ranked by
 // the alias the reader is typing.
 //
 // It never waits for the network. The list itself is configuration plus the pinned identities (both
@@ -248,7 +248,7 @@ func (s *AgentService) SearchAgents(query string, limit int) []AgentMatchVO {
 	return matches
 }
 
-// SearchSessions returns #s: completion matches: other conversations, ranked
+// SearchSessions returns @session: completion matches: other conversations, ranked
 // by the store (title, id, working directory). exclude is the session the composer
 // belongs to — offering the conversation you are already in says nothing and
 // references itself.
@@ -271,7 +271,7 @@ func (s *AgentService) SearchSessions(exclude, query string, limit int) []Sessio
 	return matches
 }
 
-// tabSource builds the #t: resolver over the open tabs of one conversation's browser scope —
+// tabSource builds the @tab: resolver over the open tabs of one conversation's browser scope —
 // the same scope the browser panel and the agent's browser tools use (resolveBrowserScope maps
 // a session id to its logical conversation id). The list is read fresh per call, so a tab opened
 // or closed after the picker opened shows up on the next search.
@@ -292,7 +292,7 @@ func (d *desktopApp) tabSource(sessionID string) *tabref.Source {
 	})
 }
 
-// TabMatchVO is one #t: completion match: a tab open in the built-in browser for
+// TabMatchVO is one @tab: completion match: a tab open in the built-in browser for
 // the session the picker belongs to.
 type TabMatchVO struct {
 	ID    string `json:"id"`
@@ -305,7 +305,7 @@ type TabMatchVO struct {
 	Active bool `json:"active"`
 }
 
-// SearchBrowserTabs returns #t: completion matches for a session: the tabs open
+// SearchBrowserTabs returns @tab: completion matches for a session: the tabs open
 // in the built-in browser under this conversation's scope, ranked by title, URL
 // or id. No browser running (or no tabs open) is an empty list, not an error.
 func (s *AgentService) SearchBrowserTabs(sessionID, query string, limit int) []TabMatchVO {
