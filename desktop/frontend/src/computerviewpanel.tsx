@@ -10,7 +10,7 @@ import { X } from 'lucide-react'
 import { Events } from '@wailsio/runtime'
 import { ComputerService, type ComputerBarStateVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import { Icon, ICON_SM } from './icons'
-import { clampPanelWidth as clampSharedWidth, widePanelRoom, WIDE_PANEL_KEY_STEP, WIDE_PANEL_MIN_WIDTH } from './lib'
+import { clampPanelWidth as clampSharedWidth, stepWidePanelWidth, widePanelRoom, WIDE_PANEL_MIN_WIDTH } from './lib'
 
 const clampPanelWidth = (px: number, room: number) => clampSharedWidth(px, room, WIDE_PANEL_MIN_WIDTH)
 const panelRoom = () => widePanelRoom()
@@ -197,9 +197,8 @@ export function ComputerViewPanel({ width, onResizeCommit, onClose }: Props) {
   const onResizerKey = useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
     e.preventDefault()
-    const delta = e.key === 'ArrowLeft' ? WIDE_PANEL_KEY_STEP : -WIDE_PANEL_KEY_STEP
-    onResizeCommit(clampPanelWidth(shownWidth + delta, panelRoom()))
-  }, [shownWidth, onResizeCommit])
+    onResizeCommit(stepWidePanelWidth(width, e.key === 'ArrowLeft' ? 1 : -1))
+  }, [width, onResizeCommit])
 
   const paused = !!bar?.paused
   const idle = !bar?.active && !bar?.lingering

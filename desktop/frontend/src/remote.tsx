@@ -19,7 +19,7 @@ import type {
   CommandVO, CronJobVO, RemoteAgentsVO, RemoteAskVO, RemoteAttachmentVO, RemoteContextPartVO, RemoteCronRowVO, RemoteHostVO, RemoteMCPRowVO, RemoteMessageVO, RemotePanelsVO, RemoteProviderVO, RemoteSessionVO, RemoteSnapshotVO, RemoteUploadVO,
 } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import type { Question } from '../bindings/github.com/monsterxx03/tachi/agent/tools'
-import { actOnKey, buildTurns, copyText, fmtCredit, fmtDur, fmtShare, fmtTime, humanize, imeActive, parsePlanArgs, tpsTier, WIDE_PANEL_DEFAULT_WIDTH, WIDE_PANEL_MIN_WIDTH } from './lib'
+import { actOnKey, buildTurns, copyText, fmtCredit, fmtDur, fmtShare, fmtTime, humanize, imeActive, parsePlanArgs, stepWidePanelWidth, tpsTier, WIDE_PANEL_DEFAULT_WIDTH, WIDE_PANEL_MIN_WIDTH } from './lib'
 import { IS_MAC, MOD_KEY, isMod } from './platform'
 import type { Message, PermissionDecision, PermissionRequest } from './types'
 import type { SessionMessage } from './types'
@@ -38,7 +38,7 @@ import { remoteTerminalBackend } from './terminalapi'
 import { buildDraftModelText } from './drafteditor'
 import { MarkdownBlock } from './markdown'
 import { commitOutcomeLine } from './oneoff'
-import { RemoteFileTree, RemoteFileView, REMOTE_FILE_TREE_DEFAULT_WIDTH, REMOTE_FILE_TREE_MIN_WIDTH } from './remotefiles'
+import { RemoteFileTree, RemoteFileView, REMOTE_FILE_TREE_DEFAULT_WIDTH, REMOTE_FILE_TREE_MIN_WIDTH, stepRemoteFileTreeWidth } from './remotefiles'
 import { ArrowLeft, Clock, FolderTree, Paperclip, PenLine, Plus, Terminal, Trash2, X } from 'lucide-react'
 
 // The machine this window was last looking at. It is a UI preference, not state: it only has
@@ -598,6 +598,12 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
   const treeOpenRef = useRef(false)
   const treeOpen = !!(openID && treeOpenBySession[openID])
   treeOpenRef.current = treeOpen
+  // The right column's widths for the ⌘[ / ⌘] shortcut (the key handler reads them from a
+  // ref for the same reason it reads the open flags that way: its listener outlives renders).
+  const treeWidthRef = useRef(treeWidth)
+  treeWidthRef.current = treeWidth
+  const terminalWidthRef = useRef(terminalWidth)
+  terminalWidthRef.current = terminalWidth
   const autoOpenedWaitRef = useRef('')
   const waitingTimerRef = useRef(0)
   const terminalBackend = useMemo(() => remoteTerminalBackend(hostID), [hostID])
@@ -1880,13 +1886,27 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
         setTerminalVisible(!terminalOpenRef.current)
         return
       }
+      // ⌘[ / ⌘] widens / narrows the right column on screen (tree first, then terminal) —
+      // the same pair the window binds, and the same step (lib.ts's stepPanelWidth).
+      if (e.key === '[' || e.code === 'BracketLeft') {
+        e.preventDefault()
+        if (treeOpenRef.current) commitTreeWidth(stepRemoteFileTreeWidth(treeWidthRef.current, 1))
+        else if (terminalOpenRef.current) commitTerminalWidth(stepWidePanelWidth(terminalWidthRef.current, 1))
+        return
+      }
+      if (e.key === ']' || e.code === 'BracketRight') {
+        e.preventDefault()
+        if (treeOpenRef.current) commitTreeWidth(stepRemoteFileTreeWidth(treeWidthRef.current, -1))
+        else if (terminalOpenRef.current) commitTerminalWidth(stepWidePanelWidth(terminalWidthRef.current, -1))
+        return
+      }
       if (key !== 'n') return
       e.preventDefault()
       void newSession()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [askDeleteCurrent, newSession, setTerminalVisible, setTreeVisible])
+  }, [askDeleteCurrent, newSession, setTerminalVisible, setTreeVisible, commitTreeWidth, commitTerminalWidth])
 
   // ── What the transcript shows ─────────────────────────────────────────────
   const turns = useMemo(() => buildTurns(messages as unknown as SessionMessage[]), [messages])
@@ -2473,6 +2493,7 @@ export function RemotePage({ onBack }: { onBack: () => void }) {
               <div className="shortcut-row"><kbd>{MOD_KEY} ⇧ ⌫</kbd><span>删除当前会话（先弹确认框，按 Enter 确认）</span></div>
               <div className="shortcut-row"><kbd>{MOD_KEY} E</kbd><span>文件树（那台机器的工作目录）</span></div>
               <div className="shortcut-row"><kbd>{MOD_KEY} J</kbd><span>终端面板（那台机器的终端）</span></div>
+              <div className="shortcut-row"><kbd>{MOD_KEY} [ / ]</kbd><span>加宽 / 缩窄右侧当前面板（文件树、终端）</span></div>
               <div className="shortcut-row"><kbd>{MOD_KEY} /</kbd><span>聚焦输入框</span></div>
               <div className="shortcut-row"><kbd>{MOD_KEY} = / {MOD_KEY} -</kbd><span>放大 / 缩小字号（{MOD_KEY} 0 复位；焦点在终端内调终端字号，否则调阅读字号）</span></div>
               <div className="shortcut-row"><kbd>{MOD_KEY} ?</kbd><span>显示本快捷键列表</span></div>

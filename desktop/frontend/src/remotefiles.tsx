@@ -14,13 +14,17 @@ import { CodeView } from './codeview'
 import { FileBody } from './filepreview'
 import { FindBar, FindButton, useFind } from './find'
 import { FileKindIcon, Icon, ICON_SM, ICON_XS } from './icons'
-import { clampPanelWidth as clampSharedWidth, copyText, fmtBytes, panelRoom as panelRoomFor } from './lib'
+import { clampPanelWidth as clampSharedWidth, copyText, fmtBytes, PANEL_RESIZE_STEP, panelRoom as panelRoomFor, stepPanelWidth } from './lib'
 import { ImageViewer } from './viewer'
 
 export const REMOTE_FILE_TREE_DEFAULT_WIDTH = 300
 export const REMOTE_FILE_TREE_MIN_WIDTH = 220
 const REMOTE_FILE_TREE_MAX_WIDTH = 520
-const FILE_TREE_KEY_STEP = 24
+
+/** One ⌘[ / ⌘] step for the remote tree's column (see lib.ts's stepPanelWidth). */
+export function stepRemoteFileTreeWidth(width: number, delta: number): number {
+  return stepPanelWidth(width, delta, panelRoomFor(REMOTE_FILE_TREE_MIN_WIDTH, REMOTE_FILE_TREE_MAX_WIDTH), REMOTE_FILE_TREE_MIN_WIDTH)
+}
 
 // useRightPanelResize is the drag/keyboard resize handling the right column's panels share — the
 // same split the local tree and preview use: the reader's width is clamped to the room the window
@@ -273,7 +277,7 @@ export function RemoteFileTree({ hostID, sessionID, width, selectedPath, onResiz
       <div className={`filetree-resizer${panel.dragging ? ' is-dragging' : ''}`} role="separator"
         aria-orientation="vertical" aria-label="调整文件树宽度" tabIndex={0}
         title="拖动调整宽度（← → 也可以）"
-        onPointerDown={panel.startDrag} onKeyDown={(e) => panel.onHandleKey(e, FILE_TREE_KEY_STEP)} />
+        onPointerDown={panel.startDrag} onKeyDown={(e) => panel.onHandleKey(e, PANEL_RESIZE_STEP)} />
       <div className="filetree-head">
         <span className="filetree-title">文件</span>
         <button type="button" className="filetree-icon" title="折叠全部子目录" onClick={collapseAll}>

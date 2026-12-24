@@ -11,12 +11,15 @@ import (
 	"math"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 )
 
 const (
 	maxInspectFrameDepth       = 6
 	maxPickedRefsPerPage       = 32
+	maxMarqueePicks            = 12
+	marqueeGridN               = 7
 	pickScreenshotPaddingCSS   = 12
 	pickScreenshotMaxWidthCSS  = 1200
 	pickScreenshotMaxHeightCSS = 900
@@ -98,6 +101,23 @@ func (m *Manager) PickElement(ctx context.Context, x, y float64) (*PickedElement
 		return nil, fmt.Errorf("no active browser tab")
 	}
 	return page.pickElementLocked(ctx, x, y)
+}
+
+// PickElementsInRect picks the elements a marquee (drag rectangle) touched in the
+// active tab for the caller's scope. It is N single picks under the hood: every
+// chosen element gets its own pN ref and its own cropped screenshot.
+func (m *Manager) PickElementsInRect(ctx context.Context, rect ElementRect) ([]*PickedElement, error) {
+	scope := ScopeFromContext(ctx)
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	if !m.alive() {
+		return nil, errBrowserNotRunning
+	}
+	page := m.activePageForScopeLocked(scope)
+	if page == nil {
+		return nil, fmt.Errorf("no active browser tab")
+	}
+	return page.pickElementsInRectLocked(ctx, rect)
 }
 
 func (p *Page) pageDimensions() (int, int) {
@@ -214,6 +234,17 @@ func (p *Page) pickElementLocked(ctx context.Context, x, y float64) (*PickedElem
 		_ = c.call(sessionID, "Runtime.releaseObject", map[string]any{"objectId": objectID}, nil)
 	}()
 
+	p.refreshInfo()
+	p.mu.Lock()
+	pageTitle, pageURL := p.title, p.url
+	p.mu.Unlock()
+	return p.pickObjectLocked(ctx, c, sessionID, frameID, frameURL, objectID, offX, offY, pageTitle, pageURL)
+}
+
+// pickObjectLocked turns one resolved element object (in sessionID) into a PickedElement:
+// registers its reusable pN ref, reads the details blob, maps its rect into top-level viewport
+// coordinates, crops its screenshot and formats the summary. The CALLER releases objectID.
+func (p *Page) pickObjectLocked(ctx context.Context, c *cdpConn, sessionID, frameID, frameURL, objectID string, offX, offY float64, pageTitle, pageURL string) (*PickedElement, error) {
 	var ref string
 	var described struct {
 		Node struct {
@@ -250,11 +281,6 @@ func (p *Page) pickElementLocked(ctx context.Context, x, y float64) (*PickedElem
 	if err := json.Unmarshal([]byte(callRes.Result.Value), &details); err != nil || details.Tag == "" {
 		return nil, fmt.Errorf("failed to parse picked element")
 	}
-
-	p.refreshInfo()
-	p.mu.Lock()
-	pageTitle, pageURL := p.title, p.url
-	p.mu.Unlock()
 	if frameURL == "" && details.FrameURL != "" && details.FrameURL != pageURL {
 		frameURL = details.FrameURL
 	}
@@ -289,6 +315,89 @@ func (p *Page) pickElementLocked(ctx context.Context, x, y float64) (*PickedElem
 	picked.Source = formatPickedSource(pageURL)
 	picked.Summary = formatPickedSummary(picked)
 	return picked, nil
+}
+
+// pickElementsInRectLocked picks the distinct elements a marquee touched. The selection rule is
+// the page's own hit-testing at a grid of probe points (the same deepAt() single-pick uses, so a
+// point gives whatever clicking there would have picked), deduped, then trimmed:
+//
+//   - only elements FULLY enclosed by the marquee count (a probe in a gap that lands on the page,
+//     or a wrapper whose box sticks out of the drag, is not an element being framed);
+//   - when one hit contains another (a row background vs the text inside it), the inner one is
+//     kept — the outer container is just what a gap happened to touch and would swallow the set;
+//   - nothing fully enclosed falls back to the element under the marquee's centre, so a sloppy
+//     small drag still picks something instead of nothing;
+//   - reading order (top-to-bottom, then left-to-right), capped at maxMarqueePicks.
+//
+// Only the top document is probed: a probe point over an iframe picks the iframe element itself.
+func (p *Page) pickElementsInRectLocked(ctx context.Context, rect ElementRect) ([]*PickedElement, error) {
+	c := p.conn()
+	if c == nil {
+		return nil, errBrowserNotRunning
+	}
+	if rect.Width < 4 || rect.Height < 4 {
+		return nil, fmt.Errorf("marquee too small")
+	}
+	arrID, err := c.evalObject(ctx, p.SessionID, marqueeProbeExpr(rect))
+	if err != nil {
+		return nil, fmt.Errorf("inspect marquee: %w", err)
+	}
+	if arrID == "" {
+		return nil, nil
+	}
+	defer func() {
+		_ = c.call(p.SessionID, "Runtime.releaseObject", map[string]any{"objectId": arrID}, nil)
+	}()
+	var props struct {
+		Result []struct {
+			Name  string `json:"name"`
+			Value struct {
+				ObjectID string `json:"objectId"`
+			} `json:"value"`
+		} `json:"result"`
+	}
+	if err := c.callContext(ctx, p.SessionID, "Runtime.getProperties", map[string]any{
+		"objectId":      arrID,
+		"ownProperties": true,
+	}, &props); err != nil {
+		return nil, fmt.Errorf("read marquee elements: %w", err)
+	}
+	// Array indices arrive as own properties named "0", "1", ... — sort them numerically so the
+	// reading order the page produced survives the wire JSON's map ordering.
+	indices := make([]int, 0, len(props.Result))
+	ids := map[int]string{}
+	for _, pr := range props.Result {
+		idx, convErr := strconv.Atoi(pr.Name)
+		if convErr != nil || pr.Value.ObjectID == "" {
+			continue
+		}
+		indices = append(indices, idx)
+		ids[idx] = pr.Value.ObjectID
+	}
+	sort.Ints(indices)
+	if len(indices) > maxMarqueePicks {
+		indices = indices[:maxMarqueePicks]
+	}
+	if len(indices) == 0 {
+		return nil, nil
+	}
+
+	p.refreshInfo()
+	p.mu.Lock()
+	pageTitle, pageURL, frameID := p.title, p.url, p.mainFrameID
+	p.mu.Unlock()
+	out := make([]*PickedElement, 0, len(indices))
+	for _, idx := range indices {
+		id := ids[idx]
+		picked, err := p.pickObjectLocked(ctx, c, p.SessionID, frameID, "", id, 0, 0, pageTitle, pageURL)
+		_ = c.call(p.SessionID, "Runtime.releaseObject", map[string]any{"objectId": id}, nil)
+		if err != nil || picked == nil {
+			// One unreadable element must not sink the rest of the marquee.
+			continue
+		}
+		out = append(out, picked)
+	}
+	return out, nil
 }
 
 // capturePickedClipLocked captures a lightweight JPEG crop around a picked
@@ -587,6 +696,51 @@ func hoverProbeExpr(x, y float64) string {
     rect: {x: r.left + ox, y: r.top + oy, width: r.width, height: r.height}
   });
 })(%g, %g)`, jsDeepAt, x, y)
+}
+
+// marqueeProbeExpr returns an expression evaluating to the ARRAY of DOM elements a marquee
+// (x, y, w, h in top-level CSS viewport pixels) encloses — see pickElementsInRectLocked for the
+// selection rule. The array is returned by reference (evalObject): the Go side reads each element's
+// object handle out of it to register its pN ref and read its details.
+func marqueeProbeExpr(rect ElementRect) string {
+	return fmt.Sprintf(`(function(x, y, w, h) {
+  %s
+  function pickable(el) {
+    if (!el || !el.tagName || el.nodeType !== 1) return false;
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'html' || tag === 'body' || tag === 'head' || tag === 'script' || tag === 'style' || tag === 'noscript' || tag === 'meta' || tag === 'link' || tag === 'template') return false;
+    const r = el.getBoundingClientRect();
+    return r.width >= 2 && r.height >= 2;
+  }
+  function enclosed(el) {
+    const r = el.getBoundingClientRect();
+    const tol = 2;
+    return r.left >= x - tol && r.top >= y - tol && r.right <= x + w + tol && r.bottom <= y + h + tol;
+  }
+  const hits = [];
+  for (let gy = 0; gy < %d; gy++) {
+    for (let gx = 0; gx < %d; gx++) {
+      const px = x + w * ((gx + 0.5) / %d);
+      const py = y + h * ((gy + 0.5) / %d);
+      const el = deepAt(document, px, py);
+      if (!pickable(el)) continue;
+      if (hits.indexOf(el) < 0) hits.push(el);
+    }
+  }
+  let chosen = hits.filter(enclosed);
+  if (chosen.length === 0) {
+    const center = deepAt(document, x + w / 2, y + h / 2);
+    if (pickable(center)) chosen = [center];
+  }
+  chosen = chosen.filter(function(el) {
+    return !chosen.some(function(other) { return other !== el && el.contains(other); });
+  });
+  chosen.sort(function(a, b) {
+    const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
+    return Math.abs(ra.top - rb.top) > 4 ? ra.top - rb.top : ra.left - rb.left;
+  });
+  return chosen;
+})(%g, %g, %g, %g)`, jsDeepAt, marqueeGridN, marqueeGridN, marqueeGridN, marqueeGridN, rect.X, rect.Y, rect.Width, rect.Height)
 }
 
 func resolveElementExpr(x, y float64) string {

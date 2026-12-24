@@ -4021,6 +4021,34 @@ permissions:
 				}
 			},
 		},
+		// panel-width-keys: ⌘[ / ⌘] 调右侧当前面板的宽度（drivers/panel-width-keys.js）。
+		//
+		// 快捷键只是同一条 commit 的另一个入口：步长与聚焦手柄的 ← → 是同一个常量（PANEL_RESIZE_STEP），
+		// 「当前可见」按渲染的优先次序挑，宽度照旧落 desktop_ui.json —— Go 侧读回文件断言。
+		{
+			name: "panel-width-keys",
+			files: map[string]string{
+				"README.md": "# smoke\n\npanel-width-keys scenario's working directory\n",
+			},
+			after: func(c *checkCtx) {
+				c.check("打开面板与调宽没有惊动模型", len(c.requests) == 0, requestCount(c.requests))
+				raw, err := os.ReadFile(filepath.Join(c.home, ".tachi", "desktop_ui.json"))
+				c.check("desktop_ui.json 可读", err == nil, errText(err))
+				if err == nil {
+					var st struct {
+						FileTreeOpen  bool `json:"fileTreeOpen"`
+						FileTreeWidth int  `json:"fileTreeWidth"`
+					}
+					if err := json.Unmarshal(raw, &st); err != nil {
+						c.check("desktop_ui.json 可解析", false, errText(err))
+					} else {
+						c.check("文件树在桌面上开着（fileTreeOpen）", st.FileTreeOpen, string(raw))
+						c.check("⌘[ / ⌘] 调完的宽度落盘了（fileTreeWidth=340）", st.FileTreeWidth == 340,
+							fmt.Sprintf("fileTreeWidth=%d；%s", st.FileTreeWidth, string(raw)))
+					}
+				}
+			},
+		},
 		{
 			name: "sidebar-text",
 			files: map[string]string{

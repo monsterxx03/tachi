@@ -18,7 +18,7 @@ import {
 import { localTerminalBackend, type TerminalBackend } from './terminalapi'
 import { FindBar, FindButton, useFind } from './find'
 import { Icon, ICON_SM, ICON_XS } from './icons'
-import { clampPanelWidth as clampSharedWidth, copyText, imeActive, widePanelRoom, WIDE_PANEL_KEY_STEP, WIDE_PANEL_MIN_WIDTH } from './lib'
+import { clampPanelWidth as clampSharedWidth, copyText, imeActive, stepWidePanelWidth, widePanelRoom, WIDE_PANEL_MIN_WIDTH } from './lib'
 import { IS_MAC, isMod, MOD_KEY } from './platform'
 import { SelectionAsk } from './selask'
 import { keyEventToTerminalBytes, normalizeTerminalPaste, shouldLetBrowserHandle } from './termkeys'
@@ -1011,15 +1011,10 @@ export const TerminalPanel = memo(function TerminalPanel({
   }, [onResizeCommit])
 
   const onResizerKey = useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
-    const maxW = panelRoom()
-    if (e.key === 'ArrowLeft') {
-      e.preventDefault()
-      onResizeCommit(clampPanelWidth(shownWidth + WIDE_PANEL_KEY_STEP, maxW))
-    } else if (e.key === 'ArrowRight') {
-      e.preventDefault()
-      onResizeCommit(clampPanelWidth(shownWidth - WIDE_PANEL_KEY_STEP, maxW))
-    }
-  }, [shownWidth, onResizeCommit])
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+    e.preventDefault()
+    onResizeCommit(stepWidePanelWidth(width, e.key === 'ArrowLeft' ? 1 : -1))
+  }, [width, onResizeCommit])
 
   // Leading-edge coalescing input queue: sends immediately when idle (0ms delay),
   // and merges any keystrokes typed while a write is in flight into the next batch.

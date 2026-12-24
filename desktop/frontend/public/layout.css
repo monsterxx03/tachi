@@ -2192,6 +2192,38 @@ body.is-resizing-y .jump-latest {
   bottom: auto;
   top: calc(100% + 4px);
 }
+/* An element already taken in this pick session: numbered, and calmer than the live hover box so
+   the box under the pointer stays the loud one. */
+.browser-pick-box.is-picked {
+  border-style: dashed;
+  background: rgba(47, 129, 247, 0.08);
+  box-shadow: none;
+}
+.browser-pick-index {
+  position: absolute;
+  left: -8px;
+  top: -8px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 3px;
+  box-sizing: border-box;
+  border-radius: 8px;
+  background: var(--accent-2, #2f81f7);
+  color: #fff;
+  font-family: var(--font-mono, monospace);
+  font-size: 10px;
+  line-height: 16px;
+  text-align: center;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+}
+/* The drag rectangle while a marquee is being drawn. */
+.browser-pick-marquee {
+  position: absolute;
+  border: 1.5px dashed var(--accent-2, #2f81f7);
+  background: rgba(47, 129, 247, 0.10);
+  border-radius: 2px;
+  box-sizing: border-box;
+}
 .browser-cue-layer {
   position: absolute;
   inset: 0;

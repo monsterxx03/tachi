@@ -17,7 +17,7 @@ import { FindBar, FindButton, useFind } from './find'
 import { CloseButton, ImageViewer } from './viewer'
 import { MarkdownBlock } from './markdown'
 import { SelectionAsk } from './selask'
-import { clampPanelWidth as clampSharedWidth, copyText, fmtBytes, panelRoom as panelRoomFor, toLocalAsset } from './lib'
+import { clampPanelWidth as clampSharedWidth, copyText, fmtBytes, panelRoom as panelRoomFor, stepPanelWidth, toLocalAsset } from './lib'
 import { REVEAL_LABEL } from './platform'
 import type { PreviewTarget } from './previewopen'
 
@@ -27,10 +27,14 @@ import type { PreviewTarget } from './previewopen'
 export const PREVIEW_PANEL_DEFAULT_WIDTH = 480
 export const PREVIEW_PANEL_MIN_WIDTH = 320
 const PREVIEW_PANEL_MAX_WIDTH = 1000
-const PREVIEW_PANEL_KEY_STEP = 24
 
 const panelRoom = () => panelRoomFor(PREVIEW_PANEL_MIN_WIDTH, PREVIEW_PANEL_MAX_WIDTH)
 const clampPanelWidth = (px: number, room: number) => clampSharedWidth(px, room, PREVIEW_PANEL_MIN_WIDTH)
+
+/** One ⌘[ / ⌘] step for the preview column (see lib.ts's stepPanelWidth). */
+export function stepPreviewWidth(width: number, delta: number): number {
+  return stepPanelWidth(width, delta, panelRoom(), PREVIEW_PANEL_MIN_WIDTH)
+}
 
 export function PreviewPanel({ target, width, onResizeCommit, onClose }: {
   target: PreviewTarget
@@ -171,10 +175,10 @@ export function PreviewPanel({ target, width, onResizeCommit, onClose }: {
     detachRef.current = detach
   }
   const onHandleKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    const step = e.key === 'ArrowLeft' ? PREVIEW_PANEL_KEY_STEP : e.key === 'ArrowRight' ? -PREVIEW_PANEL_KEY_STEP : 0
-    if (!step) return
+    const delta = e.key === 'ArrowLeft' ? 1 : e.key === 'ArrowRight' ? -1 : 0
+    if (!delta) return
     e.preventDefault()
-    onResizeCommit(clampPanelWidth(shownWidth + step, room))
+    onResizeCommit(stepPanelWidth(width, delta, room, PREVIEW_PANEL_MIN_WIDTH))
   }
 
   const note = target.kind === 'file' && meta

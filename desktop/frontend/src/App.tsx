@@ -10,7 +10,7 @@ import {
   type PermissionRequest,
   type SessionItem,
 } from './types'
-import { buildTurns, copyText, cronMarkLabel, fmtCredit, fmtDur, fmtRowWhen, fmtTime, imeActive, parsePlanArgs, planAllDone, planToInlineData, tpsTier, actOnKey, sessionGroups, sessionGroupKey, rewindTargetForMessage, latestSessionOf, newestOf, looseMembers, nextSessionAfter, LOOSE_LABEL, LOOSE_GROUP_KEY, BUSY_LABEL, BUSY_GROUP_KEY, managedLabel, managedChip, managedReadOnlyNote, WIDE_PANEL_DEFAULT_WIDTH, type InlinePlanData, type SessionRow, type SessionGroup } from './lib'
+import { buildTurns, copyText, cronMarkLabel, fmtCredit, fmtDur, fmtRowWhen, fmtTime, imeActive, parsePlanArgs, planAllDone, planToInlineData, stepWidePanelWidth, tpsTier, actOnKey, sessionGroups, sessionGroupKey, rewindTargetForMessage, latestSessionOf, newestOf, looseMembers, nextSessionAfter, LOOSE_LABEL, LOOSE_GROUP_KEY, BUSY_LABEL, BUSY_GROUP_KEY, managedLabel, managedChip, managedReadOnlyNote, WIDE_PANEL_DEFAULT_WIDTH, type InlinePlanData, type SessionRow, type SessionGroup } from './lib'
 import { lastAssistantIndex, savedPlanPart, turnView, answerTextOf, processLiveText, type IndexedPart } from './transcript'
 import {
   AttentionPill, ContextMeter, CacheRing, ProcessStrip, UserBubble, TurnMenu, MCPPanel, AgentsPanel, AskForm, PermissionForm,
@@ -29,9 +29,9 @@ import { TasksPanel, taskKey } from './tasks'
 import { TerminalPanel } from './terminal'
 import { BrowserPanel, type BrowserWaitingItem } from './browserpanel'
 import { ComputerViewPanel } from './computerviewpanel'
-import { OneOffPanel, useOneOffs, oneOffRunLabel, oneOffRunningLabel, ONE_OFF_PANEL_DEFAULT_WIDTH, type OneOffFocus } from './oneoff'
-import { FileTreePanel, FILE_TREE_DEFAULT_WIDTH } from './filetree'
-import { PreviewPanel, PREVIEW_PANEL_DEFAULT_WIDTH } from './filepreviewpanel'
+import { OneOffPanel, useOneOffs, oneOffRunLabel, oneOffRunningLabel, ONE_OFF_PANEL_DEFAULT_WIDTH, stepOneOffWidth, type OneOffFocus } from './oneoff'
+import { FileTreePanel, FILE_TREE_DEFAULT_WIDTH, stepFileTreeWidth } from './filetree'
+import { PreviewPanel, PREVIEW_PANEL_DEFAULT_WIDTH, stepPreviewWidth } from './filepreviewpanel'
 import { onOpenPreview, type PreviewTarget } from './previewopen'
 import { FileView } from './fileview'
 import { onQuoteSelection, SelectionAsk } from './selask'
@@ -1342,6 +1342,20 @@ function App() {
     setPreviewWidth(px)
     AgentService.SetFilePreviewPanelWidth(px).catch(() => {})
   }, [])
+  // ⌘[ / ⌘] widens / narrows whichever right-hand column is on SCREEN: the same priority the
+  // render order gives them (preview stands in front of the others without closing them; the
+  // browser and computer view stand in front of the tree; the tree / one-off / terminal are
+  // mutually exclusive by construction). Each panel keeps its own bounds and room rule, so the
+  // shortcut only picks the one that is showing and asks it for one step (lib.ts's
+  // stepPanelWidth), then persists it through that panel's own commit.
+  const stepVisibleRightPanel = useCallback((delta: number) => {
+    if (preview) { commitPreviewWidth(stepPreviewWidth(previewWidth, delta)); return }
+    if (browserOpen || computerViewOpen) { commitWidePanelWidth(stepWidePanelWidth(widePanelWidth, delta)); return }
+    if (fileTreeOpen) { commitFileTreeWidth(stepFileTreeWidth(fileTreeWidth, delta)); return }
+    if (oneoffOpen) { commitOneOffWidth(stepOneOffWidth(oneoffWidth, delta)); return }
+    if (terminalOpen) { commitWidePanelWidth(stepWidePanelWidth(widePanelWidth, delta)) }
+  }, [preview, previewWidth, browserOpen, computerViewOpen, widePanelWidth, fileTreeOpen, fileTreeWidth,
+    oneoffOpen, oneoffWidth, terminalOpen, commitPreviewWidth, commitWidePanelWidth, commitFileTreeWidth, commitOneOffWidth])
   // Opening a preview from anywhere in the conversation (attachment card, reply link, diff panel,
   // plan panel) lands here — one slot, one column (previewopen.ts). Keeping browserOpen intact
   // lets closing the preview restore the browser panel (same as file tree / terminal), while
@@ -3191,6 +3205,18 @@ function App() {
         e.preventDefault()
         setTerminalVisible(!terminalOpen, !terminalOpen && waitingTerminal ? waitingTerminal.name : undefined)
       }
+      // ⌘[ / ⌘] widens / narrows whichever right-hand column is on screen. The focused
+      // handle's ← / → do the same step, but only once Tab has reached the handle; this is
+      // the step from anywhere. Shift is required off so the terminal's ⌘⇧[ / ] tab switcher
+      // (terminal.tsx) keeps its pair.
+      else if (!e.shiftKey && (e.key === '[' || e.code === 'BracketLeft')) {
+        e.preventDefault()
+        stepVisibleRightPanel(1)
+      }
+      else if (!e.shiftKey && (e.key === ']' || e.code === 'BracketRight')) {
+        e.preventDefault()
+        stepVisibleRightPanel(-1)
+      }
       // One search box: the three keys land on different tabs of it, and each is a toggle — the
       // same key closes it again, a different one switches the tab.
       else if (e.key.toLowerCase() === 'p' && !e.shiftKey && !paletteUp) {
@@ -3251,6 +3277,9 @@ function App() {
     projectMenu, projectForm, confirmDelProject, editingProject, searchPalette, modelPalette, view,
     // ⌘E, ⌘J, and ⌘⇧B carry their right-column states (all are toggles), so both halves are dependencies.
     fileTreeOpen, setFileTreeVisible, terminalOpen, setTerminalVisible, waitingTerminal, browserOpen, setBrowserVisible,
+    // ⌘[ / ⌘] picks the right column on screen and steps its width; the callback already closes
+    // over every panel's width and commit, so those ride with it.
+    stepVisibleRightPanel,
     // Listed because it is captured by value: availability arrives once, after mount, and a closure
     // from the first render would hold `false` forever (⌘⇧M would be a dead key). `composer` itself
     // is deliberately absent — every method this handler calls is a stable useCallback.
@@ -4910,6 +4939,7 @@ function App() {
               <div className="shortcut-row"><kbd>{MOD_KEY} E</kbd><span>文件树（右侧的工作区目录；点一个文件就在会话这一列打开它）</span></div>
               <div className="shortcut-row"><kbd>{MOD_KEY} J</kbd><span>终端面板（右侧的后台命令实时画面）</span></div>
               <div className="shortcut-row"><kbd>{MOD_KEY} ⇧ B</kbd><span>内置浏览器面板（展开 / 收起）</span></div>
+              <div className="shortcut-row"><kbd>{MOD_KEY} [ / ]</kbd><span>加宽 / 缩窄右侧当前面板（文件树、预览、终端、浏览器……）</span></div>
               <div className="shortcut-row"><kbd>{IS_MAC ? `${MOD_KEY} T` : `${MOD_KEY} ⇧ T`}</kbd><span>在当前会话新建辅助终端标签（终端面板打开时生效）</span></div>
               <div className="shortcut-row"><kbd>{MOD_KEY} ⇧ [ / ]</kbd><span>切换上一个 / 下一个终端标签（焦点在终端内时也支持 {MOD_KEY} ⇧ ← / → 与 {MOD_KEY} 1~9）</span></div>
               <div className="shortcut-row"><kbd>{MOD_KEY} F / 点击</kbd><span>终端内查找；按住 {MOD_KEY} 点击链接打开浏览器，点击文件路径（支持 :行号）直达预览</span></div>

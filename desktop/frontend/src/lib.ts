@@ -1088,8 +1088,12 @@ export function panelRoom(min: number, max: number): number {
 export const WIDE_PANEL_DEFAULT_WIDTH = 560
 export const WIDE_PANEL_MIN_WIDTH = 320
 export const WIDE_PANEL_MAX_WIDTH = 1600
-export const WIDE_PANEL_KEY_STEP = 24
 const WIDE_PANEL_CHAT_MIN_WIDTH = 320
+
+// One keyboard step on any resize handle: the focused handle's ← / → and the ⌘[ / ⌘] shortcut
+// move a column by the same amount (the sidebar is the one column that keeps its own copy, in
+// sidebar.tsx, because its room rule is its own).
+export const PANEL_RESIZE_STEP = 24
 
 export function widePanelRoom(): number {
   if (typeof window === 'undefined') return WIDE_PANEL_MAX_WIDTH
@@ -1109,4 +1113,18 @@ export function clampPanelWidth(px: number, room: number, min: number): number {
   // 拖动手感正常、屏幕上正是那个宽度，**只有它没被记住**（实测 desktop_ui.json 停在
   // 320 的地板值）。尺寸是给像素世界的数，取整就该在这里发生一次。
   return Math.round(Math.max(min, Math.min(room, px)))
+}
+
+// stepPanelWidth is one keyboard step on a right-hand column: the SHOWN width (the reader's
+// choice clamped to the room the window has now) moved by delta steps (+1 wider, -1 narrower),
+// clamped again. The focused handle and the ⌘[ / ⌘] shortcut both go through here, so the key
+// that moves the column and the key that drags it cannot disagree about its bounds.
+export function stepPanelWidth(width: number, delta: number, room: number, min: number): number {
+  return clampPanelWidth(clampPanelWidth(width, room, min) + delta * PANEL_RESIZE_STEP, room, min)
+}
+
+// stepWidePanelWidth is stepPanelWidth for the wide panels (browser / terminal / computer view),
+// which share one width and the wide room rule.
+export function stepWidePanelWidth(width: number, delta: number): number {
+  return stepPanelWidth(width, delta, widePanelRoom(), WIDE_PANEL_MIN_WIDTH)
 }

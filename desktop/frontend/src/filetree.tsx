@@ -15,7 +15,7 @@ import { AgentService, type FileNodeVO, type GitStatusVO, type SessionRootsVO } 
 import { Caret } from './components'
 import { onRevealFile } from './filereveal'
 import { FileKindIcon, Icon, ICON_SM, ICON_XS } from './icons'
-import { clampPanelWidth, copyText, fmtBytes, panelRoom } from './lib'
+import { clampPanelWidth, copyText, fmtBytes, panelRoom, stepPanelWidth } from './lib'
 import { REVEAL_LABEL } from './platform'
 import { clampMenu } from './popover'
 import type { FileTreeApi, OpenFile } from './useFileTree'
@@ -27,7 +27,11 @@ import type { FileTreeApi, OpenFile } from './useFileTree'
 export const FILE_TREE_DEFAULT_WIDTH = 340
 export const FILE_TREE_MIN_WIDTH = 240
 const FILE_TREE_MAX_WIDTH = 560
-const FILE_TREE_KEY_STEP = 24
+
+/** One ⌘[ / ⌘] step for the tree's column (see lib.ts's stepPanelWidth). */
+export function stepFileTreeWidth(width: number, delta: number): number {
+	return stepPanelWidth(width, delta, panelRoom(FILE_TREE_MIN_WIDTH, FILE_TREE_MAX_WIDTH), FILE_TREE_MIN_WIDTH)
+}
 
 // TreeRow is one line of the tree, flattened: the roots' own rows and, under each expanded directory,
 // its entries. Flattening is what lets the keyboard walk it — "the next visible row" is an index here,
@@ -550,10 +554,10 @@ export function FileTreePanel({ api, roots, width, onResizeCommit, onOpenFile, o
 		detachRef.current = detach
 	}
 	const onHandleKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
-		const step = e.key === 'ArrowLeft' ? FILE_TREE_KEY_STEP : e.key === 'ArrowRight' ? -FILE_TREE_KEY_STEP : 0
-		if (!step) return
+		const delta = e.key === 'ArrowLeft' ? 1 : e.key === 'ArrowRight' ? -1 : 0
+		if (!delta) return
 		e.preventDefault()
-		onResizeCommit(clampPanelWidth(shownWidth + step, room, FILE_TREE_MIN_WIDTH))
+		onResizeCommit(stepPanelWidth(width, delta, room, FILE_TREE_MIN_WIDTH))
 	}
 
 	const changeCount = useMemo(() => Object.keys(gitStatus).length, [gitStatus])

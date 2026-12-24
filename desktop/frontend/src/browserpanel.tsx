@@ -14,7 +14,7 @@ import type {
 } from '../bindings/github.com/monsterxx03/tachi/browser/models'
 import { AgentService } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import { Icon, ICON_SM, ICON_XS } from './icons'
-import { clampPanelWidth as clampSharedWidth, copyText, fmtBytes, imeActive, widePanelRoom, WIDE_PANEL_KEY_STEP, WIDE_PANEL_MIN_WIDTH } from './lib'
+import { clampPanelWidth as clampSharedWidth, copyText, fmtBytes, imeActive, stepWidePanelWidth, widePanelRoom, WIDE_PANEL_MIN_WIDTH } from './lib'
 import { IS_MAC, isMod } from './platform'
 
 const RESIZE_DEBOUNCE_MS = 100
@@ -24,6 +24,8 @@ const RAF_STALL_MS = 250
 const HEARTBEAT_INTERVAL_MS = 10000
 const HEARTBEAT_TIMEOUT_MS = 5000
 const CHROME_REMOTE_DEBUG_URL = 'chrome://inspect/#remote-debugging'
+// A pick-mode press that moves at least this far (CSS px) is a marquee drag, not a click.
+const MARQUEE_MIN_CLIENT_PX = 6
 
 const clampPanelWidth = (px: number, room: number) => clampSharedWidth(px, room, WIDE_PANEL_MIN_WIDTH)
 const panelRoom = () => widePanelRoom()
@@ -74,8 +76,14 @@ type ElementPreview = {
   pageH?: number
 }
 type PickedElement = {
+  ref?: string
   source: string
   summary: string
+  tag?: string
+  label?: string
+  // Top-level CSS viewport pixels, same shape as ElementPreview's rect (used to mark the
+  // element on the overlay once it is picked).
+  rect?: ElementRect
   imageBase64?: string
   imageMediaType?: string
 }
@@ -94,7 +102,27 @@ type RenderedHoverBox = {
 type PickState = {
   on: boolean
   picking: boolean
+  // The element under the pointer right now (hover preview).
   box: RenderedHoverBox | null
+  // Elements already taken in this pick session, marked on the overlay with their order number;
+  // the session stays open so the reader can gather several before ending it.
+  picked: (RenderedHoverBox & { index: number })[]
+}
+type MarqueeBox = {
+  left: number
+  top: number
+  width: number
+  height: number
+}
+// A press in pick mode that may become a marquee drag; `moved` flips once the pointer travels far
+// enough, and then the release sends the rectangle instead of a single pick at the press point.
+type PickDrag = {
+  startPageX: number
+  startPageY: number
+  startClientX: number
+  startClientY: number
+  moved: boolean
+  detach: () => void
 }
 type ImportDrawerState = {
   open: boolean
@@ -107,6 +135,7 @@ type ServerMessage = {
   cue?: ActionCue
   preview?: ElementPreview | null
   element?: PickedElement
+  elements?: PickedElement[]
   starting?: boolean
   loading?: boolean
   message?: string
@@ -124,7 +153,7 @@ const INITIAL_BROWSER_STATE: BrowserState = {
   active: '',
   tabs: [],
 }
-const IDLE_PICK: PickState = { on: false, picking: false, box: null }
+const IDLE_PICK: PickState = { on: false, picking: false, box: null, picked: [] }
 const CLOSED_IMPORT: ImportDrawerState = { open: false, loading: false, tabs: [] }
 
 function dialogTypeLabel(typ: string): string {
@@ -675,6 +704,8 @@ export function BrowserPanel({
   const [address, setAddress] = useState('')
   const [cues, setCues] = useState<RenderedCue[]>([])
   const [pick, setPick] = useState<PickState>(IDLE_PICK)
+  const [marquee, setMarquee] = useState<MarqueeBox | null>(null)
+  const pickDragRef = useRef<PickDrag | null>(null)
   const [room, setRoom] = useState(panelRoom)
   const [dragging, setDragging] = useState(false)
   const shownWidth = clampPanelWidth(width, room)
@@ -696,6 +727,11 @@ export function BrowserPanel({
   const pendingWheel = useRef<{ x: number; y: number; deltaX: number; deltaY: number } | null>(null)
   const wheelRaf = useRef(0)
   const pressedRef = useRef(false)
+  // The button that started the press in flight, and where the pointer was — used when the
+  // mouseup has to be synthesised (the release happened where we could not see it; see
+  // releasePointer).
+  const pressedButtonRef = useRef('left')
+  const lastPointRef = useRef({ clientX: 0, clientY: 0 })
   const addressFocused = useRef(false)
   const mountedRef = useRef(true)
   const hoverInsideRef = useRef(false)
@@ -739,6 +775,7 @@ export function BrowserPanel({
       if (resizeTimerRef.current) clearTimeout(resizeTimerRef.current)
       if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current)
       if (pickTimerRef.current) clearTimeout(pickTimerRef.current)
+      pickDragRef.current?.detach()
     }
   }, [])
 
@@ -757,6 +794,8 @@ export function BrowserPanel({
   }, [])
 
   const exitPickMode = useCallback(() => {
+    pickDragRef.current?.detach()
+    setMarquee(null)
     hoverInsideRef.current = false
     pendingHoverRef.current = null
     if (hoverTimerRef.current) {
@@ -837,9 +876,8 @@ export function BrowserPanel({
   const onResizerKey = useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
     e.preventDefault()
-    const delta = e.key === 'ArrowLeft' ? WIDE_PANEL_KEY_STEP : -WIDE_PANEL_KEY_STEP
-    onResizeCommit(clampPanelWidth(shownWidth + delta, panelRoom()))
-  }, [shownWidth, onResizeCommit])
+    onResizeCommit(stepWidePanelWidth(width, e.key === 'ArrowLeft' ? 1 : -1))
+  }, [width, onResizeCommit])
 
   const coords = useCallback((e: { clientX: number; clientY: number }) => {
     const cv = canvasRef.current
@@ -941,7 +979,7 @@ export function BrowserPanel({
         if (msg.cue) pushCue(msg.cue)
         return
       case 'inspect_hover': {
-        if (!pickRef.current.on || !hoverInsideRef.current) return
+        if (pickDragRef.current || !pickRef.current.on || !hoverInsideRef.current) return
         const pv = msg.preview
         if (!pv || !pv.rect || pv.rect.width <= 0 || pv.rect.height <= 0) {
           setPick((prev) => (prev.box ? { ...prev, box: null } : prev))
@@ -954,8 +992,45 @@ export function BrowserPanel({
       case 'inspect_pick': {
         const el = msg.element
         if (!el) return
-        exitPickMode()
+        // Picking stays ON after an element is taken: a reader can gather several elements
+        // (numbered marks on the overlay) and end with Esc / right-click / 完成. Each one still
+        // lands in the composer right away (a quote + its screenshot) — multi is N of those,
+        // not a second payload. The backend keeps every pick as its own pN ref (up to 32/page).
+        const box = el.rect ? rectToOverlay(el.rect) : null
+        setPick((prev) => {
+          if (!prev.on) return prev
+          const picked = box
+            ? [...prev.picked, { ...box, label: el.label || el.tag || '', index: prev.picked.length + 1 }]
+            : prev.picked
+          return { ...prev, picking: false, box: null, picked }
+        })
+        pickRef.current = { ...pickRef.current, picking: false, box: null }
         if (el.summary && onPickElementRef.current) {
+          const img = el.imageBase64
+            ? { mediaType: el.imageMediaType || 'image/jpeg', base64: el.imageBase64 }
+            : undefined
+          onPickElementRef.current(el.source || '网页元素', el.summary, img)
+        }
+        return
+      }
+      case 'inspect_marquee': {
+        const els = Array.isArray(msg.elements) ? msg.elements : []
+        pickRef.current = { ...pickRef.current, picking: false }
+        setPick((prev) => {
+          if (!prev.on) return prev
+          let picked = prev.picked
+          for (const el of els) {
+            const box = el.rect ? rectToOverlay(el.rect) : null
+            if (box) picked = [...picked, { ...box, label: el.label || el.tag || '', index: picked.length + 1 }]
+          }
+          return { ...prev, picking: false, box: null, picked }
+        })
+        if (els.length === 0) {
+          setErrorMsg('框里没有完整的元素；拖框要把元素整个框住')
+          return
+        }
+        for (const el of els) {
+          if (!el.summary || !onPickElementRef.current) continue
           const img = el.imageBase64
             ? { mediaType: el.imageMediaType || 'image/jpeg', base64: el.imageBase64 }
             : undefined
@@ -1144,6 +1219,7 @@ export function BrowserPanel({
 
   const onMouseMove = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
     if (pickRef.current.on) {
+      if (pickDragRef.current) return // a marquee drag owns the pointer; no hover probes under it
       hoverInsideRef.current = true
       queueInspectHover(e.clientX, e.clientY)
       return
@@ -1176,6 +1252,20 @@ export function BrowserPanel({
     })
   }, [coords, send])
 
+  const beginPickRequest = useCallback(() => {
+    pickRef.current = { ...pickRef.current, picking: true }
+    setPick((prev) => ({ ...prev, picking: true }))
+    setErrorMsg('')
+    clearPickTimer()
+    pickTimerRef.current = setTimeout(() => {
+      pickTimerRef.current = undefined
+      if (!mountedRef.current || !pickRef.current.picking) return
+      pickRef.current = { ...pickRef.current, picking: false }
+      setPick((prev) => ({ ...prev, picking: false }))
+      setErrorMsg('提取元素信息超时，请重试')
+    }, INSPECT_PICK_TIMEOUT_MS)
+  }, [clearPickTimer, pickRef])
+
   const onMouseDown = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
     if (pickRef.current.on) {
       e.preventDefault()
@@ -1185,22 +1275,77 @@ export function BrowserPanel({
         return
       }
       if (e.button !== 0 || pickRef.current.picking) return
-      const { x, y } = coords(e)
-      pickRef.current = { ...pickRef.current, picking: true }
-      setPick((prev) => ({ ...prev, picking: true }))
-      setErrorMsg('')
-      clearPickTimer()
-      pickTimerRef.current = setTimeout(() => {
-        pickTimerRef.current = undefined
-        if (!mountedRef.current || !pickRef.current.picking) return
-        pickRef.current = { ...pickRef.current, picking: false }
-        setPick((prev) => ({ ...prev, picking: false }))
-        setErrorMsg('提取元素信息超时，请重试')
-      }, INSPECT_PICK_TIMEOUT_MS)
-      send({ type: 'inspect_pick', x, y })
+      // A press starts a possible marquee drag: nothing is sent on mousedown — the release decides.
+      // Moved far enough → send the rectangle (框选多个); otherwise it was a click → pick the
+      // element under the press point. Sending on mousedown (the old behaviour) meant a drag got
+      // mistaken for a click at its very start.
+      const start = coords(e)
+      const startClientX = e.clientX
+      const startClientY = e.clientY
+      const move = (ev: MouseEvent) => {
+        const drag = pickDragRef.current
+        if (!drag) return
+        if (!drag.moved) {
+          if (Math.max(Math.abs(ev.clientX - drag.startClientX), Math.abs(ev.clientY - drag.startClientY)) < MARQUEE_MIN_CLIENT_PX) return
+          drag.moved = true
+          hoverInsideRef.current = false
+          pendingHoverRef.current = null
+          if (hoverTimerRef.current) {
+            clearTimeout(hoverTimerRef.current)
+            hoverTimerRef.current = undefined
+          }
+          setPick((prev) => (prev.box ? { ...prev, box: null } : prev))
+        }
+        const cur = coords(ev)
+        const a = pageToOverlay(drag.startPageX, drag.startPageY)
+        const b = pageToOverlay(cur.x, cur.y)
+        if (!a || !b) return
+        setMarquee({
+          left: Math.min(a.px, b.px),
+          top: Math.min(a.py, b.py),
+          width: Math.max(2, Math.abs(b.px - a.px)),
+          height: Math.max(2, Math.abs(b.py - a.py)),
+        })
+      }
+      const up = (ev: MouseEvent) => {
+        const drag = pickDragRef.current
+        detach()
+        if (!drag) return
+        setMarquee(null)
+        if (drag.moved) {
+          const cur = coords(ev)
+          const x = Math.round(Math.min(drag.startPageX, cur.x))
+          const y = Math.round(Math.min(drag.startPageY, cur.y))
+          const w = Math.round(Math.abs(cur.x - drag.startPageX))
+          const h = Math.round(Math.abs(cur.y - drag.startPageY))
+          if (w >= 4 && h >= 4) {
+            beginPickRequest()
+            send({ type: 'inspect_marquee', x, y, width: w, height: h })
+            return
+          }
+        }
+        beginPickRequest()
+        send({ type: 'inspect_pick', x: drag.startPageX, y: drag.startPageY })
+      }
+      const detach = () => {
+        window.removeEventListener('mousemove', move)
+        window.removeEventListener('mouseup', up)
+        pickDragRef.current = null
+      }
+      pickDragRef.current = { startPageX: start.x, startPageY: start.y, startClientX, startClientY, moved: false, detach }
+      window.addEventListener('mousemove', move)
+      window.addEventListener('mouseup', up)
       return
     }
     e.preventDefault()
+    // Right-click in attach mode is swallowed: the page lives in the user's DAILY Chrome, so a
+    // forwarded right-press pops THAT Chrome's native context menu — which pulls the Chrome
+    // window (and keyboard focus) to the front, the one thing attach mode must never do
+    // (browser/events.go's presentPageLocked avoids Target.activateTarget for the same reason).
+    // The menu is browser UI, not page content, so it never shows in the panel's frames anyway.
+    // In managed mode the press still reaches the page (a site's own JS context menu renders
+    // in the page and is captured).
+    if (e.button === 2 && stateRef.current.mode === 'attach') return
     // Move the hidden IME textarea to the click point so the OS CJK candidate
     // popup appears near the clicked field instead of the top-left corner.
     const view = viewRef.current
@@ -1212,8 +1357,38 @@ export function BrowserPanel({
     }
     focusIme()
     pressedRef.current = true
+    pressedButtonRef.current = buttonName(e.button)
+    lastPointRef.current = { clientX: e.clientX, clientY: e.clientY }
     sendPointerButton('down', e)
-  }, [clearPickTimer, coords, exitPickMode, focusIme, pickRef, send, sendPointerButton])
+  }, [beginPickRequest, coords, exitPickMode, focusIme, pageToOverlay, pickRef, send, sendPointerButton, stateRef])
+
+  // releasePointer ends the press that started on the canvas: flush the last coalesced move, then
+  // send the mouseup for the button that started it. Used by the window's own mouseup AND by the
+  // two ways a mouseup goes missing — a move arriving with no button held (the release landed in
+  // another window) and a window blur (something else took focus mid-press). Without the release
+  // the page keeps the button down, and every later move is a drag: a plain pointer move over
+  // Tachi used to send buttons:1 and drag-select the whole page in the panel.
+  const releasePointer = useCallback((clientX: number, clientY: number, button?: number, clickCount?: number) => {
+    if (!pressedRef.current) return
+    pressedRef.current = false
+    if (moveRaf.current) {
+      cancelAnimationFrame(moveRaf.current)
+      moveRaf.current = 0
+    }
+    const pending = pendingMove.current
+    pendingMove.current = null
+    if (pending) send({ type: 'mouse', action: 'move', x: pending.x, y: pending.y, buttons: pending.buttons })
+    const { x, y } = coords({ clientX, clientY })
+    send({
+      type: 'mouse',
+      action: 'up',
+      x,
+      y,
+      button: button === undefined || button < 0 ? pressedButtonRef.current : buttonName(button),
+      buttons: 0,
+      clickCount: clickCount || 1,
+    })
+  }, [coords, send])
 
   // Track active drags and mouse release on the window, not just the canvas:
   // dragging a scrollbar/slider/selection slightly past the canvas edge must
@@ -1221,27 +1396,35 @@ export function BrowserPanel({
   useEffect(() => {
     const onWindowMove = (e: MouseEvent) => {
       if (!pressedRef.current) return
-      queueMouseMove(e.clientX, e.clientY, e.buttons || 1)
+      lastPointRef.current = { clientX: e.clientX, clientY: e.clientY }
+      if (e.buttons === 0) {
+        // The button was released somewhere we never saw the mouseup: this move IS the release.
+        // Never fall back to buttons:1 here — a "held" move with no button down is a drag to
+        // the page, and it selects text.
+        releasePointer(e.clientX, e.clientY, -1, 1)
+        return
+      }
+      queueMouseMove(e.clientX, e.clientY, e.buttons)
     }
     const onWindowUp = (e: MouseEvent) => {
       if (!pressedRef.current) return
-      pressedRef.current = false
-      if (moveRaf.current) {
-        cancelAnimationFrame(moveRaf.current)
-        moveRaf.current = 0
-      }
-      const pending = pendingMove.current
-      pendingMove.current = null
-      if (pending) send({ type: 'mouse', action: 'move', x: pending.x, y: pending.y, buttons: pending.buttons })
-      sendPointerButton('up', e)
+      lastPointRef.current = { clientX: e.clientX, clientY: e.clientY }
+      releasePointer(e.clientX, e.clientY, e.button, e.detail)
+    }
+    const onWindowBlur = () => {
+      if (!pressedRef.current) return
+      const p = lastPointRef.current
+      releasePointer(p.clientX, p.clientY, -1, 1)
     }
     window.addEventListener('mousemove', onWindowMove)
     window.addEventListener('mouseup', onWindowUp)
+    window.addEventListener('blur', onWindowBlur)
     return () => {
       window.removeEventListener('mousemove', onWindowMove)
       window.removeEventListener('mouseup', onWindowUp)
+      window.removeEventListener('blur', onWindowBlur)
     }
-  }, [queueMouseMove, send, sendPointerButton])
+  }, [queueMouseMove, releasePointer])
 
   const onPanelKeyDown = useCallback((e: React.KeyboardEvent<HTMLElement>) => {
     if (imeActive(e.nativeEvent) || !isMod(e)) return
@@ -1269,8 +1452,8 @@ export function BrowserPanel({
         a: { type: 'key', key: 'a', modifiers: [modKey] },
         z: { type: 'key', key: 'z', modifiers: e.shiftKey ? [modKey, 'shift'] : [modKey] },
         y: { type: 'key', key: 'y', modifiers: [modKey] },
-        '[': { type: 'back' },
-        ']': { type: 'forward' },
+        // ⌘[ / ⌘] are deliberately NOT here: that pair belongs to App (resizing the current
+        // right-hand panel, the same in every panel). Back/forward stay on the toolbar buttons.
       }
       const action = modActions[k]
       if (action) {
@@ -1460,7 +1643,7 @@ export function BrowserPanel({
               if (pick.on) exitPickMode()
               else {
                 setErrorMsg('')
-                setPick({ on: true, picking: false, box: null })
+                setPick({ on: true, picking: false, box: null, picked: [] })
               }
             }}
           >
@@ -1599,9 +1782,13 @@ export function BrowserPanel({
       {pick.on ? (
         <BrowserBanner
           className="browser-pick-banner"
-          tag="点选元素"
-          text={pick.picking ? '正在提取元素信息…' : '悬停预览区域，点击即可发送给 AI（Esc 或右键取消）'}
-          actions={<button className="btn ghost" onClick={exitPickMode}>取消</button>}
+          tag={pick.picked.length > 0 ? `已选 ${pick.picked.length} 个` : '点选元素'}
+          text={pick.picking
+            ? '正在提取元素信息…'
+            : pick.picked.length > 0
+              ? '继续点击或拖框添加；Esc 或右键结束'
+              : '点击选中元素，或按住拖动框选多个（Esc 或右键结束）'}
+          actions={<button className="btn ghost" onClick={exitPickMode}>{pick.picked.length > 0 ? '完成' : '取消'}</button>}
         />
       ) : null}
 
@@ -1614,19 +1801,36 @@ export function BrowserPanel({
           onMouseDown={onMouseDown}
           onContextMenu={(e) => e.preventDefault()}
         />
-        {pick.on && pick.box ? (
+        {pick.on && (pick.box || pick.picked.length > 0 || marquee) ? (
           <div className="browser-pick-layer" aria-hidden="true">
-            <div
-              className={`browser-pick-box${pick.box.labelBelow ? ' is-label-below' : ''}`}
-              style={{
-                left: `${pick.box.left}px`,
-                top: `${pick.box.top}px`,
-                width: `${pick.box.width}px`,
-                height: `${pick.box.height}px`,
-              }}
-            >
-              {pick.box.label ? <span className="browser-pick-label">{pick.box.label}</span> : null}
-            </div>
+            {pick.picked.map((p) => (
+              <div
+                key={p.index}
+                className="browser-pick-box is-picked"
+                style={{ left: `${p.left}px`, top: `${p.top}px`, width: `${p.width}px`, height: `${p.height}px` }}
+              >
+                <span className="browser-pick-index">{p.index}</span>
+              </div>
+            ))}
+            {marquee ? (
+              <div
+                className="browser-pick-marquee"
+                style={{ left: `${marquee.left}px`, top: `${marquee.top}px`, width: `${marquee.width}px`, height: `${marquee.height}px` }}
+              />
+            ) : null}
+            {pick.box ? (
+              <div
+                className={`browser-pick-box${pick.box.labelBelow ? ' is-label-below' : ''}`}
+                style={{
+                  left: `${pick.box.left}px`,
+                  top: `${pick.box.top}px`,
+                  width: `${pick.box.width}px`,
+                  height: `${pick.box.height}px`,
+                }}
+              >
+                {pick.box.label ? <span className="browser-pick-label">{pick.box.label}</span> : null}
+              </div>
+            ) : null}
           </div>
         ) : null}
         {cues.length > 0 ? (

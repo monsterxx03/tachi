@@ -707,7 +707,7 @@ func (s *browserStreamServer) handleWS(w http.ResponseWriter, r *http.Request) {
 
 // browserInputMsg is one JSON message from the browser panel.
 type browserInputMsg struct {
-	Type       string   `json:"type"`   // ping | ack | scope | mode | mute | takeover | reconnect | refresh_stream | external_tabs | resize | mouse | key | text | copy | cut | inspect_hover | inspect_pick | nav | back | forward | reload | tab | handoff | dialog | download
+	Type       string   `json:"type"`   // ping | ack | scope | mode | mute | takeover | reconnect | refresh_stream | external_tabs | resize | mouse | key | text | copy | cut | inspect_hover | inspect_pick | inspect_marquee | nav | back | forward | reload | tab | handoff | dialog | download
 	Action     string   `json:"action"` // mouse: move/down/up/wheel; tab: new/select/close/claim; handoff: done/cancel; dialog: accept/dismiss; download: dismiss
 	Scope      string   `json:"scope"`
 	Mode       string   `json:"mode"`
@@ -837,6 +837,25 @@ func (p *browserPanelSession) handleInput(data []byte) {
 				return
 			}
 			conn.sendJSONReliable(parent, map[string]any{"type": "inspect_pick", "element": el})
+		}()
+	case "inspect_marquee":
+		// A drag rectangle in CSS viewport pixels: the same single-pick path, applied to
+		// every enclosed element the page's hit-testing yields (browser/inspect.go).
+		rect := browser.ElementRect{X: msg.X, Y: msg.Y, Width: float64(msg.Width), Height: float64(msg.Height)}
+		scope := conn.getScope()
+		go func() {
+			pctx, pcancel := context.WithTimeout(browser.WithScope(parent, scope), browserInputTimeout)
+			defer pcancel()
+			els, err := m.PickElementsInRect(pctx, rect)
+			if parent.Err() != nil {
+				return
+			}
+			if err != nil {
+				p.log.Warn(parent, "browser ws: inspect marquee failed", "conn_id", conn.id, "err", err)
+				conn.sendJSONReliable(parent, map[string]any{"type": "error", "message": err.Error()})
+				return
+			}
+			conn.sendJSONReliable(parent, map[string]any{"type": "inspect_marquee", "elements": els})
 		}()
 	case "nav":
 		url, scope := msg.URL, conn.getScope()

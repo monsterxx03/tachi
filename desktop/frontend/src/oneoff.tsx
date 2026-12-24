@@ -11,7 +11,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AgentService, type FilePreviewVO, type OneOffDetailVO, type OneOffVO, type TurnDiffVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import type { OneOffRun } from './agentEvents'
-import { buildTurns, copyText, fmtTime, imeActive, panelRoom as panelRoomFor, clampPanelWidth as clampSharedWidth } from './lib'
+import { buildTurns, copyText, fmtTime, imeActive, panelRoom as panelRoomFor, clampPanelWidth as clampSharedWidth, stepPanelWidth } from './lib'
 import { TurnPart } from './parts'
 import { DiffFindingsPane } from './diff'
 import { MarkdownBlock } from './markdown'
@@ -30,8 +30,6 @@ const ONE_OFF_LIVE_POLL_MS = 1200
 export const ONE_OFF_PANEL_DEFAULT_WIDTH = 420
 export const ONE_OFF_PANEL_MIN_WIDTH = 320
 const ONE_OFF_PANEL_MAX_WIDTH = 1000
-// One arrow-key press on the handle (a drag is not the only way to resize).
-const ONE_OFF_PANEL_KEY_STEP = 24
 
 // The room this panel may have, and the clamp applied to what it shows, are the SHARED right-column
 // rule (lib.ts's panelRoom / clampPanelWidth): the file tree occupies the same edge with the same
@@ -39,6 +37,11 @@ const ONE_OFF_PANEL_KEY_STEP = 24
 // disagreeing about the conversation's floor.
 const panelRoom = () => panelRoomFor(ONE_OFF_PANEL_MIN_WIDTH, ONE_OFF_PANEL_MAX_WIDTH)
 const clampPanelWidth = (px: number, room: number) => clampSharedWidth(px, room, ONE_OFF_PANEL_MIN_WIDTH)
+
+/** One ⌘[ / ⌘] step for the side-channel column (see lib.ts's stepPanelWidth). */
+export function stepOneOffWidth(width: number, delta: number): number {
+  return stepPanelWidth(width, delta, panelRoom(), ONE_OFF_PANEL_MIN_WIDTH)
+}
 
 // oneOffKindLabel names a run in the reader's words. The kind is the recorded one
 // (review / review-round-N / commit), which is the same string the usage ledger uses.
@@ -698,10 +701,10 @@ export function OneOffPanel({ api, workDir, busy, width, onResizeCommit, onSend,
   // Arrow keys resize too: a drag is not the only way to do this, and the handle is a real
   // focusable control (role=separator) rather than a decoration.
   const onHandleKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    const step = e.key === 'ArrowLeft' ? ONE_OFF_PANEL_KEY_STEP : e.key === 'ArrowRight' ? -ONE_OFF_PANEL_KEY_STEP : 0
-    if (!step) return
+    const delta = e.key === 'ArrowLeft' ? 1 : e.key === 'ArrowRight' ? -1 : 0
+    if (!delta) return
     e.preventDefault()
-    onResizeCommit(clampPanelWidth(shownWidth + step, room))
+    onResizeCommit(stepPanelWidth(width, delta, room, ONE_OFF_PANEL_MIN_WIDTH))
   }
 
   return (

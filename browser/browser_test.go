@@ -2428,6 +2428,91 @@ func TestHoverAndPickElement(t *testing.T) {
 	}
 }
 
+func TestPickElementsInRect(t *testing.T) {
+	if _, err := findChrome(); err != nil {
+		t.Skip("no local Chrome found")
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<!doctype html>
+<html><head><title>MarqueeTest</title><style>
+  body { margin: 0; padding: 0; }
+  .item { position: fixed; left: 40px; width: 240px; height: 36px; background: rgb(238, 238, 238);
+          display: flex; align-items: center; padding: 0 10px; font-size: 14px; }
+  #i1 { top: 20px; }
+  #i2 { top: 70px; }
+  #i3 { top: 120px; }
+</style></head>
+<body>
+  <div id="i1" class="item">第一项</div>
+  <div id="i2" class="item">第二项</div>
+  <div id="i3" class="item">第三项</div>
+</body></html>`))
+	}))
+	defer srv.Close()
+
+	m := New(t.TempDir())
+	defer m.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	scoped := WithScope(ctx, "conv-marquee")
+	m.SetViewScope("conv-marquee")
+	frames, unsub := m.SubscribeFramesOnly()
+	defer unsub()
+	m.SetViewport(800, 600, 1)
+	if _, err := m.Open(scoped, srv.URL, false); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	// One screencast frame first, so the cropped screenshots come from the cached frame.
+	select {
+	case <-frames:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no initial screencast frame before PickElementsInRect")
+	}
+
+	// A marquee enclosing the three cards picks each one, in reading order, each with its own ref.
+	picked, err := m.PickElementsInRect(scoped, ElementRect{X: 30, Y: 10, Width: 280, Height: 160})
+	if err != nil {
+		t.Fatalf("PickElementsInRect: %v", err)
+	}
+	if len(picked) != 3 {
+		t.Fatalf("expected 3 elements, got %d: %+v", len(picked), picked)
+	}
+	refs := map[string]bool{}
+	for i, el := range picked {
+		if el.Tag != "div" || el.Ref == "" {
+			t.Errorf("element %d: unexpected tag/ref: %+v", i, el)
+		}
+		if refs[el.Ref] {
+			t.Errorf("element %d reuses ref %q", i, el.Ref)
+		}
+		refs[el.Ref] = true
+		if !strings.Contains(el.Summary, el.Ref) || !strings.Contains(el.Source, "网页元素") {
+			t.Errorf("element %d: summary/source missing ref: %q / %q", i, el.Summary, el.Source)
+		}
+		if el.ImageBase64 == "" {
+			t.Errorf("element %d: expected a cropped screenshot", i)
+		}
+		// Every picked element is ENCLOSED by the marquee.
+		if el.Rect.X < 30-2 || el.Rect.Y < 10-2 || el.Rect.X+el.Rect.Width > 30+280+2 || el.Rect.Y+el.Rect.Height > 10+160+2 {
+			t.Errorf("element %d sticks out of the marquee: %+v", i, el.Rect)
+		}
+	}
+	if !strings.Contains(picked[0].Text, "第一项") || !strings.Contains(picked[1].Text, "第二项") || !strings.Contains(picked[2].Text, "第三项") {
+		t.Errorf("expected reading order 第一项/第二项/第三项, got %q / %q / %q", picked[0].Text, picked[1].Text, picked[2].Text)
+	}
+
+	// A marquee that encloses nothing fully falls back to the element under its centre.
+	partial, err := m.PickElementsInRect(scoped, ElementRect{X: 35, Y: 110, Width: 40, Height: 40})
+	if err != nil {
+		t.Fatalf("PickElementsInRect partial: %v", err)
+	}
+	if len(partial) != 1 || !strings.Contains(partial[0].Selector, "#i3") {
+		t.Errorf("partial marquee should fall back to the centre element (#i3), got %+v", partial)
+	}
+}
+
 func TestScreencastSurvivesScreenshotAndReopen(t *testing.T) {
 	if _, err := findChrome(); err != nil {
 		t.Skip("no local Chrome found")
