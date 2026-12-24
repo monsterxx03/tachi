@@ -17,7 +17,11 @@
         // light-mode machine would look like a different program's window. It never reads the
         // stored choice, and it never writes one.
         var win = new URLSearchParams(location.search).get('window')
-        if (win === 'launcher' || win === 'computerbar' || win === 'computercue') {
+        if (win === 'computerbar') {
+          document.documentElement.dataset.theme = 'light'
+          return
+        }
+        if (win === 'launcher' || win === 'computercue') {
           document.documentElement.dataset.theme = 'dark'
           return
         }

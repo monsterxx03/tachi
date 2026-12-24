@@ -33,6 +33,9 @@ type VirtualDisplay struct {
 var (
 	virtualDisplayMu sync.Mutex
 	activeVDisplay   *VirtualDisplay
+	// origWinBounds records each window's main-screen frame before MoveWindowToVirtualDisplay
+	// moved it, so 「切前台」 can put it back where it came from.
+	origWinBounds = map[uint32]Bounds{}
 )
 
 // VirtualDisplayAvailable reports whether this build/macOS can create a virtual display.
@@ -108,6 +111,53 @@ func (v *VirtualDisplay) Close() error {
 	return nil
 }
 
+// WindowOnVirtualDisplay reports whether win currently overlaps the active virtual display.
+func WindowOnVirtualDisplay(win Window) bool {
+	if win.Width <= 0 || win.Height <= 0 {
+		return false
+	}
+	virtualDisplayMu.Lock()
+	vd := activeVDisplay
+	var b Bounds
+	if vd != nil && vd.Alive() {
+		b = vd.Bounds()
+	}
+	virtualDisplayMu.Unlock()
+	if b.Width <= 0 || b.Height <= 0 {
+		return false
+	}
+	return win.X < b.X+b.Width && b.X < win.X+win.Width && win.Y < b.Y+b.Height && b.Y < win.Y+win.Height
+}
+
+// VirtualDisplayWindows returns all layer-0 app windows currently sitting on the active
+// virtual display.
+func VirtualDisplayWindows() []Window {
+	virtualDisplayMu.Lock()
+	vd := activeVDisplay
+	var b Bounds
+	if vd != nil && vd.Alive() {
+		b = vd.Bounds()
+	}
+	virtualDisplayMu.Unlock()
+	if b.Width <= 0 || b.Height <= 0 {
+		return nil
+	}
+	wins, err := Windows()
+	if err != nil {
+		return nil
+	}
+	var out []Window
+	for _, w := range wins {
+		if w.Layer != 0 || w.Width <= 0 || w.Height <= 0 {
+			continue
+		}
+		if w.X < b.X+b.Width && b.X < w.X+w.Width && w.Y < b.Y+b.Height && b.Y < w.Y+w.Height {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
 // VirtualDisplayOccupied reports whether any app window (layer 0) still sits on the virtual
 // display. An occupied display is kept even when nobody is watching it.
 func VirtualDisplayOccupied() bool {
@@ -166,7 +216,16 @@ func CloseVirtualDisplayIfIdle() bool {
 	return true
 }
 
-const virtualDisplayMargin = 60.0
+const (
+	virtualDisplayMargin = 60.0
+	mainDisplayFallbackX = 80.0
+	mainDisplayFallbackY = 80.0
+)
+
+func boundsOverlap(a, b Bounds) bool {
+	return a.Width > 0 && a.Height > 0 && b.Width > 0 && b.Height > 0 &&
+		a.X < b.X+b.Width && b.X < a.X+a.Width && a.Y < b.Y+b.Height && b.Y < a.Y+a.Height
+}
 
 // MoveWindowToVirtualDisplay moves win onto the virtual display: windows too large for it are
 // shrunk first (leaving virtualDisplayMargin on every side), then it is placed at the
@@ -180,6 +239,12 @@ func MoveWindowToVirtualDisplay(win Window) (Bounds, error) {
 	b := vd.Bounds()
 	if b.Width <= 0 || b.Height <= 0 {
 		return Bounds{}, errors.New("computer: virtual display has no bounds")
+	}
+	orig := Bounds{X: win.X, Y: win.Y, Width: win.Width, Height: win.Height}
+	if !boundsOverlap(orig, b) {
+		virtualDisplayMu.Lock()
+		origWinBounds[win.ID] = orig
+		virtualDisplayMu.Unlock()
 	}
 	w, h := win.Width, win.Height
 	maxW, maxH := b.Width-2*virtualDisplayMargin, b.Height-2*virtualDisplayMargin
@@ -211,6 +276,53 @@ func MoveWindowToVirtualDisplay(win Window) (Bounds, error) {
 		return Bounds{X: fresh.X, Y: fresh.Y, Width: fresh.Width, Height: fresh.Height}, nil
 	}
 	return Bounds{X: tx, Y: ty, Width: w, Height: h}, nil
+}
+
+// MoveWindowFromVirtualDisplay moves win from the virtual display back onto the main screen,
+// restoring its recorded pre-move frame when available (or placing it at a safe top-left
+// fallback on the main display).
+func MoveWindowFromVirtualDisplay(win Window) (Bounds, error) {
+	virtualDisplayMu.Lock()
+	orig, hasOrig := origWinBounds[win.ID]
+	delete(origWinBounds, win.ID)
+	var vdBounds Bounds
+	if activeVDisplay != nil && activeVDisplay.Alive() {
+		vdBounds = activeVDisplay.Bounds()
+	}
+	virtualDisplayMu.Unlock()
+
+	tx, ty := mainDisplayFallbackX, mainDisplayFallbackY
+	tw, th := win.Width, win.Height
+	if hasOrig && !boundsOverlap(orig, vdBounds) {
+		tx, ty = orig.X, orig.Y
+		if orig.Width > 0 && orig.Height > 0 {
+			tw, th = orig.Width, orig.Height
+		}
+	}
+
+	if err := MoveWindow(win, tx, ty); err != nil {
+		return Bounds{}, err
+	}
+	cur := win
+	if fresh, ok := waitWindow(win.ID, 600*time.Millisecond, func(cw Window) bool {
+		return math.Abs(cw.X-tx) <= 2 && math.Abs(cw.Y-ty) <= 2
+	}); ok {
+		cur = fresh
+	} else {
+		cur.X, cur.Y = tx, ty
+	}
+	if tw > 0 && th > 0 && (math.Abs(cur.Width-tw) > 2 || math.Abs(cur.Height-th) > 2) {
+		if err := ResizeWindow(cur, tw, th); err == nil {
+			if fresh, ok := waitWindow(win.ID, 600*time.Millisecond, func(cw Window) bool {
+				return math.Abs(cw.Width-tw) <= 2 && math.Abs(cw.Height-th) <= 2
+			}); ok {
+				cur = fresh
+			} else {
+				cur.Width, cur.Height = tw, th
+			}
+		}
+	}
+	return Bounds{X: cur.X, Y: cur.Y, Width: cur.Width, Height: cur.Height}, nil
 }
 
 // waitWindow polls the window list until the window with id satisfies match or the timeout

@@ -221,6 +221,19 @@ export function ComputerViewPanel({ width, onResizeCommit, onClose }: Props) {
     }
   }, [])
 
+  const switchToForeground = useCallback(async () => {
+    setBusy('Foreground')
+    setError('')
+    try {
+      await ComputerService.SwitchToForeground()
+    } catch (err) {
+      const msg = typeof err === 'string' ? err : err instanceof Error ? err.message : ''
+      setError(msg || '切回前台失败')
+    } finally {
+      setBusy('')
+    }
+  }, [])
+
   const sendCorrection = useCallback(async () => {
     const text = note.trim()
     if (!text) return
@@ -258,6 +271,16 @@ export function ComputerViewPanel({ width, onResizeCommit, onClose }: Props) {
           <span className="computer-view-status">{status}</span>
         </div>
         <div className="terminal-panel-actions">
+          {bar?.backgroundMode || bar?.onVirtualDisplay ? (
+            <button
+              className="btn"
+              disabled={!!busy}
+              title="切回前台模式，把虚拟屏幕上的窗口搬回主屏并关闭此面板"
+              onClick={() => { void switchToForeground() }}
+            >
+              {busy === 'Foreground' ? '切换中…' : '切前台'}
+            </button>
+          ) : null}
           <button
             className="btn"
             title={level === 'hd' ? '当前高清（1920×1080），点击切回标清（960×540）' : '当前标清（960×540），点击切到高清（1920×1080）看清细节'}

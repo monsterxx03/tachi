@@ -88,7 +88,8 @@ func (t ComputerLaunchAppTool) ExecuteContext(ctx context.Context, args string) 
 	// 只搬这次新出现的窗口——应用本来就开着、已有窗口在用户屏上的，不动。
 	useVirtual := false
 	existing := map[uint32]bool{}
-	if t.BackgroundOnly {
+	backgroundOnly := computer.LiveBackgroundMode(t.BackgroundOnly)
+	if backgroundOnly {
 		if all, werr := computer.Windows(); werr == nil {
 			for _, w := range all {
 				if w.Layer == 0 && w.OnScreen && windowMatchesApp(w, top.AppInfo) {
@@ -102,7 +103,7 @@ func (t ComputerLaunchAppTool) ExecuteContext(ctx context.Context, args string) 
 			}
 		}
 	}
-	if err := computer.LaunchApp(top.AppInfo, t.BackgroundOnly); err != nil {
+	if err := computer.LaunchApp(top.AppInfo, backgroundOnly); err != nil {
 		return "", err
 	}
 	// 等窗口出现（最多 3 秒）：新起或被带到前台的 app 都应有一个 layer 0 窗口。

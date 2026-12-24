@@ -22,11 +22,11 @@ html.is-computerbar #root {
   padding: 0 10px 0 14px;
   box-sizing: border-box;
   border-radius: 22px;
-  border: 1px solid var(--border-2);
-  background: var(--surface-glass);
+  border: 1px solid rgba(42, 34, 24, 0.14);
+  background: rgba(255, 254, 251, 0.92);
   backdrop-filter: blur(22px) saturate(180%);
   -webkit-backdrop-filter: blur(22px) saturate(180%);
-  box-shadow: inset 0 0.5px 0 var(--sheen), 0 14px 36px rgba(0, 0, 0, 0.32), 0 2px 8px rgba(0, 0, 0, 0.18);
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.92), 0 10px 28px rgba(36, 28, 18, 0.16), 0 2px 8px rgba(36, 28, 18, 0.08);
   color: var(--text);
   font-size: 13px;
   user-select: none;
@@ -105,7 +105,7 @@ html.is-computerbar #root {
   padding: 0 12px;
   border-radius: 14px;
   border: 1px solid var(--border-2);
-  background: transparent;
+  background: rgba(255, 255, 255, 0.72);
   color: var(--text);
   font: inherit;
   font-size: 12.5px;
@@ -113,7 +113,7 @@ html.is-computerbar #root {
 }
 
 .computer-bar-btn:hover {
-  background: var(--accent-softer, var(--wash));
+  background: rgba(255, 255, 255, 0.96);
 }
 
 .computer-bar-btn:disabled {
@@ -127,13 +127,21 @@ html.is-computerbar #root {
   color: var(--on-accent, #fff);
 }
 
+.computer-bar-btn.primary:hover {
+  background: var(--accent-strong-hover);
+  border-color: var(--accent-strong-hover);
+}
+
 .computer-bar-btn.danger {
-  color: var(--red);
-  border-color: var(--red-line);
+  background: #d9383a;
+  border-color: #d9383a;
+  color: #ffffff;
+  font-weight: 500;
 }
 
 .computer-bar-btn.danger:hover {
-  background: var(--red-wash);
+  background: #be2b2d;
+  border-color: #be2b2d;
 }
 
 .computer-bar-key {
@@ -141,34 +149,11 @@ html.is-computerbar #root {
   padding: 2px 6px;
   border-radius: 6px;
   border: 1px solid var(--border);
+  background: var(--panel-2);
   color: var(--text-faint);
   font-family: "SF Mono", ui-monospace, Menlo, monospace;
   font-size: 11px;
   white-space: nowrap;
-}
-
-/* 暂停后的「插一句话纠正」：输入框占掉原来那行文字的位置 */
-.computer-bar-input {
-  flex: 1 1 auto;
-  min-width: 0;
-  height: 28px;
-  padding: 0 10px;
-  border-radius: 14px;
-  border: 1px solid var(--border-2);
-  background: var(--wash, rgba(255, 255, 255, 0.06));
-  color: var(--text);
-  font: inherit;
-  font-size: 13px;
-  outline: none;
-}
-
-.computer-bar-input::placeholder {
-  color: var(--text-faint);
-  opacity: 0.7;
-}
-
-.computer-bar-input:focus {
-  border-color: var(--accent-2);
 }
 
 html.is-computerbar body {
@@ -184,7 +169,7 @@ html.is-computerbar body {
   padding: 0 10px;
   border-radius: 14px;
   border: 1px solid var(--border-2);
-  background: var(--wash, rgba(255, 255, 255, 0.06));
+  background: rgba(255, 255, 255, 0.85);
   color: var(--text);
   font: inherit;
   font-size: 13px;

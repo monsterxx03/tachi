@@ -18,6 +18,7 @@ export default function ComputerBar() {
   const [busy, setBusy] = useState('')
   const [editing, setEditing] = useState(false)
   const [note, setNote] = useState('')
+  const [bgError, setBgError] = useState('')
   const inputRef = useRef<HTMLInputElement | null>(null)
 
   const load = useCallback(async () => {
@@ -31,7 +32,10 @@ export default function ComputerBar() {
   useEffect(() => {
     void load()
     const off = Events.On('computer:bar', (ev: { data?: ComputerBarStateVO }) => {
-      if (ev?.data) setSt(ev.data)
+      if (ev?.data) {
+        setSt(ev.data)
+        setBgError('')
+      }
     })
     return () => off()
   }, [load])
@@ -51,8 +55,35 @@ export default function ComputerBar() {
 
   const act = useCallback(async (what: 'Pause' | 'Resume' | 'Stop') => {
     setBusy(what)
+    setBgError('')
     try {
       await ComputerService[what]()
+    } finally {
+      setBusy('')
+    }
+  }, [])
+
+  const switchToBackground = useCallback(async () => {
+    setBusy('Background')
+    setBgError('')
+    try {
+      await ComputerService.SwitchToBackground()
+    } catch (err) {
+      const msg = typeof err === 'string' ? err : err instanceof Error ? err.message : ''
+      setBgError(msg || '切换后台失败')
+    } finally {
+      setBusy('')
+    }
+  }, [])
+
+  const switchToForeground = useCallback(async () => {
+    setBusy('Foreground')
+    setBgError('')
+    try {
+      await ComputerService.SwitchToForeground()
+    } catch (err) {
+      const msg = typeof err === 'string' ? err : err instanceof Error ? err.message : ''
+      setBgError(msg || '切回前台失败')
     } finally {
       setBusy('')
     }
@@ -75,15 +106,39 @@ export default function ComputerBar() {
     return <div className="computer-bar is-idle" />
   }
 
-  // 余辉期（最后一个动作刚做完、模型还在想下一步）：只保留一条安静的胶囊，不显示按钮，
-  // 免得浮条按调用闪来闪去。
+  const inBackground = !!(st.backgroundMode || st.onVirtualDisplay)
+  const modeBtn = inBackground ? (
+    <button
+      className="computer-bar-btn"
+      disabled={!!busy}
+      onClick={() => void switchToForeground()}
+      title="切回前台模式，把窗口从虚拟桌面搬回主屏"
+    >
+      {busy === 'Foreground' ? '切换中…' : '切前台'}
+    </button>
+  ) : st.canBackground ? (
+    <button
+      className="computer-bar-btn"
+      disabled={!!busy}
+      onClick={() => void switchToBackground()}
+      title="切到后台模式，把当前窗口放到虚拟桌面并打开右侧电脑画面面板"
+    >
+      {busy === 'Background' ? '切换中…' : '切后台'}
+    </button>
+  ) : null
+
+  // 余辉期（最后一个动作刚做完、模型还在想下一步）：保留安静胶囊，但仍留着前/后台切换按钮，
+  // 免得模型思考空档里点不到。
   if (!st.active && st.lingering) {
     return (
       <div className="computer-bar is-lingering">
         <span className="computer-bar-dot" aria-hidden="true" />
         <div className="computer-bar-text">
-          <span className="computer-bar-main">Tachi 电脑操作{st.app ? ` · ${st.app}` : ''}</span>
+          <span className="computer-bar-main">
+            {bgError || `Tachi 电脑操作${st.app ? ` · ${st.app}` : ''}`}
+          </span>
         </div>
+        {modeBtn ? <div className="computer-bar-actions">{modeBtn}</div> : null}
         {st.stopHotkey ? <span className="computer-bar-key" title="全局急停快捷键">{st.stopHotkey}</span> : null}
       </div>
     )
@@ -118,7 +173,9 @@ export default function ComputerBar() {
     <div className={`computer-bar${paused ? ' is-paused' : ''}`}>
       <span className="computer-bar-dot" aria-hidden="true" />
       <div className="computer-bar-text">
-        {paused ? (
+        {bgError ? (
+          <span className="computer-bar-main">{bgError}</span>
+        ) : paused ? (
           <span className="computer-bar-main">
             {st.handoff ? '需要你处理：' : '已暂停：'}
             {st.reason || '等待你决定'}
@@ -131,6 +188,7 @@ export default function ComputerBar() {
         )}
       </div>
       <div className="computer-bar-actions">
+        {modeBtn}
         {paused ? (
           <>
             <button className="computer-bar-btn" disabled={!!busy} onClick={() => setEditing(true)} title="插一句话纠正它">纠正</button>

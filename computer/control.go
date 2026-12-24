@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -33,15 +34,47 @@ func (c *Correction) Error() string { return "user interrupted: " + c.Text }
 
 // 一处状态，两个读者：动作序列（WaitWhilePaused）和浮条（观察者）。所有改动都从这里过。
 var ctl = struct {
-	mu         sync.Mutex
-	st         State
-	stopped    bool
-	correction string        // 「插一句话纠正」：非空时 WaitWhilePaused 把它带走并停下序列
-	changed    chan struct{} // 关掉它叫醒所有等着的 WaitWhilePaused
-	observer   func(State)
-	lingerGen  uint64 // 每次活动 +1；旧计时器到期看到代次不对就什么都不做
+	mu              sync.Mutex
+	st              State
+	stopped         bool
+	correction      string        // 「插一句话纠正」：非空时 WaitWhilePaused 把它带走并停下序列
+	relocatedNotice string        // 切后台并把窗口搬到虚拟屏后的提示：下一次 Snapshot 会清掉，否则下一次 Act 带走
+	changed         chan struct{} // 关掉它叫醒所有等着的 WaitWhilePaused
+	observer        func(State)
+	lingerGen       uint64 // 每次活动 +1；旧计时器到期看到代次不对就什么都不做
 }{
 	changed: make(chan struct{}),
+}
+
+// bgMode 是进程级的后台模式实时开关（0 = 未接管，退回工具自带的静态开关；1 = 关；2 = 开）。
+// 桌面端启动与改设置时同步它，浮条一键「切后台」也在同一刻置位并立刻停掉键鼠监听——
+// 不必等本轮对话结束后才延迟 ReloadTools。
+var bgMode atomic.Int32
+
+// SetBackgroundMode updates the process-wide background-only switch immediately.
+// Turning it on stops the foreground user-activity watcher at once so the user's own mouse
+// movement does not keep pausing the sequence after switching to background mode.
+func SetBackgroundMode(on bool) {
+	if on {
+		bgMode.Store(2)
+		stopActivityWatch()
+		return
+	}
+	bgMode.Store(1)
+}
+
+// LiveBackgroundMode reports whether background-only mode is on right now. When the host has
+// never called SetBackgroundMode (e.g. isolated tool tests), it falls back to the tool's own
+// static BackgroundOnly flag.
+func LiveBackgroundMode(fallback bool) bool {
+	switch bgMode.Load() {
+	case 1:
+		return false
+	case 2:
+		return true
+	default:
+		return fallback
+	}
 }
 
 // activityLinger 是最后一次电脑工具活动之后，浮条与桌面主窗口避让再保持多久。
@@ -65,6 +98,7 @@ func expireLinger(gen uint64) {
 	ctl.st.Lingering = false
 	ctl.st.App = ""
 	ctl.st.Window = Window{}
+	ctl.relocatedNotice = ""
 	broadcastLocked()
 	st, obs := ctl.st, ctl.observer
 	ctl.mu.Unlock()
@@ -118,6 +152,8 @@ func Touch(win *Window) {
 		}
 		ctl.st.App = win.App
 		ctl.st.Window = *win
+		// 模型已经重新读了窗口（ComputerSnapshot），拿到了搬运后的新坐标，搬运提示不必再打断后续动作。
+		ctl.relocatedNotice = ""
 	}
 	if !ctl.st.Active && !ctl.st.Lingering {
 		ctl.st.Lingering = true
@@ -173,7 +209,7 @@ func BeginOperation(win Window, watchUserInput bool) bool {
 		return false
 	}
 	paused, reason := ctl.st.Paused, ctl.st.PauseReason
-	stopped, correction := ctl.stopped, ctl.correction
+	stopped, correction, relocated := ctl.stopped, ctl.correction, ctl.relocatedNotice
 	ctl.st = State{Active: true, Lingering: true, App: win.App, Window: win}
 	if paused {
 		ctl.st.Paused = true
@@ -181,6 +217,7 @@ func BeginOperation(win Window, watchUserInput bool) bool {
 	}
 	ctl.stopped = stopped
 	ctl.correction = correction
+	ctl.relocatedNotice = relocated
 	touchLingerLocked()
 	broadcastLocked()
 	st, obs := ctl.st, ctl.observer
@@ -318,6 +355,7 @@ func Stop() {
 		ctl.st.Paused = false
 		ctl.st.PauseReason = ""
 		ctl.correction = ""
+		ctl.relocatedNotice = ""
 		ctl.st.Lingering = false
 		ctl.st.App = ""
 		ctl.st.Window = Window{}
@@ -343,6 +381,7 @@ func Stop() {
 	ctl.st.Paused = false
 	ctl.st.PauseReason = ""
 	ctl.correction = ""
+	ctl.relocatedNotice = ""
 	broadcastLocked()
 	st, obs := ctl.st, ctl.observer
 	ctl.mu.Unlock()
@@ -366,6 +405,7 @@ func Correct(text string) {
 		return
 	}
 	ctl.correction = text
+	ctl.relocatedNotice = ""
 	ctl.st.Paused = false
 	ctl.st.PauseReason = ""
 	ctl.st.Handoff = false
@@ -373,6 +413,39 @@ func Correct(text string) {
 		touchLingerLocked()
 	}
 	broadcastLocked()
+	st, obs := ctl.st, ctl.observer
+	ctl.mu.Unlock()
+	if obs != nil {
+		obs(st)
+	}
+}
+
+// WindowMovedToVirtualDisplay records that the currently operated window was moved onto the
+// virtual display (the floating bar's 「切后台」 button): it updates the tracked window bounds
+// (so the desktop stops treating the window as overlapping the main window), clears any
+// accidental mouse-movement pause, and notifies an active or upcoming ComputerAct to take a
+// fresh snapshot at the window's new virtual-desktop coordinates. If the model takes a
+// ComputerSnapshot first, Touch clears the pending notice so it is not interrupted twice.
+func WindowMovedToVirtualDisplay(win Window, notice string) {
+	ctl.mu.Lock()
+	if win.ID != 0 {
+		ctl.st.Window = win
+		if win.App != "" {
+			ctl.st.App = win.App
+		}
+	}
+	if ctl.st.Active || ctl.st.Lingering {
+		ctl.st.Paused = false
+		ctl.st.Handoff = false
+		ctl.st.PauseReason = ""
+		if n := strings.TrimSpace(notice); n != "" && ctl.correction == "" {
+			ctl.relocatedNotice = n
+		}
+		if ctl.st.Lingering && !ctl.st.Active {
+			touchLingerLocked()
+		}
+		broadcastLocked()
+	}
 	st, obs := ctl.st, ctl.observer
 	ctl.mu.Unlock()
 	if obs != nil {
@@ -388,6 +461,12 @@ func WaitWhilePaused(ctx context.Context) error {
 		if ctl.correction != "" {
 			text := ctl.correction
 			ctl.correction = ""
+			ctl.mu.Unlock()
+			return &Correction{Text: text}
+		}
+		if ctl.relocatedNotice != "" {
+			text := ctl.relocatedNotice
+			ctl.relocatedNotice = ""
 			ctl.mu.Unlock()
 			return &Correction{Text: text}
 		}

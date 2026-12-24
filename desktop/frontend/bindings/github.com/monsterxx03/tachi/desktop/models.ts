@@ -186,6 +186,9 @@ export interface ComputerBarStateVO {
     "handoff": boolean;
     "reason": string;
     "stopHotkey": string;
+    "canBackground": boolean;
+    "backgroundMode": boolean;
+    "onVirtualDisplay": boolean;
 }
 
 /**

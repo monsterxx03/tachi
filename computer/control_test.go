@@ -82,6 +82,7 @@ func idleControl(t *testing.T) {
 	ctl.st = State{}
 	ctl.stopped = false
 	ctl.correction = ""
+	ctl.relocatedNotice = ""
 	ctl.mu.Unlock()
 }
 
@@ -251,4 +252,72 @@ func TestLingeringPauseStopAndCorrectCarryIntoNextOperation(t *testing.T) {
 	}
 	EndOperation()
 	idleControl(t)
+}
+
+func TestLiveBackgroundModeFallbackAndOverride(t *testing.T) {
+	noWatch(t)
+	prev := bgMode.Load()
+	t.Cleanup(func() { bgMode.Store(prev) })
+
+	bgMode.Store(0)
+	if !LiveBackgroundMode(true) || LiveBackgroundMode(false) {
+		t.Fatal("unset bgMode should return the caller's fallback")
+	}
+	SetBackgroundMode(true)
+	if !LiveBackgroundMode(false) {
+		t.Fatal("SetBackgroundMode(true) should override fallback=false")
+	}
+	SetBackgroundMode(false)
+	if LiveBackgroundMode(true) {
+		t.Fatal("SetBackgroundMode(false) should override fallback=true")
+	}
+}
+
+func TestWindowMovedToVirtualDisplayWakesAndClearsOnSnapshot(t *testing.T) {
+	noWatch(t)
+	idleControl(t)
+	t.Cleanup(func() { idleControl(t) })
+
+	// 1. 正在跑且被鼠标移动暂停时切后台：更新窗口位置、解除暂停、立刻唤醒并带回搬运提示。
+	BeginOperation(Window{ID: 10, App: "Notes", X: 100, Y: 100, Width: 400, Height: 300}, true)
+	Pause("检测到你在动鼠标或键盘")
+	done := make(chan error, 1)
+	go func() { done <- WaitWhilePaused(context.Background()) }()
+	time.Sleep(20 * time.Millisecond)
+
+	moved := Window{ID: 10, App: "Notes", X: -1860, Y: 60, Width: 400, Height: 300}
+	WindowMovedToVirtualDisplay(moved, "moved to virtual display")
+	select {
+	case err := <-done:
+		var corr *Correction
+		if !errors.As(err, &corr) || corr.Text != "moved to virtual display" {
+			t.Fatalf("WaitWhilePaused = %v, want relocated Correction", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("WindowMovedToVirtualDisplay did not wake WaitWhilePaused")
+	}
+	if st := CurrentState(); st.Paused || st.Window.X != -1860 {
+		t.Fatalf("state after move = %+v", st)
+	}
+	EndOperation()
+
+	// 2. 余辉期切后台后，如果模型先调了 ComputerSnapshot（Touch），搬运提示会被清掉，
+	// 下一次 BeginOperation 不会误打断。
+	WindowMovedToVirtualDisplay(moved, "moved during linger")
+	Touch(&moved)
+	BeginOperation(moved, false)
+	if err := WaitWhilePaused(context.Background()); err != nil {
+		t.Fatalf("after Touch cleared relocation notice, WaitWhilePaused = %v, want nil", err)
+	}
+	EndOperation()
+
+	// 3. 余辉期切后台后，如果模型没重新 Snapshot 就直接 BeginOperation，第一步会被提醒重拍。
+	WindowMovedToVirtualDisplay(moved, "stale coords")
+	BeginOperation(moved, false)
+	err := WaitWhilePaused(context.Background())
+	var corr *Correction
+	if !errors.As(err, &corr) || corr.Text != "stale coords" {
+		t.Fatalf("without Touch, WaitWhilePaused = %v, want stale coords Correction", err)
+	}
+	EndOperation()
 }

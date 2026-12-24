@@ -26,6 +26,23 @@ func TestRectsOverlap(t *testing.T) {
 	}
 }
 
+func TestBarPositionBottomCentre(t *testing.T) {
+	area := launcherArea{X: 0, Y: 25, Width: 1440, Height: 805}
+	x, y := barPosition(area, 760, 44)
+	if x != (1440-760)/2 {
+		t.Errorf("x = %d, want %d", x, (1440-760)/2)
+	}
+	wantY := 25 + 805 - 44 - computerBarBottomInset
+	if y != wantY {
+		t.Errorf("y = %d, want %d", y, wantY)
+	}
+	// 加高后底部边距不变、向上伸展，不会掉进 Dock 下面。
+	_, yTall := barPosition(area, 760, 88)
+	if yTall+88 != y+44 {
+		t.Errorf("tall bar bottom = %d, want %d (same bottom anchor)", yTall+88, y+44)
+	}
+}
+
 func TestComputerStateVOCarriesHotkey(t *testing.T) {
 	vo := computerStateVO(computer.State{Active: true, App: "Notes", Action: "正在点击…", Paused: true, PauseReason: "测试"})
 	if !vo.Active || vo.App != "Notes" || vo.Action != "正在点击…" || !vo.Paused || vo.Reason != "测试" {
@@ -33,5 +50,8 @@ func TestComputerStateVOCarriesHotkey(t *testing.T) {
 	}
 	if vo.StopHotkey == "" {
 		t.Error("the bar needs the stop hotkey label")
+	}
+	if vo.CanBackground != computer.VirtualDisplayAvailable() {
+		t.Errorf("CanBackground = %v, want %v", vo.CanBackground, computer.VirtualDisplayAvailable())
 	}
 }

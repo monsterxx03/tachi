@@ -2977,6 +2977,22 @@ function App() {
     return () => off?.()
   }, [newChatLikeCurrent])
 
+  // 电脑操作浮条上的「切后台 / 切前台」：切后台时把主窗口拉回并展开右侧「电脑画面」面板，
+  // 切前台时收起该面板（释放虚拟屏，浮条接回控制）。
+  useEffect(() => {
+    const offOpen = Events.On('ui:open_computer_view', () => {
+      setView('chat')
+      setComputerViewVisible(true)
+    })
+    const offClose = Events.On('ui:close_computer_view', () => {
+      setComputerViewVisible(false)
+    })
+    return () => {
+      offOpen?.()
+      offClose?.()
+    }
+  }, [setComputerViewVisible])
+
   // A clicked notification arrives as ui:open_session with the conversation it was about
   // (desktop/notify.go): the reader asked for THAT one, so it takes the same funnel every
   // other switch uses — clickSession, which owns the group that opens, the scroll into view

@@ -40,6 +40,7 @@ import (
 
 	"github.com/monsterxx03/tachi/agent"
 	"github.com/monsterxx03/tachi/browser"
+	"github.com/monsterxx03/tachi/computer"
 	"github.com/monsterxx03/tachi/config"
 	"github.com/monsterxx03/tachi/pkg/linediff"
 	"github.com/monsterxx03/tachi/pkg/logger"
@@ -451,7 +452,11 @@ var settingsTable = []settingApply{
 		Category: catTools,
 		Mode:     applyPush,
 		Note:     "电脑操作（看窗口、点按钮、截屏）的总开关，默认关；只在 macOS 桌面端生效，要先在系统设置里给 Tachi 授权「辅助功能」与「屏幕录制」。",
-		Apply: func(d *desktopApp, _ *config.Config) error {
+		Apply: func(d *desktopApp, cfg *config.Config) error {
+			computer.SetBackgroundMode(cfg.Computer.BackgroundOnly)
+			if d.refreshComputerBar != nil {
+				d.refreshComputerBar()
+			}
 			return pushError("电脑操作", d.applyToLiveAgents(func(a *agent.AIAgent) error {
 				return a.ReloadTools()
 			}))
@@ -468,7 +473,11 @@ var settingsTable = []settingApply{
 		Category: catTools,
 		Mode:     applyPush,
 		Note:     "只允许后台操作：不切前台、不动鼠标指针。点击只走辅助功能的按坐标命中（画布、自绘控件这类没有辅助功能动作的界面会直接报错）；拖拽、滚动、快捷键仍需要前台，会报错而不是偷偷切过去；启动应用（launch_app）在这种模式下改用后台方式启动，不抢焦点，并把新窗口搬到虚拟桌面上（与右侧「电脑画面」面板同一块屏，不占你的屏幕；系统不支持时留在当前屏幕的后面）。默认关（允许回退到前台合成输入）。",
-		Apply: func(d *desktopApp, _ *config.Config) error {
+		Apply: func(d *desktopApp, cfg *config.Config) error {
+			computer.SetBackgroundMode(cfg.Computer.BackgroundOnly)
+			if d.refreshComputerBar != nil {
+				d.refreshComputerBar()
+			}
 			return pushError("电脑操作", d.applyToLiveAgents(func(a *agent.AIAgent) error {
 				return a.ReloadTools()
 			}))

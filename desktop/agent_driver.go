@@ -36,6 +36,7 @@ func (d *desktopApp) initAgent(ctx context.Context) error {
 	}
 	cfg := boot.Config
 	d.setConfig(cfg)
+	computer.SetBackgroundMode(cfg.Computer.BackgroundOnly)
 	d.sm = d.newSessionManager()
 	// One-time, before anything can read a session's roots: projects.json older than
 	// projectFileVersion describes sessions whose workspace lived on the project (see

@@ -153,6 +153,10 @@ type desktopApp struct {
 	// panel is open and comes back when it closes. Nil on headless builds.
 	refreshComputerBar func()
 
+	// revealForComputerView restores Tachi's main window (including un-minimising after
+	// computer-use avoidance) when the user clicks 「切后台」 on the floating bar. Nil on headless builds.
+	revealForComputerView func()
+
 	// cfg is the process-wide configuration. Read it through config() and change
 	// it through withConfig(); see those for the two rules that make it safe.
 	//

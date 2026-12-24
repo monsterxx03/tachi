@@ -21,15 +21,15 @@ import (
 //
 // 两个读者都是 computer.State（computer/control.go）：工具在每一步改它，浮条画它。
 const (
-	computerBarWindowName = "computer-bar"
-	computerBarURL        = "/?window=computerbar"
-	computerBarWidth      = 720
-	computerBarHeight     = 44
-	computerBarTopInset   = 12
+	computerBarWindowName  = "computer-bar"
+	computerBarURL         = "/?window=computerbar"
+	computerBarWidth       = 760
+	computerBarHeight      = 44
+	computerBarBottomInset = 12
 	// 暂停/接管时的那句提示可以是一整句中文——按长度换行并加高窗口，而不是截成省略号。
 	computerBarLineHeight = 22
 	computerBarMaxLines   = 4
-	computerBarLineUnits  = 26.0 // 一行大约放得下多少个「全角字符」（720 宽减去按钮等之后）
+	computerBarLineUnits  = 26.0 // 一行大约放得下多少个「全角字符」（760 宽减去按钮等之后）
 	// computerBarEventName 把最新一帧推给浮条页（computer:bar）。注册在 main.go 的 init。
 	computerBarEventName = "computer:bar"
 
@@ -81,11 +81,11 @@ func (u *computerUI) install(app *application.App, desk *desktopApp) {
 		AlwaysOnTop:      true,
 		Hidden:           true,
 		BackgroundType:   application.BackgroundTypeTransparent,
-		BackgroundColour: windowBgDark,
+		BackgroundColour: windowBgLight,
 		URL:              computerBarURL,
 		Mac: application.MacWindow{
 			TitleBar:   application.MacTitleBarHidden,
-			Appearance: application.NSAppearanceNameDarkAqua,
+			Appearance: application.NSAppearanceNameAqua,
 			// 与启动器同一条理由：非激活面板拿键盘/点击而不激活本应用，浮条只是压在桌面
 			// 上的一条状态带，不应该把用户正用的应用顶掉。
 			WindowClass: application.MacWindowClassPanel,
@@ -220,19 +220,26 @@ func (u *computerUI) refresh() {
 	u.observe(computer.CurrentState())
 }
 
-// placeSize puts the bar at the top centre of the main screen's work area (the same
-// AppKit-backed screen list the launcher places from — never Wails' cached one).
+// placeSize puts the bar at the bottom centre of the main screen's work area (just above
+// the Dock; same AppKit-backed screen list the launcher places from — never Wails' cached one).
 func (u *computerUI) placeSize(w, h int) {
 	screens := launcherScreens()
 	if len(screens) == 0 {
 		return
 	}
-	area := screens[0].Work
-	x := area.X + (area.Width-w)/2
-	y := area.Y + computerBarTopInset
+	x, y := barPosition(screens[0].Work, w, h)
 	u.bar.SetSize(w, h)
 	u.bar.SetPosition(x, y)
 	u.barW, u.barH = w, h
+}
+
+// barPosition places a w×h bar at the bottom centre of work area, leaving computerBarBottomInset
+// above its bottom edge. Growing h (multi-line pause text) extends upward so the bar never
+// dips behind the Dock.
+func barPosition(area launcherArea, w, h int) (int, int) {
+	x := area.X + (area.Width-w)/2
+	y := area.Y + area.Height - h - computerBarBottomInset
+	return x, y
 }
 
 // barSizeFor picks the strip's window size for a state: one line while running, taller (up
@@ -277,6 +284,9 @@ func (u *computerUI) avoidLocked(win computer.Window) bool {
 	if u.avoided || u.desk == nil || u.desk.window == nil || win.Width <= 0 || win.Height <= 0 {
 		return false
 	}
+	if computer.WindowOnVirtualDisplay(win) {
+		return false
+	}
 	if !u.desk.window.IsVisible() {
 		return false
 	}
@@ -307,6 +317,19 @@ func (u *computerUI) restore() {
 	}
 	u.desk.window.UnMinimise()
 	u.avoided = false
+}
+
+// restoreForBackground brings Tachi's main window back when the user switches computer use
+// onto the virtual desktop (and wants to watch it in the right-side panel).
+func (u *computerUI) restoreForBackground() {
+	u.mu.Lock()
+	u.restore()
+	desk := u.desk
+	u.mu.Unlock()
+	if desk != nil && desk.window != nil {
+		desk.window.UnMinimise()
+		desk.revealWindow()
+	}
 }
 
 func rectsOverlap(b application.Rect, win computer.Window) bool {

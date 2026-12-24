@@ -355,6 +355,7 @@ func main() {
 	computerPanel := newComputerUI()
 	computerPanel.install(app, desk)
 	desk.refreshComputerBar = computerPanel.refresh
+	desk.revealForComputerView = computerPanel.restoreForBackground
 
 	// Clicking the Dock icon while every window is hidden. The framework's own answer
 	// (events_common_darwin.go) is to show EVERY hidden window of the app — and since the launcher
