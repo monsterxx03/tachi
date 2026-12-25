@@ -22,12 +22,13 @@ import (
 //
 // 两个读者都是 computer.State（computer/control.go）：工具在每一步改它，浮条画它。
 const (
-	computerBarWindowName  = "computer-bar"
-	computerBarURL         = "/?window=computerbar"
-	computerBarWidth       = 760
-	computerBarHeight      = 44
-	computerBarMaxHeight   = 360
-	computerBarBottomInset = 12
+	computerBarWindowName   = "computer-bar"
+	computerBarURL          = "/?window=computerbar"
+	computerBarWidth        = 760
+	computerBarHeight       = 44
+	computerBarCornerRadius = 22.0
+	computerBarMaxHeight    = 360
+	computerBarBottomInset  = 12
 	// 暂停/接管时的那句提示可以是一整句中文——按长度换行并加高窗口，而不是截成省略号。
 	computerBarLineHeight = 22
 	computerBarMaxLines   = 4
@@ -64,6 +65,7 @@ type computerUI struct {
 
 	mu             sync.Mutex
 	shown          bool
+	glassApplied   bool
 	avoided        bool // 主窗口是我们最小化的（结束才还原，用户自己最小化的不动）
 	inMode         bool // 上一帧是否已处于电脑模式（用于在进入瞬间最小化主窗口）
 	wasPanelActive bool // 上一帧右侧电脑画面面板是否开着（切回前台时重新最小化主窗口）
@@ -107,11 +109,12 @@ func (u *computerUI) install(app *application.App, desk *desktopApp) {
 		MaximiseButtonState:   application.ButtonDisabled,
 		FullscreenButtonState: application.ButtonDisabled,
 		BackgroundType:        application.BackgroundTypeTransparent,
-		BackgroundColour:      windowBgLight,
+		BackgroundColour:      application.NewRGBA(0, 0, 0, 0),
 		URL:                   computerBarURL,
 		Mac: application.MacWindow{
-			TitleBar:   application.MacTitleBarHidden,
-			Appearance: application.NSAppearanceNameAqua,
+			TitleBar:     application.MacTitleBarHidden,
+			Appearance:   application.NSAppearanceNameAqua,
+			CornerRadius: computerBarCornerRadius,
 			// 与启动器同一条理由：非激活面板拿键盘/点击而不激活本应用，浮条只是压在桌面
 			// 上的一条状态带，不应该把用户正用的应用顶掉。
 			WindowClass: application.MacWindowClassPanel,
@@ -263,6 +266,9 @@ func (u *computerUI) apply(st computer.State) {
 		u.wasPanelActive = false
 		w, h := u.effectiveBarSizeLocked(st)
 		if !u.shown || !u.bar.IsVisible() {
+			if !u.glassApplied {
+				u.glassApplied = applyComputerBarGlass(u.bar, computerBarCornerRadius)
+			}
 			u.placeSize(w, h)
 			u.bar.SetIgnoreMouseEvents(false)
 			u.bar.Show()

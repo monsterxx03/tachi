@@ -372,7 +372,7 @@ export default function ComputerBar() {
     if (!el) return
     let last = 0
     const report = () => {
-      const h = Math.max(44, Math.ceil(el.getBoundingClientRect().height) + 2)
+      const h = Math.max(44, Math.ceil(el.getBoundingClientRect().height))
       if (Math.abs(h - last) < 2) return
       last = h
       void ComputerService.ResizeBar(h).catch(() => {})
@@ -613,8 +613,15 @@ export default function ComputerBar() {
     voiceState === 'recording' ? 'is-recording' : '',
   ].filter(Boolean).join(' ')
 
+  const stackClass = [
+    'computer-bar-stack',
+    paused ? 'is-paused' : '',
+    voiceState === 'recording' ? 'is-recording' : '',
+    !st.active && !agentRunning && !st.mode && st.lingering ? 'is-lingering' : '',
+  ].filter(Boolean).join(' ')
+
   return (
-    <div className="computer-bar-stack" ref={stackRef}>
+    <div className={stackClass} ref={stackRef}>
       {showFeed && (
         <div className="computer-bar-feed">
           {(showVoiceStrip || notice) && (
