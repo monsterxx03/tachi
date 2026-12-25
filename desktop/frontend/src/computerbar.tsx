@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Keyboard, Mic, Send, X } from 'lucide-react'
+import { GripVertical, Keyboard, Mic, Send, X } from 'lucide-react'
 import { Events } from '@wailsio/runtime'
 import { ComputerService, type ComputerBarStateVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import { Icon, ICON_SM, ICON_XS } from './icons'
@@ -267,7 +267,12 @@ export default function ComputerBar() {
       if (!d?.sessionId || d.sessionId !== sessionRef.current) return
       setAgentRunning(false)
     })
+    const onResetPos = () => {
+      void ComputerService.ResetBarPosition().catch(() => {})
+    }
+    window.addEventListener('tachi:computerbar-reset-pos', onResetPos)
     return () => {
+      window.removeEventListener('tachi:computerbar-reset-pos', onResetPos)
       offBar?.()
       offVoiceState?.()
       offVoiceNotice?.()
@@ -697,6 +702,13 @@ export default function ComputerBar() {
 
       {paused && editing ? (
         <div className="computer-bar is-paused is-editing">
+          <span
+            className="computer-bar-grip"
+            title="拖动移动浮条位置（双击还原默认位置）"
+            aria-hidden="true"
+          >
+            <Icon as={GripVertical} size={ICON_XS} />
+          </span>
           <span className="computer-bar-dot" aria-hidden="true" />
           <input
             ref={correctInputRef}
@@ -718,6 +730,13 @@ export default function ComputerBar() {
         </div>
       ) : (
         <div className={barClass}>
+          <span
+            className="computer-bar-grip"
+            title="拖动移动浮条位置（双击还原默认位置）"
+            aria-hidden="true"
+          >
+            <Icon as={GripVertical} size={ICON_XS} />
+          </span>
           <span className="computer-bar-dot" aria-hidden="true" />
           <div className="computer-bar-text">{mainContent}</div>
           <div className="computer-bar-actions">

@@ -10,6 +10,7 @@ import (
 
 	"github.com/monsterxx03/tachi/agent"
 	"github.com/monsterxx03/tachi/computer"
+	"github.com/monsterxx03/tachi/config"
 )
 
 func TestRectsOverlap(t *testing.T) {
@@ -235,5 +236,111 @@ func TestComputerBarEffectiveSizeClampsHeight(t *testing.T) {
 	u.requestedH = 999
 	if _, h := u.effectiveBarSizeLocked(st); h != computerBarMaxHeight {
 		t.Fatalf("clamped height = %d, want %d", h, computerBarMaxHeight)
+	}
+}
+
+func TestBarPositionForCustomAndMultiMonitor(t *testing.T) {
+	primary := launcherScreenArea{
+		Bounds: launcherArea{X: 0, Y: 0, Width: 1440, Height: 900},
+		Work:   launcherArea{X: 0, Y: 25, Width: 1440, Height: 805},
+	}
+	secondary := launcherScreenArea{
+		Bounds: launcherArea{X: 1440, Y: 0, Width: 1920, Height: 1080},
+		Work:   launcherArea{X: 1440, Y: 25, Width: 1920, Height: 1055},
+	}
+	screens := []launcherScreenArea{primary, secondary}
+
+	// nil custom position falls back to bottom-centre of primary screen.
+	x, y, ok := barPositionFor(screens, nil, 760, 44)
+	wantX, wantY := barPosition(primary.Work, 760, 44)
+	if ok || x != wantX || y != wantY {
+		t.Fatalf("nil custom = (%d,%d,%v), want (%d,%d,false)", x, y, ok, wantX, wantY)
+	}
+
+	// Dragged position keeps bottom anchor as the bar grows upward and shrinks back.
+	custom := &computerBarPos{X: 600, Bottom: 780}
+	x1, y1, ok := barPositionFor(screens, custom, 760, 44)
+	if !ok || x1 != 600 || y1 != 736 {
+		t.Fatalf("custom 44px = (%d,%d,%v), want (600,736,true)", x1, y1, ok)
+	}
+	x2, y2, ok := barPositionFor(screens, custom, 760, 140)
+	if !ok || x2 != 600 || y2 != 640 || y2+140 != 780 {
+		t.Fatalf("custom 140px = (%d,%d,%v), want (600,640,true) keeping bottom=780", x2, y2, ok)
+	}
+
+	// Dragged near top edge: expanding tall clamps y to Work.Y without altering custom.Bottom,
+	// so collapsing back returns to the exact user position.
+	nearTop := &computerBarPos{X: 300, Bottom: 79} // y=35 when h=44
+	_, yTall, ok := barPositionFor(screens, nearTop, 760, 140)
+	if !ok || yTall != primary.Work.Y {
+		t.Fatalf("near-top expanded y = (%d,%v), want (%d,true)", yTall, ok, primary.Work.Y)
+	}
+	_, yCollapsed, ok := barPositionFor(screens, nearTop, 760, 44)
+	if !ok || yCollapsed != 35 {
+		t.Fatalf("near-top collapsed y = (%d,%v), want (35,true)", yCollapsed, ok)
+	}
+
+	// Secondary monitor: stays on secondary work area and clamps right edge there.
+	onSecond := &computerBarPos{X: 2800, Bottom: 900}
+	xs, ys, ok := barPositionFor(screens, onSecond, 760, 44)
+	wantMaxX := secondary.Work.X + secondary.Work.Width - 760
+	if !ok || xs != wantMaxX || ys != 856 {
+		t.Fatalf("secondary screen = (%d,%d,%v), want (%d,856,true)", xs, ys, ok, wantMaxX)
+	}
+
+	// Unplugged monitor: falls back to primary bottom-centre with validCustom=false.
+	xf, yf, ok := barPositionFor([]launcherScreenArea{primary}, onSecond, 760, 44)
+	if ok || xf != wantX || yf != wantY {
+		t.Fatalf("off-screen fallback = (%d,%d,%v), want (%d,%d,false)", xf, yf, ok, wantX, wantY)
+	}
+}
+
+func TestComputerBarPosPersistenceRoundTrip(t *testing.T) {
+	prev := config.BaseDir()
+	config.SetBaseDir(t.TempDir())
+	t.Cleanup(func() { config.SetBaseDir(prev) })
+	d := &desktopApp{}
+
+	if _, ok := startupComputerBarPos(); ok {
+		t.Fatal("fresh ui state should not have a saved computer bar position")
+	}
+
+	want := computerBarPos{X: 420, Bottom: 790}
+	d.SetComputerBarPos(&want)
+	got, ok := startupComputerBarPos()
+	if !ok || got != want {
+		t.Fatalf("startupComputerBarPos = (%+v, %v), want (%+v, true)", got, ok, want)
+	}
+
+	d.SetComputerBarPos(nil)
+	if _, ok := startupComputerBarPos(); ok {
+		t.Fatal("clearing computer bar position should remove it from ui state")
+	}
+}
+
+func TestComputerBarStaleSaveTimerDoesNotOverwriteReset(t *testing.T) {
+	prev := config.BaseDir()
+	config.SetBaseDir(t.TempDir())
+	t.Cleanup(func() { config.SetBaseDir(prev) })
+	d := &desktopApp{}
+	u := newComputerUI()
+	u.desk = d
+
+	// Simulate a drag that armed a save timer at generation 1, then immediately reset
+	// before the stale timer callback runs.
+	u.mu.Lock()
+	pos := computerBarPos{X: 500, Bottom: 760}
+	u.customPos = &pos
+	u.posGen++
+	staleGen := u.posGen
+	u.mu.Unlock()
+
+	u.applyResetPosition()
+	// Even if the stale timer callback had already fired and runs after reset,
+	// generation checking must drop it so disk stays cleared.
+	u.persistPosIfCurrent(staleGen)
+
+	if got, ok := startupComputerBarPos(); ok {
+		t.Fatalf("stale save timer overwrote reset: got %+v", got)
 	}
 }

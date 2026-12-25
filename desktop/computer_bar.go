@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
 
 	"github.com/monsterxx03/tachi/computer"
 )
@@ -56,41 +57,57 @@ type computerUI struct {
 	cueGen int
 
 	// pending 只有一格：浮条只画最新状态，来不及吃的旧帧丢掉就好（工具每步都会发）。
-	pending  chan computer.State
-	resizeCh chan struct{}
+	pending    chan computer.State
+	resizeCh   chan struct{}
+	movedCh    chan struct{}
+	resetPosCh chan struct{}
 
 	mu             sync.Mutex
 	shown          bool
 	avoided        bool // 主窗口是我们最小化的（结束才还原，用户自己最小化的不动）
 	inMode         bool // 上一帧是否已处于电脑模式（用于在进入瞬间最小化主窗口）
 	wasPanelActive bool // 上一帧右侧电脑画面面板是否开着（切回前台时重新最小化主窗口）
-	barW           int  // 当前窗口尺寸（变化时重设并重新居中）
+	barX           int  // 上次记录的窗口左上角坐标（用来区分用户拖动和程序自身重排）
+	barY           int
+	barW           int // 当前窗口尺寸（变化时重设并按锚点重排）
 	barH           int
-	requestedH     int // 前端按内容高度（动态文字区 + 展开输入框）请求的窗口高度
+	requestedH     int             // 前端按内容高度（动态文字区 + 展开输入框）请求的窗口高度
+	customPos      *computerBarPos // 用户拖出来的锚点位置（左边界 + 底边界）；nil = 默认贴底居中
+	posGen         uint64          // 每次拖动/还原递增，防止过期防抖定时器把刚还原的位置写回
+	savePosTimer   *time.Timer
+	savePosMu      sync.Mutex // 串行化位置落盘，避免定时保存与还原并发乱序覆盖
 }
 
 func newComputerUI() *computerUI {
 	return &computerUI{
-		pending:  make(chan computer.State, 1),
-		resizeCh: make(chan struct{}, 1),
+		pending:    make(chan computer.State, 1),
+		resizeCh:   make(chan struct{}, 1),
+		movedCh:    make(chan struct{}, 1),
+		resetPosCh: make(chan struct{}, 1),
 	}
 }
 
 // install 建出隐藏的浮条窗口并接上观察者。它在主窗口和启动器之后调用（窗口顺序）。
 func (u *computerUI) install(app *application.App, desk *desktopApp) {
 	u.app, u.desk = app, desk
+	if pos, ok := startupComputerBarPos(); ok {
+		u.customPos = &pos
+	}
 	u.bar = app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Name:             computerBarWindowName,
-		Title:            "Tachi 电脑操作",
-		Width:            computerBarWidth,
-		Height:           computerBarHeight,
-		Frameless:        true,
-		DisableResize:    true,
-		AlwaysOnTop:      true,
-		Hidden:           true,
-		BackgroundType:   application.BackgroundTypeTransparent,
-		BackgroundColour: windowBgLight,
-		URL:              computerBarURL,
+		Name:                  computerBarWindowName,
+		Title:                 "Tachi 电脑操作",
+		Width:                 computerBarWidth,
+		Height:                computerBarHeight,
+		Frameless:             true,
+		DisableResize:         true,
+		AlwaysOnTop:           true,
+		Hidden:                true,
+		MinimiseButtonState:   application.ButtonDisabled,
+		MaximiseButtonState:   application.ButtonDisabled,
+		FullscreenButtonState: application.ButtonDisabled,
+		BackgroundType:        application.BackgroundTypeTransparent,
+		BackgroundColour:      windowBgLight,
+		URL:                   computerBarURL,
 		Mac: application.MacWindow{
 			TitleBar:   application.MacTitleBarHidden,
 			Appearance: application.NSAppearanceNameAqua,
@@ -104,6 +121,9 @@ func (u *computerUI) install(app *application.App, desk *desktopApp) {
 			CollectionBehavior: application.MacWindowCollectionBehaviorCanJoinAllSpaces |
 				application.MacWindowCollectionBehaviorFullScreenAuxiliary,
 		},
+	})
+	u.bar.OnWindowEvent(events.Common.WindowDidMove, func(*application.WindowEvent) {
+		u.notifyMoved()
 	})
 	// 点击前的高亮圈（cue）：一个永远忽略鼠标的透明小窗，只在提示的那 240ms 出现。
 	u.cue = app.Window.NewWithOptions(application.WebviewWindowOptions{
@@ -184,6 +204,10 @@ func (u *computerUI) pump() {
 			u.apply(st)
 		case <-u.resizeCh:
 			u.applyResize()
+		case <-u.movedCh:
+			u.applyMove()
+		case <-u.resetPosCh:
+			u.applyResetPosition()
 		}
 	}
 }
@@ -199,6 +223,7 @@ func (u *computerUI) apply(st computer.State) {
 		// 右侧「电脑画面」面板开着时，状态/按钮/纠正都在面板自己的顶栏上——不再另弹一条浮条。
 		if u.viewPanelActive() {
 			if u.shown {
+				u.syncMovedLocked()
 				u.bar.Hide()
 				u.shown = false
 				u.requestedH = 0
@@ -221,6 +246,7 @@ func (u *computerUI) apply(st computer.State) {
 			u.bar.Show()
 			u.shown = true
 		} else if u.barW != w || u.barH != h {
+			u.syncMovedLocked()
 			u.placeSize(w, h)
 		}
 		if justEnteredMode {
@@ -237,6 +263,7 @@ func (u *computerUI) apply(st computer.State) {
 	u.wasPanelActive = false
 	u.requestedH = 0
 	if u.shown {
+		u.syncMovedLocked()
 		u.bar.Hide()
 		u.shown = false
 	}
@@ -249,10 +276,102 @@ func (u *computerUI) applyResize() {
 	if !u.shown {
 		return
 	}
+	u.syncMovedLocked()
 	w, h := u.effectiveBarSizeLocked(computer.CurrentState())
 	if u.barW != w || u.barH != h {
 		u.placeSize(w, h)
 	}
+}
+
+func (u *computerUI) notifyMoved() {
+	select {
+	case u.movedCh <- struct{}{}:
+	default:
+	}
+}
+
+func (u *computerUI) applyMove() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.syncMovedLocked()
+}
+
+// syncMovedLocked reads the live bar bounds on the pump goroutine and records any
+// user-initiated drag (position differs from our last programmatic placement).
+func (u *computerUI) syncMovedLocked() {
+	if !u.shown || u.bar == nil {
+		return
+	}
+	rect := u.bar.Bounds()
+	if rect.Width <= 0 || rect.Height <= 0 {
+		return
+	}
+	if rect.X == u.barX && rect.Y == u.barY {
+		return
+	}
+	u.barX, u.barY = rect.X, rect.Y
+	pos := computerBarPos{X: rect.X, Bottom: rect.Y + rect.Height}
+	u.customPos = &pos
+	u.scheduleSavePosLocked()
+}
+
+func (u *computerUI) scheduleSavePosLocked() {
+	if u.desk == nil {
+		return
+	}
+	u.posGen++
+	gen := u.posGen
+	if u.savePosTimer != nil {
+		u.savePosTimer.Stop()
+	}
+	u.savePosTimer = time.AfterFunc(frameSaveDelay, func() {
+		u.persistPosIfCurrent(gen)
+	})
+}
+
+// persistPosIfCurrent writes the current customPos to desktop_ui.json only if gen
+// is still the latest position generation, preventing a racing debounce timer from
+// overwriting a newer drag or a ResetBarPosition call.
+func (u *computerUI) persistPosIfCurrent(gen uint64) {
+	u.savePosMu.Lock()
+	defer u.savePosMu.Unlock()
+	u.mu.Lock()
+	if u.posGen != gen || u.desk == nil {
+		u.mu.Unlock()
+		return
+	}
+	var pos *computerBarPos
+	if u.customPos != nil {
+		p := *u.customPos
+		pos = &p
+	}
+	desk := u.desk
+	u.mu.Unlock()
+	desk.SetComputerBarPos(pos)
+}
+
+func (u *computerUI) resetPosition() {
+	select {
+	case u.resetPosCh <- struct{}{}:
+	default:
+	}
+}
+
+func (u *computerUI) applyResetPosition() {
+	u.mu.Lock()
+	if u.savePosTimer != nil {
+		u.savePosTimer.Stop()
+		u.savePosTimer = nil
+	}
+	u.customPos = nil
+	u.posGen++
+	gen := u.posGen
+	if u.shown {
+		w, h := u.effectiveBarSizeLocked(computer.CurrentState())
+		u.placeSize(w, h)
+	}
+	u.mu.Unlock()
+	u.persistPosIfCurrent(gen)
 }
 
 func (u *computerUI) effectiveBarSizeLocked(st computer.State) (int, int) {
@@ -311,17 +430,86 @@ func (u *computerUI) refresh() {
 	u.observe(computer.CurrentState())
 }
 
-// placeSize puts the bar at the bottom centre of the main screen's work area (just above
-// the Dock; same AppKit-backed screen list the launcher places from — never Wails' cached one).
+// placeSize places the bar at the user's dragged position (clamped to the screen's work
+// area with its bottom edge anchored so upward growth keeps the capsule still), or at the
+// default bottom centre of the main screen's work area when never dragged / off-screen.
 func (u *computerUI) placeSize(w, h int) {
 	screens := launcherScreens()
 	if len(screens) == 0 {
 		return
 	}
-	x, y := barPosition(screens[0].Work, w, h)
+	x, y, validCustom := barPositionFor(screens, u.customPos, w, h)
+	if u.customPos != nil && !validCustom {
+		// Remembered display was disconnected or position is off every screen; fall back.
+		u.customPos = nil
+	}
 	u.bar.SetSize(w, h)
 	u.bar.SetPosition(x, y)
+	if actual := u.bar.Bounds(); actual.Width > 0 && actual.Height > 0 {
+		u.barX, u.barY = actual.X, actual.Y
+	} else {
+		u.barX, u.barY = x, y
+	}
 	u.barW, u.barH = w, h
+}
+
+// barPositionFor resolves a w×h bar's top-left (x, y) across the attached screens.
+// When custom is set and its bottom capsule still overlaps at least one screen's bounds,
+// it stays on the screen with the largest overlap, bottom-anchored at custom.Bottom and
+// clamped to that screen's usable work area; otherwise it falls back to bottom-centre of
+// screens[0].Work and reports validCustom = false.
+func barPositionFor(screens []launcherScreenArea, custom *computerBarPos, w, h int) (x, y int, validCustom bool) {
+	if len(screens) == 0 {
+		return 0, 0, false
+	}
+	if custom == nil {
+		x, y = barPosition(screens[0].Work, w, h)
+		return x, y, false
+	}
+	const (
+		minOverlapW = 80
+		minOverlapH = 16
+	)
+	capsuleTop := custom.Bottom - computerBarHeight
+	bestIdx := -1
+	bestArea := 0
+	for i, s := range screens {
+		ow := minInt(custom.X+w, s.Bounds.X+s.Bounds.Width) - maxInt(custom.X, s.Bounds.X)
+		oh := minInt(custom.Bottom, s.Bounds.Y+s.Bounds.Height) - maxInt(capsuleTop, s.Bounds.Y)
+		if ow < minOverlapW || oh < minOverlapH {
+			continue
+		}
+		if area := ow * oh; area > bestArea {
+			bestArea = area
+			bestIdx = i
+		}
+	}
+	if bestIdx < 0 {
+		x, y = barPosition(screens[0].Work, w, h)
+		return x, y, false
+	}
+	work := screens[bestIdx].Work
+	x = custom.X
+	if w <= work.Width {
+		if x < work.X {
+			x = work.X
+		} else if maxX := work.X + work.Width - w; x > maxX {
+			x = maxX
+		}
+	} else {
+		x = work.X
+	}
+	y = custom.Bottom - h
+	if h <= work.Height {
+		if y < work.Y {
+			y = work.Y
+		} else if maxY := work.Y + work.Height - h; y > maxY {
+			y = maxY
+		}
+	} else {
+		y = work.Y
+	}
+	return x, y, true
 }
 
 // barPosition places a w×h bar at the bottom centre of work area, leaving computerBarBottomInset
@@ -446,6 +634,12 @@ func (d *desktopApp) resizeComputerBar(height int) {
 func (d *desktopApp) focusComputerBar() {
 	if d.computerBar != nil {
 		d.computerBar.focusBar()
+	}
+}
+
+func (d *desktopApp) resetComputerBarPosition() {
+	if d.computerBar != nil {
+		d.computerBar.resetPosition()
 	}
 }
 

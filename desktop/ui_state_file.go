@@ -99,6 +99,46 @@ type uiState struct {
 	// is a POINTER for the reason AwakeMinutes is: absent = never chosen (⌘⌃T) and "" = off are
 	// different answers, and omitempty would collapse them into the same file.
 	WindowHotkey *string `json:"windowHotkey,omitempty"`
+	// ComputerBarPos remembers where the user dragged the computer-mode floating bar (X + bottom
+	// edge in screen DIP points, so growing upward keeps the bottom capsule anchored). nil = use
+	// the default bottom-centre of the primary screen's work area.
+	ComputerBarPos *computerBarPos `json:"computerBarPos,omitempty"`
+}
+
+// computerBarPos is the user-dragged position of the computer-mode floating bar. Storing the
+// bottom edge (Y + Height) rather than top Y keeps the main capsule pinned where the user put it
+// as the live output feed or collapsible input box expands upward.
+type computerBarPos struct {
+	X      int `json:"x"`
+	Bottom int `json:"bottom"`
+}
+
+// startupComputerBarPos returns the remembered floating-bar position from desktop_ui.json, if any.
+func startupComputerBarPos() (computerBarPos, bool) {
+	st := loadUIState()
+	if st.ComputerBarPos == nil {
+		return computerBarPos{}, false
+	}
+	return *st.ComputerBarPos, true
+}
+
+// SetComputerBarPos persists the dragged floating-bar position (or clears it when pos == nil).
+func (d *desktopApp) SetComputerBarPos(pos *computerBarPos) {
+	updateUIState(func(st *uiState) bool {
+		if pos == nil {
+			if st.ComputerBarPos == nil {
+				return false
+			}
+			st.ComputerBarPos = nil
+			return true
+		}
+		if st.ComputerBarPos != nil && *st.ComputerBarPos == *pos {
+			return false
+		}
+		p := *pos
+		st.ComputerBarPos = &p
+		return true
+	})
 }
 
 // SetWindowFrame records where the window was, so the next launch opens there. The caller (the

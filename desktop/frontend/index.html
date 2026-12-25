@@ -19,6 +19,20 @@
         var win = new URLSearchParams(location.search).get('window')
         if (win === 'computerbar') {
           document.documentElement.dataset.theme = 'light'
+          // Registered before @wailsio/runtime's drag.js loads: suppress Wails'
+          // draggable-region double-click handler so double-clicking the floating
+          // bar never maximises or minimises the panel. Double-clicking the grip
+          // handle snaps the bar back to its default bottom-centre position.
+          window.addEventListener('dblclick', function (e) {
+            var target = e.target
+            if (!(target instanceof Element)) return
+            if (window.getComputedStyle(target).getPropertyValue('--wails-draggable').trim() !== 'drag') return
+            e.stopImmediatePropagation()
+            e.preventDefault()
+            if (target.closest('.computer-bar-grip')) {
+              window.dispatchEvent(new CustomEvent('tachi:computerbar-reset-pos'))
+            }
+          }, true)
           return
         }
         if (win === 'launcher' || win === 'computercue') {

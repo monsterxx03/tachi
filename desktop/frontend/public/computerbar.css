@@ -44,6 +44,7 @@ html.is-computerbar #root {
   color: var(--text);
   font-size: 12.5px;
   line-height: 1.48;
+  --wails-draggable: no-drag;
 }
 
 .computer-bar-banner {
@@ -157,6 +158,7 @@ html.is-computerbar #root {
   backdrop-filter: blur(22px) saturate(180%);
   -webkit-backdrop-filter: blur(22px) saturate(180%);
   box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.95), 0 8px 22px rgba(36, 28, 18, 0.14);
+  --wails-draggable: no-drag;
 }
 
 .computer-bar-textarea {
@@ -194,8 +196,8 @@ html.is-computerbar #root {
   min-height: 44px;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 6px 10px 6px 14px;
+  gap: 8px;
+  padding: 6px 10px 6px 8px;
   box-sizing: border-box;
   border-radius: 22px;
   border: 1px solid rgba(42, 34, 24, 0.14);
@@ -207,12 +209,39 @@ html.is-computerbar #root {
   font-size: 13px;
   user-select: none;
   -webkit-user-select: none;
+  --wails-draggable: drag;
+  cursor: grab;
+}
+
+.computer-bar:active {
+  cursor: grabbing;
 }
 
 .computer-bar.is-idle {
   background: transparent;
   border-color: transparent;
   box-shadow: none;
+  --wails-draggable: no-drag;
+  cursor: default;
+}
+
+.computer-bar-grip {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 26px;
+  border-radius: 8px;
+  color: var(--text-faint);
+  opacity: 0.6;
+  transition: opacity 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+
+.computer-bar-grip:hover {
+  opacity: 1;
+  color: var(--text-dim);
+  background: rgba(42, 34, 24, 0.06);
 }
 
 .computer-bar.is-paused {
@@ -289,6 +318,14 @@ html.is-computerbar #root {
   display: flex;
   align-items: center;
   gap: 6px;
+  --wails-draggable: no-drag;
+  cursor: default;
+}
+
+.computer-bar button,
+.computer-bar input,
+.computer-bar textarea {
+  --wails-draggable: no-drag;
 }
 
 .computer-bar-icon-btn {
@@ -407,6 +444,8 @@ html.is-computerbar #root {
   outline: none;
   user-select: text;
   -webkit-user-select: text;
+  --wails-draggable: no-drag;
+  cursor: text;
 }
 
 .computer-bar-input::placeholder {

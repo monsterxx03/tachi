@@ -55,6 +55,14 @@ export function Pause(): $CancellablePromise<void> {
 }
 
 /**
+ * ResetBarPosition clears any dragged custom position and snaps the floating bar back to its
+ * default bottom-centre placement on the primary screen.
+ */
+export function ResetBarPosition(): $CancellablePromise<void> {
+    return $Call.ByID(1286441183);
+}
+
+/**
  * ResizeBar adjusts the floating bar window height (anchored at the bottom of the screen) so
  * the live text feed and collapsible input box fit without clipping.
  */
