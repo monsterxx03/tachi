@@ -66,3 +66,29 @@ func WindowVisualGrid(windowID uint32) ([]byte, error) {
 	}
 	return nativeCaptureWindowLuma(windowID, VisualGridWidth, VisualGridHeight)
 }
+
+// ScreenshotJPEG captures a single window directly in memory via ScreenCaptureKit,
+// hardware-scaled to width×height and JPEG-encoded (no shadow, no temp file, no subprocess).
+// Quality defaults to 75 when <= 0 and is clamped to [30, 95]. Returns ErrUnsupported when
+// ScreenCaptureKit is unavailable so callers can fall back to Screenshot (PNG).
+func ScreenshotJPEG(windowID uint32, width, height, quality int) ([]byte, error) {
+	if windowID == 0 {
+		return nil, errors.New("computer: window id required")
+	}
+	if width <= 0 || height <= 0 {
+		return nil, errors.New("computer: screenshot dimensions must be positive")
+	}
+	if !DisplayCaptureAvailable() || !Status().ScreenCapture {
+		return nil, ErrUnsupported
+	}
+	if quality <= 0 {
+		quality = 75
+	}
+	if quality < 30 {
+		quality = 30
+	}
+	if quality > 95 {
+		quality = 95
+	}
+	return nativeCaptureWindowJPEG(windowID, width, height, quality)
+}

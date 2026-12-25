@@ -116,7 +116,7 @@ func TestRunComputerActionValidation(t *testing.T) {
 		{Type: "nope"},
 	}
 	for _, a := range cases {
-		if _, err := runComputerAction(context.Background(), win, a, false); err == nil {
+		if _, _, err := runComputerAction(context.Background(), win, a, false); err == nil {
 			t.Errorf("action %+v: expected an error", a)
 		}
 	}
@@ -166,7 +166,7 @@ func TestComputerActRejectsUnknownSnapshotMode(t *testing.T) {
 }
 
 func TestPressWithoutRefIsRejected(t *testing.T) {
-	if _, err := actionClick(computer.Window{ID: 1}, computerAction{Type: "press"}, false); err == nil {
+	if _, _, err := actionClick(computer.Window{ID: 1}, computerAction{Type: "press"}, false); err == nil {
 		t.Fatal("press without a ref must be rejected")
 	}
 }
@@ -352,8 +352,11 @@ func TestSettleWithProbeWaitsForPixelAnimationToSettle(t *testing.T) {
 		idx++
 		return windowProbeState{hasTree: true, treeHash: 1, visual: makeLumaGrid(v)}, nil
 	}
-	settleWithProbe(context.Background(), computer.Window{ID: 1}, &before, probe,
+	progress := settleWithProbe(context.Background(), computer.Window{ID: 1}, &before, probe,
 		10*time.Millisecond, 200*time.Millisecond, time.Second, 2)
+	if progress != uiProgressChanged {
+		t.Errorf("progress = %v, want uiProgressChanged", progress)
+	}
 	if idx < 5 {
 		t.Errorf("probe called %d times, want >= 5 (wait for animation to finish + 2 quiet ticks)", idx)
 	}
@@ -366,10 +369,23 @@ func TestSettleWithProbeSkipsFirstChangeWaitWhenBeforeAlreadyChanged(t *testing.
 	after := windowProbeState{hasTree: true, treeHash: 1, visual: makeLumaGrid(120)}
 	probe := func(computer.Window) (windowProbeState, error) { return after, nil }
 	start := time.Now()
-	settleWithProbe(context.Background(), computer.Window{ID: 1}, &before, probe,
+	progress := settleWithProbe(context.Background(), computer.Window{ID: 1}, &before, probe,
 		10*time.Millisecond, 500*time.Millisecond, time.Second, 2)
+	if progress != uiProgressChanged {
+		t.Errorf("progress = %v, want uiProgressChanged", progress)
+	}
 	if elapsed := time.Since(start); elapsed >= 250*time.Millisecond {
 		t.Errorf("elapsed = %v, should not have waited for firstChangeWait when before already changed", elapsed)
+	}
+}
+
+func TestSettleWithProbeReportsUnchangedWhenNoTransition(t *testing.T) {
+	before := windowProbeState{hasTree: true, treeHash: 1, visual: makeLumaGrid(50)}
+	probe := func(computer.Window) (windowProbeState, error) { return before, nil }
+	progress := settleWithProbe(context.Background(), computer.Window{ID: 1}, &before, probe,
+		10*time.Millisecond, 40*time.Millisecond, 200*time.Millisecond, 2)
+	if progress != uiProgressUnchanged {
+		t.Errorf("progress = %v, want uiProgressUnchanged", progress)
 	}
 }
 
@@ -384,7 +400,7 @@ func TestBackgroundOnlyRefusesForegroundActions(t *testing.T) {
 		{Type: "activate"},
 	}
 	for _, a := range cases {
-		_, err := runComputerAction(context.Background(), win, a, true)
+		_, _, err := runComputerAction(context.Background(), win, a, true)
 		if err == nil {
 			t.Errorf("action %+v: expected a background-only refusal", a)
 			continue
@@ -399,7 +415,7 @@ func TestBackgroundOnlyTypeRefusalNamesMode(t *testing.T) {
 	// 目标不在前台（桩构建 FrontmostPID 恒为 0）→ 后台投递在桩构建上必然失败，应该给出
 	// background-only 的拒绝而不是去激活目标。
 	win := computer.Window{ID: 1, PID: 12345, App: "Notes", Width: 400, Height: 300}
-	_, err := runComputerAction(context.Background(), win, computerAction{Type: "type", Text: "hi"}, true)
+	_, _, err := runComputerAction(context.Background(), win, computerAction{Type: "type", Text: "hi"}, true)
 	if err == nil || !strings.Contains(err.Error(), "background-only") {
 		t.Fatalf("err = %v, want a background-only refusal", err)
 	}
@@ -410,8 +426,149 @@ func TestBackgroundOnlyClickRefusalNamesMode(t *testing.T) {
 	// 而不是回退到前台合成点击。
 	win := computer.Window{ID: 1, PID: 12345, App: "Notes", Width: 400, Height: 300}
 	x, y := 120.0, 150.0
-	_, err := runComputerAction(context.Background(), win, computerAction{Type: "click", X: &x, Y: &y}, true)
+	_, _, err := runComputerAction(context.Background(), win, computerAction{Type: "click", X: &x, Y: &y}, true)
 	if err == nil || !strings.Contains(err.Error(), "background-only") {
 		t.Fatalf("err = %v, want a background-only refusal", err)
+	}
+}
+
+func TestScreenshotTargetSizeCapsAtInlineEdge(t *testing.T) {
+	if w, h := screenshotTargetSize(1200, 800); w != 1200 || h != 800 {
+		t.Errorf("normal window = %dx%d, want 1200x800", w, h)
+	}
+	w, h := screenshotTargetSize(1920, 1080)
+	if w != 1568 || h != 882 {
+		t.Errorf("large window = %dx%d, want 1568x882", w, h)
+	}
+}
+
+func TestScreenPointToImagePixelAndCrosshairAnnotation(t *testing.T) {
+	win := computer.Window{ID: 1, X: 100, Y: 50, Width: 200, Height: 100}
+	ix, iy, ok := screenPointToImagePixel(win, 200, 100, 150, 75)
+	if !ok || ix != 50 || iy != 25 {
+		t.Fatalf("1:1 map = (%d,%d,%v), want (50,25,true)", ix, iy, ok)
+	}
+	// 缩放到一半分辨率时，坐标也应等比映射。
+	ix2, iy2, ok2 := screenPointToImagePixel(win, 100, 50, 150, 75)
+	if !ok2 || ix2 != 25 || iy2 != 13 {
+		t.Fatalf("scaled map = (%d,%d,%v), want (25,13,true)", ix2, iy2, ok2)
+	}
+	if _, _, outOK := screenPointToImagePixel(win, 200, 100, 50, 75); outOK {
+		t.Error("point outside window must return ok=false")
+	}
+
+	// 画红十字到纯白图上，验证中心和外圈变成了高饱和红色。
+	src := image.NewRGBA(image.Rect(0, 0, 100, 100))
+	for y := 0; y < 100; y++ {
+		for x := 0; x < 100; x++ {
+			src.SetRGBA(x, y, color.RGBA{255, 255, 255, 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, src); err != nil {
+		t.Fatal(err)
+	}
+	marked, mw, mh, err := annotateScreenshotCrosshair(buf.Bytes(), 50, 50)
+	if err != nil || mw != 100 || mh != 100 {
+		t.Fatalf("annotateScreenshotCrosshair: %v %dx%d", err, mw, mh)
+	}
+	decoded, _, err := image.Decode(bytes.NewReader(marked))
+	if err != nil {
+		t.Fatalf("decode marked jpeg: %v", err)
+	}
+	r, g, b, _ := decoded.At(50, 50).RGBA()
+	if r>>8 < 180 || g>>8 > 100 || b>>8 > 100 {
+		t.Errorf("center pixel = (%d,%d,%d), want bright red", r>>8, g>>8, b>>8)
+	}
+}
+
+func TestPointerMemoExpiresAndConsumesOnce(t *testing.T) {
+	memo := &computerPointerMemoState{last: map[uint32]pointerMarker{}}
+	now := time.Now()
+	memo.set(42, pointerMarker{X: 10, Y: 20, Action: "click", At: now})
+	if pt, ok := memo.take(42, now.Add(5*time.Second)); !ok || pt.X != 10 || pt.Y != 20 {
+		t.Fatalf("expected stored pointer, got %+v %v", pt, ok)
+	}
+	if _, ok := memo.take(42, now.Add(6*time.Second)); ok {
+		t.Fatal("pointer memo must be consumed once")
+	}
+	memo.set(42, pointerMarker{X: 10, Y: 20, Action: "click", At: now})
+	if _, ok := memo.take(42, now.Add(computerPointerMemoTTL+time.Second)); ok {
+		t.Fatal("expired pointer memo must not be returned")
+	}
+
+	// 回归测试：单窗口连续 20 轮 set → take / clear 不得因淘汰账本重复堆积而失效。
+	for i := 0; i < 20; i++ {
+		ts := now.Add(time.Duration(i) * time.Second)
+		memo.set(42, pointerMarker{X: float64(10 + i), Y: 20, Action: "click", At: ts})
+		pt, ok := memo.take(42, ts.Add(time.Second))
+		if !ok || pt.X != float64(10+i) {
+			t.Fatalf("round %d: expected stored pointer, got %+v ok=%v", i+1, pt, ok)
+		}
+	}
+}
+
+func TestComputerLoopGuardDetectsRepeatsCyclesAndStalls(t *testing.T) {
+	guard := &computerLoopGuardState{windows: map[uint32]*computerWindowLoopState{}}
+	now := time.Now()
+
+	// 1. 合法连续滚动（且画面在变化）：不应告警。
+	scrollDown := []computerAction{{Type: "scroll", Direction: "down"}}
+	for i := 0; i < 4; i++ {
+		if w := guard.record(100, scrollDown, uiProgressChanged, now.Add(time.Duration(i)*time.Second)); w != "" {
+			t.Fatalf("legitimate paging scroll should not warn, got: %s", w)
+		}
+	}
+
+	// 2. 点击附近坐标（10pt 半径内视为同一位置）且画面无变化：第 1 次给轻提示，第 2 次立刻给重复告警。
+	guard.reset(101)
+	w1 := guard.record(101, []computerAction{{Type: "click", X: fptr(200), Y: fptr(300)}}, uiProgressUnchanged, now)
+	if !strings.Contains(w1, "Note:") {
+		t.Errorf("first unchanged click should return a gentle note, got: %q", w1)
+	}
+	w2 := guard.record(101, []computerAction{{Type: "click", X: fptr(202), Y: fptr(299)}}, uiProgressUnchanged, now.Add(time.Second))
+	if !strings.Contains(w2, "WARNING: Repeated action detected") {
+		t.Errorf("second unchanged near-same click should trigger repeat warning, got: %q", w2)
+	}
+
+	// 3. 2 步振荡循环（A -> B -> A -> B）：告警。
+	guard.reset(102)
+	actA := []computerAction{{Type: "click", Ref: "e1"}}
+	actB := []computerAction{{Type: "key", Key: "escape"}}
+	_ = guard.record(102, actA, uiProgressChanged, now)
+	_ = guard.record(102, actB, uiProgressChanged, now.Add(time.Second))
+	_ = guard.record(102, actA, uiProgressChanged, now.Add(2*time.Second))
+	wOsc := guard.record(102, actB, uiProgressChanged, now.Add(3*time.Second))
+	if !strings.Contains(wOsc, "WARNING: Oscillating 2-step action loop") {
+		t.Errorf("2-step oscillation must warn, got: %q", wOsc)
+	}
+
+	// 4. 不同动作但连续 2 次画面全无变化：报停滞警告。
+	guard.reset(103)
+	_ = guard.record(103, []computerAction{{Type: "click", Ref: "e1"}}, uiProgressUnchanged, now)
+	wStall := guard.record(103, []computerAction{{Type: "type", Text: "hello"}}, uiProgressUnchanged, now.Add(time.Second))
+	if !strings.Contains(wStall, "WARNING: The window's UI and pixels did not visibly change") {
+		t.Errorf("consecutive stalls must warn, got: %q", wStall)
+	}
+
+	// 5. activate / Cmd+C 这类本身不改窗口内容的动作不应误报画面停滞。
+	guard.reset(105)
+	if w := guard.record(105, []computerAction{{Type: "activate"}}, uiProgressUnchanged, now); w != "" {
+		t.Errorf("activate should not trigger unchanged warning, got: %q", w)
+	}
+	if w := guard.record(105, []computerAction{{Type: "key", Key: "c", Modifiers: []string{"cmd"}}}, uiProgressUnchanged, now.Add(time.Second)); w != "" {
+		t.Errorf("cmd+c copy should not trigger unchanged warning, got: %q", w)
+	}
+
+	// 6. 连续 4 次纯 wait 无进展：报 wait 停滞警告。
+	guard.reset(104)
+	for i := 0; i < 3; i++ {
+		if w := guard.record(104, []computerAction{{Type: "wait", Seconds: 1}}, uiProgressUnchanged, now.Add(time.Duration(i)*time.Second)); w != "" {
+			t.Errorf("wait #%d should not warn yet, got: %q", i+1, w)
+		}
+	}
+	wWait := guard.record(104, []computerAction{{Type: "wait", Seconds: 1}}, uiProgressUnchanged, now.Add(4*time.Second))
+	if !strings.Contains(wWait, "Waited 4 consecutive times") {
+		t.Errorf("4th wait must warn, got: %q", wWait)
 	}
 }

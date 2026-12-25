@@ -59,6 +59,7 @@ func TestLiveDesktop(t *testing.T) {
 		t.Skip("no window exposed an accessibility tree")
 	}
 
+	t0 := time.Now()
 	img, err := Screenshot(chosen.ID)
 	if err != nil {
 		t.Fatalf("Screenshot: %v", err)
@@ -67,7 +68,20 @@ func TestLiveDesktop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("screenshot not a png: %v", err)
 	}
-	t.Logf("screenshot: %d bytes, %dx%d", len(img), cfg.Width, cfg.Height)
+	t.Logf("screenshot PNG: %d bytes, %dx%d (%v)", len(img), cfg.Width, cfg.Height, time.Since(t0).Round(time.Millisecond))
+
+	if DisplayCaptureAvailable() && chosen.Width > 0 && chosen.Height > 0 {
+		t1 := time.Now()
+		jimg, jerr := ScreenshotJPEG(chosen.ID, int(math.Round(chosen.Width)), int(math.Round(chosen.Height)), 75)
+		if jerr != nil {
+			t.Fatalf("ScreenshotJPEG: %v", jerr)
+		}
+		jcfg, jcerr := jpeg.DecodeConfig(bytes.NewReader(jimg))
+		if jcerr != nil {
+			t.Fatalf("ScreenshotJPEG not a jpeg: %v", jcerr)
+		}
+		t.Logf("screenshot JPEG (SCK): %d bytes, %dx%d (%v)", len(jimg), jcfg.Width, jcfg.Height, time.Since(t1).Round(time.Millisecond))
+	}
 }
 
 func countRefs(n *Node) int {

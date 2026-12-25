@@ -44,3 +44,15 @@ func TestVisualDiffIgnoresJitterAndCaretBlink(t *testing.T) {
 		t.Fatalf("real visual change = %+v, want changed", m)
 	}
 }
+
+func TestScreenshotJPEGValidation(t *testing.T) {
+	if _, err := ScreenshotJPEG(0, 800, 600, 75); err == nil {
+		t.Error("windowID=0 must fail")
+	}
+	if _, err := ScreenshotJPEG(1, 0, 600, 75); err == nil {
+		t.Error("non-positive width must fail")
+	}
+	if _, err := ScreenshotJPEG(1, 800, -1, 75); err == nil {
+		t.Error("non-positive height must fail")
+	}
+}

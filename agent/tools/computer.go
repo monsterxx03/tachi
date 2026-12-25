@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"math"
 	"strings"
@@ -126,7 +127,7 @@ func (t ComputerSnapshotTool) Description() string {
 	return "Inspect one on-screen window (macOS desktop), by window_id from ComputerListWindows. " +
 		"mode=tree (default) reads its accessibility tree: role, label, value, screen bounds and actions per control; operable controls carry a ref like [e1k4x9] that ComputerAct uses — a ref is derived from what the control looks like, so an unchanged control keeps the same ref across snapshots and a changed one gets a new ref. " +
 		"The first tree snapshot of a window is the whole tree; after that only the lines that changed since the last snapshot of this window are listed (unchanged nodes omitted) — pass full=true to force the whole tree. " +
-		"mode=screenshot attaches a PNG scaled to the window's points (1 image pixel = 1 screen point) with the window's screen top-left given, so click coordinates are top-left + pixel; prefer tree and take a screenshot only when it is needed. " +
+		"mode=screenshot attaches a JPEG/PNG scaled to the window's points (1 image pixel = 1 screen point, or scaled within the inline edge with exact ratio given) with the window's screen top-left; after a pointer action a red crosshair marks where the last action landed so you can calibrate if it missed. Prefer tree and take a screenshot only when needed. " +
 		computerUntrustedNote
 }
 func (t ComputerSnapshotTool) Properties() map[string]PropertySchema {
@@ -194,19 +195,26 @@ func (t ComputerSnapshotTool) ExecuteContext(ctx context.Context, args string) (
 	// 快照也算电脑操作活动：浮条/避让的余辉从这续上（一个动作一次调用时就不再闪）。
 	computer.Touch(win)
 
-	return snapshotWindow(ctx, *win, mode, in.Full)
+	var marker *pointerMarker
+	if mode == "screenshot" {
+		if pt, ok := computerPointerMemo.take(win.ID, time.Now()); ok {
+			marker = &pt
+		}
+	}
+	return snapshotWindow(ctx, *win, mode, in.Full, marker)
 }
 
 // snapshotWindow reads one window in the given mode (tree / screenshot). Shared by the
 // ComputerSnapshot tool and by ComputerAct's trailing snapshot (ComputerAct 已经过了门禁).
 // full 只对 tree 有意义：强制发整棵树，而不是只报上次快照以来的变化。
-func snapshotWindow(ctx context.Context, win computer.Window, mode string, full bool) (string, error) {
+// marker 非空时在 screenshot 模式下把上次指针落点画成红十字准星，方便模型视觉自校准。
+func snapshotWindow(ctx context.Context, win computer.Window, mode string, full bool, marker *pointerMarker) (string, error) {
 	st := computer.Status()
 	if mode == "screenshot" {
 		if !st.ScreenCapture {
 			return "", errors.New("screen recording permission is not granted: ask the user to enable Tachi in System Settings → Privacy & Security → Screen Recording")
 		}
-		return takeScreenshot(ctx, win)
+		return takeScreenshot(ctx, win, marker)
 	}
 	if !st.Accessibility {
 		return "", errors.New("accessibility permission is not granted: ask the user to enable Tachi in System Settings → Privacy & Security → Accessibility")
@@ -261,13 +269,14 @@ func windowStateChanged(prev, cur windowProbeState) bool {
 
 // settleAfterActions waits for the window's UI (both accessibility tree and rendered pixels)
 // to finish updating after an action sequence, before a trailing snapshot.
-func settleAfterActions(ctx context.Context, win computer.Window, before *windowProbeState) {
+// Reports whether any tree or pixel change was observed relative to before.
+func settleAfterActions(ctx context.Context, win computer.Window, before *windowProbeState) computerUIProgress {
 	// 动作做完后，末尾自动快照前先等界面「反应完」：
 	//   阶段一：如果动作前已经采过基准（before）且现在已经变了，直接进入稳定判定；否则等它
 	//           开始变（最多 1s）——网络慢时 UI 可能 0.5–1s 才开始变，太早采样会以为没变化。
 	//   阶段二：一旦变了，再等树指纹与像素画面连续两次采样都稳定（约 300ms 安静）或总时长到 3s。
 	// 两者都读失败（权限/应用异常）就只睡 250ms。
-	settleWithProbe(ctx, win, before, sampleWindowState, 150*time.Millisecond, time.Second, 3*time.Second, 2)
+	return settleWithProbe(ctx, win, before, sampleWindowState, 150*time.Millisecond, time.Second, 3*time.Second, 2)
 }
 
 func settleWithProbe(
@@ -277,7 +286,7 @@ func settleWithProbe(
 	probe func(computer.Window) (windowProbeState, error),
 	step, firstChangeWait, maxWait time.Duration,
 	quietTicks int,
-) {
+) computerUIProgress {
 	start := time.Now()
 	prev, err := probe(win)
 	if err != nil {
@@ -285,19 +294,25 @@ func settleWithProbe(
 		case <-ctx.Done():
 		case <-time.After(250 * time.Millisecond):
 		}
-		return
+		return uiProgressUnknown
 	}
 	changed := before != nil && windowStateChanged(*before, prev)
 	stable := 0
 	for time.Since(start) < maxWait {
 		select {
 		case <-ctx.Done():
-			return
+			if changed {
+				return uiProgressChanged
+			}
+			return uiProgressUnknown
 		case <-time.After(step):
 		}
 		cur, ferr := probe(win)
 		if ferr != nil {
-			return
+			if changed {
+				return uiProgressChanged
+			}
+			return uiProgressUnknown
 		}
 		if windowStateChanged(prev, cur) {
 			prev = cur
@@ -308,59 +323,143 @@ func settleWithProbe(
 		}
 		if changed {
 			if stable >= quietTicks {
-				return
+				return uiProgressChanged
 			}
 		} else if time.Since(start) >= firstChangeWait {
-			return
+			if before != nil {
+				return uiProgressUnchanged
+			}
+			return uiProgressUnknown
 		}
 	}
+	if changed {
+		return uiProgressChanged
+	}
+	if before != nil {
+		return uiProgressUnchanged
+	}
+	return uiProgressUnknown
 }
-func takeScreenshot(ctx context.Context, win computer.Window) (string, error) {
-	data, err := computer.Screenshot(win.ID)
-	if err != nil {
-		return "", err
+
+func takeScreenshot(ctx context.Context, win computer.Window, marker *pointerMarker) (string, error) {
+	tw, th := screenshotTargetSize(win.Width, win.Height)
+
+	var (
+		imgData    []byte
+		mediaType  string
+		imgW, imgH int
+		srcW, srcH int
+		downscaled bool
+	)
+
+	// 优先走 macOS 14+ ScreenCaptureKit 内存直抓 + 硬件缩放 + JPEG 编码（零进程 fork、零临时文件、体积小）。
+	if tw > 0 && th > 0 {
+		if jdata, jerr := computer.ScreenshotJPEG(win.ID, tw, th, computerScreenshotJPEGQuality); jerr == nil {
+			if jcfg, cerr := jpeg.DecodeConfig(bytes.NewReader(jdata)); cerr == nil && jcfg.Width > 0 && jcfg.Height > 0 {
+				imgData = jdata
+				mediaType = "image/jpeg"
+				imgW, imgH = jcfg.Width, jcfg.Height
+			}
+		}
 	}
-	cfg, err := png.DecodeConfig(bytes.NewReader(data))
-	if err != nil {
-		return "", fmt.Errorf("screenshot is not a readable PNG: %w", err)
-	}
-	// 截图缩到窗口的「点」尺寸（副屏 Retina 上是 2×）：1 图像像素 = 1 屏幕点，模型量图上
-	// 哪里就能直接按「窗口原点 + 像素」算屏幕坐标。不缩的话模型得除缩放还要记得加窗口
-	// 原点——之前那次 alpha 轨迹里它就忘了加原点，把字打进了别的群。
-	imgData := data
-	imgW, imgH := cfg.Width, cfg.Height
-	downscaled := false
-	if win.Width > 0 && win.Height > 0 {
-		tw, th := int(math.Round(win.Width)), int(math.Round(win.Height))
+
+	// 回退路径（macOS < 14 或 SCK 临时失败）：screencapture PNG + 按目标尺寸缩放。
+	if len(imgData) == 0 {
+		data, err := computer.Screenshot(win.ID)
+		if err != nil {
+			return "", err
+		}
+		cfg, err := png.DecodeConfig(bytes.NewReader(data))
+		if err != nil {
+			return "", fmt.Errorf("screenshot is not a readable PNG: %w", err)
+		}
+		imgData = data
+		mediaType = "image/png"
+		imgW, imgH = cfg.Width, cfg.Height
+		srcW, srcH = cfg.Width, cfg.Height
 		if tw > 0 && th > 0 && (tw != imgW || th != imgH) {
 			if resized, w, h, rerr := downscalePNG(data, tw, th); rerr == nil {
 				imgData, imgW, imgH, downscaled = resized, w, h, true
 			}
 		}
 	}
+
+	// 若刚做过指针动作且落点在窗口内，在截图上画醒目的红十字准星，方便模型立刻发现点偏并微调。
+	var crosshairDrawn bool
+	if marker != nil {
+		if ix, iy, ok := screenPointToImagePixel(win, imgW, imgH, marker.X, marker.Y); ok {
+			if marked, mw, mh, merr := annotateScreenshotCrosshair(imgData, ix, iy); merr == nil {
+				imgData = marked
+				mediaType = "image/jpeg"
+				imgW, imgH = mw, mh
+				crosshairDrawn = true
+			}
+		}
+	}
+
+	// 提前按线上预算适配一次（通常已经达标不重编；若单张超过 1MB 被 FitImage 再缩一档，
+	// 下方文字里的尺寸、换算比例与红十字像素坐标也会同步用最终发送的真实尺寸，不会错位）。
+	fit := llm.FitImage(imgData, mediaType)
+	if fit.Width > 0 && fit.Height > 0 {
+		imgData = fit.Data
+		mediaType = fit.MediaType
+		imgW, imgH = fit.Width, fit.Height
+	}
+
+	var crosshairNote string
+	if crosshairDrawn && marker != nil {
+		if ix, iy, ok := screenPointToImagePixel(win, imgW, imgH, marker.X, marker.Y); ok {
+			act := marker.Action
+			if act == "" {
+				act = "pointer action"
+			}
+			crosshairNote = fmt.Sprintf(
+				"Red crosshair on the screenshot marks where the last %s landed (screen point %.0f,%.0f; image pixel %d,%d) — use it to calibrate immediately if the target was missed.\n",
+				act, marker.X, marker.Y, ix, iy,
+			)
+		}
+	}
+
 	sent := AddImageParts(ctx, []llm.ContentPart{{
 		Type:      llm.ContentPartImage,
-		MediaType: "image/png",
+		MediaType: mediaType,
 		Data:      base64.StdEncoding.EncodeToString(imgData),
 	}})
-	media := "image/png"
+	media := mediaType
 	if len(sent) > 0 && sent[0].MediaType != "" {
 		media = sent[0].MediaType
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Screenshot captured: window_id=%d app=%q title=%q\n", win.ID, win.App, win.Title)
-	if downscaled {
+	oneToOne := win.Width > 0 && win.Height > 0 &&
+		int(math.Round(win.Width)) == imgW && int(math.Round(win.Height)) == imgH
+	switch {
+	case oneToOne && downscaled:
 		fmt.Fprintf(&b, "Image: %dx%d px (%s), downscaled from %dx%d px so that 1 image pixel = 1 screen point inside this window.\n",
-			imgW, imgH, media, cfg.Width, cfg.Height)
-	} else {
+			imgW, imgH, media, srcW, srcH)
+	case oneToOne:
 		fmt.Fprintf(&b, "Image: %dx%d px (%s), 1 image pixel = 1 screen point inside this window.\n", imgW, imgH, media)
+	case win.Width > 0 && win.Height > 0 && imgW > 0 && imgH > 0:
+		fmt.Fprintf(&b, "Image: %dx%d px (%s), scaled from %.0fx%.0f screen points (scale %.4f points/pixel).\n",
+			imgW, imgH, media, win.Width, win.Height, win.Width/float64(imgW))
+	default:
+		fmt.Fprintf(&b, "Image: %dx%d px (%s).\n", imgW, imgH, media)
 	}
 	if win.Width > 0 && win.Height > 0 {
-		fmt.Fprintf(&b, "Window top-left on screen: %d,%d (points). To click something seen at image pixel (px, py), use x = %d + px, y = %d + py (screen points).\n",
-			int(win.X), int(win.Y), int(win.X), int(win.Y))
+		if oneToOne {
+			fmt.Fprintf(&b, "Window top-left on screen: %d,%d (points). To click something seen at image pixel (px, py), use x = %d + px, y = %d + py (screen points).\n",
+				int(win.X), int(win.Y), int(win.X), int(win.Y))
+		} else {
+			fmt.Fprintf(&b, "Window top-left on screen: %d,%d (points, size %.0fx%.0f). To click something seen at image pixel (px, py), use x = %d + px * %.4f, y = %d + py * %.4f (screen points).\n",
+				int(win.X), int(win.Y), win.Width, win.Height,
+				int(win.X), win.Width/float64(imgW), int(win.Y), win.Height/float64(imgH))
+		}
 	} else {
 		fmt.Fprintf(&b, "Window bounds: %dx%d points at %d,%d (screen coordinates).\n",
 			int(win.Width), int(win.Height), int(win.X), int(win.Y))
+	}
+	if crosshairNote != "" {
+		b.WriteString(crosshairNote)
 	}
 	return b.String(), nil
 }
@@ -683,7 +782,10 @@ func (t ComputerActTool) ExecuteContext(ctx context.Context, args string) (strin
 		}
 	}
 
-	var b strings.Builder
+	var (
+		b           strings.Builder
+		lastPointer *pointerMarker
+	)
 	for i, a := range in.Actions {
 		// 暂停时在这里等：继续 → 往下走；停止 → ErrStopped。
 		if err := computer.WaitWhilePaused(ctx); err != nil {
@@ -697,24 +799,49 @@ func (t ComputerActTool) ExecuteContext(ctx context.Context, args string) (strin
 				i+1, len(in.Actions), a.Type, err, len(in.Actions)-i-1)
 		}
 		computer.SetAction(computerActionLabel(a))
-		desc, err := runComputerAction(ctx, *win, a, computer.LiveBackgroundMode(t.BackgroundOnly))
+		desc, pt, err := runComputerAction(ctx, *win, a, computer.LiveBackgroundMode(t.BackgroundOnly))
 		if err != nil {
 			return "", fmt.Errorf("action %d/%d (%s) failed: %w — %d later action(s) were NOT run",
 				i+1, len(in.Actions), a.Type, err, len(in.Actions)-i-1)
+		}
+		if pt != nil {
+			lastPointer = pt
 		}
 		fmt.Fprintf(&b, "%d. %s — %s\n", i+1, a.Type, desc)
 	}
 	if snapMode != "" {
 		// 末尾自动快照：先等界面安静（省掉模型手动 wait），再读一张——一次调用 = 动作 + 验证。
-		settleAfterActions(ctx, *win, beforeSnap)
-		out, serr := snapshotWindow(ctx, *win, snapMode, false)
+		progress := settleAfterActions(ctx, *win, beforeSnap)
+		computerPointerMemo.clear(win.ID)
+		var snapMarker *pointerMarker
+		if snapMode == "screenshot" {
+			snapMarker = lastPointer
+		} else if lastPointer != nil {
+			computerPointerMemo.set(win.ID, *lastPointer)
+		}
+		out, serr := snapshotWindow(ctx, *win, snapMode, false, snapMarker)
 		if serr != nil {
 			fmt.Fprintf(&b, "\nThe actions ran, but the trailing snapshot failed: %v\n", serr)
 		} else {
 			b.WriteString("\nAfter the actions:\n")
 			b.WriteString(out)
 		}
+		if warn := computerLoopGuard.record(win.ID, in.Actions, progress, time.Now()); warn != "" {
+			b.WriteString("\n")
+			b.WriteString(warn)
+			b.WriteString("\n")
+		}
 		return b.String(), nil
+	}
+	if lastPointer != nil {
+		computerPointerMemo.set(win.ID, *lastPointer)
+	} else {
+		computerPointerMemo.clear(win.ID)
+	}
+	if warn := computerLoopGuard.record(win.ID, in.Actions, uiProgressUnknown, time.Now()); warn != "" {
+		b.WriteString("\n")
+		b.WriteString(warn)
+		b.WriteString("\n")
 	}
 	b.WriteString("Take a fresh ComputerSnapshot before using element refs again.")
 	return b.String(), nil
@@ -744,10 +871,11 @@ func windowNotFound(id uint32, denyApps []string) error {
 	return errors.New(b.String())
 }
 
-// runComputerAction performs one action and returns a one-line description of what it did.
+// runComputerAction performs one action and returns a one-line description plus the screen
+// landing point (when the action involved pointer coordinates).
 // backgroundOnly 对应 config computer.background_only：为真时任何要「切前台 / 动指针」的
 // 路都直接报错，而不是回退到合成输入。
-func runComputerAction(ctx context.Context, win computer.Window, a computerAction, backgroundOnly bool) (string, error) {
+func runComputerAction(ctx context.Context, win computer.Window, a computerAction, backgroundOnly bool) (string, *pointerMarker, error) {
 	switch a.Type {
 	case "click", "press":
 		return actionClick(win, a, backgroundOnly)
@@ -757,55 +885,56 @@ func runComputerAction(ctx context.Context, win computer.Window, a computerActio
 		return actionScroll(win, a, backgroundOnly)
 	case "type":
 		if a.Text == "" {
-			return "", errors.New("type needs text")
+			return "", nil, errors.New("type needs text")
 		}
 		// 目标不在前台：Unicode 键盘事件直接投给它自己的进程（落在它的焦点窗口上），
 		// 不激活、不动指针。投不了就按开关决定是回退前台还是拒绝。
 		if computer.FrontmostPID() != win.PID {
 			if err := computer.PostTextToWindow(win, a.Text); err == nil {
-				return fmt.Sprintf("typed %d character(s) into %s in the background (keyboard events posted to its process)", len([]rune(a.Text)), win.App), nil
+				return fmt.Sprintf("typed %d character(s) into %s in the background (keyboard events posted to its process)", len([]rune(a.Text)), win.App), nil, nil
 			} else if backgroundOnly {
-				return "", fmt.Errorf("could not type into %s in the background: %w; this session is background-only (computer.background_only) — nothing was typed", win.App, err)
+				return "", nil, fmt.Errorf("could not type into %s in the background: %w; this session is background-only (computer.background_only) — nothing was typed", win.App, err)
 			}
 		}
 		if err := requireKeyInputTarget(win, "typing", backgroundOnly); err != nil {
-			return "", err
+			return "", nil, err
 		}
 		// 一律走 Unicode 键盘事件（中文实测可行，也绕开输入法组字）。不走剪贴板：粘贴后没法
 		// 确认接收方什么时候真取走了内容，还原得太快会把用户原来剪贴板里的东西（可能是密码）
 		// 贴进目标窗口——这个失败方向不能接受。
 		if err := computer.TypeText(a.Text); err != nil {
-			return "", err
+			return "", nil, err
 		}
-		return fmt.Sprintf("typed %d character(s)", len([]rune(a.Text))), nil
+		return fmt.Sprintf("typed %d character(s)", len([]rune(a.Text))), nil, nil
 	case "paste":
 		if a.Text == "" {
-			return "", errors.New("paste needs text")
+			return "", nil, errors.New("paste needs text")
 		}
 		if err := requireKeyInputTarget(win, "paste", backgroundOnly); err != nil {
-			return "", err
+			return "", nil, err
 		}
 		if err := computer.PasteText(a.Text); err != nil {
-			return "", err
+			return "", nil, err
 		}
-		return fmt.Sprintf("pasted %d character(s) through the clipboard (clipboard restored)", len([]rune(a.Text))), nil
+		return fmt.Sprintf("pasted %d character(s) through the clipboard (clipboard restored)", len([]rune(a.Text))), nil, nil
 	case "key":
 		if strings.TrimSpace(a.Key) == "" {
-			return "", errors.New("key needs a key name")
+			return "", nil, errors.New("key needs a key name")
 		}
 		if err := requireKeyInputTarget(win, "a key press", backgroundOnly); err != nil {
-			return "", err
+			return "", nil, err
 		}
 		if err := computer.PressKey(a.Key, a.Modifiers); err != nil {
-			return "", err
+			return "", nil, err
 		}
 		if len(a.Modifiers) > 0 {
-			return fmt.Sprintf("pressed %s+%s", strings.Join(a.Modifiers, "+"), a.Key), nil
+			return fmt.Sprintf("pressed %s+%s", strings.Join(a.Modifiers, "+"), a.Key), nil, nil
 		}
-		return fmt.Sprintf("pressed %s", a.Key), nil
+		return fmt.Sprintf("pressed %s", a.Key), nil, nil
 	case "wait":
 		if a.UntilChange {
-			return actionWaitUntilChange(ctx, win, a)
+			desc, err := actionWaitUntilChange(ctx, win, a)
+			return desc, nil, err
 		}
 		secs := a.Seconds
 		if secs <= 0 {
@@ -818,20 +947,20 @@ func runComputerAction(ctx context.Context, win computer.Window, a computerActio
 		defer timer.Stop()
 		select {
 		case <-timer.C:
-			return fmt.Sprintf("waited %.1fs", secs), nil
+			return fmt.Sprintf("waited %.1fs", secs), nil, nil
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return "", nil, ctx.Err()
 		}
 	case "activate":
 		if err := requireForegroundAllowed(win, "activating the window", backgroundOnly); err != nil {
-			return "", err
+			return "", nil, err
 		}
 		if err := computer.Activate(win); err != nil {
-			return "", err
+			return "", nil, err
 		}
-		return fmt.Sprintf("brought %s and its window to the front", win.App), nil
+		return fmt.Sprintf("brought %s and its window to the front", win.App), nil, nil
 	default:
-		return "", fmt.Errorf("unknown action type %q (want click, press, drag, scroll, type, paste, key or wait)", a.Type)
+		return "", nil, fmt.Errorf("unknown action type %q (want click, press, drag, scroll, type, paste, key or wait)", a.Type)
 	}
 }
 
@@ -896,9 +1025,9 @@ func waitForWindowChange(
 	}
 }
 
-func actionClick(win computer.Window, a computerAction, backgroundOnly bool) (string, error) {
+func actionClick(win computer.Window, a computerAction, backgroundOnly bool) (string, *pointerMarker, error) {
 	if a.Type == "press" && a.Ref == "" {
-		return "", errors.New("press needs a ref (or use click with x+y)")
+		return "", nil, errors.New("press needs a ref (or use click with x+y)")
 	}
 	button := computer.MouseButton(strings.ToLower(strings.TrimSpace(a.Button)))
 	switch button {
@@ -906,14 +1035,14 @@ func actionClick(win computer.Window, a computerAction, backgroundOnly bool) (st
 		button = computer.ButtonLeft
 	case computer.ButtonRight, computer.ButtonMiddle:
 	default:
-		return "", fmt.Errorf("unknown button %q (want left, right or middle)", a.Button)
+		return "", nil, fmt.Errorf("unknown button %q (want left, right or middle)", a.Button)
 	}
 	count := a.Count
 	if count == 0 {
 		count = 1
 	}
 	if count < 1 || count > 2 {
-		return "", errors.New("count must be 1 or 2")
+		return "", nil, errors.New("count must be 1 or 2")
 	}
 	// 只有普通左键单击有后台的辅助功能路径；右键、双击仍要合成输入。
 	plainLeft := button == computer.ButtonLeft && count == 1
@@ -921,19 +1050,23 @@ func actionClick(win computer.Window, a computerAction, backgroundOnly bool) (st
 		// 有 AXPress 就用它——不移动指针，也不依赖窗口有没有焦点。
 		if plainLeft && computer.RefHasAction(win.ID, a.Ref, "AXPress") {
 			if err := computer.PressRef(win.ID, a.Ref); err == nil {
-				return fmt.Sprintf("pressed %s (AXPress)", a.Ref), nil
+				var pt *pointerMarker
+				if rx, ry, rerr := computer.RefCenter(win.ID, a.Ref); rerr == nil {
+					pt = &pointerMarker{X: rx, Y: ry, Action: "press " + a.Ref, At: time.Now()}
+				}
+				return fmt.Sprintf("pressed %s (AXPress)", a.Ref), pt, nil
 			}
 			// AXPress 报错（有的应用对某些元素不支持 AXPress）→ 走下面的按坐标路径，
 			// 它还会再试一次命中测试，最后按开关决定回退前台还是拒绝。
 		}
 		x, y, err := computer.RefCenter(win.ID, a.Ref)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		return clickAtPoint(win, x, y, button, count, "the centre of "+a.Ref, plainLeft, backgroundOnly)
 	}
 	if a.X == nil || a.Y == nil {
-		return "", errors.New("click needs ref or x+y")
+		return "", nil, errors.New("click needs ref or x+y")
 	}
 	return clickAtPoint(win, *a.X, *a.Y, button, count, "", plainLeft, backgroundOnly)
 }
@@ -941,70 +1074,77 @@ func actionClick(win computer.Window, a computerAction, backgroundOnly bool) (st
 // clickAtPoint 是「点屏幕点 x,y」的共同后半段：普通左键先对那个点做辅助功能的按坐标命中
 // 测试并 AXPress（后台、不移动指针、被盖住也能命中）；不行时按开关决定是回退到前台合成
 // 点击还是拒绝（computer.background_only）。label 非空时用在结果/错误描述里（ref 的中心）。
-func clickAtPoint(win computer.Window, x, y float64, button computer.MouseButton, count int, label string, plainLeft, backgroundOnly bool) (string, error) {
+func clickAtPoint(win computer.Window, x, y float64, button computer.MouseButton, count int, label string, plainLeft, backgroundOnly bool) (string, *pointerMarker, error) {
+	mark := &pointerMarker{X: x, Y: y, Action: "click", At: time.Now()}
+	if count >= 2 {
+		mark.Action = "double-click"
+	} else if button == computer.ButtonRight {
+		mark.Action = "right-click"
+	}
 	if plainLeft {
 		if el, err := computer.PressElementAtPoint(win, x, y); err == nil {
 			if label != "" {
-				return fmt.Sprintf("pressed %s at %.0f,%.0f (background AXPress) — %s", el, x, y, label), nil
+				return fmt.Sprintf("pressed %s at %.0f,%.0f (background AXPress) — %s", el, x, y, label), mark, nil
 			}
-			return fmt.Sprintf("pressed %s at %.0f,%.0f (background AXPress)", el, x, y), nil
+			return fmt.Sprintf("pressed %s at %.0f,%.0f (background AXPress)", el, x, y), mark, nil
 		}
 	}
 	if backgroundOnly {
 		if !plainLeft {
-			return "", fmt.Errorf("a %s ×%d click has no background path (only a plain left click can use background AXPress); it would bring %s to the front and move the pointer, and this session is background-only (computer.background_only) — nothing was done",
+			return "", nil, fmt.Errorf("a %s ×%d click has no background path (only a plain left click can use background AXPress); it would bring %s to the front and move the pointer, and this session is background-only (computer.background_only) — nothing was done",
 				button, count, win.App)
 		}
 		what := fmt.Sprintf("at %.0f,%.0f", x, y)
 		if label != "" {
 			what = label
 		}
-		return "", fmt.Errorf("no pressable accessibility control at %s; a synthetic left click would bring %s to the front and move the pointer, and this session is background-only (computer.background_only) — nothing was done",
+		return "", nil, fmt.Errorf("no pressable accessibility control at %s; a synthetic left click would bring %s to the front and move the pointer, and this session is background-only (computer.background_only) — nothing was done",
 			what, win.App)
 	}
 	if err := requireClickTarget(win, x, y); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	computer.CueClick(x, y)
 	if err := computer.ClickAt(x, y, button, count); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if label != "" {
-		return fmt.Sprintf("clicked %s at %.0f,%.0f (%s ×%d)", label, x, y, button, count), nil
+		return fmt.Sprintf("clicked %s at %.0f,%.0f (%s ×%d)", label, x, y, button, count), mark, nil
 	}
-	return fmt.Sprintf("clicked %.0f,%.0f (%s ×%d)", x, y, button, count), nil
+	return fmt.Sprintf("clicked %.0f,%.0f (%s ×%d)", x, y, button, count), mark, nil
 }
 
-func actionDrag(win computer.Window, a computerAction, backgroundOnly bool) (string, error) {
+func actionDrag(win computer.Window, a computerAction, backgroundOnly bool) (string, *pointerMarker, error) {
 	if err := requireForegroundAllowed(win, "drag", backgroundOnly); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	x1, y1, err := actionPoint(win, a.FromRef, a.X, a.Y, a.FromX, a.FromY, "drag start")
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	x2, y2, err := actionPoint(win, a.ToRef, a.X2, a.Y2, a.ToX, a.ToY, "drag destination")
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if err := requireClickTarget(win, x1, y1); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	// 终点也核对一遍：拖拽是「放到那里」，落进别的窗口（红线应用、Tachi 自己的浮条）比
 	// 点错一下后果更大。
 	if err := requireClickTarget(win, x2, y2); err != nil {
-		return "", fmt.Errorf("drag destination: %w", err)
+		return "", nil, fmt.Errorf("drag destination: %w", err)
 	}
 	computer.CueClick(x1, y1)
 	if err := computer.Drag(x1, y1, x2, y2); err != nil {
-		return "", err
+		return "", nil, err
 	}
-	return fmt.Sprintf("dragged %.0f,%.0f → %.0f,%.0f", x1, y1, x2, y2), nil
+	mark := &pointerMarker{X: x2, Y: y2, Action: "drag end", At: time.Now()}
+	return fmt.Sprintf("dragged %.0f,%.0f → %.0f,%.0f", x1, y1, x2, y2), mark, nil
 }
 
-func actionScroll(win computer.Window, a computerAction, backgroundOnly bool) (string, error) {
+func actionScroll(win computer.Window, a computerAction, backgroundOnly bool) (string, *pointerMarker, error) {
 	if err := requireForegroundAllowed(win, "scroll", backgroundOnly); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	dx, dy := a.Dx, a.Dy
 	// 自然语言写法（{'direction':'down','amount':12}）也认：模型第一次写 scroll 时很自然
@@ -1027,11 +1167,11 @@ func actionScroll(win computer.Window, a computerAction, backgroundOnly bool) (s
 		case "right":
 			dx = amount
 		default:
-			return "", fmt.Errorf("unknown scroll direction %q (want up, down, left or right)", a.Direction)
+			return "", nil, fmt.Errorf("unknown scroll direction %q (want up, down, left or right)", a.Direction)
 		}
 	}
 	if dx == 0 && dy == 0 {
-		return "", errors.New("scroll needs dx or dy (positive dy scrolls up, negative scrolls down) or direction up/down/left/right")
+		return "", nil, errors.New("scroll needs dx or dy (positive dy scrolls up, negative scrolls down) or direction up/down/left/right")
 	}
 	x, y := win.X+win.Width/2, win.Y+win.Height/2
 	switch {
@@ -1039,18 +1179,19 @@ func actionScroll(win computer.Window, a computerAction, backgroundOnly bool) (s
 		var err error
 		x, y, err = computer.RefCenter(win.ID, a.Ref)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 	case a.X != nil && a.Y != nil:
 		x, y = *a.X, *a.Y
 	}
 	if err := requireClickTarget(win, x, y); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if err := computer.Scroll(x, y, dx, dy); err != nil {
-		return "", err
+		return "", nil, err
 	}
-	return fmt.Sprintf("scrolled dx=%d dy=%d at %.0f,%.0f", dx, dy, x, y), nil
+	mark := &pointerMarker{X: x, Y: y, Action: "scroll", At: time.Now()}
+	return fmt.Sprintf("scrolled dx=%d dy=%d at %.0f,%.0f", dx, dy, x, y), mark, nil
 }
 
 // actionPoint resolves a ref or an x+y pair into one screen point.
@@ -1264,5 +1405,7 @@ func (t ComputerHandoffTool) ExecuteContext(ctx context.Context, args string) (s
 		}
 		return "", err
 	}
+	computerLoopGuard.reset(win.ID)
+	computerPointerMemo.clear(win.ID)
 	return "The user finished and clicked 继续. Take a fresh ComputerSnapshot before acting again — the window has changed.", nil
 }

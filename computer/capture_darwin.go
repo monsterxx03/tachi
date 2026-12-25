@@ -299,6 +299,131 @@ static int32_t tachi_capture_window_luma(uint32_t windowID, int width, int heigh
     return 0;
 }
 
+// tachi_encode_cgimage_jpeg 把 CGImage 编码为 JPEG（quality 1-100），返回 malloc 的字节。
+static void *tachi_encode_cgimage_jpeg(CGImageRef image, int quality, size_t *outLen, char *errbuf, size_t errlen) {
+    if (outLen) *outLen = 0;
+    CFMutableDataRef data = CFDataCreateMutable(NULL, 0);
+    CGImageDestinationRef dest = data ? CGImageDestinationCreateWithData(data, CFSTR("public.jpeg"), 1, NULL) : NULL;
+    if (!data || !dest) {
+        if (dest) CFRelease(dest);
+        if (data) CFRelease(data);
+        if (errbuf) snprintf(errbuf, errlen, "could not start JPEG encoding");
+        return NULL;
+    }
+    double q = (double)quality / 100.0;
+    CFNumberRef qnum = CFNumberCreate(NULL, kCFNumberDoubleType, &q);
+    if (!qnum) {
+        CFRelease(dest);
+        CFRelease(data);
+        if (errbuf) snprintf(errbuf, errlen, "out of memory");
+        return NULL;
+    }
+    const void *keys[1] = { kCGImageDestinationLossyCompressionQuality };
+    const void *vals[1] = { qnum };
+    CFDictionaryRef opts = CFDictionaryCreate(NULL, keys, vals, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFRelease(qnum);
+    CGImageDestinationAddImage(dest, image, opts);
+    if (opts) CFRelease(opts);
+    BOOL ok = CGImageDestinationFinalize(dest);
+    CFRelease(dest);
+    if (!ok) {
+        CFRelease(data);
+        if (errbuf) snprintf(errbuf, errlen, "JPEG encoding failed");
+        return NULL;
+    }
+    CFIndex n = CFDataGetLength(data);
+    void *buf = malloc((size_t)n);
+    if (!buf) {
+        CFRelease(data);
+        if (errbuf) snprintf(errbuf, errlen, "out of memory");
+        return NULL;
+    }
+    memcpy(buf, CFDataGetBytePtr(data), (size_t)n);
+    if (outLen) *outLen = (size_t)n;
+    CFRelease(data);
+    return buf;
+}
+
+// tachi_capture_window_jpeg 用 ScreenCaptureKit 在内存里直接抓取单个窗口、硬件缩放到 width×height
+// 并编码为 JPEG（无阴影、不写临时文件、不起外部进程）。成功返回 malloc 字节，调用方 free。
+static void *tachi_capture_window_jpeg(uint32_t windowID, int width, int height, int quality,
+                                       size_t *outLen, char *errbuf, size_t errlen) {
+    if (outLen) *outLen = 0;
+    if (errbuf && errlen) errbuf[0] = 0;
+    if (width <= 0 || height <= 0) {
+        if (errbuf) snprintf(errbuf, errlen, "invalid screenshot dimensions");
+        return NULL;
+    }
+    if (!tachi_display_capture_available()) {
+        if (errbuf) snprintf(errbuf, errlen, "window screenshot capture needs macOS 14 or newer");
+        return NULL;
+    }
+    if (@available(macOS 14.0, *)) {
+        NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+        SCContentFilter *filter = tachi_win_capture_filter_for(windowID);
+        if (!filter) {
+            if (errbuf) snprintf(errbuf, errlen, "window %u not found for capture", windowID);
+            [pool drain];
+            return NULL;
+        }
+        SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
+        cfg.width = (size_t)width;
+        cfg.height = (size_t)height;
+        cfg.showsCursor = NO;
+        cfg.scalesToFit = YES;
+        if ([cfg respondsToSelector:@selector(setIgnoreShadowsSingleWindow:)]) {
+            cfg.ignoreShadowsSingleWindow = YES;
+        }
+
+        tachi_reach *r = reach_new();
+        if (!r) {
+            [cfg release];
+            [pool drain];
+            return NULL;
+        }
+        [SCScreenshotManager captureImageWithFilter:filter
+                                      configuration:cfg
+                                  completionHandler:^(CGImageRef img, NSError *error) {
+            pthread_mutex_lock(&r->mu);
+            if (!r->abandoned) {
+                if (img) r->obj = (void *)CGImageRetain(img);
+                if (error) r->err = (void *)[error retain];
+                r->done = 1;
+                pthread_cond_broadcast(&r->cv);
+            }
+            pthread_mutex_unlock(&r->mu);
+            reach_release(r);
+        }];
+        void *obj = NULL;
+        void *errObj = NULL;
+        int done = reach_wait(r, &obj, &errObj);
+        [cfg release];
+        CGImageRef image = (CGImageRef)obj;
+        NSError *capErr = (NSError *)errObj;
+        if (!done || !image) {
+            if (capErr) {
+                if (errbuf) snprintf(errbuf, errlen, "%s", [[capErr localizedDescription] UTF8String]);
+                [capErr release];
+            } else if (!done) {
+                if (errbuf) snprintf(errbuf, errlen, "window capture timed out");
+            } else if (errbuf) {
+                snprintf(errbuf, errlen, "window capture returned no image");
+            }
+            if (image) CGImageRelease(image);
+            tachi_win_capture_reset_filter();
+            [pool drain];
+            return NULL;
+        }
+        if (capErr) [capErr release];
+
+        void *buf = tachi_encode_cgimage_jpeg(image, quality, outLen, errbuf, errlen);
+        CGImageRelease(image);
+        [pool drain];
+        return buf;
+    }
+    return NULL;
+}
+
 // tachi_capture_display_jpeg 拍一帧 displayID 的 JPEG（width×height，quality 1-100）。
 // 成功返回 malloc 的字节（*outLen 长度，调用方 free）；失败返回 NULL，原因写进 errbuf。
 static void *tachi_capture_display_jpeg(uint32_t displayID, int width, int height, int quality,
@@ -363,52 +488,8 @@ static void *tachi_capture_display_jpeg(uint32_t displayID, int width, int heigh
         }
         if (capErr) [capErr release];
 
-        CFMutableDataRef data = CFDataCreateMutable(NULL, 0);
-        CGImageDestinationRef dest = data ? CGImageDestinationCreateWithData(data, CFSTR("public.jpeg"), 1, NULL) : NULL;
-        if (!data || !dest) {
-            if (dest) CFRelease(dest);
-            if (data) CFRelease(data);
-            CGImageRelease(image);
-            if (errbuf) snprintf(errbuf, errlen, "could not start JPEG encoding");
-            [pool drain];
-            return NULL;
-        }
-        double q = (double)quality / 100.0;
-        CFNumberRef qnum = CFNumberCreate(NULL, kCFNumberDoubleType, &q);
-        if (!qnum) {
-            CGImageRelease(image);
-            CFRelease(dest);
-            CFRelease(data);
-            if (errbuf) snprintf(errbuf, errlen, "out of memory");
-            [pool drain];
-            return NULL;
-        }
-        const void *keys[1] = { kCGImageDestinationLossyCompressionQuality };
-        const void *vals[1] = { qnum };
-        CFDictionaryRef opts = CFDictionaryCreate(NULL, keys, vals, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-        CFRelease(qnum);
-        CGImageDestinationAddImage(dest, image, opts);
-        if (opts) CFRelease(opts);
-        BOOL ok = CGImageDestinationFinalize(dest);
+        void *buf = tachi_encode_cgimage_jpeg(image, quality, outLen, errbuf, errlen);
         CGImageRelease(image);
-        CFRelease(dest);
-        if (!ok) {
-            CFRelease(data);
-            if (errbuf) snprintf(errbuf, errlen, "JPEG encoding failed");
-            [pool drain];
-            return NULL;
-        }
-        CFIndex n = CFDataGetLength(data);
-        void *buf = malloc((size_t)n);
-        if (!buf) {
-            CFRelease(data);
-            if (errbuf) snprintf(errbuf, errlen, "out of memory");
-            [pool drain];
-            return NULL;
-        }
-        memcpy(buf, CFDataGetBytePtr(data), (size_t)n);
-        if (outLen) *outLen = (size_t)n;
-        CFRelease(data);
         [pool drain];
         return buf;
     }
@@ -422,8 +503,8 @@ import (
 	"sync"
 )
 
-// captureMu 串行化显示器的 SCK 调用，winCaptureMu 串行化单窗口像素网格探测：
-// 两边各自缓存 filter，互不阻塞（右侧「电脑画面」直播时不会卡住动作后的刷新等待）。
+// captureMu 串行化显示器的 SCK 调用，winCaptureMu 串行化单窗口的 SCK 抓图与像素网格探测：
+// 两边各自缓存 filter，互不阻塞（右侧「电脑画面」直播时不会卡住动作后的截图或刷新等待）。
 var (
 	captureMu    sync.Mutex
 	winCaptureMu sync.Mutex
@@ -450,6 +531,24 @@ func nativeCaptureWindowLuma(windowID uint32, width, height int) ([]byte, error)
 		return nil, errors.New(msg)
 	}
 	return buf, nil
+}
+
+func nativeCaptureWindowJPEG(windowID uint32, width, height, quality int) ([]byte, error) {
+	winCaptureMu.Lock()
+	defer winCaptureMu.Unlock()
+	var outLen C.size_t
+	var errbuf [256]C.char
+	p := C.tachi_capture_window_jpeg(C.uint32_t(windowID), C.int(width), C.int(height), C.int(quality),
+		&outLen, &errbuf[0], C.size_t(len(errbuf)))
+	if p == nil {
+		msg := C.GoString(&errbuf[0])
+		if msg == "" {
+			msg = "window screenshot capture failed"
+		}
+		return nil, errors.New(msg)
+	}
+	defer C.free(p)
+	return C.GoBytes(p, C.int(outLen)), nil
 }
 
 func nativeCaptureDisplayJPEG(displayID uint32, width, height, quality int) ([]byte, error) {
