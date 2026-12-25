@@ -25,6 +25,7 @@ const (
 	computerBarURL         = "/?window=computerbar"
 	computerBarWidth       = 760
 	computerBarHeight      = 44
+	computerBarMaxHeight   = 360
 	computerBarBottomInset = 12
 	// 暂停/接管时的那句提示可以是一整句中文——按长度换行并加高窗口，而不是截成省略号。
 	computerBarLineHeight = 22
@@ -55,17 +56,24 @@ type computerUI struct {
 	cueGen int
 
 	// pending 只有一格：浮条只画最新状态，来不及吃的旧帧丢掉就好（工具每步都会发）。
-	pending chan computer.State
+	pending  chan computer.State
+	resizeCh chan struct{}
 
-	mu      sync.Mutex
-	shown   bool
-	avoided bool // 主窗口是我们最小化的（结束才还原，用户自己最小化的不动）
-	barW    int  // 当前窗口尺寸（变化时重设并重新居中）
-	barH    int
+	mu             sync.Mutex
+	shown          bool
+	avoided        bool // 主窗口是我们最小化的（结束才还原，用户自己最小化的不动）
+	inMode         bool // 上一帧是否已处于电脑模式（用于在进入瞬间最小化主窗口）
+	wasPanelActive bool // 上一帧右侧电脑画面面板是否开着（切回前台时重新最小化主窗口）
+	barW           int  // 当前窗口尺寸（变化时重设并重新居中）
+	barH           int
+	requestedH     int // 前端按内容高度（动态文字区 + 展开输入框）请求的窗口高度
 }
 
 func newComputerUI() *computerUI {
-	return &computerUI{pending: make(chan computer.State, 1)}
+	return &computerUI{
+		pending:  make(chan computer.State, 1),
+		resizeCh: make(chan struct{}, 1),
+	}
 }
 
 // install 建出隐藏的浮条窗口并接上观察者。它在主窗口和启动器之后调用（窗口顺序）。
@@ -167,8 +175,16 @@ func (u *computerUI) observe(st computer.State) {
 }
 
 func (u *computerUI) pump() {
-	for st := range u.pending {
-		u.apply(st)
+	for {
+		select {
+		case st, ok := <-u.pending:
+			if !ok {
+				return
+			}
+			u.apply(st)
+		case <-u.resizeCh:
+			u.applyResize()
+		}
 	}
 }
 
@@ -176,24 +192,30 @@ func (u *computerUI) pump() {
 func (u *computerUI) apply(st computer.State) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	u.desk.emit(computerBarEventName, computerStateVO(st))
+	u.desk.emit(computerBarEventName, u.desk.computerBarStateVO(st))
 	// 浮条在「电脑模式开启」或「活跃期」（Active / Lingering）都显示；
-	// 主窗口避让只在真正动手或余辉期触发，待命时把主窗口还原方便用户继续输入。
+	// 进电脑模式后自动最小化 Tachi 主窗口并保持最小化，直到退出电脑模式或切到后台围观面板。
 	if st.Mode || st.Active || st.Lingering {
 		// 右侧「电脑画面」面板开着时，状态/按钮/纠正都在面板自己的顶栏上——不再另弹一条浮条。
 		if u.viewPanelActive() {
 			if u.shown {
 				u.bar.Hide()
 				u.shown = false
+				u.requestedH = 0
 			}
+			u.inMode = st.Mode
+			u.wasPanelActive = true
 			if st.Active || st.Lingering {
 				u.avoid(st.Window)
-			} else {
+			} else if !st.Mode {
 				u.restore()
 			}
 			return
 		}
-		w, h := barSizeFor(st)
+		justEnteredMode := st.Mode && (!u.inMode || u.wasPanelActive)
+		u.inMode = st.Mode
+		u.wasPanelActive = false
+		w, h := u.effectiveBarSizeLocked(st)
 		if !u.shown {
 			u.placeSize(w, h)
 			u.bar.Show()
@@ -201,18 +223,80 @@ func (u *computerUI) apply(st computer.State) {
 		} else if u.barW != w || u.barH != h {
 			u.placeSize(w, h)
 		}
+		if justEnteredMode {
+			u.minimiseLocked()
+		}
 		if st.Active || st.Lingering {
 			u.avoid(st.Window)
-		} else {
+		} else if !st.Mode {
 			u.restore()
 		}
 		return
 	}
+	u.inMode = false
+	u.wasPanelActive = false
+	u.requestedH = 0
 	if u.shown {
 		u.bar.Hide()
 		u.shown = false
 	}
 	u.restore()
+}
+
+func (u *computerUI) applyResize() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if !u.shown {
+		return
+	}
+	w, h := u.effectiveBarSizeLocked(computer.CurrentState())
+	if u.barW != w || u.barH != h {
+		u.placeSize(w, h)
+	}
+}
+
+func (u *computerUI) effectiveBarSizeLocked(st computer.State) (int, int) {
+	w, h := barSizeFor(st)
+	if u.requestedH > h {
+		h = u.requestedH
+	}
+	if h < computerBarHeight {
+		h = computerBarHeight
+	}
+	if h > computerBarMaxHeight {
+		h = computerBarMaxHeight
+	}
+	return w, h
+}
+
+// resizeHeight records the frontend's requested bar height (for the expandable input box and
+// live intermediate-output feed) and schedules a resize on the pump goroutine.
+func (u *computerUI) resizeHeight(h int) {
+	if h < 0 {
+		h = 0
+	}
+	if h > computerBarMaxHeight {
+		h = computerBarMaxHeight
+	}
+	u.mu.Lock()
+	if u.requestedH == h {
+		u.mu.Unlock()
+		return
+	}
+	u.requestedH = h
+	u.mu.Unlock()
+	select {
+	case u.resizeCh <- struct{}{}:
+	default:
+	}
+}
+
+// focusBar gives the non-activating floating bar panel key focus (so the user can type into
+// the expanded input box without un-minimising or activating the main Tachi window).
+func (u *computerUI) focusBar() {
+	if u.bar != nil {
+		u.bar.Focus()
+	}
 }
 
 // viewPanelActive reports whether the right-side computer-view panel is open (a viewer is
@@ -279,6 +363,20 @@ func barSizeFor(st computer.State) (int, int) {
 	return w, computerBarHeight + (lines-1)*computerBarLineHeight
 }
 
+// minimiseLocked minimises Tachi's main window when entering Computer Mode so the desktop
+// stays unobstructed. Caller holds u.mu.
+func (u *computerUI) minimiseLocked() bool {
+	if u.desk == nil || u.desk.window == nil {
+		return false
+	}
+	if !u.desk.window.IsVisible() || u.desk.window.IsMinimised() {
+		return false
+	}
+	u.desk.window.Minimise()
+	u.avoided = true
+	return true
+}
+
 // avoid minimises Tachi's main window when it overlaps the window being operated, so the
 // agent cannot click its own app (and the user can watch the operated app instead).
 func (u *computerUI) avoid(win computer.Window) {
@@ -288,13 +386,13 @@ func (u *computerUI) avoid(win computer.Window) {
 // avoidLocked minimises Tachi's main window when it overlaps the window being operated.
 // Caller holds u.mu. Returns whether it minimised just now.
 func (u *computerUI) avoidLocked(win computer.Window) bool {
-	if u.avoided || u.desk == nil || u.desk.window == nil || win.Width <= 0 || win.Height <= 0 {
+	if u.desk == nil || u.desk.window == nil || win.Width <= 0 || win.Height <= 0 {
 		return false
 	}
 	if computer.WindowOnVirtualDisplay(win) {
 		return false
 	}
-	if !u.desk.window.IsVisible() {
+	if !u.desk.window.IsVisible() || u.desk.window.IsMinimised() {
 		return false
 	}
 	if !rectsOverlap(u.desk.window.Bounds(), win) {
@@ -336,6 +434,29 @@ func (u *computerUI) restoreForBackground() {
 	if desk != nil && desk.window != nil {
 		desk.window.UnMinimise()
 		desk.revealWindow()
+	}
+}
+
+func (d *desktopApp) resizeComputerBar(height int) {
+	if d.computerBar != nil {
+		d.computerBar.resizeHeight(height)
+	}
+}
+
+func (d *desktopApp) focusComputerBar() {
+	if d.computerBar != nil {
+		d.computerBar.focusBar()
+	}
+}
+
+func (d *desktopApp) revealMainWindow() {
+	if d.computerBar != nil {
+		d.computerBar.restoreForBackground()
+		return
+	}
+	if d.window != nil {
+		d.window.UnMinimise()
+		d.revealWindow()
 	}
 }
 

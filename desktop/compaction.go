@@ -81,8 +81,10 @@ func (d *desktopApp) followCompaction(id string) string {
 	if d.activeID == id {
 		d.activeID = next
 	}
+	movedComputerMode := false
 	if d.computerModeSession == id {
 		d.computerModeSession = next
+		movedComputerMode = true
 	}
 	d.mu.Unlock()
 
@@ -107,6 +109,15 @@ func (d *desktopApp) followCompaction(id string) string {
 	if r.agent != nil && r.sm != nil {
 		if cur := r.sm.Current(); cur != nil {
 			r.agent.SetAllowAllAsksForSession(cur.SkipApproval)
+		}
+	}
+	if movedComputerMode {
+		if err := d.setSkipApprovalFor(next, true); err == nil {
+			d.mu.Lock()
+			if d.computerModeSession == next {
+				d.computerModeAutoSkip = true
+			}
+			d.mu.Unlock()
 		}
 	}
 

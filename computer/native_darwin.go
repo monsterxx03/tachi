@@ -1212,6 +1212,25 @@ static void tachi_watch_anchor(void) {
     }
 }
 
+// tachi_watch_is_voice_hotkey 放行电脑模式下的语音快捷键（Cmd+Shift+M）：
+// 用户在 AI 操作期间按它说话插话（steer），不该被当成「动了键盘」而把正在跑的动作暂停。
+static int tachi_watch_is_voice_hotkey(CGEventRef event) {
+    CGEventFlags flags = CGEventGetFlags(event);
+    CGEventFlags mods = flags & (kCGEventFlagMaskCommand | kCGEventFlagMaskShift |
+                                 kCGEventFlagMaskControl | kCGEventFlagMaskAlternate);
+    if (mods != (kCGEventFlagMaskCommand | kCGEventFlagMaskShift)) {
+        return 0;
+    }
+    int64_t code = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
+    if (code == 46) { // kVK_ANSI_M
+        return 1;
+    }
+    UniChar ch = 0;
+    UniCharCount actual = 0;
+    CGEventKeyboardGetUnicodeString(event, 1, &actual, &ch);
+    return actual == 1 && (ch == 'm' || ch == 'M');
+}
+
 static CGEventRef tachi_watch_cb(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *user) {
     if (!event) return event;
     int64_t ud = CGEventGetIntegerValueField(event, kCGEventSourceUserData);
@@ -1228,6 +1247,11 @@ static CGEventRef tachi_watch_cb(CGEventTapProxy proxy, CGEventType type, CGEven
     }
     switch (type) {
     case kCGEventKeyDown:
+        if (tachi_watch_is_voice_hotkey(event)) {
+            break;
+        }
+        g_watch_activity = 1;
+        break;
     case kCGEventLeftMouseDown:
     case kCGEventRightMouseDown:
     case kCGEventOtherMouseDown:

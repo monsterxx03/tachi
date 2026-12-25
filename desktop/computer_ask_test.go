@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/monsterxx03/tachi/agent"
+	"github.com/monsterxx03/tachi/config"
+	"github.com/monsterxx03/tachi/session"
 )
 
 type computerAskOutcome struct {
@@ -85,4 +87,61 @@ func TestAskComputerAppCancelRefuses(t *testing.T) {
 	}
 	// The row must be gone once the wait ended (a stale row would take a late answer).
 	waitAskRegistered(t, d, "s1", "call_1", false)
+}
+
+func TestComputerModeDefaultsToSkipApprovalAndRestoresOnExit(t *testing.T) {
+	store, err := session.NewFileStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFileStore: %v", err)
+	}
+	sm := session.NewManagerWithStore(store, nil)
+	sess, err := sm.New("c1", t.TempDir())
+	if err != nil {
+		t.Fatalf("Create session: %v", err)
+	}
+
+	d := newDesktopApp()
+	d.setConfig(config.DefaultConfig())
+	d.sm = sm
+	d.mu.Lock()
+	r := d.getRun(sess.ID)
+	r.sm = sm
+	d.mu.Unlock()
+
+	if d.skipApprovalFor(sess.ID) {
+		t.Fatal("fresh session should start with SkipApproval=false")
+	}
+
+	// 进入电脑模式：默认打开无需审批，且交互式审批器直接放行非红线软件。
+	d.enterComputerMode(sess.ID)
+	t.Cleanup(func() { d.exitComputerMode() })
+	if !d.skipApprovalFor(sess.ID) {
+		t.Fatal("enterComputerMode should default session to SkipApproval=true")
+	}
+	approver := d.computerApprover(sm)
+	dec, err := approver(context.Background(), "ComputerAct", "call_1", "com.apple.Notes", computerAskPreview)
+	if err != nil || dec != agent.ComputerAllowOnce {
+		t.Fatalf("computerApprover in computer mode = (%v, %v), want (AllowOnce, nil)", dec, err)
+	}
+
+	// 无人值守（no-ask ctx）依然不得放行。
+	if dec, err := approver(withoutAsk(context.Background()), "ComputerAct", "call_2", "com.apple.Notes", computerAskPreview); err == nil || dec != agent.ComputerDeny {
+		t.Fatalf("no-ask ctx must still refuse: (%v, %v)", dec, err)
+	}
+
+	// 退出电脑模式：原本是「需要审批」的会话自动还原。
+	d.exitComputerMode()
+	if d.skipApprovalFor(sess.ID) {
+		t.Fatal("exitComputerMode should restore SkipApproval=false when auto-enabled")
+	}
+
+	// 若进入电脑模式前用户已经手动开启了无需审批，退出后保留原状。
+	if err := d.setSkipApprovalFor(sess.ID, true); err != nil {
+		t.Fatalf("setSkipApprovalFor: %v", err)
+	}
+	d.enterComputerMode(sess.ID)
+	d.exitComputerMode()
+	if !d.skipApprovalFor(sess.ID) {
+		t.Fatal("exitComputerMode should keep SkipApproval=true when user enabled it beforehand")
+	}
 }

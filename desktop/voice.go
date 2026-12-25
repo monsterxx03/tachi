@@ -70,6 +70,14 @@ const (
 // 自己的锁，不是 app 的 mu：录一次是一条几十秒的活，而它绝不能和「一次转写要跑几百毫秒」
 // 一起压在 app 级那把锁上（settingsMu 那种长活已经有过一次教训）。锁只护这三个字段，
 // 识别本身在锁外跑。
+// voiceTarget 决定这次语音转出来的字落到哪儿：主窗口输入框草稿，还是电脑模式浮条直接发送/插入 steer。
+type voiceTarget int
+
+const (
+	voiceTargetDraft voiceTarget = iota
+	voiceTargetComputerBar
+)
+
 type voiceInput struct {
 	mu sync.Mutex
 	// recording 是「这次录音还活着」的唯一判据。开始与结束都抢它：谁把它从 true 翻成
@@ -79,6 +87,8 @@ type voiceInput struct {
 	stopTimer *time.Timer
 	// state 是最后一次推给界面的状态（只用于推送去重，不参与判定）。
 	state voiceState
+	// target 记这次录音是从主窗口还是电脑模式浮条/全局快捷键发起的。
+	target voiceTarget
 	// engine 是这台机器上真正做采集/识别的两个动作。零值表示用真的（engineOf）——正常启动
 	// 那条路不必记得初始化它，而单测能换成一个假的（见 voice_test.go）。
 	//
@@ -122,12 +132,31 @@ var (
 // 界面据此决定显不显示它。macOS 26 之前转写那半根本不存在（stt.Available 为 false），
 // 放一个按了只能报错的按钮不如不放。
 func (s *AgentService) VoiceInputAvailable() bool {
+	return s.desk.voiceInputAvailable()
+}
+
+func (d *desktopApp) voiceInputAvailable() bool {
 	// demo 替身（见 voiceDemoText）不走真麦克风也不走真识别，所以与这台机器的版本无关——
 	// smoke 场景因此能在任何 macOS 上跑。
 	if _, ok := voiceDemoText(); ok {
 		return true
 	}
 	return stt.Available()
+}
+
+func (d *desktopApp) currentVoiceState() string {
+	st := d.voice.currentState()
+	if st == "" {
+		return string(voiceIdle)
+	}
+	return string(st)
+}
+
+func (d *desktopApp) toggleComputerBarVoice() error {
+	if !d.voiceInputAvailable() {
+		return errVoiceUnsupported
+	}
+	return d.toggleVoiceWithTarget(voiceTargetComputerBar)
 }
 
 // ToggleVoiceInput 是麦克风那一下：**在录就结束，不在录就开始**。
@@ -155,6 +184,10 @@ func (s *AgentService) ToggleVoiceInput() error {
 // 面前必须的（双击、按下的瞬间看门狗正好到点），两层不是重复：这一层回答「用户想干什么」，
 // 那一层回答「现在允不允许」。
 func (d *desktopApp) toggleVoice() error {
+	return d.toggleVoiceWithTarget(voiceTargetDraft)
+}
+
+func (d *desktopApp) toggleVoiceWithTarget(target voiceTarget) error {
 	switch d.voice.currentState() {
 	case voiceRecording:
 		// 收尾那一下不必额外判断：finishVoice 自己抢录音位（看门狗可能正好同时到）。
@@ -168,12 +201,16 @@ func (d *desktopApp) toggleVoice() error {
 	default:
 		// voiceIdle。default 而不是 case voiceIdle 是有意的：**零值也走这里**——app 刚起来
 		// 时 state 还是空串（一次状态都还没推过），而那显然该走「开始」。
-		return d.startVoice()
+		return d.startVoiceWithTarget(target)
 	}
 }
 
 // startVoice 从零开始一次录音（见 toggleVoice）。
 func (d *desktopApp) startVoice() error {
+	return d.startVoiceWithTarget(voiceTargetDraft)
+}
+
+func (d *desktopApp) startVoiceWithTarget(target voiceTarget) error {
 	d.voice.mu.Lock()
 	if d.voice.recording {
 		d.voice.mu.Unlock()
@@ -188,6 +225,7 @@ func (d *desktopApp) startVoice() error {
 	// 先占住这次录音，再去做那件可能要等几十秒的事（授权窗）：等的过程中第二次按下必须
 	// 看到「已经在录」，而不是又开一条。
 	d.voice.recording = true
+	d.voice.target = target
 	d.voice.mu.Unlock()
 
 	// 这个状态在授权之前就要说出去，界面才能显示「准备中」而不是一个没反应的按钮。
@@ -299,8 +337,28 @@ func (d *desktopApp) transcribeVoiceInput(pcm []int16, hz int) {
 // 收尾（idle）放在这里而不是每个调用点：这条路有三条出口（替身、识别成功、没听清），把它们
 // 各写一遍的代价是——漏掉一处，按钮就永远停在「识别中」，而那个状态是禁用的。
 func (d *desktopApp) emitVoiceText(text string) {
+	d.voice.mu.Lock()
+	target := d.voice.target
+	d.voice.target = voiceTargetDraft
+	d.voice.mu.Unlock()
+
 	if text = strings.TrimSpace(text); text == "" {
 		d.voiceNotice("没有听到内容")
+	} else if target == voiceTargetComputerBar {
+		switch res := d.submitComputerBarMessage(text); res {
+		case "queued":
+			d.voiceNotice("已排队，将在下一步插入：" + text)
+		case "steered":
+			d.voiceNotice("已插入：" + text)
+		case "corrected":
+			d.voiceNotice("已纠正：" + text)
+		case "sent":
+			d.voiceNotice("已发送：" + text)
+		default:
+			if res != "" {
+				d.voiceNotice(res)
+			}
+		}
 	} else {
 		d.emitVoice(voiceTextEvent, map[string]any{"text": text})
 	}
@@ -312,6 +370,7 @@ func (d *desktopApp) emitVoiceText(text string) {
 func (d *desktopApp) abandonVoice() {
 	d.voice.mu.Lock()
 	d.voice.recording = false
+	d.voice.target = voiceTargetDraft
 	d.voice.mu.Unlock()
 	d.setVoiceState(voiceIdle)
 }

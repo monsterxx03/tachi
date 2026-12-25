@@ -251,8 +251,9 @@ const mobileToolResultLimit = 2 << 10
 type messageOrigin string
 
 const (
-	originDesktop messageOrigin = "desktop"
-	originMobile  messageOrigin = "mobile"
-	originBadge   messageOrigin = "badge"
-	originCron    messageOrigin = "cron"
+	originDesktop     messageOrigin = "desktop"
+	originMobile      messageOrigin = "mobile"
+	originBadge       messageOrigin = "badge"
+	originCron        messageOrigin = "cron"
+	originComputerBar messageOrigin = "computer_bar"
 )

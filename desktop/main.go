@@ -354,6 +354,7 @@ func main() {
 	// 电脑操作的状态浮条（computer_bar.go）：第三个隐藏窗口 + 主窗口避让。观察者在这里接上。
 	computerPanel := newComputerUI()
 	computerPanel.install(app, desk)
+	desk.computerBar = computerPanel
 	desk.refreshComputerBar = computerPanel.refresh
 	desk.revealForComputerView = computerPanel.restoreForBackground
 
@@ -435,6 +436,7 @@ func main() {
 		desk.closeBrowserServer()
 		browser.Default().Close()
 		desk.closeComputerView()
+		desk.disableComputerVoiceHotkey()
 	})
 
 	// Native notifications for the two moments the app waits on the user (a

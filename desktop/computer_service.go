@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/monsterxx03/tachi/computer"
 )
@@ -16,20 +17,30 @@ const (
 	uiCloseComputerViewEventName = "ui:close_computer_view"
 )
 
-// ComputerBarStateVO 是状态浮条要画的一帧：正在操作谁、哪一步、是否被暂停，以及急停键。
+// ComputerBarStateVO 是状态浮条要画的一帧：正在操作谁、哪一步、是否被暂停，以及急停键、
+// 语音输入状态、当前会话的 agent 运行态与待插入 steer 队列。
 type ComputerBarStateVO struct {
-	Mode             bool   `json:"mode"`
-	Active           bool   `json:"active"`
-	Lingering        bool   `json:"lingering"`
-	App              string `json:"app"`
-	Action           string `json:"action"`
-	Paused           bool   `json:"paused"`
-	Handoff          bool   `json:"handoff"`
-	Reason           string `json:"reason"`
-	StopHotkey       string `json:"stopHotkey"`
-	CanBackground    bool   `json:"canBackground"`
-	BackgroundMode   bool   `json:"backgroundMode"`
-	OnVirtualDisplay bool   `json:"onVirtualDisplay"`
+	Mode             bool     `json:"mode"`
+	Active           bool     `json:"active"`
+	Lingering        bool     `json:"lingering"`
+	App              string   `json:"app"`
+	Action           string   `json:"action"`
+	Paused           bool     `json:"paused"`
+	Handoff          bool     `json:"handoff"`
+	Reason           string   `json:"reason"`
+	StopHotkey       string   `json:"stopHotkey"`
+	CanBackground    bool     `json:"canBackground"`
+	BackgroundMode   bool     `json:"backgroundMode"`
+	OnVirtualDisplay bool     `json:"onVirtualDisplay"`
+	SessionID        string   `json:"sessionId"`
+	AgentRunning     bool     `json:"agentRunning"`
+	AgentStatus      string   `json:"agentStatus"`
+	AgentDetail      string   `json:"agentDetail"`
+	AgentWaiting     string   `json:"agentWaiting"`
+	QueuedSteers     []string `json:"queuedSteers"`
+	VoiceAvailable   bool     `json:"voiceAvailable"`
+	VoiceState       string   `json:"voiceState"`
+	VoiceHotkey      string   `json:"voiceHotkey"`
 }
 
 // EnterComputerModeResultVO 是进入「电脑模式」的检查结果：权限齐就直接进入，缺哪项就指明哪项。
@@ -55,7 +66,36 @@ func computerStateVO(st computer.State) ComputerBarStateVO {
 		CanBackground:    computer.VirtualDisplayAvailable(),
 		BackgroundMode:   computer.LiveBackgroundMode(false),
 		OnVirtualDisplay: onVirtual,
+		VoiceHotkey:      computerVoiceHotkeyLabel(),
 	}
+}
+
+func (d *desktopApp) computerBarStateVO(st computer.State) ComputerBarStateVO {
+	vo := computerStateVO(st)
+	if d == nil {
+		return vo
+	}
+	d.mu.Lock()
+	sid := d.computerModeSession
+	if sid == "" {
+		sid = d.activeID
+	}
+	vo.SessionID = sid
+	if sid != "" {
+		if r := d.ownerOfLocked(sid); r != nil {
+			vo.AgentRunning = r.running
+			vo.AgentStatus = string(r.state.Status)
+			vo.AgentDetail = r.state.Detail
+			vo.AgentWaiting = r.state.Waiting
+			if len(r.pendingSteers) > 0 {
+				vo.QueuedSteers = append([]string(nil), r.pendingSteers...)
+			}
+		}
+	}
+	d.mu.Unlock()
+	vo.VoiceAvailable = d.voiceInputAvailable()
+	vo.VoiceState = d.currentVoiceState()
+	return vo
 }
 
 // ComputerService 是浮条窗口的按钮与初始状态，以及右侧「电脑画面」面板要的围观流地址。
@@ -63,11 +103,76 @@ type ComputerService struct {
 	desk *desktopApp
 }
 
-func (s *ComputerService) State() ComputerBarStateVO { return computerStateVO(computer.CurrentState()) }
-func (s *ComputerService) Pause()                    { computer.Pause("你点了暂停") }
-func (s *ComputerService) Resume()                   { computer.Resume() }
-func (s *ComputerService) Stop()                     { computer.Stop() }
-func (s *ComputerService) Correct(text string)       { computer.Correct(text) }
+func (s *ComputerService) State() ComputerBarStateVO {
+	return s.desk.computerBarStateVO(computer.CurrentState())
+}
+func (s *ComputerService) Pause()              { computer.Pause("你点了暂停") }
+func (s *ComputerService) Resume()             { computer.Resume() }
+func (s *ComputerService) Stop()               { computer.Stop() }
+func (s *ComputerService) Correct(text string) { computer.Correct(text) }
+
+// Send submits text typed into the floating bar's collapsible input box: starts a turn when
+// idle, queues a steer (without interrupting the current tool) when running, or corrects a
+// paused/handoff computer operation.
+func (s *ComputerService) Send(text string) string {
+	if s.desk == nil {
+		return "桌面端不可用"
+	}
+	return s.desk.submitComputerBarMessage(text)
+}
+
+// ClearQueuedSteers drops any pending computer-bar steers waiting for the next steer point.
+func (s *ComputerService) ClearQueuedSteers() {
+	if s.desk == nil {
+		return
+	}
+	s.desk.clearComputerBarSteers()
+}
+
+// ToggleVoiceInput starts or stops voice input routed directly to the computer-mode session
+// (as a steer when running, or a new turn when idle).
+func (s *ComputerService) ToggleVoiceInput() error {
+	if s.desk == nil {
+		return errors.New("桌面端不可用")
+	}
+	return s.desk.toggleComputerBarVoice()
+}
+
+// StopTurn stops both any active computer action and the computer-mode session's running turn.
+func (s *ComputerService) StopTurn() {
+	computer.Stop()
+	if s.desk == nil {
+		return
+	}
+	sid := s.desk.computerBarSessionID()
+	if sid != "" {
+		s.desk.stopSessionTurn(sid)
+	}
+}
+
+// ResizeBar adjusts the floating bar window height (anchored at the bottom of the screen) so
+// the live text feed and collapsible input box fit without clipping.
+func (s *ComputerService) ResizeBar(height int) {
+	if s.desk != nil {
+		s.desk.resizeComputerBar(height)
+	}
+}
+
+// FocusBar gives the non-activating floating bar panel key focus for typing without restoring
+// or activating Tachi's main window.
+func (s *ComputerService) FocusBar() {
+	if s.desk != nil {
+		s.desk.focusComputerBar()
+	}
+}
+
+// RevealMainWindow un-minimises and brings Tachi's main window to the front (e.g. to answer
+// a permission or question card).
+func (s *ComputerService) RevealMainWindow() {
+	if s.desk != nil {
+		s.desk.revealMainWindow()
+	}
+}
 
 // EnterMode checks platform support and macOS permissions, then puts the current session into
 // 「电脑模式」 so the bottom floating bar appears immediately and turns use the focused
@@ -122,10 +227,108 @@ func (d *desktopApp) isComputerModeSession(id string) bool {
 	return on
 }
 
+func (d *desktopApp) computerBarSessionID() string {
+	d.mu.Lock()
+	sid := d.computerModeSession
+	if sid == "" {
+		sid = d.activeID
+	}
+	d.mu.Unlock()
+	return sid
+}
+
+// submitComputerBarMessage routes text from the floating bar (voice or expanded input box):
+//   - while paused / handoff: hands it to computer.Correct so the blocked tool wakes up;
+//   - while a turn is running: delivers immediately if parked at a steer point, otherwise
+//     queues on the run so the next AgentEventSteerCheck injects it without interrupting
+//     the active tool;
+//   - while idle: starts a new turn in the computer-mode session.
+func (d *desktopApp) submitComputerBarMessage(text string) string {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return ""
+	}
+	st := computer.CurrentState()
+	if st.Paused && (st.Active || st.Lingering) {
+		computer.Correct(text)
+		return "corrected"
+	}
+	sid := d.computerBarSessionID()
+	if sid == "" {
+		return "请先打开一个会话"
+	}
+
+	d.mu.Lock()
+	r := d.ownerOfLocked(sid)
+	running := r != nil && r.running
+	parked := r != nil && r.steerPoint != nil && !r.steerPoint.answered
+	d.mu.Unlock()
+
+	if !running {
+		res := d.startTurnFrom(sid, text, text, originComputerBar)
+		if res == "ok" {
+			return "sent"
+		}
+		if res != refuseTurnRunning {
+			return res
+		}
+		// 竞态：刚判断完空闲就有新一轮启动了，落到下面的 steer 路径。
+	} else if parked {
+		if d.steerFrom(sid, text, text, originComputerBar) == steerOK {
+			return "steered"
+		}
+	}
+
+	d.mu.Lock()
+	r = d.ownerOfLocked(sid)
+	if r != nil && r.running {
+		r.pendingSteers = append(r.pendingSteers, text)
+		d.mu.Unlock()
+		if d.refreshComputerBar != nil {
+			d.refreshComputerBar()
+		}
+		return "queued"
+	}
+	d.mu.Unlock()
+
+	// 上一轮在加锁间隙刚好结束了：直接开新一轮。
+	if res := d.startTurnFrom(sid, text, text, originComputerBar); res == "ok" {
+		return "sent"
+	} else {
+		return res
+	}
+}
+
+func (d *desktopApp) clearComputerBarSteers() {
+	sid := d.computerBarSessionID()
+	if sid == "" {
+		return
+	}
+	d.mu.Lock()
+	changed := false
+	if r := d.ownerOfLocked(sid); r != nil && len(r.pendingSteers) > 0 {
+		r.pendingSteers = nil
+		changed = true
+	}
+	d.mu.Unlock()
+	if changed && d.refreshComputerBar != nil {
+		d.refreshComputerBar()
+	}
+}
+
 func (d *desktopApp) enterComputerMode(id string) {
+	wasSkip := d.skipApprovalFor(id)
+	autoSkip := false
+	if !wasSkip {
+		if err := d.setSkipApprovalFor(id, true); err == nil {
+			autoSkip = true
+		}
+	}
 	d.mu.Lock()
 	d.computerModeSession = id
+	d.computerModeAutoSkip = autoSkip
 	d.mu.Unlock()
+	d.enableComputerVoiceHotkey()
 	computer.SetMode(true)
 	if d.refreshComputerBar != nil {
 		d.refreshComputerBar()
@@ -134,8 +337,15 @@ func (d *desktopApp) enterComputerMode(id string) {
 
 func (d *desktopApp) exitComputerMode() {
 	d.mu.Lock()
+	prevID := d.computerModeSession
+	autoSkip := d.computerModeAutoSkip
 	d.computerModeSession = ""
+	d.computerModeAutoSkip = false
 	d.mu.Unlock()
+	if autoSkip && prevID != "" && d.skipApprovalFor(prevID) {
+		_ = d.setSkipApprovalFor(prevID, false)
+	}
+	d.disableComputerVoiceHotkey()
 	computer.SetMode(false)
 	for _, w := range computer.VirtualDisplayWindows() {
 		_, _ = computer.MoveWindowFromVirtualDisplay(w)

@@ -419,8 +419,15 @@ func (d *desktopApp) launchTurn(
 
 func (d *desktopApp) stopTurn() {
 	d.mu.Lock()
+	id := d.activeID
+	d.mu.Unlock()
+	d.stopSessionTurn(id)
+}
+
+func (d *desktopApp) stopSessionTurn(id string) {
+	d.mu.Lock()
 	var c context.CancelFunc
-	if id := d.activeID; id != "" {
+	if id != "" {
 		// ownerOfLocked, not d.runs[id]: with the child of an in-flight compaction on screen,
 		// the turn to stop is the run that is producing into it — reading the map by the child's
 		// id would find nothing and Stop would answer "ok" having cancelled nothing.
@@ -549,11 +556,14 @@ func (d *desktopApp) endTurn(id, endReason string) {
 	d.mu.Lock()
 	var stoppedLogical string
 	var stranded string
+	var pendingSteers []string
 	if r := d.runs[id]; r != nil {
 		r.running = false
 		r.steerCh = nil
 		r.steerPoint = nil
 		r.turnDone = nil
+		pendingSteers = r.pendingSteers
+		r.pendingSteers = nil
 		// The scheduled-turn bookkeeping is per turn, like the tool-call count:
 		// a name left behind would label the NEXT turn's notification with the
 		// previous job's name.
@@ -614,6 +624,15 @@ func (d *desktopApp) endTurn(id, endReason string) {
 	}
 	d.flushDeferredPushes(id, now)
 	d.emitIdle(now, endReason)
+	if len(pendingSteers) > 0 {
+		if d.refreshComputerBar != nil {
+			d.refreshComputerBar()
+		}
+		if endReason == "complete" {
+			combined := strings.Join(pendingSteers, "\n")
+			go d.startTurnFrom(now, combined, combined, originComputerBar)
+		}
+	}
 }
 
 // emitUsage recomputes a session's cost/credit from the usage ledger and pushes them to
@@ -770,14 +789,42 @@ func (d *desktopApp) handleEventIn(id string, ev agent.AgentEvent, lane runLane)
 		r := d.ownerOfLocked(id)
 		var steerCh chan agent.SteerInput
 		var point *steerPoint
+		var queued []string
+		var root string
 		if r != nil {
 			steerCh = r.steerCh
 			// A fresh point per check: the previous one was answered (the loop moved on to ask
 			// again), so nothing about it still matters.
 			point = &steerPoint{}
 			r.steerPoint = point
+			if len(r.pendingSteers) > 0 && steerCh != nil {
+				// 电脑模式浮条/语音排队的插话直接由后端零延迟接管：主窗口最小化时 WebKit 可能被
+				// 节流，不能指望主窗口在 20ms grace 里醒来答复 steer_check。
+				queued = r.pendingSteers
+				r.pendingSteers = nil
+				point.answered = true
+				root = d.expansionRoot(r)
+			}
 		}
 		d.mu.Unlock()
+		if len(queued) > 0 && steerCh != nil {
+			text := strings.Join(queued, "\n")
+			expanded := atfile.Expand(root, text, atfile.Options{Sessions: d.sessionSource(), Agents: d.agentSource(), Tabs: d.tabSource(id)})
+			select {
+			case <-steerCh:
+			default:
+			}
+			select {
+			case steerCh <- agent.SteerInput{Text: expanded.Text, Display: text, Images: expanded.Images}:
+			default:
+			}
+			d.resumeWake(d.wakeForSession(id))
+			d.echoUserMessage(id, text, text, true, originComputerBar)
+			if d.refreshComputerBar != nil {
+				d.refreshComputerBar()
+			}
+			break
+		}
 		if steerCh != nil {
 			// Answer on the page's BEHALF, but not before it has had its say. The window answers
 			// this same steer_check with the queued text (composer.tsx's answerSteer → Steer),
@@ -1462,6 +1509,12 @@ type sessionRun struct {
 	// read by nobody (endTurn drops it). So a steer is claimed through this point, under the
 	// same lock as the write — see steerFrom and the AgentEventSteerCheck case.
 	steerPoint *steerPoint
+	// pendingSteers holds steer messages submitted from the computer-mode floating bar (voice
+	// or expanded text input) while a turn is running. Consumed synchronously on the next
+	// AgentEventSteerCheck (so a minimised main window's throttled webview cannot miss the
+	// 20ms grace window), or sent as the next turn when the current one completes naturally.
+	// Guarded by d.mu.
+	pendingSteers []string
 	// turnDone is closed once the current turn's goroutine has fully exited
 	// (running already reset, agent:idle already emitted). StopAndSend waits on
 	// it so "stop, then immediately reply" never races a still-running turn.

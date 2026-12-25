@@ -1,17 +1,68 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Keyboard, Mic, Send, X } from 'lucide-react'
 import { Events } from '@wailsio/runtime'
 import { ComputerService, type ComputerBarStateVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
+import { Icon, ICON_SM, ICON_XS } from './icons'
+import type { AgentEvent } from './types'
 
 // 电脑操作的状态浮条 —— main.tsx 按查询参数挑中的第三个页面（desktop/computer_bar.go）。
 //
-// 它只在 ComputerAct 进行时出现：显示正在操作哪个软件、哪一步，带「暂停 / 停止」。
-// 状态有两个来源：挂载时问一次 ComputerService.State()（窗口出现之前可能已经错过
-// 事件），之后靠 computer:bar 事件更新。按钮只是把意图交给后端；画出来的永远是
-// 后端下一帧说的样子（暂停后要等 State 变回来才翻按钮，不在这里抢着翻）。
-//
-// 暂停时（被你的键鼠停住，或者一次「交给你接管」）多一个「纠正」：它把这一条换成一
-// 行输入框，打一句话按回车就交回给等待中的工具调用——序列当场停下，模型下一轮就读到
-// 这句话。继续 / 停止与它并列。
+// 布局从下往上生长（窗口贴底居中）：
+//   1. 顶部动态信息区（有内容时出现）：实时显示 agent 中间输出的文字、待插入的 steer 队列与语音提示；
+//   2. 浮条上方可折叠输入框（默认折叠）：点键盘图标展开，支持直接发送或运行中作为 steer 插入；
+//   3. 底部主浮条胶囊：动态显示当前工具执行 / 电脑操作步骤、语音输入按钮（支持 ⌘⇧M）、
+//      输入框开关、前后台切换、暂停 / 纠正 / 继续 / 停止 / 退出。
+
+type VoiceUiState = 'idle' | 'preparing' | 'recording' | 'transcribing'
+
+type ToolRun = {
+  id: string
+  name: string
+  title: string
+  done: boolean
+  ok: boolean
+}
+
+const NOTICE_MS = 3500
+const MAX_TOOL_PILLS = 3
+
+function formatToolLabel(name: string, title?: string): string {
+  const cleanTitle = (title || '').trim()
+  switch (name) {
+    case 'ComputerListWindows':
+      return '查看窗口列表'
+    case 'ComputerSnapshot': {
+      const isShot = cleanTitle.includes('screenshot')
+      const base = isShot ? '截取窗口画面' : '读取窗口结构'
+      const clean = cleanTitle.replace(/\s*\((tree|screenshot)\)\s*$/, '').trim()
+      return clean && clean !== 'tree' && clean !== 'screenshot' ? `${base} · ${clean}` : base
+    }
+    case 'ComputerLaunchApp':
+      return cleanTitle ? `启动应用 · ${cleanTitle}` : '启动应用'
+    case 'ComputerAct':
+      return cleanTitle ? `操作窗口 · ${cleanTitle}` : '操作窗口'
+    case 'ComputerHandoff':
+      return cleanTitle ? `请求接管 · ${cleanTitle}` : '请求接管'
+    case 'Read':
+      return cleanTitle ? `读取文件 · ${cleanTitle}` : '读取文件'
+    case 'Write':
+      return cleanTitle ? `写入文件 · ${cleanTitle}` : '写入文件'
+    case 'SendFile':
+      return cleanTitle ? `发送文件 · ${cleanTitle}` : '发送文件'
+    case 'AskUserQuestion':
+      return '向你提问'
+    case 'NotifyUser':
+      return '发送通知'
+    default:
+      return cleanTitle ? `${name} · ${cleanTitle}` : name
+  }
+}
+
+function errorText(err: unknown, fallback: string): string {
+  if (typeof err === 'string' && err.trim()) return err
+  if (err instanceof Error && err.message.trim()) return err.message
+  return fallback
+}
 
 export default function ComputerBar() {
   const [st, setSt] = useState<ComputerBarStateVO | null>(null)
@@ -19,28 +70,232 @@ export default function ComputerBar() {
   const [editing, setEditing] = useState(false)
   const [note, setNote] = useState('')
   const [bgError, setBgError] = useState('')
-  const inputRef = useRef<HTMLInputElement | null>(null)
 
-  const load = useCallback(async () => {
-    try {
-      setSt(await ComputerService.State())
-    } catch {
-      /* 读不到就画上一帧；下一次事件会纠正 */
+  // 可折叠的文字输入框（默认折叠）
+  const [inputOpen, setInputOpen] = useState(false)
+  const [draft, setDraft] = useState('')
+  const composerRef = useRef<HTMLTextAreaElement | null>(null)
+  const correctInputRef = useRef<HTMLInputElement | null>(null)
+
+  // 实时 agent 执行与中间输出文字
+  const [agentRunning, setAgentRunning] = useState(false)
+  const [agentStatus, setAgentStatus] = useState('')
+  const [agentDetail, setAgentDetail] = useState('')
+  const [agentWaiting, setAgentWaiting] = useState('')
+  const [tools, setTools] = useState<ToolRun[]>([])
+  const [streamText, setStreamText] = useState('')
+  const [turnError, setTurnError] = useState('')
+
+  // 语音输入状态与瞬时提示
+  const [voiceState, setVoiceState] = useState<VoiceUiState>('idle')
+  const [notice, setNotice] = useState('')
+
+  const sessionRef = useRef('')
+  // 工具开始后标记「下一次文字 delta 开启新一段」——上一句中间输出保留到下一句到来为止，
+  // 避免模型输出一句话紧接着调工具时文字一闪而过、用户来不及看。
+  const nextTextResetsRef = useRef(false)
+  const textBoxRef = useRef<HTMLDivElement | null>(null)
+  const stackRef = useRef<HTMLDivElement | null>(null)
+
+  const syncFromVO = useCallback((vo: ComputerBarStateVO) => {
+    setSt(vo)
+    const prevSid = sessionRef.current
+    const nextSid = vo.sessionId || ''
+    sessionRef.current = nextSid
+    if (nextSid !== prevSid) {
+      setStreamText('')
+      setTools([])
+      setTurnError('')
+      nextTextResetsRef.current = false
+    }
+    setAgentRunning(!!vo.agentRunning)
+    setAgentStatus(vo.agentStatus || '')
+    setAgentDetail(vo.agentDetail || '')
+    setAgentWaiting(vo.agentWaiting || '')
+    if (vo.voiceState) {
+      setVoiceState(vo.voiceState as VoiceUiState)
     }
   }, [])
 
+  const load = useCallback(async () => {
+    try {
+      const vo = await ComputerService.State()
+      if (vo) syncFromVO(vo)
+    } catch {
+      /* 读不到就画上一帧；下一次事件会纠正 */
+    }
+  }, [syncFromVO])
+
   useEffect(() => {
     void load()
-    const off = Events.On('computer:bar', (ev: { data?: ComputerBarStateVO }) => {
+    const offBar = Events.On('computer:bar', (ev: { data?: ComputerBarStateVO }) => {
       if (ev?.data) {
-        setSt(ev.data)
+        syncFromVO(ev.data)
         setBgError('')
       }
     })
-    return () => off()
-  }, [load])
+    const offVoiceState = Events.On('voice:state', (ev: { data?: { state?: string } }) => {
+      const s = ev?.data?.state
+      if (s === 'idle' || s === 'preparing' || s === 'recording' || s === 'transcribing') {
+        setVoiceState(s)
+      }
+    })
+    const offVoiceNotice = Events.On('voice:notice', (ev: { data?: { message?: string } }) => {
+      const msg = ev?.data?.message?.trim()
+      if (msg) setNotice(msg)
+    })
+    const offAgentState = Events.On('agent:state', (ev: {
+      data?: { sessionId?: string; status?: string; detail?: string; waiting?: string }
+    }) => {
+      const d = ev?.data
+      if (!d?.sessionId || d.sessionId !== sessionRef.current) return
+      const s = d.status || ''
+      setAgentStatus(s)
+      setAgentDetail(d.detail || '')
+      setAgentWaiting(d.waiting || '')
+      setAgentRunning(s === 'thinking' || s === 'tool_running' || s === 'busy')
+    })
+    const offUserMessage = Events.On('agent:user_message', (ev: {
+      data?: { sessionId?: string; steer?: boolean }
+    }) => {
+      const d = ev?.data
+      if (!d?.sessionId || d.sessionId !== sessionRef.current) return
+      if (!d.steer) {
+        // 新一轮用户指令开始：清掉上一轮残留的文字与工具记录。
+        setStreamText('')
+        setTools([])
+        setTurnError('')
+        nextTextResetsRef.current = false
+      }
+    })
+    const offAgentTool = Events.On('agent:tool', (ev: {
+      data?: { sessionId?: string; toolCallId?: string; name?: string; title?: string }
+    }) => {
+      const t = ev?.data
+      if (!t?.sessionId || t.sessionId !== sessionRef.current || !t.name) return
+      const id = t.toolCallId || ''
+      const name = t.name
+      const title = t.title || ''
+      setTools((prev) => {
+        const idx = id
+          ? prev.findIndex((x) => x.id === id)
+          : prev.findIndex((x) => x.name === name && !x.done)
+        if (idx >= 0) {
+          return prev.map((x, i) => (i === idx ? { ...x, title } : x))
+        }
+        return [...prev.slice(-(MAX_TOOL_PILLS - 1)), { id, name, title, done: false, ok: true }]
+      })
+    })
+    const offAgentEvent = Events.On('agent:event', (ev: {
+      data?: { sessionId?: string; event?: AgentEvent }
+    }) => {
+      const d = ev?.data
+      if (!d?.sessionId || d.sessionId !== sessionRef.current || !d.event) return
+      const e = d.event
+      switch (e.Type) {
+        case 'text_delta': {
+          const delta = e.TextDelta || ''
+          if (!delta) return
+          setAgentRunning(true)
+          setTurnError('')
+          if (nextTextResetsRef.current) {
+            nextTextResetsRef.current = false
+            setStreamText(delta)
+          } else {
+            setStreamText((prev) => prev + delta)
+          }
+          break
+        }
+        case 'thinking_delta':
+          setAgentRunning(true)
+          break
+        case 'tool_call_start': {
+          const name = e.ToolName || ''
+          if (!name) return
+          const id = e.ToolID || ''
+          setAgentRunning(true)
+          nextTextResetsRef.current = true
+          setTools((prev) => {
+            if (id && prev.some((x) => x.id === id)) return prev
+            return [...prev.slice(-(MAX_TOOL_PILLS - 1)), { id, name, title: '', done: false, ok: true }]
+          })
+          break
+        }
+        case 'tool_result': {
+          const id = e.ToolID || ''
+          const name = e.ToolName || ''
+          const ok = !e.ToolIsError
+          setTools((prev) => {
+            let matched = false
+            const next = prev.map((x) => {
+              if (!matched && ((id && x.id === id) || (!id && x.name === name && !x.done))) {
+                matched = true
+                return { ...x, done: true, ok }
+              }
+              return x
+            })
+            return next
+          })
+          break
+        }
+        case 'turn_complete':
+          setAgentRunning(false)
+          setTools((prev) => prev.map((x) => (x.done ? x : { ...x, done: true })))
+          nextTextResetsRef.current = true
+          break
+        case 'error':
+          setAgentRunning(false)
+          setTools((prev) => prev.map((x) => (x.done ? x : { ...x, done: true, ok: false })))
+          nextTextResetsRef.current = true
+          break
+        default:
+          break
+      }
+    })
+    const offAgentError = Events.On('agent:error', (ev: {
+      data?: { sessionId?: string; error?: string; interrupted?: boolean }
+    }) => {
+      const d = ev?.data
+      if (!d?.sessionId || d.sessionId !== sessionRef.current) return
+      setAgentRunning(false)
+      if (!d.interrupted && d.error) {
+        setTurnError(d.error)
+      }
+    })
+    const offAgentIdle = Events.On('agent:idle', (ev: { data?: { sessionId?: string } }) => {
+      const d = ev?.data
+      if (!d?.sessionId || d.sessionId !== sessionRef.current) return
+      setAgentRunning(false)
+    })
+    return () => {
+      offBar?.()
+      offVoiceState?.()
+      offVoiceNotice?.()
+      offAgentState?.()
+      offUserMessage?.()
+      offAgentTool?.()
+      offAgentEvent?.()
+      offAgentError?.()
+      offAgentIdle?.()
+    }
+  }, [load, syncFromVO])
 
-  // 不再暂停了（继续 / 停止 / 序列已经结束）就收起输入框，别把半句话留到下一次。
+  const visible = !!(st && (st.mode || st.active || st.lingering))
+
+  // 退出电脑模式且隐藏时，把折叠输入框和残留文字收干净。
+  useEffect(() => {
+    if (!visible) {
+      setInputOpen(false)
+      setDraft('')
+      setStreamText('')
+      setTools([])
+      setTurnError('')
+      setNotice('')
+      nextTextResetsRef.current = false
+    }
+  }, [visible])
+
+  // 不再暂停了（继续 / 停止 / 序列已经结束）就收起纠正输入框。
   const paused = !!st?.paused
   useEffect(() => {
     if (!paused) {
@@ -50,10 +305,57 @@ export default function ComputerBar() {
   }, [paused])
 
   useEffect(() => {
-    if (editing) inputRef.current?.focus()
+    if (editing) correctInputRef.current?.focus()
   }, [editing])
 
-  const act = useCallback(async (what: 'Pause' | 'Resume' | 'Stop') => {
+  // 展开输入框时让非激活浮条面板拿键盘焦点（不还原主窗口），并聚焦文本框。
+  useEffect(() => {
+    if (!inputOpen) return
+    void ComputerService.FocusBar().catch(() => {})
+    const raf = window.requestAnimationFrame(() => composerRef.current?.focus())
+    return () => window.cancelAnimationFrame(raf)
+  }, [inputOpen])
+
+  // 文本框按内容自适应高度（最多 3 行）。
+  useEffect(() => {
+    const el = composerRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, 78)}px`
+  }, [draft, inputOpen])
+
+  // 中间输出文字流式增长时自动滚到最新一行。
+  useEffect(() => {
+    const el = textBoxRef.current
+    if (el) el.scrollTop = el.scrollHeight
+  }, [streamText])
+
+  // 瞬时提示几秒后自动消退。
+  useEffect(() => {
+    if (!notice) return
+    const t = window.setTimeout(() => setNotice(''), NOTICE_MS)
+    return () => window.clearTimeout(t)
+  }, [notice])
+
+  // 按实际渲染高度动态通知后端调整浮条窗口高度（底部锚定、向上生长）。
+  useEffect(() => {
+    if (!visible) return
+    const el = stackRef.current
+    if (!el) return
+    let last = 0
+    const report = () => {
+      const h = Math.max(44, Math.ceil(el.getBoundingClientRect().height) + 2)
+      if (Math.abs(h - last) < 2) return
+      last = h
+      void ComputerService.ResizeBar(h).catch(() => {})
+    }
+    const ro = new ResizeObserver(report)
+    ro.observe(el)
+    report()
+    return () => ro.disconnect()
+  }, [visible])
+
+  const act = useCallback(async (what: 'Pause' | 'Resume' | 'Stop' | 'StopTurn') => {
     setBusy(what)
     setBgError('')
     try {
@@ -69,8 +371,7 @@ export default function ComputerBar() {
     try {
       await ComputerService.SwitchToBackground()
     } catch (err) {
-      const msg = typeof err === 'string' ? err : err instanceof Error ? err.message : ''
-      setBgError(msg || '切换后台失败')
+      setBgError(errorText(err, '切换后台失败'))
     } finally {
       setBusy('')
     }
@@ -82,8 +383,7 @@ export default function ComputerBar() {
     try {
       await ComputerService.SwitchToForeground()
     } catch (err) {
-      const msg = typeof err === 'string' ? err : err instanceof Error ? err.message : ''
-      setBgError(msg || '切回前台失败')
+      setBgError(errorText(err, '切回前台失败'))
     } finally {
       setBusy('')
     }
@@ -96,6 +396,14 @@ export default function ComputerBar() {
       await ComputerService.ExitMode()
     } finally {
       setBusy('')
+    }
+  }, [])
+
+  const toggleVoice = useCallback(async () => {
+    try {
+      await ComputerService.ToggleVoiceInput()
+    } catch (err) {
+      setNotice(errorText(err, '语音输入不可用'))
     }
   }, [])
 
@@ -112,9 +420,58 @@ export default function ComputerBar() {
     }
   }, [note])
 
-  if (!st || (!st.mode && !st.active && !st.lingering)) {
+  const submitDraft = useCallback(async () => {
+    const text = draft.trim()
+    if (!text) return
+    setDraft('')
+    setInputOpen(false)
+    if (!agentRunning && !paused) {
+      setStreamText('')
+      setTools([])
+      setTurnError('')
+      nextTextResetsRef.current = false
+    }
+    try {
+      const res = await ComputerService.Send(text)
+      if (res === 'queued') {
+        setNotice(`已排队，将在下一步插入：${text}`)
+      } else if (res === 'steered') {
+        setNotice(`已插入：${text}`)
+      } else if (res === 'corrected') {
+        setNotice(`已纠正：${text}`)
+      } else if (res && res !== 'sent') {
+        setNotice(res)
+      }
+    } catch (err) {
+      setNotice(errorText(err, '发送失败'))
+    }
+  }, [draft, agentRunning, paused])
+
+  const clearQueuedSteers = useCallback(async () => {
+    await ComputerService.ClearQueuedSteers().catch(() => {})
+  }, [])
+
+  const runningTool = useMemo(() => {
+    for (let i = tools.length - 1; i >= 0; i--) {
+      if (!tools[i].done) return tools[i]
+    }
+    return null
+  }, [tools])
+
+  if (!visible || !st) {
     return <div className="computer-bar is-idle" />
   }
+
+  const queuedSteers = st.queuedSteers || []
+  const trimmedText = streamText.trim()
+  const voiceKey = st.voiceHotkey || '⌘⇧M'
+  const voiceTitle = voiceState === 'recording'
+    ? `点击或按 ${voiceKey} 结束录音并发送`
+    : voiceState === 'preparing'
+      ? '正在准备麦克风…'
+      : voiceState === 'transcribing'
+        ? '正在识别语音…'
+        : `语音输入（${voiceKey}，操作期间不中断、作为插话插入）`
 
   const inBackground = !!(st.backgroundMode || st.onVirtualDisplay)
   const modeBtn = inBackground ? (
@@ -142,89 +499,262 @@ export default function ComputerBar() {
       className="computer-bar-btn"
       disabled={!!busy}
       onClick={() => void exitMode()}
-      title="退出电脑模式，恢复常规对话工具"
+      title="退出电脑模式，恢复常规对话并还原主窗口"
     >
       退出
     </button>
   ) : null
 
-  // 待命（电脑模式开着但此刻没在执行动作）或余辉期：横显一条干净状态条，带前/后台切换与「退出」。
-  if (!st.active && (st.mode || st.lingering)) {
-    const label = bgError
-      || (st.lingering && st.app ? `电脑模式 · ${st.app}` : '电脑模式 · 待命')
-    return (
-      <div className={`computer-bar${st.mode ? ' is-standby' : ' is-lingering'}`}>
-        <span className="computer-bar-dot" aria-hidden="true" />
-        <div className="computer-bar-text">
-          <span className="computer-bar-main">{label}</span>
-        </div>
-        {modeBtn || exitBtn ? (
-          <div className="computer-bar-actions">
-            {modeBtn}
-            {exitBtn}
-          </div>
-        ) : null}
-        {st.lingering && st.stopHotkey ? <span className="computer-bar-key" title="全局急停快捷键">{st.stopHotkey}</span> : null}
-      </div>
+  const voiceBtn = st.voiceAvailable ? (
+    <button
+      className={`computer-bar-icon-btn${voiceState === 'recording' ? ' is-recording' : ''}${voiceState === 'preparing' || voiceState === 'transcribing' ? ' is-busy' : ''}`}
+      disabled={voiceState === 'preparing' || voiceState === 'transcribing'}
+      onClick={() => void toggleVoice()}
+      title={voiceTitle}
+      aria-label={voiceTitle}
+    >
+      <Icon as={Mic} size={ICON_SM} />
+    </button>
+  ) : null
+
+  const inputToggleBtn = st.mode ? (
+    <button
+      className={`computer-bar-icon-btn${inputOpen ? ' is-active' : ''}`}
+      onClick={() => setInputOpen((v) => !v)}
+      title={inputOpen ? '折叠文字输入框' : '展开文字输入框'}
+      aria-label={inputOpen ? '折叠文字输入框' : '展开文字输入框'}
+      aria-expanded={inputOpen}
+    >
+      <Icon as={Keyboard} size={ICON_SM} />
+    </button>
+  ) : null
+
+  // 顶部信息区：中间输出文字、待插入 steer、语音状态条或错误提示。
+  const showVoiceStrip = voiceState === 'recording' || voiceState === 'preparing' || voiceState === 'transcribing'
+  const showFeed = !!(trimmedText || turnError || queuedSteers.length > 0 || showVoiceStrip || notice)
+
+  // 主浮条的实时状态文字
+  let mainContent: JSX.Element
+  if (bgError) {
+    mainContent = <span className="computer-bar-main">{bgError}</span>
+  } else if (paused) {
+    mainContent = (
+      <span className="computer-bar-main">
+        {st.handoff ? '需要你处理：' : '已暂停：'}
+        {st.reason || '等待你决定'}
+      </span>
     )
+  } else if (st.active) {
+    mainContent = (
+      <span className="computer-bar-main">
+        正在操作：<strong>{st.app}</strong>
+        {st.action ? <span className="computer-bar-step"> · {st.action}</span> : null}
+      </span>
+    )
+  } else if (agentRunning) {
+    if (agentWaiting) {
+      mainContent = (
+        <span className="computer-bar-main">
+          <strong>{agentWaiting}</strong>
+        </span>
+      )
+    } else if (runningTool) {
+      mainContent = (
+        <span className="computer-bar-main">
+          正在执行：<strong>{formatToolLabel(runningTool.name, runningTool.title)}</strong>
+        </span>
+      )
+    } else if (agentStatus === 'tool_running' && agentDetail) {
+      mainContent = <span className="computer-bar-main">{agentDetail}</span>
+    } else if (trimmedText && !nextTextResetsRef.current) {
+      mainContent = <span className="computer-bar-main">正在输出…</span>
+    } else {
+      mainContent = <span className="computer-bar-main">{agentDetail || '思考中…'}</span>
+    }
+  } else {
+    const label = st.lingering && st.app ? `电脑模式 · ${st.app}` : '电脑模式 · 待命'
+    mainContent = <span className="computer-bar-main">{label}</span>
   }
 
-  if (paused && editing) {
-    return (
-      <div className="computer-bar is-paused is-editing">
-        <span className="computer-bar-dot" aria-hidden="true" />
-        <input
-          ref={inputRef}
-          className="computer-bar-input"
-          value={note}
-          placeholder="告诉它哪里不对、该怎么改…"
-          disabled={!!busy}
-          onChange={(e) => setNote(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing) return
-            if (e.key === 'Enter') { e.preventDefault(); void sendCorrection() }
-            if (e.key === 'Escape') { e.preventDefault(); setEditing(false) }
-          }}
-        />
-        <div className="computer-bar-actions">
-          <button className="computer-bar-btn primary" disabled={!!busy || !note.trim()} onClick={() => void sendCorrection()}>发送</button>
-          <button className="computer-bar-btn" disabled={!!busy} onClick={() => setEditing(false)}>取消</button>
-        </div>
-      </div>
-    )
-  }
+  const barClass = [
+    'computer-bar',
+    paused ? 'is-paused' : '',
+    !st.active && !agentRunning && st.mode ? 'is-standby' : '',
+    !st.active && !agentRunning && !st.mode && st.lingering ? 'is-lingering' : '',
+    !paused && (st.active || agentRunning) ? 'is-working' : '',
+    voiceState === 'recording' ? 'is-recording' : '',
+  ].filter(Boolean).join(' ')
 
   return (
-    <div className={`computer-bar${paused ? ' is-paused' : ''}`}>
-      <span className="computer-bar-dot" aria-hidden="true" />
-      <div className="computer-bar-text">
-        {bgError ? (
-          <span className="computer-bar-main">{bgError}</span>
-        ) : paused ? (
-          <span className="computer-bar-main">
-            {st.handoff ? '需要你处理：' : '已暂停：'}
-            {st.reason || '等待你决定'}
-          </span>
-        ) : (
-          <span className="computer-bar-main">
-            正在操作：<strong>{st.app}</strong>
-            {st.action ? <span className="computer-bar-step"> · {st.action}</span> : null}
-          </span>
-        )}
-      </div>
-      <div className="computer-bar-actions">
-        {modeBtn}
-        {paused ? (
-          <>
-            <button className="computer-bar-btn" disabled={!!busy} onClick={() => setEditing(true)} title="插一句话纠正它">纠正</button>
-            <button className="computer-bar-btn primary" disabled={!!busy} onClick={() => act('Resume')}>继续</button>
-          </>
-        ) : (
-          <button className="computer-bar-btn" disabled={!!busy} onClick={() => act('Pause')}>暂停</button>
-        )}
-        <button className="computer-bar-btn danger" disabled={!!busy} onClick={() => act('Stop')}>停止</button>
-      </div>
-      {st.stopHotkey ? <span className="computer-bar-key" title="全局急停快捷键">{st.stopHotkey}</span> : null}
+    <div className="computer-bar-stack" ref={stackRef}>
+      {showFeed && (
+        <div className="computer-bar-feed">
+          {(showVoiceStrip || notice) && (
+            <div className={`computer-bar-banner${voiceState === 'recording' ? ' is-recording' : ''}`}>
+              {voiceState === 'recording' ? (
+                <>
+                  <span className="computer-bar-rec-dot" aria-hidden="true" />
+                  <span>正在录音… 再按 {voiceKey} 或点麦克风{agentRunning ? '作为插话插入' : '发送'}</span>
+                </>
+              ) : voiceState === 'preparing' ? (
+                <span>正在准备麦克风…</span>
+              ) : voiceState === 'transcribing' ? (
+                <span>正在识别语音…</span>
+              ) : (
+                <span>{notice}</span>
+              )}
+            </div>
+          )}
+
+          {queuedSteers.length > 0 && (
+            <div className="computer-bar-steers">
+              <span className="computer-bar-steer-tag">待插入</span>
+              <span className="computer-bar-steer-text" title={queuedSteers.join(' / ')}>
+                {queuedSteers.join(' / ')}
+              </span>
+              <button
+                className="computer-bar-mini-close"
+                onClick={() => void clearQueuedSteers()}
+                title="取消待插入的插话"
+                aria-label="取消待插入的插话"
+              >
+                <Icon as={X} size={ICON_XS} />
+              </button>
+            </div>
+          )}
+
+          {turnError && (
+            <div className="computer-bar-error">
+              <span>{turnError}</span>
+              <button
+                className="computer-bar-mini-close"
+                onClick={() => setTurnError('')}
+                title="关闭错误提示"
+                aria-label="关闭错误提示"
+              >
+                <Icon as={X} size={ICON_XS} />
+              </button>
+            </div>
+          )}
+
+          {trimmedText && (
+            <div className="computer-bar-output-wrap">
+              <div className="computer-bar-output" ref={textBoxRef}>
+                {trimmedText}
+              </div>
+              {!agentRunning && (
+                <button
+                  className="computer-bar-mini-close"
+                  onClick={() => setStreamText('')}
+                  title="收起输出文字"
+                  aria-label="收起输出文字"
+                >
+                  <Icon as={X} size={ICON_XS} />
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {inputOpen && (
+        <div className="computer-bar-composer">
+          <textarea
+            ref={composerRef}
+            className="computer-bar-textarea"
+            rows={1}
+            value={draft}
+            placeholder={paused
+              ? '输入纠正指令…（Enter 发送，Esc 折叠）'
+              : agentRunning
+                ? '输入插话内容，将在下一步插入…（Enter 插入，Esc 折叠）'
+                : '告诉 Tachi 要做什么…（Enter 发送，Shift+Enter 换行，Esc 折叠）'}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return
+              if (e.key === 'Escape') {
+                e.preventDefault()
+                setInputOpen(false)
+                return
+              }
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault()
+                void submitDraft()
+              }
+            }}
+          />
+          <button
+            className="computer-bar-btn primary computer-bar-send"
+            disabled={!draft.trim()}
+            onClick={() => void submitDraft()}
+            title={paused ? '发送纠正' : agentRunning ? '作为插话插入' : '发送指令'}
+          >
+            <Icon as={Send} size={ICON_XS} />
+            <span>{paused ? '纠正' : agentRunning ? '插话' : '发送'}</span>
+          </button>
+        </div>
+      )}
+
+      {paused && editing ? (
+        <div className="computer-bar is-paused is-editing">
+          <span className="computer-bar-dot" aria-hidden="true" />
+          <input
+            ref={correctInputRef}
+            className="computer-bar-input"
+            value={note}
+            placeholder="告诉它哪里不对、该怎么改…"
+            disabled={!!busy}
+            onChange={(e) => setNote(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return
+              if (e.key === 'Enter') { e.preventDefault(); void sendCorrection() }
+              if (e.key === 'Escape') { e.preventDefault(); setEditing(false) }
+            }}
+          />
+          <div className="computer-bar-actions">
+            <button className="computer-bar-btn primary" disabled={!!busy || !note.trim()} onClick={() => void sendCorrection()}>发送</button>
+            <button className="computer-bar-btn" disabled={!!busy} onClick={() => setEditing(false)}>取消</button>
+          </div>
+        </div>
+      ) : (
+        <div className={barClass}>
+          <span className="computer-bar-dot" aria-hidden="true" />
+          <div className="computer-bar-text">{mainContent}</div>
+          <div className="computer-bar-actions">
+            {voiceBtn}
+            {inputToggleBtn}
+            {agentWaiting && (
+              <button
+                className="computer-bar-btn primary"
+                onClick={() => void ComputerService.RevealMainWindow()}
+                title="还原主窗口处理审批或提问"
+              >
+                打开窗口
+              </button>
+            )}
+            {modeBtn}
+            {st.active ? (
+              <>
+                {paused ? (
+                  <>
+                    <button className="computer-bar-btn" disabled={!!busy} onClick={() => setEditing(true)} title="插一句话纠正它">纠正</button>
+                    <button className="computer-bar-btn primary" disabled={!!busy} onClick={() => void act('Resume')}>继续</button>
+                  </>
+                ) : (
+                  <button className="computer-bar-btn" disabled={!!busy} onClick={() => void act('Pause')}>暂停</button>
+                )}
+                <button className="computer-bar-btn danger" disabled={!!busy} onClick={() => void act('Stop')}>停止</button>
+              </>
+            ) : agentRunning ? (
+              <button className="computer-bar-btn danger" disabled={!!busy} onClick={() => void act('StopTurn')}>停止</button>
+            ) : null}
+            {exitBtn}
+          </div>
+          {(st.active || st.lingering) && st.stopHotkey ? (
+            <span className="computer-bar-key" title="全局急停快捷键">{st.stopHotkey}</span>
+          ) : null}
+        </div>
+      )}
     </div>
   )
 }

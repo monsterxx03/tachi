@@ -240,6 +240,10 @@ type desktopApp struct {
 	// computerModeSession is the session currently in 「电脑模式」 ("" when off).
 	// Switching to another session automatically exits Computer Mode. Guarded by mu.
 	computerModeSession string
+	// computerModeAutoSkip records that enterComputerMode automatically enabled SkipApproval
+	// on computerModeSession (it was false beforehand), so exitComputerMode restores it to false.
+	// Guarded by mu.
+	computerModeAutoSkip bool
 
 	// mobile is the LAN interface the phone app connects to (mobile.go): the same
 	// conversations, a third screen. nil = the interface is off. It is replaced by

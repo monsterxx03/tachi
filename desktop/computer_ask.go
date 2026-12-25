@@ -18,6 +18,11 @@ import (
 // at ask time (never captured) for the same reason permissionHandler does: compaction moves
 // the conversation to a child session while the same agent keeps running, and a captured id
 // would park the card on a conversation nobody is looking at.
+//
+// 电脑模式下默认进入「无需审批」（SkipApproval=true）：只要是交互式回合且处于电脑模式 +
+// 无需审批，非红线软件直接放行（返回 AllowOnce，不写入永久白名单，用户手动切回需要审批后
+// 会立即重新弹问）；红线软件与暂停态在到达这里之前已经被 gate 拦截，无人值守的定时任务也
+// 过不了 askable(ctx) 和 isComputerModeSession。
 func (d *desktopApp) computerApprover(sm *session.Manager) agent.ComputerApprover {
 	return func(ctx context.Context, toolName, toolID, app, preview string) (agent.ComputerApproval, error) {
 		id := ""
@@ -25,6 +30,9 @@ func (d *desktopApp) computerApprover(sm *session.Manager) agent.ComputerApprove
 			if cur := sm.Current(); cur != nil {
 				id = cur.ID
 			}
+		}
+		if askable(ctx) && d.isComputerModeSession(id) && d.skipApprovalFor(id) {
+			return agent.ComputerAllowOnce, nil
 		}
 		return d.askComputerApp(ctx, id, toolName, toolID, app, preview)
 	}

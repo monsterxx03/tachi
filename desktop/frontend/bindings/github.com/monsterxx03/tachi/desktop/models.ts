@@ -175,7 +175,8 @@ export interface CommandVO {
 }
 
 /**
- * ComputerBarStateVO 是状态浮条要画的一帧：正在操作谁、哪一步、是否被暂停，以及急停键。
+ * ComputerBarStateVO 是状态浮条要画的一帧：正在操作谁、哪一步、是否被暂停，以及急停键、
+ * 语音输入状态、当前会话的 agent 运行态与待插入 steer 队列。
  */
 export interface ComputerBarStateVO {
     "mode": boolean;
@@ -190,6 +191,15 @@ export interface ComputerBarStateVO {
     "canBackground": boolean;
     "backgroundMode": boolean;
     "onVirtualDisplay": boolean;
+    "sessionId": string;
+    "agentRunning": boolean;
+    "agentStatus": string;
+    "agentDetail": string;
+    "agentWaiting": string;
+    "queuedSteers": string[] | null;
+    "voiceAvailable": boolean;
+    "voiceState": string;
+    "voiceHotkey": string;
 }
 
 /**

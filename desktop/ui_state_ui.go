@@ -57,6 +57,14 @@ type windowHost struct {
 	// transcription for hundreds of milliseconds, neither of which may wait behind the app lock.
 	voice voiceInput
 
+	// computerBar holds the floating computer-mode bar window controller (computer_bar.go).
+	computerBar *computerUI
+
+	// computerVoiceHotkeyMu guards the dynamic Cmd+Shift+M global shortcut registered while
+	// Computer Mode is active (computer_voice_hotkey_ui.go).
+	computerVoiceHotkeyMu sync.Mutex
+	computerVoiceHotkeyOn bool
+
 	// badgeLink is the link server of the connection that is up right now (nil when the
 	// device is away). It exists for the one message that has to be written from
 	// OUTSIDE the link's own goroutine: the voice receipt, which is produced after

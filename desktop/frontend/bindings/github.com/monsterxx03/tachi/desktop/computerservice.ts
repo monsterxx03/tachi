@@ -14,6 +14,13 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 // @ts-ignore: Unused imports
 import * as $models from "./models.js";
 
+/**
+ * ClearQueuedSteers drops any pending computer-bar steers waiting for the next steer point.
+ */
+export function ClearQueuedSteers(): $CancellablePromise<void> {
+    return $Call.ByID(1784542790);
+}
+
 export function Correct(text: string): $CancellablePromise<void> {
     return $Call.ByID(3412456194, text);
 }
@@ -35,12 +42,45 @@ export function ExitMode(): $CancellablePromise<void> {
     return $Call.ByID(2700095655);
 }
 
+/**
+ * FocusBar gives the non-activating floating bar panel key focus for typing without restoring
+ * or activating Tachi's main window.
+ */
+export function FocusBar(): $CancellablePromise<void> {
+    return $Call.ByID(770309321);
+}
+
 export function Pause(): $CancellablePromise<void> {
     return $Call.ByID(2722470654);
 }
 
+/**
+ * ResizeBar adjusts the floating bar window height (anchored at the bottom of the screen) so
+ * the live text feed and collapsible input box fit without clipping.
+ */
+export function ResizeBar(height: number): $CancellablePromise<void> {
+    return $Call.ByID(476954809, height);
+}
+
 export function Resume(): $CancellablePromise<void> {
     return $Call.ByID(4269603879);
+}
+
+/**
+ * RevealMainWindow un-minimises and brings Tachi's main window to the front (e.g. to answer
+ * a permission or question card).
+ */
+export function RevealMainWindow(): $CancellablePromise<void> {
+    return $Call.ByID(2474142768);
+}
+
+/**
+ * Send submits text typed into the floating bar's collapsible input box: starts a turn when
+ * idle, queues a steer (without interrupting the current tool) when running, or corrects a
+ * paused/handoff computer operation.
+ */
+export function Send(text: string): $CancellablePromise<string> {
+    return $Call.ByID(3632462442, text);
 }
 
 export function State(): $CancellablePromise<$models.ComputerBarStateVO> {
@@ -49,6 +89,13 @@ export function State(): $CancellablePromise<$models.ComputerBarStateVO> {
 
 export function Stop(): $CancellablePromise<void> {
     return $Call.ByID(311097340);
+}
+
+/**
+ * StopTurn stops both any active computer action and the computer-mode session's running turn.
+ */
+export function StopTurn(): $CancellablePromise<void> {
+    return $Call.ByID(428150435);
 }
 
 /**
@@ -67,6 +114,14 @@ export function SwitchToBackground(): $CancellablePromise<void> {
  */
 export function SwitchToForeground(): $CancellablePromise<void> {
     return $Call.ByID(2341203220);
+}
+
+/**
+ * ToggleVoiceInput starts or stops voice input routed directly to the computer-mode session
+ * (as a steer when running, or a new turn when idle).
+ */
+export function ToggleVoiceInput(): $CancellablePromise<void> {
+    return $Call.ByID(2706036558);
 }
 
 /**
