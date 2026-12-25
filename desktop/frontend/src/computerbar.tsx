@@ -335,6 +335,29 @@ export default function ComputerBar() {
     if (el) el.scrollTop = el.scrollHeight
   }, [streamText])
 
+  // Esc 在浮条上按层级收起：先收起纠正框 / 文字输入框；空闲时干净退出电脑模式并还原主窗口；
+  // 执行或暂停中拦截掉，防止 AppKit NSPanel 默认把浮条窗口关掉。
+  useEffect(() => {
+    if (!visible) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.isComposing) return
+      e.preventDefault()
+      if (editing) {
+        setEditing(false)
+        return
+      }
+      if (inputOpen) {
+        setInputOpen(false)
+        return
+      }
+      if (st?.mode && !st.active && !st.paused && !agentRunning) {
+        void ComputerService.ExitMode().catch(() => {})
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [visible, editing, inputOpen, st?.mode, st?.active, st?.paused, agentRunning])
+
   // 瞬时提示几秒后自动消退。
   useEffect(() => {
     if (!notice) return

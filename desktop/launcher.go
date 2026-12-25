@@ -275,18 +275,19 @@ func (l *launcher) install(app *application.App) {
 	l.loadUsage()
 
 	window := app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Name:             launcherWindowName,
-		Title:            "Tachi 启动器",
-		Width:            launcherWindowWidth,
-		Height:           launcherWindowHeight,
-		MinHeight:        launcherWindowMinHeight,
-		Frameless:        true,
-		DisableResize:    true,
-		AlwaysOnTop:      true,
-		Hidden:           true,
-		BackgroundType:   application.BackgroundTypeTransparent,
-		BackgroundColour: windowBgDark,
-		URL:              launcherURL,
+		Name:              launcherWindowName,
+		Title:             "Tachi 启动器",
+		Width:             launcherWindowWidth,
+		Height:            launcherWindowHeight,
+		MinHeight:         launcherWindowMinHeight,
+		Frameless:         true,
+		DisableResize:     true,
+		AlwaysOnTop:       true,
+		Hidden:            true,
+		IgnoreMouseEvents: true,
+		BackgroundType:    application.BackgroundTypeTransparent,
+		BackgroundColour:  windowBgDark,
+		URL:               launcherURL,
 		Mac: application.MacWindow{
 			TitleBar: application.MacTitleBarHidden,
 			// Dark, like the palette: a light system appearance would draw light scrollbars and
@@ -310,7 +311,15 @@ func (l *launcher) install(app *application.App) {
 
 	// Clicking anywhere else dismisses the panel, which is the same as Esc from the reader's side.
 	window.OnWindowEvent(events.Common.WindowLostFocus, func(*application.WindowEvent) {
-		window.Hide()
+		l.hide()
+	})
+	// Never let Esc (NSPanel cancelOperation:) or ⌘W destroy the reusable launcher panel before quit.
+	window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+		if l.desk != nil && l.desk.quitting.Load() {
+			return
+		}
+		l.hide()
+		e.Cancel()
 	})
 
 	l.registerHotkey()
@@ -356,6 +365,7 @@ func (l *launcher) show() {
 		return
 	}
 	l.place()
+	l.window.SetIgnoreMouseEvents(false)
 	l.window.Show()
 	l.window.Focus()
 	l.app.Event.Emit(launcherOpenEventName, "")
@@ -366,6 +376,7 @@ func (l *launcher) show() {
 
 func (l *launcher) hide() {
 	if l.window != nil {
+		l.window.SetIgnoreMouseEvents(true)
 		l.window.Hide()
 	}
 }

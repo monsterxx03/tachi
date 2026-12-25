@@ -102,6 +102,7 @@ func (u *computerUI) install(app *application.App, desk *desktopApp) {
 		DisableResize:         true,
 		AlwaysOnTop:           true,
 		Hidden:                true,
+		IgnoreMouseEvents:     true,
 		MinimiseButtonState:   application.ButtonDisabled,
 		MaximiseButtonState:   application.ButtonDisabled,
 		FullscreenButtonState: application.ButtonDisabled,
@@ -124,6 +125,18 @@ func (u *computerUI) install(app *application.App, desk *desktopApp) {
 	})
 	u.bar.OnWindowEvent(events.Common.WindowDidMove, func(*application.WindowEvent) {
 		u.notifyMoved()
+	})
+	// NSPanel 的默认 Esc（cancelOperation: → performClose:）和 ⌘W 会触发 WindowClosing，
+	// Wails 的默认监听会直接销毁窗口（之后 Show 永久失效）。非应用退出时一律取消销毁：
+	// 空闲时顺势干净退出电脑模式（隐藏浮条并还原主窗口），执行中则保持浮条可见。
+	u.bar.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+		if desk != nil && desk.quitting.Load() {
+			return
+		}
+		e.Cancel()
+		if desk != nil && u.canExitModeOnClose(computer.CurrentState()) {
+			go desk.exitComputerMode()
+		}
 	})
 	// 点击前的高亮圈（cue）：一个永远忽略鼠标的透明小窗，只在提示的那 240ms 出现。
 	u.cue = app.Window.NewWithOptions(application.WebviewWindowOptions{
@@ -150,6 +163,13 @@ func (u *computerUI) install(app *application.App, desk *desktopApp) {
 			CollectionBehavior: application.MacWindowCollectionBehaviorCanJoinAllSpaces |
 				application.MacWindowCollectionBehaviorFullScreenAuxiliary,
 		},
+	})
+	u.cue.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+		if desk != nil && desk.quitting.Load() {
+			return
+		}
+		u.cue.Hide()
+		e.Cancel()
 	})
 
 	computer.SetObserver(u.observe)
@@ -224,6 +244,7 @@ func (u *computerUI) apply(st computer.State) {
 		if u.viewPanelActive() {
 			if u.shown {
 				u.syncMovedLocked()
+				u.bar.SetIgnoreMouseEvents(true)
 				u.bar.Hide()
 				u.shown = false
 				u.requestedH = 0
@@ -241,8 +262,9 @@ func (u *computerUI) apply(st computer.State) {
 		u.inMode = st.Mode
 		u.wasPanelActive = false
 		w, h := u.effectiveBarSizeLocked(st)
-		if !u.shown {
+		if !u.shown || !u.bar.IsVisible() {
 			u.placeSize(w, h)
+			u.bar.SetIgnoreMouseEvents(false)
 			u.bar.Show()
 			u.shown = true
 		} else if u.barW != w || u.barH != h {
@@ -264,10 +286,21 @@ func (u *computerUI) apply(st computer.State) {
 	u.requestedH = 0
 	if u.shown {
 		u.syncMovedLocked()
+		u.bar.SetIgnoreMouseEvents(true)
 		u.bar.Hide()
 		u.shown = false
 	}
 	u.restore()
+}
+
+func (u *computerUI) canExitModeOnClose(st computer.State) bool {
+	if !st.Mode || st.Active || st.Paused {
+		return false
+	}
+	if u.desk != nil && u.desk.computerBarSessionRunning() {
+		return false
+	}
+	return true
 }
 
 func (u *computerUI) applyResize() {
@@ -413,8 +446,12 @@ func (u *computerUI) resizeHeight(h int) {
 // focusBar gives the non-activating floating bar panel key focus (so the user can type into
 // the expanded input box without un-minimising or activating the main Tachi window).
 func (u *computerUI) focusBar() {
-	if u.bar != nil {
-		u.bar.Focus()
+	u.mu.Lock()
+	visible := u.shown
+	bar := u.bar
+	u.mu.Unlock()
+	if visible && bar != nil {
+		bar.Focus()
 	}
 }
 

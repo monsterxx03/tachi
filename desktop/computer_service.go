@@ -246,6 +246,23 @@ func (d *desktopApp) computerBarSessionID() string {
 	return sid
 }
 
+func (d *desktopApp) computerBarSessionRunning() bool {
+	if d == nil {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	sid := d.computerModeSession
+	if sid == "" {
+		sid = d.activeID
+	}
+	if sid == "" {
+		return false
+	}
+	r := d.ownerOfLocked(sid)
+	return r != nil && r.running
+}
+
 // submitComputerBarMessage routes text from the floating bar (voice or expanded input box):
 //   - while paused / handoff: hands it to computer.Correct so the blocked tool wakes up;
 //   - while a turn is running: delivers immediately if parked at a steer point, otherwise

@@ -344,3 +344,35 @@ func TestComputerBarStaleSaveTimerDoesNotOverwriteReset(t *testing.T) {
 		t.Fatalf("stale save timer overwrote reset: got %+v", got)
 	}
 }
+
+func TestComputerBarCanExitModeOnClose(t *testing.T) {
+	d := newTestApp()
+	d.enterComputerMode("s1")
+	t.Cleanup(func() { d.exitComputerMode() })
+
+	u := newComputerUI()
+	u.desk = d
+
+	// Idle in Computer Mode: Esc / close may exit Computer Mode cleanly.
+	if !u.canExitModeOnClose(computer.State{Mode: true}) {
+		t.Fatal("idle computer mode should allow exiting on close")
+	}
+	// Not in Computer Mode: nothing to exit.
+	if u.canExitModeOnClose(computer.State{Mode: false, Lingering: true}) {
+		t.Fatal("non-computer-mode lingering bar should not trigger exit")
+	}
+	// Active or paused computer operation: keep bar visible.
+	if u.canExitModeOnClose(computer.State{Mode: true, Active: true}) {
+		t.Fatal("active operation must not exit on Esc")
+	}
+	if u.canExitModeOnClose(computer.State{Mode: true, Paused: true}) {
+		t.Fatal("paused operation must not exit on Esc")
+	}
+	// Running LLM turn in the computer-mode session: keep bar visible.
+	d.mu.Lock()
+	d.getRun("s1").running = true
+	d.mu.Unlock()
+	if u.canExitModeOnClose(computer.State{Mode: true}) {
+		t.Fatal("running agent turn must not exit on Esc")
+	}
+}
