@@ -122,17 +122,19 @@ type AIAgent struct {
 	hooksInjected bool
 
 	// ⏳ 暂留（待后续步骤迁移）
-	activeSkills          map[string]bool
-	deferredToolReminder  *systemreminder.DeferredToolReminder
-	skillListReminder     *systemreminder.SkillListReminder
-	peersReminder         *systemreminder.PeersReminder
-	runningTasksReminder  *systemreminder.RunningTasksReminder
-	browserStateReminder  *systemreminder.BrowserStateReminder
-	userTerminalsReminder *systemreminder.UserTerminalsReminder
-	lastOneoffPath        atomic.Pointer[string] // 由 run goroutine 写、前端并发读（oneoff 侧车路径）
-	mcpInitErrors         []error
-	mcpOwned              bool       // Configure 前由 Config.MCPManager==nil 设定；Close 据此决定是否销毁
-	mcpSwitchMu           sync.Mutex // 串行化 MCP profile 切换（TryLock：并发切换直接失败）
+	activeSkills           map[string]bool
+	deferredToolReminder   *systemreminder.DeferredToolReminder
+	skillListReminder      *systemreminder.SkillListReminder
+	peersReminder          *systemreminder.PeersReminder
+	runningTasksReminder   *systemreminder.RunningTasksReminder
+	browserStateReminder   *systemreminder.BrowserStateReminder
+	userTerminalsReminder  *systemreminder.UserTerminalsReminder
+	projectContextReminder systemreminder.ProjectContextReminder
+	gitReminder            systemreminder.GitReminder
+	lastOneoffPath         atomic.Pointer[string] // 由 run goroutine 写、前端并发读（oneoff 侧车路径）
+	mcpInitErrors          []error
+	mcpOwned               bool       // Configure 前由 Config.MCPManager==nil 设定；Close 据此决定是否销毁
+	mcpSwitchMu            sync.Mutex // 串行化 MCP profile 切换（TryLock：并发切换直接失败）
 
 	// deferredMu 保护 deferredToolReminder 的惰性创建与注册。MCP 工具的
 	// 出现路径不止一条、且分属不同 goroutine（agent loop 的刷新回调、
@@ -888,6 +890,8 @@ func (a *AIAgent) resetRemindersForNewSession() {
 	if a.userTerminalsReminder != nil {
 		a.userTerminalsReminder.Reset()
 	}
+	a.projectContextReminder.Reset()
+	a.gitReminder.Reset()
 }
 
 // GetTool retrieves a tool from the agent's registry by name.

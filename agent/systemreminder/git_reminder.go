@@ -21,13 +21,42 @@ import (
 // list's dirty flag). A nil Enabled means always on — the config's own default.
 type GitReminder struct {
 	Enabled func() bool
+	// EnabledCtx, when set, suppresses injection on runs where git state is
+	// irrelevant (e.g. Computer Mode). If suppressed on the conversation's first
+	// message, NewGitReminder defers delivery until the first enabled user turn.
+	EnabledCtx func(context.Context) bool
+
+	deferred *deferredFirstState
+}
+
+// NewGitReminder creates a GitReminder with config toggle, per-run gate, and
+// deferred-first-message tracking.
+func NewGitReminder(enabled func() bool, enabledCtx func(context.Context) bool) GitReminder {
+	return GitReminder{
+		Enabled:    enabled,
+		EnabledCtx: enabledCtx,
+		deferred:   &deferredFirstState{},
+	}
+}
+
+// Reset clears any pending deferred delivery when a new session starts.
+func (r GitReminder) Reset() {
+	r.deferred.clear()
 }
 
 func (r GitReminder) Generate(ctx context.Context, rctx Context) []string {
 	if r.Enabled != nil && !r.Enabled() {
 		return nil
 	}
-	if !rctx.IsFirstMessage {
+	if r.EnabledCtx != nil && !r.EnabledCtx(ctx) {
+		if rctx.IsFirstMessage {
+			r.deferred.markPending()
+		}
+		return nil
+	}
+	if rctx.IsFirstMessage {
+		r.deferred.clear()
+	} else if rctx.IsToolResult || rctx.IsOneOff || !r.deferred.consume() {
 		return nil
 	}
 	// The session's tree, not the process's (see workDir): a desktop process hosts

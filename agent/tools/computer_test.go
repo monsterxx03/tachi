@@ -51,6 +51,61 @@ func TestFormatComputerWindowsRespectsConfiguredDeny(t *testing.T) {
 	}
 }
 
+func TestFormatComputerWindowsMarksFrontmostAndTopmost(t *testing.T) {
+	wins := []computer.Window{
+		{ID: 10, App: "Ghostty", Bundle: "com.mitchellh.ghostty", Title: "~/repos/tachi", PID: 100, Layer: 0, OnScreen: true},
+		{ID: 20, App: "Chrome", Bundle: "com.google.Chrome", Title: "Docs", PID: 200, Layer: 0, OnScreen: true},
+		{ID: 21, App: "Chrome", Bundle: "com.google.Chrome", Title: "Other", PID: 200, Layer: 0, OnScreen: true},
+	}
+
+	// Matching frontmost PID marks only the topmost window of that app.
+	outFront := formatComputerWindowsWithFrontmost(wins, nil, 200)
+	if !strings.Contains(outFront, "ordered front-to-back") {
+		t.Errorf("expected front-to-back ordering note:\n%s", outFront)
+	}
+	if !strings.Contains(outFront, `window_id=20  app="Chrome"  bundle=com.google.Chrome  title="Docs"  pid=200  bounds=0,0 0x0  [frontmost]`) {
+		t.Errorf("expected window 20 marked [frontmost]:\n%s", outFront)
+	}
+	if strings.Contains(outFront, `title="Other"  pid=200  bounds=0,0 0x0  [frontmost]`) {
+		t.Errorf("only the first window of the frontmost app should be marked:\n%s", outFront)
+	}
+	if strings.Contains(outFront, "[topmost]") {
+		t.Errorf("should not emit [topmost] when [frontmost] matched:\n%s", outFront)
+	}
+
+	// When the frontmost process has no listed layer-0 window (e.g. floating bar has focus),
+	// mark the first listed window in z-order as [topmost].
+	outTop := formatComputerWindowsWithFrontmost(wins, nil, 999)
+	if !strings.Contains(outTop, `window_id=10  app="Ghostty"  bundle=com.mitchellh.ghostty  title="~/repos/tachi"  pid=100  bounds=0,0 0x0  [topmost]`) {
+		t.Errorf("expected window 10 marked [topmost]:\n%s", outTop)
+	}
+	if strings.Contains(outTop, "[frontmost]") {
+		t.Errorf("unexpected [frontmost] when PID did not match:\n%s", outTop)
+	}
+}
+
+func TestClampAndFormatFixedWait(t *testing.T) {
+	if actual, clamped := clampFixedWait(0); actual != 0.3 || clamped {
+		t.Errorf("zero wait = (%v, %v), want (0.3, false)", actual, clamped)
+	}
+	if actual, clamped := clampFixedWait(4.5); actual != 4.5 || clamped {
+		t.Errorf("normal wait = (%v, %v), want (4.5, false)", actual, clamped)
+	}
+	if got := formatFixedWaitResult(4.5, 4.5, false); got != "waited 4.5s" {
+		t.Errorf("unclamped msg = %q", got)
+	}
+	actual, clamped := clampFixedWait(25)
+	if actual != 10 || !clamped {
+		t.Fatalf("over-cap wait = (%v, %v), want (10, true)", actual, clamped)
+	}
+	got := formatFixedWaitResult(25, actual, clamped)
+	for _, want := range []string{"waited 10.0s", "capped from 25.0s", "until_change=true", "30s"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("clamped wait msg %q missing %q", got, want)
+		}
+	}
+}
+
 func TestFormatComputerTree(t *testing.T) {
 	yes := true
 	win := computer.Window{ID: 7, App: "Notes", Bundle: "com.apple.Notes", Title: "Doc",

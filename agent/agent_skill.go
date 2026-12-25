@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/monsterxx03/tachi/agent/skill"
@@ -82,6 +83,9 @@ func (a *AIAgent) initSkills() {
 	a.registerSkillTools()
 	if a.skillListReminder == nil {
 		a.skillListReminder = systemreminder.NewSkillListReminder(a.Config.SkillStore)
+		a.skillListReminder.EnabledCtx = func(ctx context.Context) bool {
+			return toolViewFrom(ctx).admits(tools.ToolNameSkill)
+		}
 	}
 }
 

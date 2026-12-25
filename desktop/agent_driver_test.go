@@ -97,6 +97,42 @@ func TestSystemPromptForWithoutWorkspace(t *testing.T) {
 	}
 }
 
+func TestSystemPromptForComputerModeSwitchesAndCachesSeparately(t *testing.T) {
+	d := newTestApp()
+	d.cfg = &config.Config{Language: "zh-CN"}
+	sid := "sess-cm-prompt"
+
+	normal := d.systemPromptFor(sid)
+	if !strings.Contains(normal, "## Diagramming") {
+		t.Fatalf("normal desktop prompt should include Mermaid guidance")
+	}
+	if !strings.Contains(normal, "ask the user which directory") {
+		t.Fatalf("normal prompt without workspace should mention picking a directory")
+	}
+
+	d.enterComputerMode(sid)
+	t.Cleanup(func() { d.exitComputerMode() })
+
+	cm := d.systemPromptFor(sid)
+	if strings.Contains(cm, "## Diagramming") {
+		t.Errorf("computer mode prompt must omit Mermaid guidance")
+	}
+	if strings.Contains(cm, "ask the user which directory") {
+		t.Errorf("computer mode prompt must not ask for a working directory")
+	}
+	if !strings.Contains(cm, "desktop assistant operating the user's Mac") {
+		t.Errorf("computer mode prompt missing desktop-assistant identity")
+	}
+	if len(d.promptCache) != 2 {
+		t.Errorf("expected normal and computer mode prompts cached under separate keys, got %d", len(d.promptCache))
+	}
+
+	d.exitComputerMode()
+	if back := d.systemPromptFor(sid); back != normal {
+		t.Errorf("exiting computer mode should return to the normal desktop prompt")
+	}
+}
+
 // writeSkillFixture drops one valid SKILL.md at dir/<name>/SKILL.md. The frontmatter
 // name is what the store validates and the description is what the catalog reminder
 // shows, so both are real rather than placeholders.

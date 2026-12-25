@@ -239,6 +239,13 @@ func (v *toolView) admitsMCP() bool {
 	return v.mcp
 }
 
+// isComputerMode reports whether this run is a Computer Mode turn (carries the
+// run-scoped ComputerAct extra tool). Used to suppress repository/coding reminders
+// and synchronous memory recall during desktop GUI operation.
+func (v *toolView) isComputerMode() bool {
+	return v != nil && v.extra != nil && v.extra.GetTool(tools.ToolNameComputerAct) != nil
+}
+
 // WithMCPTools admits this agent's MCP tools into a restricted run: the deferred
 // tools of the pool, and the search tool that loads them.
 //

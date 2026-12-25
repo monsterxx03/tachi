@@ -350,7 +350,8 @@ func (d *desktopApp) launchTurn(
 			agent.WithExtraTools(tools.NewSendFileTool()),
 			agent.WithDisplayUserMessage(rawText),
 		}
-		if d.isComputerModeSession(id) {
+		computerMode := d.isComputerModeSession(id)
+		if computerMode {
 			// 「电脑模式」：只给电脑操作全套 + 基础文件读写/发文件/提问/通知，屏蔽内置浏览器、
 			// 命令行、网页检索、写代码工具、MCP、定时与跨机委派，避免工具打架。
 			var denyApps []string
@@ -391,7 +392,7 @@ func (d *desktopApp) launchTurn(
 		if len(pendingImages) > 0 {
 			ropts = append(ropts, agent.WithPendingImages(pendingImages))
 		}
-		ch := r.agent.RunConversationStream(ctx, history, text, d.systemPromptFor(id), llm.ChatOptions{
+		ch := r.agent.RunConversationStream(ctx, history, text, d.systemPromptForMode(id, computerMode), llm.ChatOptions{
 			MaxTokens: d.config().MaxTokens,
 		}, ropts...)
 		for ev := range ch {

@@ -17,9 +17,17 @@ import (
 // reminds the LLM to update step statuses using SavePlan as work progresses.
 // It only fires when incomplete plan files exist (plans with at least one
 // step not yet marked "completed").
-type PlanTrackingReminder struct{}
+type PlanTrackingReminder struct {
+	// EnabledCtx, when set, is checked with the turn's context so runs whose
+	// toolView hides SavePlan (e.g. Computer Mode) do not nudge the model to
+	// call an unavailable tool.
+	EnabledCtx func(context.Context) bool
+}
 
 func (r PlanTrackingReminder) Generate(ctx context.Context, rctx Context) []string {
+	if r.EnabledCtx != nil && !r.EnabledCtx(ctx) {
+		return nil
+	}
 	// Prefer LogicalConversation so active plans survive compaction into a child
 	// session; fall back to SessionID for pre-migration plans or callers that
 	// only populate SessionID.

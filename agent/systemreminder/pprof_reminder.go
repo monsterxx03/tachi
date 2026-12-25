@@ -16,15 +16,22 @@ type PprofReminder struct {
 	Enabled bool
 	Port    int
 	PID     int
+	// EnabledCtx, when set, gates emission on the turn's context so runs whose
+	// toolView hides Bash (e.g. Computer Mode) stay silent without consuming the
+	// one-shot flag.
+	EnabledCtx func(context.Context) bool
 
 	mu   sync.Mutex
 	sent bool
 }
 
-// Generate returns the pprof hint on the first call per instance, and nothing
-// afterwards — one shot, so the port + PID aren't repeated on every message.
-func (r *PprofReminder) Generate(_ context.Context, _ Context) []string {
+// Generate returns the pprof hint on the first eligible call per instance, and
+// nothing afterwards — one shot, so the port + PID aren't repeated on every message.
+func (r *PprofReminder) Generate(ctx context.Context, _ Context) []string {
 	if !r.Enabled || r.Port == 0 {
+		return nil
+	}
+	if r.EnabledCtx != nil && !r.EnabledCtx(ctx) {
 		return nil
 	}
 	r.mu.Lock()

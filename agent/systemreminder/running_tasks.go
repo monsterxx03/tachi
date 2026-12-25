@@ -33,6 +33,10 @@ type RunningTaskProvider interface {
 // handle it cannot use; its completion is reported like any other task's.
 type RunningTasksReminder struct {
 	Provider RunningTaskProvider
+	// EnabledCtx, when set, is checked with the turn's context so runs whose
+	// toolView hides Bash (e.g. Computer Mode) do not tell the model to call
+	// Bash(wait_name/stop_name).
+	EnabledCtx func(context.Context) bool
 
 	mu sync.Mutex
 	// last is what each conversation was last told, so an unchanged set stays
@@ -49,8 +53,11 @@ func (r *RunningTasksReminder) Reset() {
 	r.mu.Unlock()
 }
 
-func (r *RunningTasksReminder) Generate(_ context.Context, rctx Context) []string {
+func (r *RunningTasksReminder) Generate(ctx context.Context, rctx Context) []string {
 	if r.Provider == nil {
+		return nil
+	}
+	if r.EnabledCtx != nil && !r.EnabledCtx(ctx) {
 		return nil
 	}
 	tasks := r.Provider.RunningTasks(rctx.LogicalConversation)

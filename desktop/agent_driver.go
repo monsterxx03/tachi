@@ -73,9 +73,10 @@ const systemPromptCacheMax = 64
 // miss and a change are the same event. roots is the joined filtered root set
 // (order-sensitive: reordering the list is a different prompt).
 type promptKey struct {
-	cwd   string
-	id    string
-	roots string
+	cwd          string
+	id           string
+	roots        string
+	computerMode bool
 }
 
 // systemPromptFor returns the system prompt to send for session id, built from
@@ -105,6 +106,10 @@ type promptKey struct {
 // (and a zoomable overlay for them). A session with no workspace yet is passed
 // through as an explicit state (WithoutWorkingDir), never as the process cwd.
 func (d *desktopApp) systemPromptFor(id string) string {
+	return d.systemPromptForMode(id, d.isComputerModeSession(id))
+}
+
+func (d *desktopApp) systemPromptForMode(id string, computerMode bool) string {
 	cfg := d.config()
 	if cfg == nil {
 		return ""
@@ -116,11 +121,16 @@ func (d *desktopApp) systemPromptFor(id string) string {
 	// the empty string into a statement instead of "go find a project root".
 	cwd := d.sessionWorkDir(id)
 	roots := d.promptRoots(id)
-	opts := []agent.PromptOption{agent.WithFrontendCapabilities(agent.MermaidCapabilityPrompt)}
+	var opts []agent.PromptOption
+	if computerMode {
+		opts = append(opts, agent.WithComputerMode())
+	} else {
+		opts = append(opts, agent.WithFrontendCapabilities(agent.MermaidCapabilityPrompt))
+	}
 	if cwd == "" {
 		opts = append(opts, agent.WithoutWorkingDir())
 	}
-	key := promptKey{cwd: cwd, id: id, roots: strings.Join(roots, "\x00")}
+	key := promptKey{cwd: cwd, id: id, roots: strings.Join(roots, "\x00"), computerMode: computerMode}
 
 	d.promptMu.Lock()
 	cached, ok := d.promptCache[key]

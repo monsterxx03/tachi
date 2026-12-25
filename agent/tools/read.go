@@ -73,7 +73,7 @@ func (t *ReadTool) Name() string { return ToolNameRead }
 func (t *ReadTool) Description() string {
 	return "Read a text file (or load an image file — png, jpg, gif, webp — for vision-capable models). " +
 		"Use offset and limit to page through large files (truncated reads include a continuation hint). " +
-		"Prefer this over " + ToolNameBash + " cat for single-file reads; use " + ToolNameGlob + " or " + ToolNameBash + " ls for directories."
+		"Prefer this over " + ToolNameBash + " cat for single-file reads; when " + ToolNameGlob + " or " + ToolNameBash + " is available, use them to list directories."
 }
 func (t *ReadTool) Properties() map[string]PropertySchema {
 	return map[string]PropertySchema{

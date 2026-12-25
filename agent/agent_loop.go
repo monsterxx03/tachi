@@ -1670,7 +1670,7 @@ func (a *AIAgent) buildReminderContext(ctx context.Context, isFirstMessage bool,
 		Now:             time.Now(),
 		LastMessageDate: a.conv.messageDate(),
 		IsToolResult:    isToolResult,
-		SkipRecall:      a.Config.Memory != nil && a.Config.Memory.SkipRecall,
+		SkipRecall:      (a.Config.Memory != nil && a.Config.Memory.SkipRecall) || toolViewFrom(ctx).isComputerMode(),
 		SessionID:       a.sessionID(),
 		Logger:          a.Config.Logger,
 	}

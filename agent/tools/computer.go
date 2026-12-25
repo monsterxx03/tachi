@@ -39,6 +39,8 @@ const (
 	computerTreeMaxChars = 12000
 	// computerLabelMaxRunes 是一个标签/正文被折叠成一行之后的上限。
 	computerLabelMaxRunes = 100
+	// computerWaitFixedMaxSeconds 是固定秒数 wait 的上限；更长等待应改用 until_change。
+	computerWaitFixedMaxSeconds = 10
 	// computerWaitChangeDefaultSeconds / MaxSeconds 是 wait until_change 的超时：
 	// 不写 seconds 时的默认值，和写多了的封顶。
 	computerWaitChangeDefaultSeconds = 10
@@ -55,7 +57,7 @@ type ComputerListWindowsTool struct {
 
 func (t ComputerListWindowsTool) Name() string { return ToolNameComputerListWindows }
 func (t ComputerListWindowsTool) Description() string {
-	return "List the application windows currently on screen on this Mac (macOS desktop): one line per window with window_id, app, bundle, title, pid and screen bounds (points). " +
+	return "List the application windows currently on screen on this Mac (macOS desktop), ordered front-to-back: one line per window with window_id, app, bundle, title, pid and screen bounds (points), with the active/topmost window marked [frontmost] or [topmost]. " +
 		"An app may have several windows with identical bounds (main window plus popups/panels) — pick by title. " +
 		"Use a window_id with ComputerSnapshot to read or screenshot it, or with ComputerAct to operate it. " +
 		computerUntrustedBrief
@@ -72,14 +74,18 @@ func (t ComputerListWindowsTool) ExecuteContext(_ context.Context, _ string) (st
 		return "", err
 	}
 	computer.Touch(nil)
-	return formatComputerWindows(wins, t.DenyApps), nil
+	return formatComputerWindowsWithFrontmost(wins, t.DenyApps, computer.FrontmostPID()), nil
 }
 
 // formatComputerWindows renders the window list for the model: standard on-screen windows
 // (layer 0), with red-line apps dropped entirely.
 func formatComputerWindows(wins []computer.Window, denyApps []string) string {
-	var b strings.Builder
-	shown, hidden := 0, 0
+	return formatComputerWindowsWithFrontmost(wins, denyApps, 0)
+}
+
+func formatComputerWindowsWithFrontmost(wins []computer.Window, denyApps []string, frontmostPID int32) string {
+	visible := make([]computer.Window, 0, min(len(wins), computerListMaxWindows))
+	hidden := 0
 	for _, w := range wins {
 		if w.Layer != 0 || !w.OnScreen {
 			continue
@@ -88,20 +94,43 @@ func formatComputerWindows(wins []computer.Window, denyApps []string) string {
 			hidden++
 			continue
 		}
-		if shown >= computerListMaxWindows {
+		if len(visible) >= computerListMaxWindows {
 			hidden++
 			continue
 		}
-		shown++
-		fmt.Fprintf(&b, "window_id=%d  app=%q  bundle=%s  title=%q  pid=%d  bounds=%d,%d %dx%d\n",
-			w.ID, oneLine(w.App, computerLabelMaxRunes),
-			bundleOrUnknown(w.Bundle), oneLine(w.Title, computerLabelMaxRunes),
-			w.PID, int(w.X), int(w.Y), int(w.Width), int(w.Height))
+		visible = append(visible, w)
 	}
-	if shown == 0 {
+	if len(visible) == 0 {
 		return "No application windows are on screen."
 	}
-	head := fmt.Sprintf("%d window(s) on screen on the desktop.\n", shown)
+
+	// Mark the frontmost app's topmost listed window as [frontmost]; when the
+	// frontmost process has no layer-0 window here (e.g. Tachi's floating bar
+	// currently has focus), mark the first listed window in z-order as [topmost].
+	frontIdx := -1
+	if frontmostPID > 0 {
+		for i, w := range visible {
+			if w.PID == frontmostPID {
+				frontIdx = i
+				break
+			}
+		}
+	}
+
+	var b strings.Builder
+	for i, w := range visible {
+		tag := ""
+		if frontIdx >= 0 && i == frontIdx {
+			tag = "  [frontmost]"
+		} else if frontIdx < 0 && i == 0 {
+			tag = "  [topmost]"
+		}
+		fmt.Fprintf(&b, "window_id=%d  app=%q  bundle=%s  title=%q  pid=%d  bounds=%d,%d %dx%d%s\n",
+			w.ID, oneLine(w.App, computerLabelMaxRunes),
+			bundleOrUnknown(w.Bundle), oneLine(w.Title, computerLabelMaxRunes),
+			w.PID, int(w.X), int(w.Y), int(w.Width), int(w.Height), tag)
+	}
+	head := fmt.Sprintf("%d window(s) on screen on the desktop (ordered front-to-back).\n", len(visible))
 	if hidden > 0 {
 		// 不说是哪些、也不说是为什么——红线应用的窗口连名字都不该出现在这里。
 		head += fmt.Sprintf("(%d other window(s) are not listed: system chrome or protected apps.)\n", hidden)
@@ -127,7 +156,7 @@ func (t ComputerSnapshotTool) Description() string {
 	return "Inspect one on-screen window (macOS desktop), by window_id from ComputerListWindows. " +
 		"mode=tree (default) reads its accessibility tree: role, label, value, screen bounds and actions per control; operable controls carry a ref like [e1k4x9] that ComputerAct uses — a ref is derived from what the control looks like, so an unchanged control keeps the same ref across snapshots and a changed one gets a new ref. " +
 		"The first tree snapshot of a window is the whole tree; after that only the lines that changed since the last snapshot of this window are listed (unchanged nodes omitted) — pass full=true to force the whole tree. " +
-		"mode=screenshot attaches a JPEG/PNG scaled to the window's points (1 image pixel = 1 screen point, or scaled within the inline edge with exact ratio given) with the window's screen top-left; after a pointer action a red crosshair marks where the last action landed so you can calibrate if it missed. Prefer tree and take a screenshot only when needed. " +
+		"mode=screenshot attaches a JPEG/PNG scaled to the window's points (1 image pixel = 1 screen point, or scaled within the inline edge with exact ratio given) with the window's screen top-left; after a pointer action a red crosshair marks where the last action landed so you can calibrate if it missed. Prefer tree for standard native UI windows; for terminals, remote desktops, or canvas/game/visual-heavy apps (where accessibility trees truncate or omit visible output), use mode=screenshot directly. " +
 		computerUntrustedNote
 }
 func (t ComputerSnapshotTool) Properties() map[string]PropertySchema {
@@ -659,7 +688,7 @@ func (t ComputerActTool) Properties() map[string]PropertySchema {
 		},
 		"snapshot": {
 			Type:        "string",
-			Description: "Optional: after all actions succeed, wait for the UI to settle and append a ComputerSnapshot of this window in this mode to the result (recommended: one call = act + verify)",
+			Description: "Optional: after all actions succeed, wait for the UI to settle and append a ComputerSnapshot of this window in this mode to the result (recommended: one call = act + verify; use tree for standard controls, screenshot for terminals, remote desktops, or canvas/visual-heavy windows)",
 			Enum:        []string{"tree", "screenshot"},
 		},
 		"actions": {
@@ -936,18 +965,12 @@ func runComputerAction(ctx context.Context, win computer.Window, a computerActio
 			desc, err := actionWaitUntilChange(ctx, win, a)
 			return desc, nil, err
 		}
-		secs := a.Seconds
-		if secs <= 0 {
-			secs = 0.3
-		}
-		if secs > 10 {
-			secs = 10
-		}
+		secs, clamped := clampFixedWait(a.Seconds)
 		timer := time.NewTimer(time.Duration(secs * float64(time.Second)))
 		defer timer.Stop()
 		select {
 		case <-timer.C:
-			return fmt.Sprintf("waited %.1fs", secs), nil, nil
+			return formatFixedWaitResult(a.Seconds, secs, clamped), nil, nil
 		case <-ctx.Done():
 			return "", nil, ctx.Err()
 		}
@@ -962,6 +985,26 @@ func runComputerAction(ctx context.Context, win computer.Window, a computerActio
 	default:
 		return "", nil, fmt.Errorf("unknown action type %q (want click, press, drag, scroll, type, paste, key or wait)", a.Type)
 	}
+}
+
+// clampFixedWait normalizes a fixed wait duration to [0.3s, computerWaitFixedMaxSeconds]
+// and reports whether a caller-requested duration exceeded the cap.
+func clampFixedWait(requested float64) (actual float64, clamped bool) {
+	if requested <= 0 {
+		return 0.3, false
+	}
+	if requested > computerWaitFixedMaxSeconds {
+		return computerWaitFixedMaxSeconds, true
+	}
+	return requested, false
+}
+
+func formatFixedWaitResult(requested, actual float64, clamped bool) string {
+	if clamped {
+		return fmt.Sprintf("waited %.1fs (capped from %.1fs; fixed wait max is %ds — use wait with until_change=true for up to %ds)",
+			actual, requested, computerWaitFixedMaxSeconds, computerWaitChangeMaxSeconds)
+	}
+	return fmt.Sprintf("waited %.1fs", actual)
 }
 
 // actionWaitUntilChange 等窗口的界面真的变了就返回，而不是猜一个「等几秒」：下棋那条

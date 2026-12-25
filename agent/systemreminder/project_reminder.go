@@ -4,7 +4,48 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sync"
 )
+
+// deferredFirstState remembers that a first-message-only reminder was suppressed
+// by EnabledCtx on the conversation's first message (for example, a new session
+// that started in Computer Mode), so it still fires once on the first later user
+// turn where EnabledCtx allows it.
+type deferredFirstState struct {
+	mu      sync.Mutex
+	pending bool
+}
+
+func (s *deferredFirstState) markPending() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.pending = true
+	s.mu.Unlock()
+}
+
+func (s *deferredFirstState) clear() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.pending = false
+	s.mu.Unlock()
+}
+
+func (s *deferredFirstState) consume() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.pending {
+		return false
+	}
+	s.pending = false
+	return true
+}
 
 // projectContextRules is the standing contract that rides WITH every injected
 // .tachi.md — on purpose here rather than inside that file: the file belongs to
@@ -32,10 +73,40 @@ and keep it that way:
 // ProjectContextReminder injects the contents of .tachi.md (if present) on the
 // first message of a brand-new conversation. This gives the model awareness of
 // the project context without bloating the static system prompt.
-type ProjectContextReminder struct{}
+type ProjectContextReminder struct {
+	// EnabledCtx, when set, suppresses injection on runs where repository
+	// instructions are irrelevant (e.g. Computer Mode). If suppressed on the
+	// conversation's first message, NewProjectContextReminder defers delivery
+	// until the first subsequent enabled user turn.
+	EnabledCtx func(context.Context) bool
 
-func (ProjectContextReminder) Generate(ctx context.Context, rctx Context) []string {
-	if !rctx.IsFirstMessage {
+	deferred *deferredFirstState
+}
+
+// NewProjectContextReminder creates a ProjectContextReminder with an optional
+// per-run gate and deferred-first-message tracking.
+func NewProjectContextReminder(enabledCtx func(context.Context) bool) ProjectContextReminder {
+	return ProjectContextReminder{
+		EnabledCtx: enabledCtx,
+		deferred:   &deferredFirstState{},
+	}
+}
+
+// Reset clears any pending deferred delivery when a new session starts.
+func (r ProjectContextReminder) Reset() {
+	r.deferred.clear()
+}
+
+func (r ProjectContextReminder) Generate(ctx context.Context, rctx Context) []string {
+	if r.EnabledCtx != nil && !r.EnabledCtx(ctx) {
+		if rctx.IsFirstMessage {
+			r.deferred.markPending()
+		}
+		return nil
+	}
+	if rctx.IsFirstMessage {
+		r.deferred.clear()
+	} else if rctx.IsToolResult || rctx.IsOneOff || !r.deferred.consume() {
 		return nil
 	}
 

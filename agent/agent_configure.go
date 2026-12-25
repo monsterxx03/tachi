@@ -475,13 +475,21 @@ func (a *AIAgent) buildReminderCollectorFrom(sysCfg SystemReminderConfig) {
 
 	a.runningTasksReminder = &systemreminder.RunningTasksReminder{
 		Provider: &runningTaskProvider{pm: a.Config.ProcessManager},
+		EnabledCtx: func(ctx context.Context) bool {
+			return toolViewFrom(ctx).admits(tools.ToolNameBash)
+		},
 	}
 	a.peersReminder = &systemreminder.PeersReminder{}
+	notComputerMode := func(ctx context.Context) bool {
+		return !toolViewFrom(ctx).isComputerMode()
+	}
+	a.projectContextReminder = systemreminder.NewProjectContextReminder(notComputerMode)
+	a.gitReminder = systemreminder.NewGitReminder(a.gitReminderEnabled, notComputerMode)
 
 	// Always-on reminders.
 	reminders = append(reminders,
 		systemreminder.DateReminder{},
-		systemreminder.ProjectContextReminder{},
+		a.projectContextReminder,
 		&systemreminder.BackgroundTaskReminder{
 			Queue: a.Config.TaskQueue,
 		},
@@ -508,7 +516,11 @@ func (a *AIAgent) buildReminderCollectorFrom(sysCfg SystemReminderConfig) {
 	// Plan tracking reminder — only meaningful where SavePlan is available
 	// (ACP sessions with a plan card UI).
 	if a.Frontend.PlanToolEnabled {
-		reminders = append(reminders, systemreminder.PlanTrackingReminder{})
+		reminders = append(reminders, systemreminder.PlanTrackingReminder{
+			EnabledCtx: func(ctx context.Context) bool {
+				return toolViewFrom(ctx).admits(tools.ToolNameSavePlan)
+			},
+		})
 	}
 
 	// Built-in browser state reminder — only on frontends with a browser panel.
@@ -533,6 +545,9 @@ func (a *AIAgent) buildReminderCollectorFrom(sysCfg SystemReminderConfig) {
 	if a.Config.UserTerminals != nil {
 		a.userTerminalsReminder = &systemreminder.UserTerminalsReminder{
 			Provider: &userTerminalReminderProvider{p: a.Config.UserTerminals},
+			EnabledCtx: func(ctx context.Context) bool {
+				return toolViewFrom(ctx).admits(tools.ToolNameReadTerminal)
+			},
 		}
 		reminders = append(reminders, a.userTerminalsReminder)
 	}
@@ -540,15 +555,19 @@ func (a *AIAgent) buildReminderCollectorFrom(sysCfg SystemReminderConfig) {
 	// Git reminder — registered unconditionally, and it reads the config on every generation:
 	// see GitReminder's own comment for why (the collector cannot remove a reminder, and
 	// rebuilding it would cost every other reminder its runtime state).
-	reminders = append(reminders, systemreminder.GitReminder{Enabled: a.gitReminderEnabled})
+	reminders = append(reminders, a.gitReminder)
 
 	// Pprof debug reminder — one shot per agent instance, carrying the actual
 	// bound port (bootstrap may have auto-incremented it) and the process PID.
+	// Gated on Bash visibility so Computer Mode turns don't reference a hidden tool.
 	if sysCfg.Pprof != nil && sysCfg.Pprof.Enabled {
 		reminders = append(reminders, &systemreminder.PprofReminder{
 			Enabled: sysCfg.Pprof.Enabled,
 			Port:    sysCfg.Pprof.Port,
 			PID:     os.Getpid(),
+			EnabledCtx: func(ctx context.Context) bool {
+				return toolViewFrom(ctx).admits(tools.ToolNameBash)
+			},
 		})
 	}
 

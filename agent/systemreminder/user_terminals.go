@@ -33,6 +33,10 @@ type UserTerminalProvider interface {
 // terminals and their key status stay unchanged.
 type UserTerminalsReminder struct {
 	Provider UserTerminalProvider
+	// EnabledCtx, when set, is checked with the turn's context so runs whose
+	// toolView hides ReadTerminal (e.g. Computer Mode) stay silent without
+	// disturbing remembered snapshots.
+	EnabledCtx func(context.Context) bool
 
 	mu   sync.Mutex
 	last map[string]string
@@ -46,8 +50,11 @@ func (r *UserTerminalsReminder) Reset() {
 	r.mu.Unlock()
 }
 
-func (r *UserTerminalsReminder) Generate(_ context.Context, rctx Context) []string {
+func (r *UserTerminalsReminder) Generate(ctx context.Context, rctx Context) []string {
 	if r.Provider == nil || rctx.IsOneOff || rctx.IsToolResult || rctx.SessionID == "" {
+		return nil
+	}
+	if r.EnabledCtx != nil && !r.EnabledCtx(ctx) {
 		return nil
 	}
 

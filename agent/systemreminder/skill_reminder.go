@@ -28,6 +28,10 @@ type SkillListReminder struct {
 	mu       sync.Mutex
 	provider SkillMetaProvider
 	dirty    bool // true when the skill list has changed and needs re-injection
+	// EnabledCtx, when set, is checked with the turn's context so runs whose
+	// toolView hides the Skill tool (e.g. Computer Mode, /commit) stay silent
+	// without consuming the dirty flag.
+	EnabledCtx func(context.Context) bool
 }
 
 // NewSkillListReminder creates a SkillListReminder backed by the given provider.
@@ -58,6 +62,9 @@ func (r *SkillListReminder) Generate(ctx context.Context, rctx Context) []string
 	// contextual information and the LLM already knows what skills are available
 	// from the previous injection.
 	if rctx.IsToolResult {
+		return nil
+	}
+	if r.EnabledCtx != nil && !r.EnabledCtx(ctx) {
 		return nil
 	}
 	r.mu.Lock()

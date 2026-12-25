@@ -124,3 +124,31 @@ func promptLine(prompt, prefix string) string {
 	}
 	return ""
 }
+
+func TestBuildSystemPromptComputerMode(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+
+	got := BuildSystemPrompt("zh-CN", "", "sid-cm", "USER EXTRA", WithComputerMode())
+	assert.Contains(t, got, "desktop assistant operating the user's Mac")
+	assert.Contains(t, got, "compact floating bar")
+	assert.Contains(t, got, "frontmost/topmost window")
+	assert.Contains(t, got, "ComputerHandoff")
+	assert.NotContains(t, got, "coding agent")
+	assert.NotContains(t, got, "## Diagramming")
+	assert.NotContains(t, got, "- Git repository:")
+	assert.NotContains(t, got, "- Shell:")
+	assert.NotContains(t, got, "- Logs:")
+	assert.NotContains(t, got, "- Session dir:")
+	assert.NotContains(t, got, "- Session ID:")
+	assert.NotContains(t, got, "ask the user which directory")
+	assert.NotContains(t, got, "- Working directory: "+dir)
+	assert.Contains(t, got, "- Working directory: (not set")
+	assert.True(t, strings.HasSuffix(got, "USER EXTRA\n"))
+
+	withDir := BuildSystemPrompt("zh-CN", dir, "sid-cm", "", WithComputerMode())
+	assert.Contains(t, withDir, "- Working directory: "+dir)
+	assert.Contains(t, withDir, "prioritize what is currently on screen")
+	assert.NotContains(t, withDir, "- Git repository:")
+	assert.NotContains(t, withDir, "- Logs:")
+}

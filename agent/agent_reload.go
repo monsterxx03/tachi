@@ -140,7 +140,11 @@ func (a *AIAgent) memoryReminderFor(register bool) *systemreminder.MemoryRecallR
 	if a.memoryReminder != nil {
 		return a.memoryReminder
 	}
-	a.memoryReminder = &systemreminder.MemoryRecallReminder{}
+	a.memoryReminder = &systemreminder.MemoryRecallReminder{
+		CanGrep: func(ctx context.Context) bool {
+			return toolViewFrom(ctx).admits(tools.ToolNameGrep)
+		},
+	}
 	if register && a.Config.ReminderCollector != nil {
 		a.Config.ReminderCollector.AddReminder(a.memoryReminder)
 	}

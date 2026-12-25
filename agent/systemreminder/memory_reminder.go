@@ -32,6 +32,10 @@ type MemoryRecallReminder struct {
 	limit   int            // max recall results (default 5)
 	timeout time.Duration  // recall timeout (0 = default 10s)
 
+	// CanGrep, when set, controls whether the trailing "use Grep on session dir"
+	// hint is appended (omitted when the run's toolView hides Grep).
+	CanGrep func(context.Context) bool
+
 	// lastFallback tracks the last injected recent-session fallback signature
 	// per session so routine turns that match no topic block do not repeatedly
 	// inject the exact same 3 recent sessions on every turn.
@@ -217,13 +221,14 @@ func (r *MemoryRecallReminder) Generate(ctx context.Context, rctx Context) []str
 		age := memory.RelativeAge(e.Timestamp)
 		lines = append(lines, fmt.Sprintf("%d. %s%s%s", i+1, tags, age, content))
 	}
-	lines = append(lines, "")
-
-	sessionDir, _ := config.SessionDir()
-	lines = append(lines, fmt.Sprintf(
-		"You can search past session transcripts for more details using the Grep tool on %s.",
-		sessionDir,
-	))
+	if r.CanGrep == nil || r.CanGrep(ctx) {
+		lines = append(lines, "")
+		sessionDir, _ := config.SessionDir()
+		lines = append(lines, fmt.Sprintf(
+			"You can search past session transcripts for more details using the Grep tool on %s.",
+			sessionDir,
+		))
+	}
 
 	rctx.Info(ctx, "MemoryRecall: injecting lines", "line_count", len(lines), "entry_count", len(entries))
 	return lines

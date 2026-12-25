@@ -2,10 +2,18 @@ package agent
 
 import (
 	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/monsterxx03/tachi/agent/memory"
+	"github.com/monsterxx03/tachi/agent/skill"
+	"github.com/monsterxx03/tachi/agent/systemreminder"
 	"github.com/monsterxx03/tachi/agent/tools"
+	"github.com/monsterxx03/tachi/agent/wdctx"
 	"github.com/monsterxx03/tachi/computer"
 	"github.com/monsterxx03/tachi/config"
 	"github.com/monsterxx03/tachi/llm"
@@ -257,5 +265,166 @@ func TestComputerModeToolViewHidesBrowserAndBash(t *testing.T) {
 	}
 	if view.admitsMCP() {
 		t.Error("computer mode must not admit MCP tools")
+	}
+}
+
+type stubReminderMemory struct{}
+
+func (stubReminderMemory) Store(context.Context, string, []string, memory.StoreScope) error {
+	return nil
+}
+
+func (stubReminderMemory) Recall(context.Context, string, int) ([]memory.Entry, error) {
+	return []memory.Entry{{ID: "fact-cm", Content: "remembered coding rule", Timestamp: time.Now().Unix()}}, nil
+}
+
+func (stubReminderMemory) ReinforceFacts(context.Context, []string) error { return nil }
+
+type stubReminderTerminals struct{}
+
+func (stubReminderTerminals) ListUserTerminals(string) []tools.UserTerminalInfo {
+	return []tools.UserTerminalInfo{{Name: "dev-shell", Dir: "/tmp", Running: true}}
+}
+
+func (stubReminderTerminals) ReadUserTerminal(string, string) (*tools.UserTerminalSnapshot, error) {
+	return &tools.UserTerminalSnapshot{}, nil
+}
+
+type stubRunningTasks struct{}
+
+func (stubRunningTasks) RunningTasks(string) []systemreminder.RunningTask {
+	return []systemreminder.RunningTask{{Name: "bg-1", Command: "sleep 60"}}
+}
+
+func TestComputerModeSuppressesIncompatibleRemindersAndDefersFirstMessage(t *testing.T) {
+	work := t.TempDir()
+	// 1. .tachi.md
+	if err := os.WriteFile(filepath.Join(work, ".tachi.md"), []byte("# Repo Rules\nAlways test.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 2. Active plan file belonging to session "sess-cm"
+	planDir := filepath.Join(work, ".tachi", "plans")
+	if err := os.MkdirAll(planDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	planJSON := `{"title":"Refactor foo","plan_id":"p-1","steps":[{"status":"pending"}]}`
+	if err := os.WriteFile(filepath.Join(planDir, "foo-sess-cm.json"), []byte(planJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 3. Project skill
+	skillDir := filepath.Join(work, ".tachi", "skills", "demo-skill")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	skillMD := "---\nname: demo-skill\ndescription: demo skill desc\n---\nbody\n"
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(skillMD), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 4. Git repo (best-effort if git is installed)
+	hasGit := false
+	if _, err := exec.LookPath("git"); err == nil {
+		runGit := func(args ...string) bool {
+			cmd := exec.Command("git", append([]string{"-C", work}, args...)...)
+			return cmd.Run() == nil
+		}
+		if runGit("init", "--quiet", "-b", "main", ".") &&
+			runGit("-c", "user.email=test@example.invalid", "-c", "user.name=test", "commit", "--quiet", "--allow-empty", "-m", "init") {
+			hasGit = true
+		}
+	}
+
+	a := computerGateAgent(t)
+	a.Frontend.PlanToolEnabled = true
+	a.Config.SkillStore = skill.NewStore(work)
+	a.Config.UserTerminals = stubReminderTerminals{}
+	a.Config.Memory = &MemoryState{Backend: stubReminderMemory{}}
+	a.initSkills()
+	a.buildReminderCollectorFrom(SystemReminderConfig{
+		Pprof: &config.PprofConfig{Enabled: true, Port: 6061},
+	})
+	// Inject a running background task provider so RunningTasksReminder has something to report.
+	a.runningTasksReminder.Provider = stubRunningTasks{}
+
+	computerView := buildToolView(applyRunOptions([]RunOption{
+		WithToolSet(tools.ToolNameRead, tools.ToolNameWrite, tools.ToolNameAskUser, tools.ToolNameNotifyUser),
+		WithExtraTools(tools.ComputerActTool{}),
+	}))
+	baseCtx := wdctx.WithDir(t.Context(), work)
+	cmCtx := withToolView(baseCtx, computerView)
+
+	// Turn 1 starts in Computer Mode (IsFirstMessage = true): every incompatible or
+	// coding/project reminder must stay silent, and memory recall must be skipped.
+	rctx1 := a.buildReminderContext(cmCtx, true, false)
+	rctx1.SessionID = "sess-cm"
+	rctx1.LogicalConversation = "sess-cm"
+	rctx1.CurrentPrompt = "点一下左边那个按钮"
+	cmBlock := a.collectReminders(cmCtx, rctx1)
+	for _, forbidden := range []string{
+		"demo-skill",
+		"SavePlan",
+		"ReadTerminal",
+		"Bash(wait_name",
+		"Pprof debug server",
+		"Repo Rules",
+		"Git branch:",
+		"remembered coding rule",
+	} {
+		if strings.Contains(cmBlock, forbidden) {
+			t.Errorf("computer mode leaked forbidden reminder %q in:\n%s", forbidden, cmBlock)
+		}
+	}
+
+	// Turn 2 exits Computer Mode (IsFirstMessage = false, unrestricted ctx):
+	// deferred first-message reminders (.tachi.md, git) and unconsumed catalog/state
+	// reminders (Skill, Plan, UserTerminals, RunningTasks, Memory) must all appear.
+	rctx2 := a.buildReminderContext(baseCtx, false, false)
+	rctx2.SessionID = "sess-cm"
+	rctx2.LogicalConversation = "sess-cm"
+	rctx2.CurrentPrompt = "继续帮我看代码重构"
+	normalBlock := a.collectReminders(baseCtx, rctx2)
+	wantList := []string{
+		"demo-skill",
+		"SavePlan",
+		"ReadTerminal",
+		"Bash(wait_name",
+		"Pprof debug server",
+		"Repo Rules",
+		"remembered coding rule",
+		"using the Grep tool",
+	}
+	if hasGit {
+		wantList = append(wantList, "Git branch: main")
+	}
+	for _, want := range wantList {
+		if !strings.Contains(normalBlock, want) {
+			t.Errorf("normal mode after exiting computer mode missing %q in:\n%s", want, normalBlock)
+		}
+	}
+
+	// Turn 3 stays in normal mode: one-shot / deferred-first reminders must not repeat.
+	rctx3 := a.buildReminderContext(baseCtx, false, false)
+	rctx3.SessionID = "sess-cm"
+	rctx3.LogicalConversation = "sess-cm"
+	rctx3.CurrentPrompt = "再检查一下"
+	repeatBlock := a.collectReminders(baseCtx, rctx3)
+	for _, once := range []string{"demo-skill", "Pprof debug server", "Repo Rules", "Git branch:"} {
+		if strings.Contains(repeatBlock, once) {
+			t.Errorf("one-shot reminder %q repeated on turn 3:\n%s", once, repeatBlock)
+		}
+	}
+
+	// Restricted non-computer run without Grep: memory recall still runs, but omits the Grep hint.
+	noGrepCtx := withToolView(baseCtx, buildToolView(applyRunOptions([]RunOption{
+		WithToolSet(tools.ToolNameRead),
+	})))
+	rctx4 := a.buildReminderContext(noGrepCtx, false, false)
+	rctx4.SessionID = "sess-cm"
+	rctx4.CurrentPrompt = "回顾下之前约定"
+	noGrepBlock := a.collectReminders(noGrepCtx, rctx4)
+	if !strings.Contains(noGrepBlock, "remembered coding rule") {
+		t.Errorf("non-computer restricted run should still recall memory:\n%s", noGrepBlock)
+	}
+	if strings.Contains(noGrepBlock, "using the Grep tool") {
+		t.Errorf("restricted run without Grep must not advertise Grep:\n%s", noGrepBlock)
 	}
 }
