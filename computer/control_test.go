@@ -360,3 +360,89 @@ func TestSetModePersistsAcrossOperationsAndStopsOnExit(t *testing.T) {
 	}
 	EndOperation()
 }
+
+func TestPauseFromWatchDoesNotLeakIntoLingering(t *testing.T) {
+	noWatch(t)
+	SetObserver(nil)
+	t.Cleanup(func() { SetMode(false) })
+	win := Window{ID: 1, App: "Google Chrome"}
+	if !BeginOperation(win, false) {
+		t.Fatal("BeginOperation failed")
+	}
+	pauseFromWatch("mouse_move dist=50")
+	if st := CurrentState(); !st.Paused {
+		t.Fatalf("pauseFromWatch must pause active op: %+v", st)
+	}
+	Resume()
+	if st := CurrentState(); st.Paused {
+		t.Fatalf("Resume must clear pause: %+v", st)
+	}
+	EndOperation()
+
+	// 余辉空档里晚到的 watch 事件不能把下一次操作误暂停。
+	pauseFromWatch("late mouse_move dist=50")
+	if st := CurrentState(); st.Paused {
+		t.Fatalf("pauseFromWatch must not pause during Lingering: %+v", st)
+	}
+	if !BeginOperation(win, false) {
+		t.Fatal("second BeginOperation failed")
+	}
+	if st := CurrentState(); st.Paused {
+		t.Fatalf("next BeginOperation must not inherit a stale watch pause: %+v", st)
+	}
+	EndOperation()
+}
+
+func TestTogglePause(t *testing.T) {
+	noWatch(t)
+	SetObserver(nil)
+	t.Cleanup(func() { SetMode(false) })
+
+	// 空闲时 TogglePause 应为空操作。
+	if TogglePause("你按了暂停") {
+		t.Fatal("TogglePause when idle must return false")
+	}
+
+	win := Window{ID: 1, App: "Google Chrome"}
+	if !BeginOperation(win, false) {
+		t.Fatal("BeginOperation failed")
+	}
+	if !TogglePause("你按了暂停") {
+		t.Fatal("first TogglePause must pause")
+	}
+	if st := CurrentState(); !st.Paused || st.PauseReason != "你按了暂停" {
+		t.Fatalf("after first TogglePause: %+v", st)
+	}
+	if TogglePause("你按了暂停") {
+		t.Fatal("second TogglePause must resume and return false")
+	}
+	if st := CurrentState(); st.Paused {
+		t.Fatalf("after second TogglePause: %+v", st)
+	}
+	EndOperation()
+}
+
+func TestClearPendingStopReleasesLingerLatch(t *testing.T) {
+	noWatch(t)
+	idleControl(t)
+	t.Cleanup(func() { idleControl(t) })
+
+	win := Window{ID: 1, App: "Finder"}
+	if !BeginOperation(win, false) {
+		t.Fatal("BeginOperation failed")
+	}
+	EndOperation()
+
+	// Stopping during the lingering gap latches stopped for the same turn,
+	// but starting a brand-new user turn (ClearPendingStop) must release it.
+	Stop()
+	ClearPendingStop()
+
+	if !BeginOperation(win, false) {
+		t.Fatal("next turn BeginOperation failed")
+	}
+	if err := WaitWhilePaused(context.Background()); err != nil {
+		t.Fatalf("next turn WaitWhilePaused = %v, want nil after ClearPendingStop", err)
+	}
+	EndOperation()
+}

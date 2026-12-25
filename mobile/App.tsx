@@ -42,6 +42,7 @@ import { Pairing } from './src/ui/Pairing';
 import { planFromVO, type PlanData } from './src/ui/plan';
 import { SessionInfo } from './src/ui/SessionInfo';
 import { SessionList } from './src/ui/SessionList';
+import type { ProjectFilter } from './src/ui/projectFilter';
 import { TerminalView } from './src/ui/TerminalView';
 import { NewSession } from './src/ui/NewSession';
 import { Devices } from './src/ui/Devices';
@@ -110,6 +111,9 @@ interface ChatPaneProps {
   setProvider: MobileApi['setProvider'];
   setSkipApproval: MobileApi['setSkipApproval'];
   setNotifyOff: MobileApi['setNotifyOff'];
+  computer: MobileApi['computer'];
+  setComputerMode: MobileApi['setComputerMode'];
+  computerControl: MobileApi['computerControl'];
   close: MobileApi['close'];
   open: MobileApi['open'];
   send: MobileApi['send'];
@@ -168,6 +172,9 @@ const ChatPane = memo(function ChatPane({
   setProvider,
   setSkipApproval,
   setNotifyOff,
+  computer,
+  setComputerMode,
+  computerControl,
   close,
   open,
   send,
@@ -429,6 +436,9 @@ const ChatPane = memo(function ChatPane({
               onOpenFiles={onOpenFiles}
               reconnecting={tailnetReconnecting}
               terminalBadge={terminalBadge}
+              computer={computer}
+              onSetComputerMode={setComputerMode}
+              onComputerControl={computerControl}
               fallbackPlan={fallbackPlan}
               draftInsert={draftInsert}
               onDraftInserted={onDraftInserted}
@@ -541,6 +551,8 @@ function Shell() {
   const [showSettings, setShowSettings] = useState(false);
   const [deviceDetail, setDeviceDetail] = useState<number | null>(null);
   const [filterKey, setFilterKey] = useState<string | null>(null);
+  const [projectFilter, setProjectFilter] = useState<ProjectFilter>(null);
+  const [projectDrawerOpen, setProjectDrawerOpen] = useState(false);
   const [showNew, setShowNew] = useState(false);
   const [addingDevice, setAddingDevice] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -607,6 +619,7 @@ function Shell() {
     setTerminalTarget('');
     setPreviewPath(null);
     setShowFiles(false);
+    setProjectDrawerOpen(false);
   }, [m.openId]);
 
   // 键盘高度在 UI 线程动画：iOS 跟随 keyboardWillShow 同步升降，无延迟跳变，
@@ -686,6 +699,10 @@ function Shell() {
         else setShowSettings(false);
         return true;
       }
+      if (projectDrawerOpen) {
+        setProjectDrawerOpen(false);
+        return true;
+      }
       if (openIdRef) {
         if (wide && sideCollapsed) {
           setSideCollapsed(false);
@@ -697,7 +714,7 @@ function Shell() {
       return false;
     });
     return () => sub.remove();
-  }, [openFile, openUpload, previewPath, showTerminal, showFiles, showInfo, showNew, showSettings, deviceDetail, addingDevice, openIdRef, closeChat, wide, sideCollapsed]);
+  }, [openFile, openUpload, previewPath, showTerminal, showFiles, showInfo, showNew, showSettings, deviceDetail, addingDevice, projectDrawerOpen, openIdRef, closeChat, wide, sideCollapsed]);
 
   useEffect(() => {
     const sub = AppState.addEventListener('change', (state) => {
@@ -735,7 +752,18 @@ function Shell() {
     });
   }, []);
 
-  const list = (onForward?: () => void) => (
+  const handleMachineFilter = useCallback((next: string | null) => {
+    setFilterKey(next);
+    setProjectFilter(null);
+  }, []);
+
+  // 仅当当前展示的恰好包含活跃机器（单台电脑、未筛选机器、或筛选的就是活跃机器）时，
+  // 把那台机器的已知项目一并传入抽屉，让刚建好但还没会话的项目也能看到。
+  const activeDeviceKey = m.devices[m.activeDevice] ? deviceKey(m.devices[m.activeDevice]) : null;
+  const drawerProjects =
+    !filterKey || filterKey === activeDeviceKey ? m.projects : undefined;
+
+  const list = () => (
     <SessionList
       rows={m.overview}
       devices={m.devices}
@@ -743,7 +771,12 @@ function Shell() {
       currentId={m.openId}
       conn={m.conn}
       filterKey={filterKey}
-      onFilter={setFilterKey}
+      onFilter={handleMachineFilter}
+      projects={drawerProjects}
+      projectFilter={projectFilter}
+      onProjectFilter={setProjectFilter}
+      drawerOpen={projectDrawerOpen}
+      onDrawerOpenChange={setProjectDrawerOpen}
       error={m.error}
       onOpen={m.openOn}
       onSettings={openSettings}
@@ -752,7 +785,6 @@ function Shell() {
       onDelete={m.deleteSessionOn}
       onPin={m.setPinnedOn}
       onRename={m.renameSessionOn}
-      onForward={onForward}
       reconnecting={m.tailnet.view.phase === 'starting'}
     />
   );
@@ -784,6 +816,9 @@ function Shell() {
     setProvider: m.setProvider,
     setSkipApproval: m.setSkipApproval,
     setNotifyOff: m.setNotifyOff,
+    computer: m.computer,
+    setComputerMode: m.setComputerMode,
+    computerControl: m.computerControl,
     close: m.close,
     open: m.open,
     send: m.send,
@@ -845,6 +880,7 @@ function Shell() {
         ) : showNew ? (
           <NewSession
             devices={m.devices}
+            initialDeviceKey={filterKey}
             reachable={m.reachable}
             loadProjects={m.projectsFor}
             busy={creating}
@@ -907,7 +943,7 @@ function Shell() {
         ) : (
           <View style={styles.phoneStack}>
             <View style={StyleSheet.absoluteFill} pointerEvents={m.openId ? 'none' : 'auto'}>
-              {list(openSettings)}
+              {list()}
             </View>
             {m.openId ? (
               <View style={StyleSheet.absoluteFill}>

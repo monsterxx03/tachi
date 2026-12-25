@@ -296,9 +296,9 @@ func detectActionCycle(entries []computerActionEntry) int {
 func diagnoseLoopState(ws *computerWindowLoopState, latest computerActionEntry, progress computerUIProgress) string {
 	// 1. Pure wait stall.
 	if latest.isWait {
-		if ws.consecutiveWaits >= 4 && progress != uiProgressChanged {
+		if ws.consecutiveWaits >= 2 && progress != uiProgressChanged {
 			return fmt.Sprintf(
-				"WARNING: Waited %d consecutive times with no progress. Inspect the current window (screenshot or full=true tree) and take a concrete action or switch strategy instead of waiting again.",
+				"WARNING: Waited %d consecutive times with no progress. Check ComputerListWindows for any dialog/popup blocking progress, inspect the current window (screenshot or full=true tree), switch strategy, or call ComputerHandoff instead of waiting again.",
 				ws.consecutiveWaits,
 			)
 		}

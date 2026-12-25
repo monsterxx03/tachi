@@ -36,7 +36,7 @@ func nativeFocusedWindowMatches(Window) bool { return false }
 func nativeWatchStart() bool { return false }
 func nativeWatchRun()        {}
 func nativeWatchStop()       {}
-func nativeWatchTake() bool  { return false }
+func nativeWatchTake() (string, bool) { return "", false }
 func nativeWatchReanchor()   {}
 
 func PasteText(string) error { return ErrUnsupported }

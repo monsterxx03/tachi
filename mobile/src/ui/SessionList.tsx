@@ -1,5 +1,5 @@
 import { Feather } from '@expo/vector-icons';
-import { memo, useCallback, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   FlatList,
@@ -10,12 +10,14 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
   Easing,
   FadeIn,
+  interpolate,
   runOnJS,
   type SharedValue,
   useAnimatedReaction,
@@ -25,14 +27,20 @@ import Animated, {
 } from 'react-native-reanimated';
 import type { Device } from '../api/storage';
 import { deviceKey } from '../api/storage';
-import type { SessionSummary } from '../api/types';
+import type { ProjectRef, SessionSummary } from '../api/types';
 import { type OverviewRow, type Section, sectionOf } from '../state/overview';
 import { useTheme } from '../theme/ThemeContext';
 import type { ThemeTokens } from '../theme/tokens';
 import { PulseDot } from './controls';
-import { usePageSwipe } from './edgeBack';
 import { hapticLight, hapticSelect } from './haptics';
 import { machineColor } from './machineColor';
+import {
+  buildProjectItems,
+  matchesProjectFilter,
+  type ProjectFilter,
+  projectFilterEqual,
+  projectFilterLabel,
+} from './projectFilter';
 import { formatNextWake, formatUpdatedAt } from './time';
 import { RenameDialog } from './RenameDialog';
 
@@ -256,6 +264,11 @@ export const SessionList = memo(function SessionList({
   conn,
   filterKey,
   onFilter,
+  projects,
+  projectFilter,
+  onProjectFilter,
+  drawerOpen: controlledDrawerOpen,
+  onDrawerOpenChange,
   onOpen,
   onSettings,
   onNew,
@@ -264,7 +277,6 @@ export const SessionList = memo(function SessionList({
   onDelete,
   onPin,
   onRename,
-  onForward,
   reconnecting,
 }: {
   rows: OverviewRow[];
@@ -276,6 +288,12 @@ export const SessionList = memo(function SessionList({
   conn: string;
   filterKey: string | null;
   onFilter: (key: string | null) => void;
+  /** 当前机器上的已知项目（可选，用于把尚无会话的项目也展示在左侧项目抽屉里） */
+  projects?: ProjectRef[];
+  projectFilter: ProjectFilter;
+  onProjectFilter: (filter: ProjectFilter) => void;
+  drawerOpen?: boolean;
+  onDrawerOpenChange?: (open: boolean) => void;
   onOpen: (deviceIndex: number, id: string) => void;
   onSettings: () => void;
   onNew: () => void;
@@ -284,19 +302,142 @@ export const SessionList = memo(function SessionList({
   onDelete: (deviceIndex: number, id: string) => void;
   onPin: (deviceIndex: number, id: string, pinned: boolean) => void;
   onRename: (deviceIndex: number, id: string, title: string) => void;
-  onForward?: () => void;
 }) {
   const { tokens: t, isDark } = useTheme();
+  const { width: winWidth } = useWindowDimensions();
+  const [containerW, setContainerW] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const [renaming, setRenaming] = useState<OverviewRow | null>(null);
   const [searching, setSearching] = useState(false);
   const [query, setQuery] = useState('');
+  const [localDrawerOpen, setLocalDrawerOpen] = useState(false);
+  const drawerOpen = controlledDrawerOpen ?? localDrawerOpen;
   // 当前唯一展开左滑菜单的行 key（UI 线程互斥）
   const activeSwipeKey = useSharedValue('');
   const filter = filterKey && devices.some((d) => deviceKey(d) === filterKey) ? filterKey : null;
 
-  // 整页右滑 = 进电脑清单（只挂在列表区，不与顶部机器横滚栏冲突）
-  const page = usePageSwipe(onForward);
+  // 左侧项目抽屉宽度：占当前列表宽度的 ~74%（上限 280dp），会话列表往右挪开后右边仍露出一截
+  const effectiveW = containerW > 0 ? containerW : winWidth;
+  const drawerW = Math.min(280, Math.round(Math.max(200, effectiveW * 0.74)));
+  const drawerTx = useSharedValue(0);
+  const drawerCrossed = useSharedValue(false);
+
+  const setDrawerState = useCallback(
+    (open: boolean) => {
+      setLocalDrawerOpen(open);
+      onDrawerOpenChange?.(open);
+    },
+    [onDrawerOpenChange],
+  );
+
+  const openDrawer = useCallback(() => {
+    activeSwipeKey.value = '';
+    setDrawerState(true);
+    drawerTx.value = withTiming(drawerW, { duration: 220, easing: Easing.out(Easing.cubic) });
+  }, [activeSwipeKey, drawerTx, drawerW, setDrawerState]);
+
+  const closeDrawer = useCallback(() => {
+    setDrawerState(false);
+    drawerTx.value = withTiming(0, { duration: 190, easing: Easing.out(Easing.cubic) });
+  }, [drawerTx, setDrawerState]);
+
+  // 外部（如 Android 返回键或切进会话）关掉抽屉时同步把会话列表滑回原位
+  useEffect(() => {
+    if (controlledDrawerOpen === undefined) return;
+    drawerTx.value = withTiming(controlledDrawerOpen ? drawerW : 0, {
+      duration: controlledDrawerOpen ? 220 : 190,
+      easing: Easing.out(Easing.cubic),
+    });
+  }, [controlledDrawerOpen, drawerTx, drawerW]);
+
+  // 会话列表区右滑 = 把会话列表往右推开，露出左侧项目列表（严格只认右滑，不抢左滑置顶/删除和纵滚）
+  const openDrawerGesture = useMemo(
+    () =>
+      Gesture.Pan()
+        .enabled(!drawerOpen)
+        .activeOffsetX(16)
+        .failOffsetX(-10)
+        .failOffsetY([-24, 24])
+        .onBegin(() => {
+          drawerCrossed.value = false;
+        })
+        .onStart(() => {
+          activeSwipeKey.value = '';
+        })
+        .onUpdate((e) => {
+          const next = Math.max(0, Math.min(drawerW, e.translationX));
+          drawerTx.value = next;
+          const over = next > drawerW * 0.35;
+          if (over !== drawerCrossed.value) {
+            drawerCrossed.value = over;
+            if (over) runOnJS(hapticLight)();
+          }
+        })
+        .onEnd((e) => {
+          const open = drawerTx.value > drawerW * 0.35 || e.velocityX > 450;
+          if (open && !drawerCrossed.value) runOnJS(hapticLight)();
+          drawerTx.value = withTiming(open ? drawerW : 0, {
+            duration: open ? 200 : 170,
+            easing: Easing.out(Easing.cubic),
+          });
+          runOnJS(setDrawerState)(open);
+        })
+        .onFinalize((_e, success) => {
+          drawerCrossed.value = false;
+          if (success) return;
+          drawerTx.value = withTiming(0, { duration: 160, easing: Easing.out(Easing.cubic) });
+          runOnJS(setDrawerState)(false);
+        }),
+    [activeSwipeKey, drawerCrossed, drawerOpen, drawerTx, drawerW, setDrawerState],
+  );
+
+  // 抽屉展开时左滑任意位置 = 把会话列表滑回原位收起项目抽屉
+  const closeDrawerGesture = useMemo(
+    () =>
+      Gesture.Pan()
+        .enabled(drawerOpen)
+        .activeOffsetX(-12)
+        .failOffsetY([-24, 24])
+        .onUpdate((e) => {
+          const next = Math.max(0, Math.min(drawerW, drawerW + e.translationX));
+          drawerTx.value = next;
+        })
+        .onEnd((e) => {
+          const keepOpen = drawerTx.value > drawerW * 0.65 && e.velocityX > -450;
+          drawerTx.value = withTiming(keepOpen ? drawerW : 0, {
+            duration: 180,
+            easing: Easing.out(Easing.cubic),
+          });
+          if (!keepOpen) runOnJS(setDrawerState)(false);
+        })
+        .onFinalize((_e, success) => {
+          if (success) return;
+          drawerTx.value = withTiming(drawerOpen ? drawerW : 0, {
+            duration: 160,
+            easing: Easing.out(Easing.cubic),
+          });
+        }),
+    [drawerOpen, drawerTx, drawerW, setDrawerState],
+  );
+
+  const sheetStyle = useAnimatedStyle(() => {
+    const r = interpolate(drawerTx.value, [0, drawerW], [0, 14]);
+    return {
+      transform: [{ translateX: drawerTx.value }],
+      borderTopLeftRadius: r,
+      borderBottomLeftRadius: r,
+      shadowOpacity: interpolate(drawerTx.value, [0, drawerW], [0, 0.16]),
+    };
+  });
+
+  const drawerStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: interpolate(drawerTx.value, [0, drawerW], [-28, 0]) }],
+    opacity: interpolate(drawerTx.value, [0, drawerW * 0.35, drawerW], [0.35, 0.85, 1]),
+  }));
+
+  const scrimStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(drawerTx.value, [0, drawerW], [0, 0.18]),
+  }));
 
   const { waitingByKey, runningByKey } = useMemo(() => {
     const waiting: Record<string, number> = {};
@@ -321,9 +462,27 @@ export const SessionList = memo(function SessionList({
       .sort((a, b) => a.rank - b.rank);
   }, [devices, waitingByKey, runningByKey, reachable]);
 
+  // 当前机器筛选下的会话（左侧项目列表按它汇总，确保看到的数字与当前机器一致）
+  const machineRows = useMemo(
+    () => (filter ? rows.filter((r) => r.key === filter) : rows),
+    [rows, filter],
+  );
+
+  const projectItems = useMemo(
+    () => buildProjectItems(machineRows, projects),
+    [machineRows, projects],
+  );
+
+  const totalWaiting = useMemo(
+    () => machineRows.reduce((n, r) => n + (r.session.waiting ? 1 : 0), 0),
+    [machineRows],
+  );
+
   const { items, shownCount } = useMemo<{ items: Item[]; shownCount: number }>(() => {
     const q = query.trim().toLowerCase();
-    let shown = filter ? rows.filter((r) => r.key === filter) : rows;
+    let shown = projectFilter
+      ? machineRows.filter((r) => matchesProjectFilter(r, projectFilter))
+      : machineRows;
     if (q) {
       shown = shown.filter(
         (r) =>
@@ -348,7 +507,7 @@ export const SessionList = memo(function SessionList({
       out.push({ kind: 'row', row });
     }
     return { items: out, shownCount: shown.length };
-  }, [rows, filter, query]);
+  }, [machineRows, projectFilter, query]);
 
   const offline = devices.filter((d) => reachable[deviceKey(d)] === false).length;
   const filtered = devices.find((d) => deviceKey(d) === filter);
@@ -439,183 +598,358 @@ export const SessionList = memo(function SessionList({
     () => (
       <View style={styles.empty}>
         <Text style={{ color: t.faint, fontSize: 13 }}>
-          {query.trim() ? '没有找到匹配的对话' : filter ? '这台电脑上还没有对话' : '还没有对话'}
+          {query.trim()
+            ? '没有找到匹配的对话'
+            : projectFilter
+              ? '这个项目下还没有对话'
+              : filter
+                ? '这台电脑上还没有对话'
+                : '还没有对话'}
         </Text>
       </View>
     ),
-    [filter, query, t.faint],
+    [filter, projectFilter, query, t.faint],
   );
 
+  const pickProject = useCallback(
+    (next: ProjectFilter) => {
+      hapticSelect();
+      onProjectFilter(next);
+      closeDrawer();
+    },
+    [closeDrawer, onProjectFilter],
+  );
+
+  const activeProjectTitle = projectFilterLabel(projectFilter);
+
   return (
-    <Animated.View style={[styles.root, { backgroundColor: t.sid }, page.style]}>
-      <View style={styles.head}>
-        <View style={styles.headText}>
-          <Text style={[styles.brand, { color: t.title }]}>所有对话</Text>
-          <View style={styles.subRow}>
-            <View style={[styles.onlineDot, { backgroundColor: offline > 0 ? t.amber : t.green }]} />
-            <Text style={[styles.sub, { color: t.faint }]} numberOfLines={1}>
-              {filtered
-                ? `${filtered.label || filtered.baseUrl} · ${shownCount} 段对话${
-                    reachable[deviceKey(filtered)] === false ? ' · 连不上' : ''
-                  }`
-                : `${devices.length} 台电脑 · ${devices.length - offline} 台在线`}
-              {reconnecting ? ' · tailnet 重连中' : ''}
+    <GestureDetector gesture={closeDrawerGesture}>
+      <View
+        style={[styles.root, styles.drawerHost, { backgroundColor: t.bg }]}
+        onLayout={(e) => {
+          const w = e.nativeEvent.layout.width;
+          if (w > 0 && Math.abs(w - containerW) > 1) setContainerW(w);
+        }}
+      >
+        {/* 左侧项目抽屉：平铺在会话列表下方，会话列表往右挪开时露出来，可直接点选 */}
+        <Animated.View
+          style={[
+            styles.drawer,
+            { width: drawerW, backgroundColor: t.bg, borderRightColor: t.border },
+            drawerStyle,
+          ]}
+          pointerEvents={drawerOpen ? 'auto' : 'none'}
+        >
+          <View style={[styles.drawerHead, { borderBottomColor: t.border }]}>
+            <Text style={[styles.drawerTitle, { color: t.title }]}>项目</Text>
+            <Text style={[styles.drawerSub, { color: t.faint }]} numberOfLines={1}>
+              {filtered ? filtered.label || filtered.baseUrl : `${projectItems.length} 组`}
             </Text>
           </View>
-          {error ? (
+          <ScrollView contentContainerStyle={styles.drawerList} keyboardShouldPersistTaps="handled">
             <Pressable
-              onPress={onRefresh}
-              style={({ pressed }) => [styles.errLine, { backgroundColor: pressed ? t.redWash : 'transparent' }]}
+              onPress={() => pickProject(null)}
+              style={({ pressed }) => [
+                styles.drawerRow,
+                projectFilter === null && {
+                  backgroundColor: t.activeRow,
+                  borderColor: t.border,
+                },
+                projectFilter !== null && pressed && { backgroundColor: t.wash },
+              ]}
             >
-              <Text style={{ color: t.red, fontSize: 11.5 }} numberOfLines={2}>
-                {error} · 点这里重试
-              </Text>
-            </Pressable>
-          ) : null}
-        </View>
-        <Pressable
-          onPress={toggleSearch}
-          accessibilityLabel="搜索对话"
-          style={({ pressed }) => [
-            styles.gear,
-            { backgroundColor: searching ? t.accentSoft : pressed ? t.wash : 'transparent' },
-          ]}
-        >
-          <Feather name="search" size={20} color={searching ? t.accent2 : t.faint} />
-        </Pressable>
-        <Pressable
-          onPress={onNew}
-          accessibilityLabel="新建对话"
-          style={({ pressed }) => [styles.gear, { backgroundColor: pressed ? t.wash : 'transparent' }]}
-        >
-          <Feather name="plus" size={22} color={t.faint} />
-        </Pressable>
-        <Pressable
-          onPress={onSettings}
-          accessibilityLabel="电脑与设置"
-          style={({ pressed }) => [styles.gear, { backgroundColor: pressed ? t.wash : 'transparent' }]}
-        >
-          <Feather name="settings" size={20} color={t.faint} />
-        </Pressable>
-      </View>
-
-      {searching ? (
-        <Animated.View entering={FadeIn.duration(140)} style={styles.searchWrap}>
-          <View style={[styles.searchBox, { backgroundColor: t.panel, borderColor: t.border }]}>
-            <Feather name="search" size={14} color={t.faint} />
-            <TextInput
-              value={query}
-              onChangeText={setQuery}
-              autoFocus
-              placeholder="搜标题、项目或电脑…"
-              placeholderTextColor={t.faint}
-              returnKeyType="search"
-              style={[styles.searchInput, { color: t.text }]}
-            />
-            {query ? (
-              <Pressable onPress={() => setQuery('')} hitSlop={8} accessibilityLabel="清空搜索">
-                <Feather name="x-circle" size={14} color={t.faint} />
-              </Pressable>
-            ) : null}
-          </View>
-        </Animated.View>
-      ) : null}
-
-      {/* 顶部机器筛选栏放在整页右滑手势外，横向滑动筛选永远不会误触发进设置 */}
-      <View style={styles.chipsRow}>
-        <Pressable
-          onPress={() => {
-            hapticSelect();
-            onFilter(null);
-          }}
-          style={[
-            styles.chip,
-            { borderColor: 'transparent' },
-            filter === null && { backgroundColor: t.accentSoft, borderColor: t.accentLine },
-          ]}
-        >
-          <Text style={[styles.chipText, { color: filter === null ? t.accent2 : t.dim }]}>全部</Text>
-        </Pressable>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          style={styles.chips}
-          contentContainerStyle={styles.chipsInner}
-        >
-          {chipDevices.map(({ d, key, n }) => {
-            const on = filter === key;
-            const dead = reachable[key] === false;
-            return (
-              <Pressable
-                key={key}
-                onPress={() => {
-                  hapticSelect();
-                  onFilter(on ? null : key);
-                }}
-                style={[
-                  styles.chip,
-                  { borderColor: t.border },
-                  on && { backgroundColor: t.accentSoft, borderColor: t.accentLine },
-                  dead && { opacity: 0.45 },
-                ]}
-              >
-                {n > 0 ? <View style={[styles.needDot, { backgroundColor: t.amber }]} /> : null}
-                {reconnecting ? <PulseDot color={t.amber} size={5} active /> : null}
-                <Text
-                  style={[styles.chipText, { color: machineColor(key, isDark) }]}
-                  numberOfLines={1}
-                >
-                  {d.label || d.baseUrl.replace(/^https?:\/\//, '')}
-                </Text>
-                {n > 0 ? <Text style={[styles.chipCount, { color: t.amber }]}>{n}</Text> : null}
-              </Pressable>
-            );
-          })}
-        </ScrollView>
-      </View>
-
-      <GestureDetector gesture={page.gesture}>
-        <View style={styles.root}>
-          <FlatList
-            data={items}
-            keyExtractor={keyExtractor}
-            contentContainerStyle={styles.listContent}
-            initialNumToRender={16}
-            maxToRenderPerBatch={10}
-            windowSize={9}
-            removeClippedSubviews={Platform.OS === 'android'}
-            keyboardDismissMode="on-drag"
-            keyboardShouldPersistTaps="handled"
-            onScrollBeginDrag={closeSwipes}
-            refreshControl={
-              <RefreshControl
-                refreshing={refreshing}
-                onRefresh={() => {
-                  setRefreshing(true);
-                  onRefresh();
-                  setTimeout(() => setRefreshing(false), 600);
-                }}
-                tintColor={t.faint}
+              <Feather
+                name="layers"
+                size={15}
+                color={projectFilter === null ? t.accent2 : t.faint}
               />
-            }
-            ListEmptyComponent={listEmpty}
-            renderItem={renderItem}
-          />
-        </View>
-      </GestureDetector>
+              <Text
+                style={[
+                  styles.drawerRowName,
+                  { color: projectFilter === null ? t.accent2 : t.text },
+                  projectFilter === null && styles.drawerRowNameOn,
+                ]}
+                numberOfLines={1}
+              >
+                全部项目
+              </Text>
+              {totalWaiting > 0 ? (
+                <View style={[styles.drawerWaitPill, { backgroundColor: t.amberWash, borderColor: t.amberLine }]}>
+                  <Text style={[styles.drawerWaitText, { color: t.amber }]}>{totalWaiting}</Text>
+                </View>
+              ) : null}
+              <Text style={[styles.drawerCount, { color: t.faint }]}>{machineRows.length}</Text>
+            </Pressable>
 
-      {renaming ? (
-        <RenameDialog
-          initial={renaming.session.title}
-          onCancel={() => setRenaming(null)}
-          onSave={(title) => {
-            const row = renaming;
-            setRenaming(null);
-            onRename(row.device, row.session.id, title);
-          }}
-        />
-      ) : null}
-    </Animated.View>
+            {projectItems.map((item) => {
+              const on = projectFilterEqual(projectFilter, item.filter);
+              const icon = item.filter.kind === 'none' ? 'inbox' : 'folder';
+              return (
+                <Pressable
+                  key={item.key}
+                  onPress={() => pickProject(item.filter)}
+                  style={({ pressed }) => [
+                    styles.drawerRow,
+                    on && {
+                      backgroundColor: t.activeRow,
+                      borderColor: t.border,
+                    },
+                    !on && pressed && { backgroundColor: t.wash },
+                  ]}
+                >
+                  <Feather name={icon} size={15} color={on ? t.accent2 : t.faint} />
+                  <Text
+                    style={[
+                      styles.drawerRowName,
+                      { color: on ? t.accent2 : t.text },
+                      on && styles.drawerRowNameOn,
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {item.name}
+                  </Text>
+                  {item.waiting > 0 ? (
+                    <View style={[styles.drawerWaitPill, { backgroundColor: t.amberWash, borderColor: t.amberLine }]}>
+                      <Text style={[styles.drawerWaitText, { color: t.amber }]}>{item.waiting}</Text>
+                    </View>
+                  ) : item.running > 0 ? (
+                    <PulseDot color={t.accent} size={6} active />
+                  ) : null}
+                  <Text style={[styles.drawerCount, { color: t.faint }]}>{item.count}</Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        </Animated.View>
+
+        {/* 上层会话列表：右滑时整体往右移出一截，露出左边项目列表，右边仍可见 */}
+        <Animated.View
+          style={[
+            styles.sheet,
+            { backgroundColor: t.sid, shadowColor: t.shadow, borderLeftColor: t.border },
+            drawerOpen && styles.sheetBorder,
+            sheetStyle,
+          ]}
+        >
+          <View style={styles.head}>
+            <Pressable
+              onPress={() => {
+                hapticLight();
+                if (drawerOpen) closeDrawer();
+                else openDrawer();
+              }}
+              accessibilityLabel="切换项目"
+              style={({ pressed }) => [
+                styles.drawerBtn,
+                { backgroundColor: projectFilter ? t.accentSoft : pressed ? t.wash : 'transparent' },
+              ]}
+            >
+              <Feather name="folder" size={19} color={projectFilter ? t.accent2 : t.faint} />
+            </Pressable>
+            <View style={styles.headText}>
+              <View style={styles.brandRow}>
+                <Text style={[styles.brand, { color: t.title }]} numberOfLines={1}>
+                  {activeProjectTitle || '所有对话'}
+                </Text>
+                {projectFilter ? (
+                  <Pressable
+                    onPress={() => {
+                      hapticSelect();
+                      onProjectFilter(null);
+                    }}
+                    hitSlop={6}
+                    accessibilityLabel="清除项目筛选"
+                    style={({ pressed }) => [
+                      styles.clearProj,
+                      { backgroundColor: pressed ? t.washStrong : t.wash, borderColor: t.border },
+                    ]}
+                  >
+                    <Feather name="x" size={12} color={t.dim} />
+                  </Pressable>
+                ) : null}
+              </View>
+              <View style={styles.subRow}>
+                <View style={[styles.onlineDot, { backgroundColor: offline > 0 ? t.amber : t.green }]} />
+                <Text style={[styles.sub, { color: t.faint }]} numberOfLines={1}>
+                  {filtered
+                    ? `${filtered.label || filtered.baseUrl} · ${shownCount} 段对话${
+                        reachable[deviceKey(filtered)] === false ? ' · 连不上' : ''
+                      }`
+                    : projectFilter
+                      ? `${shownCount} 段对话 · ${devices.length} 台电脑`
+                      : `${devices.length} 台电脑 · ${devices.length - offline} 台在线`}
+                  {reconnecting ? ' · tailnet 重连中' : ''}
+                </Text>
+              </View>
+              {error ? (
+                <Pressable
+                  onPress={onRefresh}
+                  style={({ pressed }) => [styles.errLine, { backgroundColor: pressed ? t.redWash : 'transparent' }]}
+                >
+                  <Text style={{ color: t.red, fontSize: 11.5 }} numberOfLines={2}>
+                    {error} · 点这里重试
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
+            <Pressable
+              onPress={toggleSearch}
+              accessibilityLabel="搜索对话"
+              style={({ pressed }) => [
+                styles.gear,
+                { backgroundColor: searching ? t.accentSoft : pressed ? t.wash : 'transparent' },
+              ]}
+            >
+              <Feather name="search" size={20} color={searching ? t.accent2 : t.faint} />
+            </Pressable>
+            <Pressable
+              onPress={onNew}
+              accessibilityLabel="新建对话"
+              style={({ pressed }) => [styles.gear, { backgroundColor: pressed ? t.wash : 'transparent' }]}
+            >
+              <Feather name="plus" size={22} color={t.faint} />
+            </Pressable>
+            <Pressable
+              onPress={onSettings}
+              accessibilityLabel="电脑与设置"
+              style={({ pressed }) => [styles.gear, { backgroundColor: pressed ? t.wash : 'transparent' }]}
+            >
+              <Feather name="settings" size={20} color={t.faint} />
+            </Pressable>
+          </View>
+
+          {searching ? (
+            <Animated.View entering={FadeIn.duration(140)} style={styles.searchWrap}>
+              <View style={[styles.searchBox, { backgroundColor: t.panel, borderColor: t.border }]}>
+                <Feather name="search" size={14} color={t.faint} />
+                <TextInput
+                  value={query}
+                  onChangeText={setQuery}
+                  autoFocus
+                  placeholder="搜标题、项目或电脑…"
+                  placeholderTextColor={t.faint}
+                  returnKeyType="search"
+                  style={[styles.searchInput, { color: t.text }]}
+                />
+                {query ? (
+                  <Pressable onPress={() => setQuery('')} hitSlop={8} accessibilityLabel="清空搜索">
+                    <Feather name="x-circle" size={14} color={t.faint} />
+                  </Pressable>
+                ) : null}
+              </View>
+            </Animated.View>
+          ) : null}
+
+          {/* 顶部机器筛选栏放在右滑手势外，横向滑动筛选永远不会误触发抽屉 */}
+          <View style={styles.chipsRow}>
+            <Pressable
+              onPress={() => {
+                hapticSelect();
+                onFilter(null);
+              }}
+              style={[
+                styles.chip,
+                { borderColor: 'transparent' },
+                filter === null && { backgroundColor: t.accentSoft, borderColor: t.accentLine },
+              ]}
+            >
+              <Text style={[styles.chipText, { color: filter === null ? t.accent2 : t.dim }]}>全部</Text>
+            </Pressable>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              style={styles.chips}
+              contentContainerStyle={styles.chipsInner}
+            >
+              {chipDevices.map(({ d, key, n }) => {
+                const on = filter === key;
+                const dead = reachable[key] === false;
+                return (
+                  <Pressable
+                    key={key}
+                    onPress={() => {
+                      hapticSelect();
+                      onFilter(on ? null : key);
+                    }}
+                    style={[
+                      styles.chip,
+                      { borderColor: t.border },
+                      on && { backgroundColor: t.accentSoft, borderColor: t.accentLine },
+                      dead && { opacity: 0.45 },
+                    ]}
+                  >
+                    {n > 0 ? <View style={[styles.needDot, { backgroundColor: t.amber }]} /> : null}
+                    {reconnecting ? <PulseDot color={t.amber} size={5} active /> : null}
+                    <Text
+                      style={[styles.chipText, { color: machineColor(key, isDark) }]}
+                      numberOfLines={1}
+                    >
+                      {d.label || d.baseUrl.replace(/^https?:\/\//, '')}
+                    </Text>
+                    {n > 0 ? <Text style={[styles.chipCount, { color: t.amber }]}>{n}</Text> : null}
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          </View>
+
+          <GestureDetector gesture={openDrawerGesture}>
+            <View style={styles.root}>
+              <FlatList
+                data={items}
+                keyExtractor={keyExtractor}
+                contentContainerStyle={styles.listContent}
+                initialNumToRender={16}
+                maxToRenderPerBatch={10}
+                windowSize={9}
+                removeClippedSubviews={Platform.OS === 'android'}
+                keyboardDismissMode="on-drag"
+                keyboardShouldPersistTaps="handled"
+                onScrollBeginDrag={closeSwipes}
+                refreshControl={
+                  <RefreshControl
+                    refreshing={refreshing}
+                    onRefresh={() => {
+                      setRefreshing(true);
+                      onRefresh();
+                      setTimeout(() => setRefreshing(false), 600);
+                    }}
+                    tintColor={t.faint}
+                  />
+                }
+                ListEmptyComponent={listEmpty}
+                renderItem={renderItem}
+              />
+            </View>
+          </GestureDetector>
+
+          {/* 抽屉打开时盖在右侧露出的会话列表上：淡淡一层压暗，点一下顺手收起 */}
+          <Animated.View
+            style={[styles.scrim, { backgroundColor: t.scrim }, scrimStyle]}
+            pointerEvents={drawerOpen ? 'auto' : 'none'}
+          >
+            <Pressable
+              style={StyleSheet.absoluteFill}
+              onPress={closeDrawer}
+              accessibilityRole="button"
+              accessibilityLabel="收起项目列表"
+            />
+          </Animated.View>
+
+          {renaming ? (
+            <RenameDialog
+              initial={renaming.session.title}
+              onCancel={() => setRenaming(null)}
+              onSave={(title) => {
+                const row = renaming;
+                setRenaming(null);
+                onRename(row.device, row.session.id, title);
+              }}
+            />
+          ) : null}
+        </Animated.View>
+      </View>
+    </GestureDetector>
   );
 });
 
@@ -737,6 +1071,13 @@ const SessionRow = memo(function SessionRow({
               {formatUpdatedAt(s.updatedAt)}
               {row.stale ? ' · 连不上' : ''}
             </Text>
+            {s.computerMode ? (
+              <View style={[styles.sourcePill, { borderColor: t.accentLine, backgroundColor: t.accentSoft }]}>
+                <Text style={[styles.sourcePillText, { color: t.accent2 }]} numberOfLines={1}>
+                  电脑
+                </Text>
+              </View>
+            ) : null}
             {s.channelSession ? (
               <View style={[styles.sourcePill, { borderColor: t.border }]}>
                 <Text style={[styles.sourcePillText, { color: t.faint }]} numberOfLines={1}>
@@ -754,14 +1095,83 @@ const SessionRow = memo(function SessionRow({
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
-  head: { flexDirection: 'row', alignItems: 'flex-start', gap: 6, paddingTop: 14, paddingHorizontal: 16, paddingBottom: 8 },
-  headText: { flex: 1, minWidth: 0 },
-  brand: { fontSize: 22, fontWeight: '700', letterSpacing: -0.4 },
+  drawerHost: { overflow: 'hidden' },
+  drawer: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    bottom: 0,
+    borderRightWidth: StyleSheet.hairlineWidth,
+  },
+  drawerHead: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingTop: 18,
+    paddingHorizontal: 16,
+    paddingBottom: 12,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  drawerTitle: { fontSize: 18, fontWeight: '700', letterSpacing: -0.3 },
+  drawerSub: { fontSize: 12, flexShrink: 1 },
+  drawerList: { paddingHorizontal: 10, paddingVertical: 10, gap: 3 },
+  drawerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    minHeight: 42,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'transparent',
+  },
+  drawerRowName: { flex: 1, fontSize: 14.5 },
+  drawerRowNameOn: { fontWeight: '600' },
+  drawerWaitPill: {
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  drawerWaitText: { fontSize: 11, fontWeight: '600' },
+  drawerCount: { fontSize: 12, minWidth: 18, textAlign: 'right' },
+  sheet: {
+    flex: 1,
+    shadowRadius: 14,
+    shadowOffset: { width: -4, height: 0 },
+    elevation: 6,
+  },
+  sheetBorder: {
+    borderLeftWidth: StyleSheet.hairlineWidth,
+  },
+  scrim: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    top: 0,
+    bottom: 0,
+    zIndex: 20,
+  },
+  head: { flexDirection: 'row', alignItems: 'flex-start', gap: 4, paddingTop: 14, paddingHorizontal: 12, paddingBottom: 8 },
+  drawerBtn: { width: 40, height: 44, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  headText: { flex: 1, minWidth: 0, paddingLeft: 2 },
+  brandRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  brand: { fontSize: 22, fontWeight: '700', letterSpacing: -0.4, flexShrink: 1 },
+  clearProj: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   subRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4 },
   onlineDot: { width: 6, height: 6, borderRadius: 3 },
   sub: { fontSize: 13, flexShrink: 1 },
   errLine: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 8, marginTop: 6 },
-  gear: { width: 44, height: 44, borderRadius: 12, alignItems: 'center', justifyContent: 'center', marginTop: 0 },
+  gear: { width: 42, height: 44, borderRadius: 12, alignItems: 'center', justifyContent: 'center', marginTop: 0 },
 
   searchWrap: { paddingHorizontal: 16, paddingBottom: 8 },
   searchBox: {

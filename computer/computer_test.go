@@ -129,6 +129,17 @@ func TestPickWindowTreePicksClosest(t *testing.T) {
 	}
 }
 
+func TestPickWindowTreePrefersWindowID(t *testing.T) {
+	// Chrome 播音频时 CG 标题带引号和小喇叭，AX 标题带 "- 正在播放音频 - Google Chrome"；
+	// 只要 CGWindowID 一致，就算标题不同、有两个同尺寸窗口，也必须精准命中目标窗口。
+	win := Window{ID: 11094, Title: "“视频标题_哔哩哔哩_bilibili”🔊", X: 0, Y: 30, Width: 1920, Height: 1050}
+	other := &WindowTree{WindowID: 11095, Title: win.Title, Bounds: &Bounds{X: 0, Y: 30, Width: 1920, Height: 1050}}
+	match := &WindowTree{WindowID: 11094, Title: "视频标题_哔哩哔哩_bilibili - 正在播放音频 - Google Chrome", Bounds: &Bounds{X: 0, Y: 30, Width: 1920, Height: 1050}}
+	if got := pickWindowTree([]*WindowTree{other, match}, win); got != match {
+		t.Errorf("pickWindowTree must prefer exact WindowID match, got %+v", got)
+	}
+}
+
 func TestPressKeyRejectsUnknown(t *testing.T) {
 	if err := PressKey("nosuchkey", nil); err == nil {
 		t.Error("unknown key must be an error")

@@ -27,7 +27,7 @@ const (
 	computerBarWidth        = 760
 	computerBarHeight       = 44
 	computerBarCornerRadius = 22.0
-	computerBarMaxHeight    = 360
+	computerBarMaxHeight    = 540
 	computerBarBottomInset  = 12
 	// 暂停/接管时的那句提示可以是一整句中文——按长度换行并加高窗口，而不是截成省略号。
 	computerBarLineHeight = 22
@@ -69,6 +69,7 @@ type computerUI struct {
 	avoided        bool // 主窗口是我们最小化的（结束才还原，用户自己最小化的不动）
 	inMode         bool // 上一帧是否已处于电脑模式（用于在进入瞬间最小化主窗口）
 	wasPanelActive bool // 上一帧右侧电脑画面面板是否开着（切回前台时重新最小化主窗口）
+	mainFocused    bool // 主窗口当前是否在前台获焦（获焦时自动隐藏浮条，避免压在主窗口上挡点击）
 	barX           int  // 上次记录的窗口左上角坐标（用来区分用户拖动和程序自身重排）
 	barY           int
 	barW           int // 当前窗口尺寸（变化时重设并按锚点重排）
@@ -178,6 +179,30 @@ func (u *computerUI) install(app *application.App, desk *desktopApp) {
 	computer.SetObserver(u.observe)
 	computer.SetCueObserver(u.showCue)
 	computer.SetBeginHook(u.avoidNow)
+	if desk != nil && desk.window != nil {
+		w := desk.window
+		u.mu.Lock()
+		u.mainFocused = w.IsVisible() && !w.IsMinimised() && w.IsFocused()
+		u.mu.Unlock()
+		w.OnWindowEvent(events.Common.WindowFocus, func(*application.WindowEvent) {
+			u.setMainFocused(true)
+		})
+		w.OnWindowEvent(events.Common.WindowLostFocus, func(*application.WindowEvent) {
+			u.setMainFocused(false)
+		})
+		w.OnWindowEvent(events.Common.WindowMinimise, func(*application.WindowEvent) {
+			u.setMainFocused(false)
+		})
+		w.OnWindowEvent(events.Common.WindowHide, func(*application.WindowEvent) {
+			u.setMainFocused(false)
+		})
+		w.OnWindowEvent(events.Common.WindowUnMinimise, func(*application.WindowEvent) {
+			u.syncMainFocused()
+		})
+		w.OnWindowEvent(events.Common.WindowShow, func(*application.WindowEvent) {
+			u.syncMainFocused()
+		})
+	}
 	go u.pump()
 }
 
@@ -240,11 +265,18 @@ func (u *computerUI) apply(st computer.State) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.desk.emit(computerBarEventName, u.desk.computerBarStateVO(st))
+	u.desk.notifyMobileComputerStateFor(st)
 	// 浮条在「电脑模式开启」或「活跃期」（Active / Lingering）都显示；
 	// 进电脑模式后自动最小化 Tachi 主窗口并保持最小化，直到退出电脑模式或切到后台围观面板。
 	if st.Mode || st.Active || st.Lingering {
-		// 右侧「电脑画面」面板开着时，状态/按钮/纠正都在面板自己的顶栏上——不再另弹一条浮条。
-		if u.viewPanelActive() {
+		panelActive := u.viewPanelActive()
+		justEnteredMode := st.Mode && (!u.inMode || u.wasPanelActive)
+		// 刚进入电脑模式（或从后台画面切回前台）时先最小化主窗口，避免被当前仍聚焦的主窗口拦住。
+		if !panelActive && justEnteredMode {
+			u.minimiseLocked()
+		}
+		// 右侧「电脑画面」面板开着，或主窗口正停在最前面时，浮条先躲起来，避免压在主窗口上挡点击。
+		if panelActive || u.mainWindowFrontLocked() {
 			if u.shown {
 				u.syncMovedLocked()
 				u.bar.SetIgnoreMouseEvents(true)
@@ -253,7 +285,7 @@ func (u *computerUI) apply(st computer.State) {
 				u.requestedH = 0
 			}
 			u.inMode = st.Mode
-			u.wasPanelActive = true
+			u.wasPanelActive = panelActive
 			if st.Active || st.Lingering {
 				u.avoid(st.Window)
 			} else if !st.Mode {
@@ -261,7 +293,6 @@ func (u *computerUI) apply(st computer.State) {
 			}
 			return
 		}
-		justEnteredMode := st.Mode && (!u.inMode || u.wasPanelActive)
 		u.inMode = st.Mode
 		u.wasPanelActive = false
 		w, h := u.effectiveBarSizeLocked(st)
@@ -276,9 +307,6 @@ func (u *computerUI) apply(st computer.State) {
 		} else if u.barW != w || u.barH != h {
 			u.syncMovedLocked()
 			u.placeSize(w, h)
-		}
-		if justEnteredMode {
-			u.minimiseLocked()
 		}
 		if st.Active || st.Lingering {
 			u.avoid(st.Window)
@@ -461,6 +489,18 @@ func (u *computerUI) focusBar() {
 	}
 }
 
+// blurBar resigns key-window focus from the non-activating floating bar panel so keyboard
+// input returns immediately to the frontmost app while the bar stays visible on screen.
+func (u *computerUI) blurBar() bool {
+	u.mu.Lock()
+	bar := u.bar
+	u.mu.Unlock()
+	if bar == nil {
+		return false
+	}
+	return blurComputerBar(bar)
+}
+
 // viewPanelActive reports whether the right-side computer-view panel is open (a viewer is
 // connected). Called from apply, which holds u.mu; the view host never calls back into u.mu.
 func (u *computerUI) viewPanelActive() bool {
@@ -594,6 +634,40 @@ func barSizeFor(st computer.State) (int, int) {
 	return w, computerBarHeight + (lines-1)*computerBarLineHeight
 }
 
+// setMainFocused records whether Tachi's main window is currently frontmost and refreshes
+// the floating bar so it automatically hides while the user is interacting with the main
+// window and returns once they leave or minimise it.
+func (u *computerUI) setMainFocused(focused bool) {
+	u.mu.Lock()
+	changed := u.mainFocused != focused
+	needHide := focused && u.shown
+	needShow := !focused && !u.shown && u.inMode && !u.wasPanelActive
+	u.mainFocused = focused
+	u.mu.Unlock()
+	if changed || needHide || needShow {
+		u.refresh()
+	}
+}
+
+func (u *computerUI) syncMainFocused() {
+	if u.desk == nil || u.desk.window == nil {
+		return
+	}
+	w := u.desk.window
+	u.setMainFocused(w.IsVisible() && !w.IsMinimised() && w.IsFocused())
+}
+
+func (u *computerUI) mainWindowFrontLocked() bool {
+	if !u.mainFocused {
+		return false
+	}
+	if u.desk == nil || u.desk.window == nil {
+		return true
+	}
+	w := u.desk.window
+	return w.IsVisible() && !w.IsMinimised()
+}
+
 // minimiseLocked minimises Tachi's main window when entering Computer Mode so the desktop
 // stays unobstructed. Caller holds u.mu.
 func (u *computerUI) minimiseLocked() bool {
@@ -601,11 +675,25 @@ func (u *computerUI) minimiseLocked() bool {
 		return false
 	}
 	if !u.desk.window.IsVisible() || u.desk.window.IsMinimised() {
+		u.mainFocused = false
 		return false
 	}
 	u.desk.window.Minimise()
 	u.avoided = true
+	u.mainFocused = false
 	return true
+}
+
+// minimiseForComputerMode returns the desktop to Computer Mode (e.g. right after answering a
+// question or permission card in the main window): minimises the main window if it is up and
+// refreshes the floating bar so it immediately reappears.
+func (u *computerUI) minimiseForComputerMode() {
+	u.mu.Lock()
+	did := u.minimiseLocked()
+	u.mu.Unlock()
+	if did {
+		u.refresh()
+	}
 }
 
 // avoid minimises Tachi's main window when it overlaps the window being operated, so the
@@ -631,18 +719,29 @@ func (u *computerUI) avoidLocked(win computer.Window) bool {
 	}
 	u.desk.window.Minimise()
 	u.avoided = true
+	u.mainFocused = false
 	return true
 }
 
 // avoidNow is the synchronous begin-hook (computer.SetBeginHook): the tool goroutine calls it
 // before the first action, so that action cannot race the async pump and find Tachi's own
-// window still covering the click point. Minimise() is synchronous; the short sleep lets the
-// window server drop the window from the on-screen order before TopWindowAt looks again.
+// window still covering the click point, or the non-activating floating bar still holding
+// macOS key-window focus and swallowing synthetic keystrokes meant for the frontmost app.
 func (u *computerUI) avoidNow(win computer.Window) {
+	blurred := u.blurBar()
 	u.mu.Lock()
 	did := u.avoidLocked(win)
 	u.mu.Unlock()
 	if did {
+		u.refresh()
+	}
+	if blurred {
+		st := computer.CurrentState()
+		if !computer.LiveBackgroundMode(false) && !st.Handoff && win.PID > 0 {
+			_ = computer.Activate(win)
+		}
+	}
+	if did || blurred {
 		time.Sleep(60 * time.Millisecond)
 	}
 }
@@ -656,8 +755,10 @@ func (u *computerUI) restore() {
 }
 
 // restoreForBackground brings Tachi's main window back when the user switches computer use
-// onto the virtual desktop (and wants to watch it in the right-side panel).
+// onto the virtual desktop (and wants to watch it in the right-side panel) or asks to view
+// the main window during Computer Mode.
 func (u *computerUI) restoreForBackground() {
+	u.blurBar()
 	u.mu.Lock()
 	u.restore()
 	desk := u.desk
@@ -666,6 +767,10 @@ func (u *computerUI) restoreForBackground() {
 		desk.window.UnMinimise()
 		desk.revealWindow()
 	}
+	u.mu.Lock()
+	u.mainFocused = true
+	u.mu.Unlock()
+	u.refresh()
 }
 
 func (d *desktopApp) resizeComputerBar(height int) {
@@ -677,6 +782,12 @@ func (d *desktopApp) resizeComputerBar(height int) {
 func (d *desktopApp) focusComputerBar() {
 	if d.computerBar != nil {
 		d.computerBar.focusBar()
+	}
+}
+
+func (d *desktopApp) blurComputerBar() {
+	if d.computerBar != nil {
+		d.computerBar.blurBar()
 	}
 }
 
@@ -694,6 +805,12 @@ func (d *desktopApp) revealMainWindow() {
 	if d.window != nil {
 		d.window.UnMinimise()
 		d.revealWindow()
+	}
+}
+
+func (d *desktopApp) minimiseMainForComputerMode() {
+	if d.computerBar != nil {
+		d.computerBar.minimiseForComputerMode()
 	}
 }
 

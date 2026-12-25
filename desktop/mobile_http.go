@@ -545,6 +545,50 @@ func (m *mobileServer) handleSetAwake(w http.ResponseWriter, r *http.Request) {
 	mobileWriteJSON(w, map[string]any{"awake": st})
 }
 
+// ── 电脑模式（状态、开关与暂停/继续/纠正/停止）──────────────────────────────
+
+func (m *mobileServer) handleComputerState(w http.ResponseWriter, r *http.Request) {
+	mobileWriteJSON(w, map[string]any{"computer": m.desk.mobileComputerState()})
+}
+
+type mobileComputerModeReq struct {
+	Enabled bool `json:"enabled"`
+}
+
+func (m *mobileServer) handleComputerMode(w http.ResponseWriter, r *http.Request) {
+	var req mobileComputerModeReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		mobileFail(w, http.StatusBadRequest, "bad_request")
+		return
+	}
+	id := r.PathValue("id")
+	st, status, code := m.desk.mobileSetComputerMode(id, req.Enabled)
+	if code != "" {
+		mobileFail(w, status, code)
+		return
+	}
+	mobileWriteJSON(w, map[string]any{"computer": st})
+}
+
+type mobileComputerControlReq struct {
+	Action string `json:"action"` // pause / resume / stop / correct
+	Text   string `json:"text,omitempty"`
+}
+
+func (m *mobileServer) handleComputerControl(w http.ResponseWriter, r *http.Request) {
+	var req mobileComputerControlReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		mobileFail(w, http.StatusBadRequest, "bad_request")
+		return
+	}
+	st, status, code := m.desk.mobileComputerControl(req.Action, req.Text)
+	if code != "" {
+		mobileFail(w, status, code)
+		return
+	}
+	mobileWriteJSON(w, map[string]any{"computer": st})
+}
+
 // ── 终端 ─────────────────────────────────────────────────────────────────────
 //
 // 手机端远程查看、接管、新建、停止和关闭会话终端，全部直接复用 AgentService 的实现，

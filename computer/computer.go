@@ -135,6 +135,7 @@ type Node struct {
 
 // WindowTree is one window of an application with its accessibility tree.
 type WindowTree struct {
+	WindowID  uint32  `json:"window_id,omitempty"`
 	Title     string  `json:"title"`
 	Bounds    *Bounds `json:"bounds"`
 	Root      *Node   `json:"root"`

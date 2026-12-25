@@ -44,7 +44,8 @@ type mobileSessionSummary struct {
 	// scheduled: it has no jobs, or every one of them is paused). The EARLIEST fire, because the
 	// row answers "when does this conversation come alive again" — the same fact, and the same
 	// derivation, as the window's sidebar badge.
-	CronNext string `json:"cronNext,omitempty"`
+	CronNext     string `json:"cronNext,omitempty"`
+	ComputerMode bool   `json:"computerMode,omitempty"`
 }
 
 // mobileMessage 是历史里的一条记录。Index 是它在会话记录里的绝对位置 —— 翻页游标就是它
@@ -146,6 +147,20 @@ type mobileState struct {
 	Waiting string `json:"waiting"`
 }
 
+// mobileComputerState 是这台电脑当前的电脑模式与操作状态（同步到手机顶部控制条）。
+type mobileComputerState struct {
+	Available bool   `json:"available"`
+	Mode      bool   `json:"mode"`
+	SessionID string `json:"sessionId,omitempty"`
+	Active    bool   `json:"active"`
+	Lingering bool   `json:"lingering"`
+	App       string `json:"app,omitempty"`
+	Action    string `json:"action,omitempty"`
+	Paused    bool   `json:"paused"`
+	Handoff   bool   `json:"handoff"`
+	Reason    string `json:"reason,omitempty"`
+}
+
 // mobileSnapshot 是打开一段对话时先给的那一份完整快照，之后才是增量。
 type mobileSnapshot struct {
 	Session      mobileSessionSummary `json:"session"`
@@ -157,11 +172,12 @@ type mobileSnapshot struct {
 	SkipApproval bool                 `json:"skipApproval"`
 	// NotifyOff 是「这一段对话不推到我手机上」。它和 SkipApproval 一起走 session_prefs，
 	// 因为两块屏要看到的是同一组开关。
-	NotifyOff   bool               `json:"notifyOff"`
-	Workspace   mobileWorkspace    `json:"workspace"`
-	Usage       mobileUsage        `json:"usage"`
-	Context     mobileContext      `json:"context"`
-	Attachments []mobileAttachment `json:"attachments"`
+	NotifyOff   bool                 `json:"notifyOff"`
+	Workspace   mobileWorkspace      `json:"workspace"`
+	Usage       mobileUsage          `json:"usage"`
+	Context     mobileContext        `json:"context"`
+	Attachments []mobileAttachment   `json:"attachments"`
+	Computer    mobileComputerState  `json:"computer"`
 }
 
 // 服务端 → 手机的事件名。它们是协议的一部分，两边照抄。
@@ -221,7 +237,10 @@ const (
 	// 它同样**广播**给每一条连接，而且带着完整的新状态 —— 开关只有一个值，收到就照它画，
 	// 不需要重读什么。
 	mobileEvAwakeChanged = "awake_changed"
-	mobileEvLagged       = "lagged"
+	// mobileEvComputerState 这台电脑的电脑模式或操作状态变了（进入/退出、当前步骤、暂停/接管/继续）。
+	// 广播给所有连着的手机，聊天页顶部的电脑控制条据此实时更新。
+	mobileEvComputerState = "computer_state"
+	mobileEvLagged        = "lagged"
 )
 
 // 待答项的 kind：**线上的词**，不是内部那张表的 kind。两者只差一个（`ask_user` 在线上叫

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { GripVertical, Keyboard, Mic, Send, X } from 'lucide-react'
+import { ExternalLink, GripVertical, Keyboard, Mic, Send, X } from 'lucide-react'
 import { Events } from '@wailsio/runtime'
-import { ComputerService, type ComputerBarStateVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
+import { ComputerService, type AskEvent, type ComputerBarStateVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import { Icon, ICON_SM, ICON_XS } from './icons'
+import { imeActive } from './lib'
 import type { AgentEvent } from './types'
 
 // 电脑操作的状态浮条 —— main.tsx 按查询参数挑中的第三个页面（desktop/computer_bar.go）。
@@ -76,6 +77,9 @@ export default function ComputerBar() {
   const [draft, setDraft] = useState('')
   const composerRef = useRef<HTMLTextAreaElement | null>(null)
   const correctInputRef = useRef<HTMLInputElement | null>(null)
+  // IME 组字中（中文/日文候选选择）：输入法确认候选那一记 Enter 在 WebKit 里可能已经
+  // compositionEnd 且 isComposing=false，靠组字状态 + keyCode 229 一起拦住。
+  const composingRef = useRef(false)
 
   // 实时 agent 执行与中间输出文字
   const [agentRunning, setAgentRunning] = useState(false)
@@ -85,6 +89,14 @@ export default function ComputerBar() {
   const [tools, setTools] = useState<ToolRun[]>([])
   const [streamText, setStreamText] = useState('')
   const [turnError, setTurnError] = useState('')
+
+  // 浮条内直接展开的提问答题卡（AskUserQuestion）
+  const [pendingAsk, setPendingAsk] = useState<AskEvent | null>(null)
+  const [askPicked, setAskPicked] = useState<Record<number, string[]>>({})
+  const [askText, setAskText] = useState<Record<number, string>>({})
+  const [askBusy, setAskBusy] = useState(false)
+  const askKeyRef = useRef('')
+  const askFocusedRef = useRef(false)
 
   // 语音输入状态与瞬时提示
   const [voiceState, setVoiceState] = useState<VoiceUiState>('idle')
@@ -97,6 +109,28 @@ export default function ComputerBar() {
   const textBoxRef = useRef<HTMLDivElement | null>(null)
   const stackRef = useRef<HTMLDivElement | null>(null)
 
+  const applyPendingAsk = useCallback((ask: AskEvent | null) => {
+    if (!ask || !ask.questions?.length) {
+      if (askKeyRef.current !== '') {
+        askKeyRef.current = ''
+        setPendingAsk(null)
+        setAskPicked({})
+        setAskText({})
+        setAskBusy(false)
+      }
+      return
+    }
+    const key = `${ask.sessionId}:${ask.toolId}`
+    if (askKeyRef.current !== key) {
+      askKeyRef.current = key
+      setAskPicked({})
+      setAskText({})
+      setAskBusy(false)
+      setInputOpen(false)
+    }
+    setPendingAsk(ask)
+  }, [])
+
   const syncFromVO = useCallback((vo: ComputerBarStateVO) => {
     setSt(vo)
     const prevSid = sessionRef.current
@@ -107,15 +141,21 @@ export default function ComputerBar() {
       setTools([])
       setTurnError('')
       nextTextResetsRef.current = false
+      applyPendingAsk(null)
     }
     setAgentRunning(!!vo.agentRunning)
     setAgentStatus(vo.agentStatus || '')
     setAgentDetail(vo.agentDetail || '')
     setAgentWaiting(vo.agentWaiting || '')
+    if (vo.pendingAsk && vo.pendingAsk.questions?.length) {
+      applyPendingAsk(vo.pendingAsk)
+    } else if (!vo.agentRunning || !vo.agentWaiting) {
+      applyPendingAsk(null)
+    }
     if (vo.voiceState) {
       setVoiceState(vo.voiceState as VoiceUiState)
     }
-  }, [])
+  }, [applyPendingAsk])
 
   const load = useCallback(async () => {
     try {
@@ -242,14 +282,30 @@ export default function ComputerBar() {
           setAgentRunning(false)
           setTools((prev) => prev.map((x) => (x.done ? x : { ...x, done: true })))
           nextTextResetsRef.current = true
+          applyPendingAsk(null)
           break
         case 'error':
           setAgentRunning(false)
           setTools((prev) => prev.map((x) => (x.done ? x : { ...x, done: true, ok: false })))
           nextTextResetsRef.current = true
+          applyPendingAsk(null)
           break
         default:
           break
+      }
+    })
+    const offAgentAsk = Events.On('agent:ask', (ev: { data?: AskEvent }) => {
+      const d = ev?.data
+      if (!d?.sessionId || d.sessionId !== sessionRef.current || !d.questions?.length) return
+      applyPendingAsk(d)
+    })
+    const offAgentAskAnswered = Events.On('agent:ask_answered', (ev: {
+      data?: { sessionId?: string; kind?: string }
+    }) => {
+      const d = ev?.data
+      if (!d?.sessionId || d.sessionId !== sessionRef.current) return
+      if (d.kind !== 'permission') {
+        applyPendingAsk(null)
       }
     })
     const offAgentError = Events.On('agent:error', (ev: {
@@ -258,6 +314,7 @@ export default function ComputerBar() {
       const d = ev?.data
       if (!d?.sessionId || d.sessionId !== sessionRef.current) return
       setAgentRunning(false)
+      applyPendingAsk(null)
       if (!d.interrupted && d.error) {
         setTurnError(d.error)
       }
@@ -266,6 +323,7 @@ export default function ComputerBar() {
       const d = ev?.data
       if (!d?.sessionId || d.sessionId !== sessionRef.current) return
       setAgentRunning(false)
+      applyPendingAsk(null)
     })
     const onResetPos = () => {
       void ComputerService.ResetBarPosition().catch(() => {})
@@ -280,14 +338,16 @@ export default function ComputerBar() {
       offUserMessage?.()
       offAgentTool?.()
       offAgentEvent?.()
+      offAgentAsk?.()
+      offAgentAskAnswered?.()
       offAgentError?.()
       offAgentIdle?.()
     }
-  }, [load, syncFromVO])
+  }, [load, syncFromVO, applyPendingAsk])
 
   const visible = !!(st && (st.mode || st.active || st.lingering))
 
-  // 退出电脑模式且隐藏时，把折叠输入框和残留文字收干净。
+  // 退出电脑模式且隐藏时，把折叠输入框、提问卡和残留文字收干净。
   useEffect(() => {
     if (!visible) {
       setInputOpen(false)
@@ -297,8 +357,17 @@ export default function ComputerBar() {
       setTurnError('')
       setNotice('')
       nextTextResetsRef.current = false
+      applyPendingAsk(null)
     }
-  }, [visible])
+  }, [visible, applyPendingAsk])
+
+  // 提问卡收起时（包括在主窗口或手机上已回答），若浮条刚为了输入文字拿过焦点，立刻还回去。
+  useEffect(() => {
+    if (!pendingAsk && askFocusedRef.current) {
+      askFocusedRef.current = false
+      void ComputerService.BlurBar().catch(() => {})
+    }
+  }, [pendingAsk])
 
   // 不再暂停了（继续 / 停止 / 序列已经结束）就收起纠正输入框。
   const paused = !!st?.paused
@@ -309,16 +378,32 @@ export default function ComputerBar() {
     }
   }, [paused])
 
+  const wasEditingRef = useRef(false)
   useEffect(() => {
-    if (editing) correctInputRef.current?.focus()
+    if (editing) {
+      wasEditingRef.current = true
+      void ComputerService.FocusBar().catch(() => {})
+      correctInputRef.current?.focus()
+    } else if (wasEditingRef.current) {
+      wasEditingRef.current = false
+      void ComputerService.BlurBar().catch(() => {})
+    }
   }, [editing])
 
-  // 展开输入框时让非激活浮条面板拿键盘焦点（不还原主窗口），并聚焦文本框。
+  // 展开输入框时让非激活浮条面板拿键盘焦点（不还原主窗口），并聚焦文本框；
+  // 收起输入框（发送、按 Esc 或再次点击）时立刻交还键盘焦点给前台应用。
+  const wasInputOpenRef = useRef(false)
   useEffect(() => {
-    if (!inputOpen) return
-    void ComputerService.FocusBar().catch(() => {})
-    const raf = window.requestAnimationFrame(() => composerRef.current?.focus())
-    return () => window.cancelAnimationFrame(raf)
+    if (inputOpen) {
+      wasInputOpenRef.current = true
+      void ComputerService.FocusBar().catch(() => {})
+      const raf = window.requestAnimationFrame(() => composerRef.current?.focus())
+      return () => window.cancelAnimationFrame(raf)
+    }
+    if (wasInputOpenRef.current) {
+      wasInputOpenRef.current = false
+      void ComputerService.BlurBar().catch(() => {})
+    }
   }, [inputOpen])
 
   // 文本框按内容自适应高度（最多 3 行）。
@@ -340,7 +425,7 @@ export default function ComputerBar() {
   useEffect(() => {
     if (!visible) return
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.isComposing) return
+      if (e.key !== 'Escape' || imeActive(e) || composingRef.current) return
       e.preventDefault()
       if (editing) {
         setEditing(false)
@@ -479,6 +564,64 @@ export default function ComputerBar() {
     await ComputerService.ClearQueuedSteers().catch(() => {})
   }, [])
 
+  const toggleAskOption = useCallback((qi: number, label: string, multi: boolean) => {
+    setAskPicked((prev) => {
+      const cur = prev[qi] || []
+      if (!multi) {
+        return { ...prev, [qi]: cur[0] === label ? [] : [label] }
+      }
+      return {
+        ...prev,
+        [qi]: cur.includes(label) ? cur.filter((x) => x !== label) : [...cur, label],
+      }
+    })
+  }, [])
+
+  const submitAsk = useCallback(async (decline: boolean) => {
+    if (!pendingAsk || askBusy) return
+    const questions = pendingAsk.questions || []
+    let answers: Record<string, string> | null = null
+    if (!decline) {
+      const out: Record<string, string> = {}
+      questions.forEach((q, qi) => {
+        const parts = [...(askPicked[qi] || [])]
+        const extra = (askText[qi] || '').trim()
+        if (extra) parts.push(extra)
+        if (parts.length > 0) {
+          out[q.question] = parts.join(', ')
+        }
+      })
+      answers = out
+    }
+    setAskBusy(true)
+    askFocusedRef.current = false
+    try {
+      const res = await ComputerService.AnswerQuestion(pendingAsk.sessionId, answers)
+      if (res && res !== 'ok') {
+        setNotice(res)
+        setAskBusy(false)
+        return
+      }
+      applyPendingAsk(null)
+    } catch (err) {
+      setNotice(errorText(err, '提交回答失败'))
+      setAskBusy(false)
+    }
+  }, [pendingAsk, askBusy, askPicked, askText, applyPendingAsk])
+
+  // 提问卡打开时支持 ⌘↩ / Ctrl+↩ 快捷提交。
+  useEffect(() => {
+    if (!visible || !pendingAsk) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !imeActive(e) && !composingRef.current) {
+        e.preventDefault()
+        void submitAsk(false)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [visible, pendingAsk, submitAsk])
+
   const runningTool = useMemo(() => {
     for (let i = tools.length - 1; i >= 0; i--) {
       if (!tools[i].done) return tools[i]
@@ -616,9 +759,12 @@ export default function ComputerBar() {
   const stackClass = [
     'computer-bar-stack',
     paused ? 'is-paused' : '',
+    pendingAsk ? 'is-asking' : '',
     voiceState === 'recording' ? 'is-recording' : '',
     !st.active && !agentRunning && !st.mode && st.lingering ? 'is-lingering' : '',
   ].filter(Boolean).join(' ')
+
+  const askQuestions = pendingAsk?.questions || []
 
   return (
     <div className={stackClass} ref={stackRef}>
@@ -692,6 +838,112 @@ export default function ComputerBar() {
         </div>
       )}
 
+      {pendingAsk && askQuestions.length > 0 && (
+        <div className="computer-bar-ask" aria-label="Tachi 提问">
+          <div className="computer-bar-ask-head">
+            <span className="computer-bar-ask-title">
+              Tachi 想确认{askQuestions.length > 1 ? ` ${askQuestions.length} 个问题` : '一件事'}
+            </span>
+            <button
+              type="button"
+              className="computer-bar-ask-link"
+              onClick={() => void ComputerService.RevealMainWindow()}
+              title="切回主窗口查看完整上下文并回答"
+            >
+              <span>去主窗口</span>
+              <Icon as={ExternalLink} size={ICON_XS} />
+            </button>
+          </div>
+          <div className="computer-bar-ask-body">
+            {askQuestions.map((q, qi) => {
+              const options = q.options || []
+              const multi = !!q.multi_select
+              const chosen = askPicked[qi] || []
+              return (
+                <div className="computer-bar-ask-q" key={qi}>
+                  <div className="computer-bar-ask-qhead">
+                    {q.header ? <span className="computer-bar-ask-chip">{q.header}</span> : null}
+                    <span className="computer-bar-ask-question">{q.question}</span>
+                    {multi ? <span className="computer-bar-ask-tag">可多选</span> : null}
+                  </div>
+                  {options.length > 0 && (
+                    <div className="computer-bar-ask-options">
+                      {options.map((o) => {
+                        const on = chosen.includes(o.label)
+                        return (
+                          <button
+                            type="button"
+                            key={o.label}
+                            className={`computer-bar-ask-option${on ? ' is-on' : ''}`}
+                            disabled={askBusy}
+                            title={o.description || ''}
+                            onClick={() => toggleAskOption(qi, o.label, multi)}
+                          >
+                            <span className={`computer-bar-ask-mark ${multi ? 'is-box' : 'is-radio'}`}>
+                              {on ? (multi ? '✓' : '●') : ''}
+                            </span>
+                            <span className="computer-bar-ask-option-text">
+                              <span className="computer-bar-ask-label">{o.label}</span>
+                              {o.description ? <span className="computer-bar-ask-desc">{o.description}</span> : null}
+                            </span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  )}
+                  <input
+                    className="computer-bar-ask-input"
+                    value={askText[qi] || ''}
+                    disabled={askBusy}
+                    placeholder={options.length > 0 ? '补充说明或其他回答（可留空）' : '在此输入回答…'}
+                    onFocus={() => {
+                      askFocusedRef.current = true
+                      void ComputerService.FocusBar().catch(() => {})
+                    }}
+                    onChange={(e) => setAskText((p) => ({ ...p, [qi]: e.target.value }))}
+                    onCompositionStart={() => { composingRef.current = true }}
+                    onCompositionEnd={() => { window.setTimeout(() => { composingRef.current = false }, 0) }}
+                    onKeyDown={(e) => {
+                      if (composingRef.current || imeActive(e)) return
+                      if (e.key === 'Escape') {
+                        e.preventDefault()
+                        e.currentTarget.blur()
+                        askFocusedRef.current = false
+                        void ComputerService.BlurBar().catch(() => {})
+                        return
+                      }
+                      if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+                        e.preventDefault()
+                        void submitAsk(false)
+                      }
+                    }}
+                  />
+                </div>
+              )
+            })}
+          </div>
+          <div className="computer-bar-ask-actions">
+            <span className="computer-bar-ask-hint">⌘↩ 提交</span>
+            <button
+              type="button"
+              className="computer-bar-btn"
+              disabled={askBusy}
+              onClick={() => void submitAsk(true)}
+            >
+              跳过
+            </button>
+            <button
+              type="button"
+              className="computer-bar-btn primary"
+              disabled={askBusy}
+              onClick={() => void submitAsk(false)}
+            >
+              {askBusy ? '提交中…' : '提交'}
+            </button>
+          </div>
+        </div>
+      )}
+
       {inputOpen && (
         <div className="computer-bar-composer">
           <textarea
@@ -705,8 +957,10 @@ export default function ComputerBar() {
                 ? '输入插话内容，将在下一步插入…（Enter 插入，Esc 折叠）'
                 : '告诉 Tachi 要做什么…（Enter 发送，Shift+Enter 换行，Esc 折叠）'}
             onChange={(e) => setDraft(e.target.value)}
+            onCompositionStart={() => { composingRef.current = true }}
+            onCompositionEnd={() => { window.setTimeout(() => { composingRef.current = false }, 0) }}
             onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing) return
+              if (composingRef.current || imeActive(e)) return
               if (e.key === 'Escape') {
                 e.preventDefault()
                 setInputOpen(false)
@@ -747,8 +1001,10 @@ export default function ComputerBar() {
             placeholder="告诉它哪里不对、该怎么改…"
             disabled={!!busy}
             onChange={(e) => setNote(e.target.value)}
+            onCompositionStart={() => { composingRef.current = true }}
+            onCompositionEnd={() => { window.setTimeout(() => { composingRef.current = false }, 0) }}
             onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing) return
+              if (composingRef.current || imeActive(e)) return
               if (e.key === 'Enter') { e.preventDefault(); void sendCorrection() }
               if (e.key === 'Escape') { e.preventDefault(); setEditing(false) }
             }}
@@ -772,7 +1028,7 @@ export default function ComputerBar() {
           <div className="computer-bar-actions">
             {voiceBtn}
             {inputToggleBtn}
-            {agentWaiting && (
+            {agentWaiting && !pendingAsk && (
               <button
                 className="computer-bar-btn primary"
                 onClick={() => void ComputerService.RevealMainWindow()}
@@ -787,12 +1043,33 @@ export default function ComputerBar() {
                 {paused ? (
                   <>
                     <button className="computer-bar-btn" disabled={!!busy} onClick={() => setEditing(true)} title="插一句话纠正它">纠正</button>
-                    <button className="computer-bar-btn primary" disabled={!!busy} onClick={() => void act('Resume')}>继续</button>
+                    <button
+                      className="computer-bar-btn primary"
+                      disabled={!!busy}
+                      onClick={() => void act('Resume')}
+                      title={st.pauseHotkey ? `继续（${st.pauseHotkey}）` : '继续'}
+                    >
+                      继续
+                    </button>
                   </>
                 ) : (
-                  <button className="computer-bar-btn" disabled={!!busy} onClick={() => void act('Pause')}>暂停</button>
+                  <button
+                    className="computer-bar-btn"
+                    disabled={!!busy}
+                    onClick={() => void act('Pause')}
+                    title={st.pauseHotkey ? `暂停（${st.pauseHotkey}）` : '暂停'}
+                  >
+                    暂停
+                  </button>
                 )}
-                <button className="computer-bar-btn danger" disabled={!!busy} onClick={() => void act('Stop')}>停止</button>
+                <button
+                  className="computer-bar-btn danger"
+                  disabled={!!busy}
+                  onClick={() => void act('Stop')}
+                  title={st.stopHotkey ? `急停（${st.stopHotkey}）` : '急停'}
+                >
+                  停止
+                </button>
               </>
             ) : agentRunning ? (
               <button className="computer-bar-btn danger" disabled={!!busy} onClick={() => void act('StopTurn')}>停止</button>

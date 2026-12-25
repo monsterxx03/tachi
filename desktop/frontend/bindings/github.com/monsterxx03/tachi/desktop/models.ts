@@ -188,6 +188,7 @@ export interface ComputerBarStateVO {
     "handoff": boolean;
     "reason": string;
     "stopHotkey": string;
+    "pauseHotkey": string;
     "canBackground": boolean;
     "backgroundMode": boolean;
     "onVirtualDisplay": boolean;
@@ -196,6 +197,7 @@ export interface ComputerBarStateVO {
     "agentStatus": string;
     "agentDetail": string;
     "agentWaiting": string;
+    "pendingAsk"?: AskEvent | null;
     "queuedSteers": string[] | null;
     "voiceAvailable": boolean;
     "voiceState": string;

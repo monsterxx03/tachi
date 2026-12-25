@@ -593,11 +593,12 @@ func main() {
 	}
 
 	// The system-wide key that brings a hidden window back (windowhotkey.go), and the
-	// emergency stop key for computer use (computer_stop_hotkey_ui.go).
+	// emergency stop / pause-resume keys for computer use.
 	app.Event.OnApplicationEvent(events.Common.ApplicationStarted,
 		func(*application.ApplicationEvent) {
 			desk.installWindowHotkey()
 			desk.installComputerStopHotkey()
+			desk.installComputerPauseHotkey()
 		})
 
 	// Run the application.

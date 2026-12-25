@@ -117,6 +117,30 @@ static int tachiApplyComputerBarGlass(void *nativeWindow, double cornerRadius)
     [effectView release];
     return 1;
 }
+
+// tachiBlurComputerBar resigns key-window focus from the non-activating floating
+// bar panel while keeping it visible on screen. On macOS, a NonActivating NSPanel
+// can remain the key window even while another app (e.g. Chrome) is frontmost;
+// ordering it out and immediately back in without activating returns keyboard
+// routing to the active app so synthetic keyboard events are not swallowed by the bar.
+// Returns 1 if the panel was key and resigned, 0 otherwise.
+static int tachiBlurComputerBar(void *nativeWindow)
+{
+    NSWindow *window = (NSWindow *)nativeWindow;
+    if (!window || ![window isKeyWindow])
+        return 0;
+
+    [window makeFirstResponder:nil];
+    BOOL wasVisible = [window isVisible];
+    NSWindowAnimationBehavior savedAnim = window.animationBehavior;
+    window.animationBehavior = NSWindowAnimationBehaviorNone;
+    [window orderOut:nil];
+    if (wasVisible) {
+        [window orderFrontRegardless];
+    }
+    window.animationBehavior = savedAnim;
+    return 1;
+}
 */
 import "C"
 
@@ -132,5 +156,18 @@ func applyComputerBarGlass(window *application.WebviewWindow, cornerRadius float
 	}
 	return application.InvokeSyncWithResult(func() bool {
 		return C.tachiApplyComputerBarGlass(native, C.double(cornerRadius)) != 0
+	})
+}
+
+func blurComputerBar(window *application.WebviewWindow) bool {
+	if window == nil {
+		return false
+	}
+	native := window.NativeWindow()
+	if native == nil {
+		return false
+	}
+	return application.InvokeSyncWithResult(func() bool {
+		return C.tachiBlurComputerBar(native) != 0
 	})
 }

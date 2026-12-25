@@ -6,6 +6,8 @@ import type {
   AttachmentRef,
   AwakeState,
   CommandDef,
+  ComputerControlAction,
+  ComputerState,
   DirListing,
   Panels,
   PermissionDecision,
@@ -517,6 +519,19 @@ export const api = {
     req<{ accepted: boolean }>(c, `/v1/sessions/${encodeURIComponent(id)}/notify`, {
       method: 'POST',
       body: JSON.stringify({ off }),
+    }),
+
+  /** 电脑模式：读状态、为会话开关电脑模式、远程暂停/继续/纠正/停止电脑操作。 */
+  computerState: (c: Pairing) => req<{ computer: ComputerState }>(c, '/v1/computer'),
+  setComputerMode: (c: Pairing, id: string, enabled: boolean) =>
+    req<{ computer: ComputerState }>(c, `/v1/sessions/${encodeURIComponent(id)}/computer/mode`, {
+      method: 'POST',
+      body: JSON.stringify({ enabled }),
+    }),
+  computerControl: (c: Pairing, action: ComputerControlAction, text?: string) =>
+    req<{ computer: ComputerState }>(c, '/v1/computer/control', {
+      method: 'POST',
+      body: JSON.stringify(text === undefined ? { action } : { action, text }),
     }),
 
   /**

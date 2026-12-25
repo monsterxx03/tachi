@@ -115,8 +115,9 @@ func (d *desktopApp) mobileSummaryWith(ss *session.Session, busy map[string]bool
 		ChannelSession: ss.ThreadID != "",
 		ChannelName:    d.mobileChannelName(ss),
 		// 定时任务写进这段对话的条数，和它下一次自己醒来的时候（桌面侧栏那颗徽章的同一份事实）
-		Cron:     cron.Count,
-		CronNext: mobileCronNext(cron.Next),
+		Cron:         cron.Count,
+		CronNext:     mobileCronNext(cron.Next),
+		ComputerMode: d.isComputerModeSession(ss.ID),
 	}
 }
 
@@ -242,6 +243,7 @@ func (d *desktopApp) mobileSnapshot(id string) (*mobileSnapshot, error) {
 		Usage:        d.mobileUsage(id),
 		Context:      mobileContext{Estimate: est, Window: window, Parts: parts},
 		Attachments:  d.mobileAttachments(ss, raw),
+		Computer:     d.mobileComputerState(),
 	}, nil
 }
 

@@ -22,6 +22,8 @@ import type {
   BtwNote,
   CommandDef,
   CommandNotice,
+  ComputerControlAction,
+  ComputerState,
   PendingAsk,
   PendingMessage,
   SendMode,
@@ -56,6 +58,7 @@ import { ModelPicker } from './ModelPicker';
 import { resolveActivePlans, type PlanData } from './plan';
 import { PlanDock } from './PlanCard';
 import { RenameDialog } from './RenameDialog';
+import { toolDisplayName } from './toolLabel';
 import {
   FALLBACK_MOBILE_COMMANDS,
   isSkillReloadCommand,
@@ -964,7 +967,8 @@ const ProcessFold = memo(function ProcessFold({ steps, running }: { steps: Proce
     for (const s of steps) {
       if (s.kind === 'tool') {
         toolCount++;
-        const name = s.pair.msg.toolName ?? '';
+        const rawName = s.pair.msg.toolName ?? '';
+        const name = rawName ? toolDisplayName(rawName, s.pair.msg.title) : '';
         if (name && !seen.has(name)) {
           seen.add(name);
           unique.push(name);
@@ -1120,6 +1124,229 @@ const CommandNoticeView = memo(function CommandNoticeView({
   );
 });
 
+/**
+ * 聊天页顶部的电脑控制条：把桌面底部浮条的核心能力搬到手机上。
+ * - 显示当前是否处于电脑模式、正在操作哪个软件的哪一步；
+ * - 暂停或助手请求接管时醒目提示，并支持在手机上直接「继续 / 纠正 / 停止」；
+ * - 空闲或思考中可一键「退出」电脑模式。
+ */
+const ComputerControlBar = memo(function ComputerControlBar({
+  computer,
+  inThisSessionMode,
+  sessionRunning,
+  busy,
+  error,
+  onClearError,
+  onControl,
+  onExitMode,
+}: {
+  computer: ComputerState;
+  inThisSessionMode: boolean;
+  sessionRunning: boolean;
+  busy: boolean;
+  error: string | null;
+  onClearError: () => void;
+  onControl: (action: ComputerControlAction, text?: string) => void;
+  onExitMode: () => void;
+}) {
+  const { tokens: t } = useTheme();
+  const [correcting, setCorrecting] = useState(false);
+  const [note, setNote] = useState('');
+
+  useEffect(() => {
+    if (!computer.paused) {
+      setCorrecting(false);
+      setNote('');
+    }
+  }, [computer.paused]);
+
+  const sendCorrection = () => {
+    const trimmed = note.trim();
+    if (!trimmed) return;
+    hapticLight();
+    setCorrecting(false);
+    setNote('');
+    onControl('correct', trimmed);
+  };
+
+  const paused = computer.paused && (computer.active || computer.lingering);
+  const active = computer.active;
+  const barTone = paused
+    ? { backgroundColor: t.amberWash, borderBottomColor: t.amberLine }
+    : active
+      ? { backgroundColor: t.accentSofter, borderBottomColor: t.accentLineSoft }
+      : { backgroundColor: t.panel, borderBottomColor: t.border };
+
+  const statusText = paused
+    ? `${computer.handoff ? '需要你处理：' : '已暂停：'}${computer.reason || '等待你决定'}`
+    : active
+      ? `正在操作 ${computer.app || '电脑'}${computer.action ? ` · ${computer.action}` : ''}`
+      : computer.lingering && computer.app
+        ? `电脑模式 · ${computer.app}`
+        : sessionRunning
+          ? '电脑模式 · 执行中'
+          : '电脑模式 · 待命';
+
+  return (
+    <View style={[styles.compBar, barTone]}>
+      <View style={styles.compBarTop}>
+        {paused ? (
+          <Feather name="alert-circle" size={14} color={t.amber} style={{ marginTop: 1 }} />
+        ) : active ? (
+          <PulseDot color={t.accent} size={7} active />
+        ) : (
+          <Feather name="monitor" size={13.5} color={t.accent2} />
+        )}
+        <Text
+          style={[styles.compBarText, { color: paused ? t.amber : t.text }]}
+          numberOfLines={paused ? 3 : 1}
+        >
+          {statusText}
+        </Text>
+        <View style={styles.compBarActions}>
+          {paused ? (
+            <>
+              <Pressable
+                disabled={busy}
+                onPress={() => {
+                  hapticLight();
+                  setCorrecting((v) => !v);
+                }}
+                style={({ pressed }) => [
+                  styles.compBtn,
+                  { borderColor: t.amberLine, backgroundColor: pressed ? t.washStrong : t.panel },
+                ]}
+              >
+                <Text style={[styles.compBtnText, { color: t.text }]}>纠正</Text>
+              </Pressable>
+              <Pressable
+                disabled={busy}
+                onPress={() => {
+                  hapticLight();
+                  onControl('resume');
+                }}
+                style={({ pressed }) => [
+                  styles.compBtn,
+                  { borderColor: t.accentStrong, backgroundColor: pressed ? t.accentHover : t.accentStrong },
+                ]}
+              >
+                <Text style={[styles.compBtnText, { color: t.onAccent }]}>继续</Text>
+              </Pressable>
+              <Pressable
+                disabled={busy}
+                onPress={() => {
+                  hapticMedium();
+                  onControl('stop');
+                }}
+                style={({ pressed }) => [
+                  styles.compBtn,
+                  { borderColor: t.redLine, backgroundColor: pressed ? t.redStrong : t.redWash },
+                ]}
+              >
+                <Text style={[styles.compBtnText, { color: t.red }]}>停止</Text>
+              </Pressable>
+            </>
+          ) : active ? (
+            <>
+              <Pressable
+                disabled={busy}
+                onPress={() => {
+                  hapticLight();
+                  onControl('pause');
+                }}
+                style={({ pressed }) => [
+                  styles.compBtn,
+                  { borderColor: t.borderStrong, backgroundColor: pressed ? t.washStrong : t.panel },
+                ]}
+              >
+                <Text style={[styles.compBtnText, { color: t.text }]}>暂停</Text>
+              </Pressable>
+              <Pressable
+                disabled={busy}
+                onPress={() => {
+                  hapticMedium();
+                  onControl('stop');
+                }}
+                style={({ pressed }) => [
+                  styles.compBtn,
+                  { borderColor: t.redLine, backgroundColor: pressed ? t.redStrong : t.redWash },
+                ]}
+              >
+                <Text style={[styles.compBtnText, { color: t.red }]}>停止</Text>
+              </Pressable>
+            </>
+          ) : inThisSessionMode ? (
+            <Pressable
+              disabled={busy}
+              onPress={() => {
+                hapticLight();
+                onExitMode();
+              }}
+              style={({ pressed }) => [
+                styles.compBtn,
+                { borderColor: t.borderStrong, backgroundColor: pressed ? t.washStrong : t.bg },
+              ]}
+            >
+              <Text style={[styles.compBtnText, { color: t.dim }]}>退出</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      </View>
+
+      {paused && correcting ? (
+        <View style={styles.compCorrectRow}>
+          <TextInput
+            value={note}
+            onChangeText={setNote}
+            autoFocus
+            placeholder="告诉它哪里不对、该怎么改…"
+            placeholderTextColor={t.faint}
+            returnKeyType="send"
+            onSubmitEditing={sendCorrection}
+            style={[
+              styles.compCorrectInput,
+              { color: t.text, backgroundColor: t.panel, borderColor: t.amberLine },
+            ]}
+          />
+          <Pressable
+            disabled={busy || !note.trim()}
+            onPress={sendCorrection}
+            style={({ pressed }) => [
+              styles.compBtn,
+              {
+                borderColor: t.accentStrong,
+                backgroundColor: pressed ? t.accentHover : t.accentStrong,
+                opacity: !note.trim() ? 0.5 : 1,
+              },
+            ]}
+          >
+            <Text style={[styles.compBtnText, { color: t.onAccent }]}>发送</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => {
+              setCorrecting(false);
+              setNote('');
+            }}
+            style={({ pressed }) => [
+              styles.compBtn,
+              { borderColor: t.borderStrong, backgroundColor: pressed ? t.washStrong : t.panel },
+            ]}
+          >
+            <Text style={[styles.compBtnText, { color: t.dim }]}>取消</Text>
+          </Pressable>
+        </View>
+      ) : null}
+
+      {error ? (
+        <Pressable onPress={onClearError} style={styles.compErrRow}>
+          <Text style={{ color: t.red, fontSize: 11.5, flex: 1 }}>{error}</Text>
+          <Feather name="x" size={13} color={t.red} />
+        </Pressable>
+      ) : null}
+    </View>
+  );
+});
+
 export const Chat = memo(function Chat({
   snapshot,
   live,
@@ -1129,6 +1356,9 @@ export const Chat = memo(function Chat({
   onOpenTerminal,
   onOpenFiles,
   terminalBadge,
+  computer,
+  onSetComputerMode,
+  onComputerControl,
   fallbackPlan,
   draftInsert,
   onDraftInserted,
@@ -1178,6 +1408,10 @@ export const Chat = memo(function Chat({
   onOpenFiles?: () => void;
   /** 终端按钮状态：有任务在跑 / 有命令等待输入 */
   terminalBadge?: { hasLive: boolean; waitingName?: string; waitingReason?: string };
+  /** 这台电脑的电脑模式及实时操作状态（顶部电脑控制条与顶栏开关用） */
+  computer?: ComputerState | null;
+  onSetComputerMode?: (enabled: boolean) => Promise<string | null>;
+  onComputerControl?: (action: ComputerControlAction, text?: string) => Promise<string | null>;
   /** 从磁盘读取的最新计划（长对话翻页或重连后兜底展示） */
   fallbackPlan?: PlanData | null;
   /** 从终端「发给 AI」带回来的引用文本 */
@@ -1391,6 +1625,47 @@ export const Chat = memo(function Chat({
   // 顶栏：双击回到底部、长按改名。两件事挂在同一个 Pressable 上不会互相误伤 ——
   // RN 里长按触发之后 onPress 就不再来了。
   const [renaming, setRenaming] = useState<{ id: string; title: string } | null>(null);
+  const [compBusy, setCompBusy] = useState(false);
+  const [compError, setCompError] = useState<string | null>(null);
+  const inThisSessionComputerMode = Boolean(computer?.mode && computer.sessionId === s.id);
+  const showComputerControlBar = Boolean(
+    computer &&
+      (inThisSessionComputerMode ||
+        ((computer.active || computer.paused || computer.lingering) &&
+          (!computer.sessionId || computer.sessionId === s.id))),
+  );
+  const canToggleComputerMode = Boolean(
+    computer?.available && onSetComputerMode && !s.readOnly && !s.channelSession,
+  );
+  const handleToggleComputerMode = useCallback(async () => {
+    if (!onSetComputerMode || compBusy) return;
+    hapticSelect();
+    setCompBusy(true);
+    setCompError(null);
+    try {
+      const err = await onSetComputerMode(!inThisSessionComputerMode);
+      if (err) setCompError(err);
+    } finally {
+      setCompBusy(false);
+    }
+  }, [compBusy, inThisSessionComputerMode, onSetComputerMode]);
+  const handleComputerControl = useCallback(
+    async (action: ComputerControlAction, text?: string) => {
+      if (!onComputerControl || compBusy) return;
+      setCompBusy(true);
+      setCompError(null);
+      try {
+        const err = await onComputerControl(action, text);
+        if (err) setCompError(err);
+      } finally {
+        setCompBusy(false);
+      }
+    },
+    [compBusy, onComputerControl],
+  );
+  useEffect(() => {
+    setCompError(null);
+  }, [s.id]);
   // `/model` 或点击顶部模型药丸打开的可搜索模型选择弹窗（null = 关闭）
   const [modelPickerQuery, setModelPickerQuery] = useState<string | null>(null);
   const openModelPicker = useCallback((initialQuery = '') => setModelPickerQuery(initialQuery), []);
@@ -1483,6 +1758,33 @@ export const Chat = memo(function Chat({
           </Text>
           </View>
         </Pressable>
+        {canToggleComputerMode ? (
+          <Pressable
+            disabled={compBusy}
+            onPress={() => void handleToggleComputerMode()}
+            accessibilityRole="button"
+            accessibilityLabel={inThisSessionComputerMode ? '退出电脑模式' : '进入电脑模式'}
+            style={({ pressed }) => [
+              styles.termBtn,
+              inThisSessionComputerMode && { backgroundColor: t.accentSoft },
+              pressed && { backgroundColor: t.wash },
+            ]}
+          >
+            <Feather
+              name="monitor"
+              size={19}
+              color={inThisSessionComputerMode ? t.accent2 : t.dim}
+            />
+            {inThisSessionComputerMode ? (
+              <View
+                style={[
+                  styles.termDot,
+                  { backgroundColor: computer?.paused ? t.amber : t.accent },
+                ]}
+              />
+            ) : null}
+          </Pressable>
+        ) : null}
         {onOpenFiles ? (
           <Pressable
             onPress={onOpenFiles}
@@ -1528,6 +1830,30 @@ export const Chat = memo(function Chat({
           <Feather name="more-horizontal" size={20} color={t.dim} />
         </Pressable>
       </View>
+
+      {showComputerControlBar && computer ? (
+        <ComputerControlBar
+          computer={computer}
+          inThisSessionMode={inThisSessionComputerMode}
+          sessionRunning={s.running}
+          busy={compBusy}
+          error={compError}
+          onClearError={() => setCompError(null)}
+          onControl={(action, text) => void handleComputerControl(action, text)}
+          onExitMode={() => void handleToggleComputerMode()}
+        />
+      ) : compError ? (
+        <Pressable
+          onPress={() => setCompError(null)}
+          style={[styles.termWaitBar, { backgroundColor: t.redWash, borderBottomColor: t.redLine }]}
+        >
+          <Feather name="alert-circle" size={13} color={t.red} />
+          <Text style={[styles.termWaitText, { color: t.red }]} numberOfLines={2}>
+            {compError}
+          </Text>
+          <Feather name="x" size={13} color={t.red} />
+        </Pressable>
+      ) : null}
 
       {onOpenTerminal && terminalBadge?.waitingName ? (
         <Pressable
@@ -1887,4 +2213,58 @@ const styles = StyleSheet.create({
   stopRing: { position: 'absolute', width: 40, height: 40, borderRadius: 20, borderWidth: 2, borderColor: 'transparent' },
   stopSquare: { width: 11, height: 11, borderRadius: 2 },
   readOnlyNote: { borderTopWidth: StyleSheet.hairlineWidth, padding: 14, alignItems: 'center' },
+  compBar: {
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    gap: 7,
+  },
+  compBarTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  compBarText: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: 12.5,
+    fontWeight: '500',
+    lineHeight: 17,
+  },
+  compBarActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    flexShrink: 0,
+  },
+  compBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  compBtnText: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  compCorrectRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  compCorrectInput: {
+    flex: 1,
+    minWidth: 0,
+    height: 34,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 10,
+    fontSize: 13,
+    paddingVertical: 0,
+  },
+  compErrRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
 });

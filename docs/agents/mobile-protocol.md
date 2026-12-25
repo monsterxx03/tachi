@@ -48,6 +48,9 @@
 | GET | `/v1/providers` | — | `{providers: [{name, model}]}`，可切换的模型 |
 | GET | `/v1/awake` | — | `{awake: AwakeState}`，这台电脑的「保持唤醒」开关 |
 | POST | `/v1/awake` | `{on, durationMin?}` | `{awake: AwakeState}`，改完立刻广播 |
+| GET | `/v1/computer` | — | `{computer: ComputerState}`，这台电脑当前的电脑模式与操作状态 |
+| POST | `/v1/computer/control` | `{action, text?}` | `{computer: ComputerState}`，远程暂停 / 继续 / 急停 / 纠正电脑操作 |
+| POST | `/v1/sessions/{id}/computer/mode` | `{enabled}` | `{computer: ComputerState}`，为该会话开启或退出电脑模式 |
 | GET | `/v1/sessions/{id}/page` | `?before=<index>&limit=<n>` | `{messages: [Message], hasMore, session}` |
 | POST | `/v1/sessions/{id}/files` | multipart，一个 `file` 部件 | `{file: UploadedFile}`，把文件存进这段会话自己的目录 |
 | GET | `/v1/sessions/{id}/uploads/{name}` | — | 文件本身，只认这段会话 `uploads/` 里的名字（气泡里画缩略图、点开看大图用） |
@@ -204,6 +207,7 @@
 | `sessions_changed` | — | 会话列表变了：任何一块屏新建 / 删除 / **重命名 / 置顶**了一段对话。**广播给每一条连接**（列表不属于某一段会话的流）；手机收到后要重读列表，并把**打开着的那段**的标题、项目、置顶一并修掉 |
 | `cron_changed` | `id` | 定时任务表变了：任意一块屏新建 / 改 / 暂停 / 恢复 / 删除，或者调度器跑完一次。**广播给每一条连接**；手机上重读面板（没打开就等下次打开，别去轮询） |
 | `awake_changed` | `awake` | 这台电脑的「保持唤醒」变了：桌面托盘勾的、另一块屏改的、或者到点自己关的。**广播给每一条连接**，带着完整的 `AwakeState` —— 收到就照它画，不用再读什么 |
+| `computer_state` | `computer` | 这台电脑的电脑模式或实时操作状态变了（进入/退出、当前步骤、暂停/接管/继续）。**广播给每一条连接**，带着完整的 `ComputerState` |
 | `lagged` | — | 你跟不上了，重读快照 |
 
 - 参数与结果都截断：一条 `ReadFile` 的结果可以有几十 KB，而手机屏幕本来就会折叠它们。**完整输出是桌面的事。** 快照里的 `toolResult` 走同一个上限、同样带 `truncated`，所以跑的时候和退出重进之后看到的是同一段。

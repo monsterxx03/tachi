@@ -16,7 +16,18 @@ import { deviceLabel } from '../api/label';
 import { parseDeepLink } from '../api/link';
 import type { PickedFile } from '../api/pick';
 import { pairDiscovered } from '../api/discover';
-import type { AwakeState, CommandDef, Panels, PendingMessage, ProjectRef, SessionSummary, TerminalFrame, UploadedFile } from '../api/types';
+import type {
+  AwakeState,
+  CommandDef,
+  ComputerControlAction,
+  ComputerState,
+  Panels,
+  PendingMessage,
+  ProjectRef,
+  SessionSummary,
+  TerminalFrame,
+  UploadedFile,
+} from '../api/types';
 import { MobileSocket, type WsStatus } from '../api/ws';
 import { commandTitle, FALLBACK_MOBILE_COMMANDS, skipsLocalEcho } from '../ui/slash';
 import { displayOf } from './attach';
@@ -237,6 +248,12 @@ export interface MobileApi {
   loadAwake: (deviceIndex?: number) => Promise<void>;
   /** 改某一台的开关 / 时长。成功返回 null，失败返回那句原因（此时会顺手重读一次真实状态）。 */
   setAwake: (deviceIndex: number, on: boolean, durationMin?: number) => Promise<string | null>;
+  /** 当前活跃机器的电脑模式及实时操作状态（旧版服务端无此字段时为 null） */
+  computer: ComputerState | null;
+  /** 为当前打开的会话开启或退出电脑模式；成功返回 null，失败返回提示文案 */
+  setComputerMode: (enabled: boolean) => Promise<string | null>;
+  /** 远程控制电脑操作（暂停 / 继续 / 急停 / 纠正）；成功返回 null，失败返回提示文案 */
+  computerControl: (action: ComputerControlAction, text?: string) => Promise<string | null>;
   /** 手机内嵌的 tailnet 节点：状态与开关（「电脑」那一页最下面那张卡片） */
   tailnet: TailnetApi;
 }
@@ -266,6 +283,8 @@ export function useMobile(): MobileApi {
   const [cronVersion, setCronVersion] = useState(0);
   // 「保持唤醒」按机器存：详情页可能正在看一台没在连的电脑
   const [awakeByKey, setAwakeByKey] = useState<Record<string, AwakeState>>({});
+  // 电脑模式状态按机器存：切设备或刚进聊天时直接有值
+  const [computerByKey, setComputerByKey] = useState<Record<string, ComputerState>>({});
   // 待发送队列按会话存：切走再回来，没发出去的那句还在（桌面也是这么做的）
   const [pending, setPending] = useState<Record<string, PendingMessage[]>>({});
   const pendingRef = useRef<Record<string, PendingMessage[]>>({});
@@ -821,6 +840,32 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
           }
           return;
         }
+        if (ev.type === 'computer_state') {
+          const cur = devicesRef.current[activeDeviceRef.current];
+          if (cur) {
+            const key = deviceKey(cur);
+            const nextComp = ev.computer;
+            setComputerByKey((m) => ({ ...m, [key]: nextComp }));
+            // 同步更新该机器会话缓存里的「电脑模式」标记，列表页立刻跟着亮/灭
+            const entry = cacheRef.current[key];
+            if (entry) {
+              let changed = false;
+              const nextSessions = entry.sessions.map((row) => {
+                const want = Boolean(nextComp.mode && nextComp.sessionId === row.id);
+                if (Boolean(row.computerMode) === want) return row;
+                changed = true;
+                return { ...row, computerMode: want };
+              });
+              if (changed) {
+                const nextCache = { ...cacheRef.current, [key]: { ...entry, sessions: nextSessions } };
+                cacheRef.current = nextCache;
+                setCache(nextCache);
+                setSessions(nextSessions);
+              }
+            }
+          }
+          return;
+        }
         if (ev.type === 'cron_changed') {
           // 定时任务表是广播的：窗口、另一台手机或调度器自己改了，就让面板重读一次
           setCronVersion((v) => v + 1);
@@ -902,6 +947,15 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
         }
         // 没有打开的会话：这些都是上一段的尾巴，别为一个没人看的画面重画
         if (!openIdRef.current) return;
+        // 快照里带了这台机器最新的电脑模式状态：同步写入 computerByKey，无需再额外发一次请求
+        if (ev.type === 'snapshot' && ev.snapshot.computer) {
+          const cur = devicesRef.current[activeDeviceRef.current];
+          if (cur) {
+            const key = deviceKey(cur);
+            const snapComp = ev.snapshot.computer;
+            setComputerByKey((m) => ({ ...m, [key]: snapComp }));
+          }
+        }
         // 这个事件要看见它之前的全部文字（快照、工具边界、回合结束都在此列）
         flushStream();
         setChat((st) => {
@@ -1740,6 +1794,43 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
     [loadAwake],
   );
 
+  const setComputerMode = useCallback(
+    async (enabled: boolean): Promise<string | null> => {
+      const id = openIdRef.current;
+      const d = devicesRef.current[activeDeviceRef.current];
+      if (!pairing || !id || !d) return '没有打开着的会话';
+      try {
+        const r = await api.setComputerMode(pairing, id, enabled);
+        setComputerByKey((m) => ({ ...m, [deviceKey(d)]: r.computer }));
+        return null;
+      } catch (e) {
+        if (e instanceof ApiError && e.code === 'http_404') {
+          return '这台电脑的桌面端还是旧版本，暂不支持远程电脑模式';
+        }
+        return messageOfError(e);
+      }
+    },
+    [pairing],
+  );
+
+  const computerControl = useCallback(
+    async (action: ComputerControlAction, text?: string): Promise<string | null> => {
+      const d = devicesRef.current[activeDeviceRef.current];
+      if (!pairing || !d) return '还没有配对电脑';
+      try {
+        const r = await api.computerControl(pairing, action, text);
+        setComputerByKey((m) => ({ ...m, [deviceKey(d)]: r.computer }));
+        return null;
+      } catch (e) {
+        if (e instanceof ApiError && e.code === 'http_404') {
+          return '这台电脑的桌面端还是旧版本，暂不支持远程电脑控制';
+        }
+        return messageOfError(e);
+      }
+    },
+    [pairing],
+  );
+
   const projectsFor = useCallback(async (deviceIndex: number): Promise<ProjectRef[]> => {
     const d = devicesRef.current[deviceIndex];
     if (!d) return [];
@@ -1826,6 +1917,12 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
     return d ? awakeByKey[deviceKey(d)] ?? null : null;
   }, [devices, activeDevice, awakeByKey]);
 
+  const computer = useMemo(() => {
+    const d = devices[activeDevice];
+    if (!d) return null;
+    return computerByKey[deviceKey(d)] ?? chat.snapshot?.computer ?? null;
+  }, [devices, activeDevice, computerByKey, chat.snapshot?.computer]);
+
   const awakeOf = useCallback((key: string) => awakeByKey[key] ?? null, [awakeByKey]);
 
   /**
@@ -1909,6 +2006,9 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
     awakeOf,
     loadAwake,
     setAwake,
+    computer,
+    setComputerMode,
+    computerControl,
     tailnet,
   };
 }

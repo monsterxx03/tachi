@@ -11,5 +11,7 @@ func (d *desktopApp) currentVoiceState() string     { return "" }
 func (d *desktopApp) toggleComputerBarVoice() error { return nil }
 func (d *desktopApp) resizeComputerBar(height int)  {}
 func (d *desktopApp) focusComputerBar()             {}
+func (d *desktopApp) blurComputerBar()              {}
 func (d *desktopApp) resetComputerBarPosition()     {}
 func (d *desktopApp) revealMainWindow()             {}
+func (d *desktopApp) minimiseMainForComputerMode()  {}

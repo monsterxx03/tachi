@@ -15,6 +15,22 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 import * as $models from "./models.js";
 
 /**
+ * AnswerQuestion delivers answers chosen directly in the floating bar's inline question card
+ * and immediately returns keyboard focus to the frontmost app.
+ */
+export function AnswerQuestion(sessionID: string, answers: { [_ in string]?: string } | null): $CancellablePromise<string> {
+    return $Call.ByID(2457871606, sessionID, answers);
+}
+
+/**
+ * BlurBar resigns key-window focus from the non-activating floating bar panel so keyboard
+ * input returns immediately to the frontmost app while the bar stays visible on screen.
+ */
+export function BlurBar(): $CancellablePromise<void> {
+    return $Call.ByID(4249839730);
+}
+
+/**
  * ClearQueuedSteers drops any pending computer-bar steers waiting for the next steer point.
  */
 export function ClearQueuedSteers(): $CancellablePromise<void> {

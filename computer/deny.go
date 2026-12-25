@@ -23,10 +23,13 @@ var DefaultDenyApps = []string{
 
 // fixedDenyApps 永远生效，不受 computer.deny_apps 影响：Tachi 自己（设置页、权限规则、
 // 审批卡都在它里面——AXPress 那条路不要求窗口在前台，放开它就能对着自己的确认卡点「允许」）
-// 与系统授权弹窗。用户写了什么清单都去不掉这两条。
+// 与系统授权/密码/生物识别弹窗。用户写了什么清单都去不掉这些。
 var fixedDenyApps = []string{
 	"com.monsterxx03.tachi.desktop",
 	"com.apple.SecurityAgent",
+	"com.apple.LocalAuthentication.UIAgent",
+	"com.apple.CoreAuthenticationUI",
+	"com.apple.authorizationhost*",
 }
 
 // DefaultDenyNames 是默认清单的另一半：应用名里带这些词就禁。

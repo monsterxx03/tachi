@@ -21,6 +21,7 @@ import { formatMessageTime } from './time';
 import { Markdown } from './Markdown';
 import { hasBlockMarkdown } from './markdownSplit';
 import { stripReminders } from './reminder';
+import { formatToolCardHeader } from './toolLabel';
 
 /**
  * 助手的一段回复：整段交给 Markdown（围栏里的 mermaid 也在它的 fence 规则里接管）。
@@ -78,7 +79,11 @@ export const ToolCard = memo(function ToolCard({
   const { tokens: t } = useTheme();
   const [open, setOpen] = useState(!!defaultOpen);
   const formattedArgs = useMemo(() => prettyArgs(args), [args]);
-  const summary = title || (formattedArgs ? formattedArgs.split('\n')[0] : '');
+  const fallbackSummary = formattedArgs ? formattedArgs.split('\n')[0] : '';
+  const { displayName, summary } = useMemo(
+    () => formatToolCardHeader(name, title, args, fallbackSummary),
+    [name, title, args, fallbackSummary],
+  );
 
   return (
     // 桌面的工具调用是回复**里的一行安静记录**，不是套在回复里的卡片（`chat.css` 的
@@ -98,11 +103,13 @@ export const ToolCard = memo(function ToolCard({
           style={{ marginTop: 1 }}
         />
         <Text style={[styles.toolName, { color: isError ? t.red : t.dim }]} numberOfLines={1}>
-          {name}
+          {displayName}
         </Text>
-        <Text style={[styles.toolSum, { color: t.faint }]} numberOfLines={1}>
-          {summary}
-        </Text>
+        {summary ? (
+          <Text style={[styles.toolSum, { color: t.faint }]} numberOfLines={1}>
+            {summary}
+          </Text>
+        ) : null}
         {/* 行尾的状态（桌面 `.tool-status`）：在跑 / 成功 / 失败。它比名字更早回答「它成了吗」 */}
         {running ? (
           <ActivityIndicator size="small" color={t.accent2} />

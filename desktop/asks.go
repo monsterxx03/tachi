@@ -142,6 +142,39 @@ func (d *desktopApp) pendingAskToolID(sessionID string, kind pendingAskKind) str
 	return ""
 }
 
+// pendingAskUserLocked returns a snapshot of the session's active AskUserQuestion wait, if any.
+// Caller holds d.mu.
+func (d *desktopApp) pendingAskUserLocked(sessionID string) *AskEvent {
+	for _, a := range d.asks {
+		if a.sessionID == sessionID && a.kind == askKindAskUser && len(a.questions) > 0 {
+			qs := append([]tools.Question(nil), a.questions...)
+			return &AskEvent{
+				SessionID: a.sessionID,
+				ToolID:    a.toolID,
+				Questions: qs,
+			}
+		}
+	}
+	return nil
+}
+
+// hasPendingAskExcluding reports whether sessionID still has any pending ask other than
+// excludeToolID (which may still be unwinding asynchronously on its waiting goroutine).
+func (d *desktopApp) hasPendingAskExcluding(sessionID, excludeToolID string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, a := range d.asks {
+		if a.sessionID != sessionID {
+			continue
+		}
+		if excludeToolID != "" && a.toolID == excludeToolID {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 // dropAsk 注销一条等待。调用方不必先确认真有一条：这条路径的重入是正常的
 // （回答与 ctx 取消可能同时发生），而 delete 掉一个不存在的键没有副作用。
 func (d *desktopApp) dropAsk(sessionID, toolID string) {

@@ -10,7 +10,7 @@ import { X } from 'lucide-react'
 import { Events } from '@wailsio/runtime'
 import { ComputerService, type ComputerBarStateVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import { Icon, ICON_SM } from './icons'
-import { clampPanelWidth as clampSharedWidth, stepWidePanelWidth, widePanelRoom, WIDE_PANEL_MIN_WIDTH } from './lib'
+import { clampPanelWidth as clampSharedWidth, imeActive, stepWidePanelWidth, widePanelRoom, WIDE_PANEL_MIN_WIDTH } from './lib'
 
 const clampPanelWidth = (px: number, room: number) => clampSharedWidth(px, room, WIDE_PANEL_MIN_WIDTH)
 const panelRoom = () => widePanelRoom()
@@ -28,6 +28,7 @@ type Props = {
 
 export function ComputerViewPanel({ width, onResizeCommit, onClose }: Props) {
   const panelRef = useRef<HTMLElement | null>(null)
+  const composingRef = useRef(false)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const [room, setRoom] = useState(() => panelRoom())
   const [dragging, setDragging] = useState(false)
@@ -310,12 +311,33 @@ export function ComputerViewPanel({ width, onResizeCommit, onClose }: Props) {
           {paused ? (
             <>
               <button className="btn" title="插一句话纠正它" onClick={() => setEditing(true)}>纠正</button>
-              <button className="btn" disabled={!!busy} onClick={() => { void act('Resume') }}>继续</button>
+              <button
+                className="btn"
+                disabled={!!busy}
+                title={bar?.pauseHotkey ? `继续（${bar.pauseHotkey}）` : '继续'}
+                onClick={() => { void act('Resume') }}
+              >
+                继续
+              </button>
             </>
           ) : (
-            <button className="btn" disabled={!!busy || idle} onClick={() => { void act('Pause') }}>暂停</button>
+            <button
+              className="btn"
+              disabled={!!busy || idle}
+              title={bar?.pauseHotkey ? `暂停（${bar.pauseHotkey}）` : '暂停'}
+              onClick={() => { void act('Pause') }}
+            >
+              暂停
+            </button>
           )}
-          <button className="btn" disabled={!!busy || idle} onClick={() => { void act('Stop') }}>停止</button>
+          <button
+            className="btn"
+            disabled={!!busy || idle}
+            title={bar?.stopHotkey ? `急停（${bar.stopHotkey}）` : '急停'}
+            onClick={() => { void act('Stop') }}
+          >
+            停止
+          </button>
           <button className="terminal-icon-btn" title="关闭电脑画面" aria-label="关闭电脑画面" onClick={onClose}>
             <Icon as={X} size={ICON_SM} />
           </button>
@@ -330,8 +352,10 @@ export function ComputerViewPanel({ width, onResizeCommit, onClose }: Props) {
             placeholder="告诉它哪里不对、该怎么改…"
             disabled={!!busy}
             onChange={(e) => setNote(e.target.value)}
+            onCompositionStart={() => { composingRef.current = true }}
+            onCompositionEnd={() => { window.setTimeout(() => { composingRef.current = false }, 0) }}
             onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing) return
+              if (composingRef.current || imeActive(e)) return
               if (e.key === 'Enter') { e.preventDefault(); void sendCorrection() }
               if (e.key === 'Escape') { e.preventDefault(); setEditing(false) }
             }}

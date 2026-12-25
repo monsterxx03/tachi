@@ -9,6 +9,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 
 	"github.com/monsterxx03/tachi/agent"
+	"github.com/monsterxx03/tachi/agent/tools"
 	"github.com/monsterxx03/tachi/computer"
 	"github.com/monsterxx03/tachi/config"
 )
@@ -55,6 +56,9 @@ func TestComputerStateVOCarriesHotkey(t *testing.T) {
 	}
 	if vo.StopHotkey == "" {
 		t.Error("the bar needs the stop hotkey label")
+	}
+	if vo.PauseHotkey == "" {
+		t.Error("the bar needs the pause hotkey label")
 	}
 	if vo.CanBackground != computer.VirtualDisplayAvailable() {
 		t.Errorf("CanBackground = %v, want %v", vo.CanBackground, computer.VirtualDisplayAvailable())
@@ -374,5 +378,138 @@ func TestComputerBarCanExitModeOnClose(t *testing.T) {
 	d.mu.Unlock()
 	if u.canExitModeOnClose(computer.State{Mode: true}) {
 		t.Fatal("running agent turn must not exit on Esc")
+	}
+}
+
+func TestComputerBarPendingAskAndAnswerQuestion(t *testing.T) {
+	d := newTestApp()
+	d.enterComputerMode("s1")
+	t.Cleanup(func() { d.exitComputerMode() })
+
+	respCh := make(chan tools.AskUserResult, 1)
+	ag := &agent.AIAgent{
+		Channels: agent.RuntimeChannels{
+			AskUserResp: respCh,
+		},
+	}
+	d.mu.Lock()
+	r := d.getRun("s1")
+	r.running = true
+	r.agent = ag
+	r.state = AgentState{Status: StatusBusy, Label: "提问", Detail: "等待回答", Waiting: waitingQuestion}
+	d.mu.Unlock()
+
+	qs := []tools.Question{{
+		Header:   "确认",
+		Question: "要发到哪个群？",
+		Options:  []tools.QuestionOption{{Label: "产品群"}, {Label: "研发群"}},
+	}}
+	d.registerAsk(&pendingAsk{
+		kind:      askKindAskUser,
+		sessionID: "s1",
+		toolID:    "ask_1",
+		toolName:  tools.ToolNameAskUser,
+		questions: qs,
+	})
+
+	vo := d.computerBarStateVO(computer.CurrentState())
+	if vo.PendingAsk == nil || vo.PendingAsk.ToolID != "ask_1" || len(vo.PendingAsk.Questions) != 1 || vo.PendingAsk.Questions[0].Question != "要发到哪个群？" {
+		t.Fatalf("PendingAsk = %+v, want ask_1", vo.PendingAsk)
+	}
+
+	svc := &ComputerService{desk: d}
+	if res := svc.AnswerQuestion("s1", map[string]string{"要发到哪个群？": "研发群"}); res != "ok" {
+		t.Fatalf("AnswerQuestion = %q, want ok", res)
+	}
+	select {
+	case got := <-respCh:
+		if got.Answers["要发到哪个群？"] != "研发群" {
+			t.Fatalf("AskUserResp = %+v, want 研发群", got.Answers)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for AskUserResp")
+	}
+
+	voAfter := d.computerBarStateVO(computer.CurrentState())
+	if voAfter.PendingAsk != nil {
+		t.Fatalf("PendingAsk after answer = %+v, want nil", voAfter.PendingAsk)
+	}
+}
+
+func TestHasPendingAskExcluding(t *testing.T) {
+	d := newTestApp()
+	d.registerAsk(&pendingAsk{kind: askKindPermission, sessionID: "s1", toolID: "p1"})
+	d.registerAsk(&pendingAsk{kind: askKindPermission, sessionID: "s1", toolID: "p2"})
+
+	if !d.hasPendingAskExcluding("s1", "p1") {
+		t.Fatal("expected p2 to still count as pending when excluding p1")
+	}
+	d.dropAsk("s1", "p2")
+	if d.hasPendingAskExcluding("s1", "p1") {
+		t.Fatal("expected no remaining pending asks when excluding the only one")
+	}
+}
+
+func TestComputerBarMainWindowFrontTracking(t *testing.T) {
+	u := newComputerUI()
+	if u.mainWindowFrontLocked() {
+		t.Fatal("fresh computerUI should not report main window front")
+	}
+	u.setMainFocused(true)
+	u.mu.Lock()
+	front := u.mainWindowFrontLocked()
+	u.mu.Unlock()
+	if !front {
+		t.Fatal("mainWindowFrontLocked should be true after setMainFocused(true)")
+	}
+	u.setMainFocused(false)
+	u.mu.Lock()
+	front = u.mainWindowFrontLocked()
+	u.mu.Unlock()
+	if front {
+		t.Fatal("mainWindowFrontLocked should be false after setMainFocused(false)")
+	}
+}
+
+func TestMobileComputerControlAndState(t *testing.T) {
+	d := newTestApp()
+	d.enterComputerMode("s1")
+	t.Cleanup(func() {
+		computer.EndOperation()
+		d.exitComputerMode()
+	})
+
+	st := d.mobileComputerState()
+	if !st.Mode || st.SessionID != "s1" {
+		t.Fatalf("mobileComputerState = %+v, want Mode=true SessionID=s1", st)
+	}
+
+	if !computer.BeginOperation(computer.Window{ID: 7, App: "Safari"}, false) {
+		t.Fatal("BeginOperation returned false")
+	}
+	computer.SetAction("正在点击…")
+
+	st, code, msg := d.mobileComputerControl("pause", "")
+	if code != 0 || msg != "" || !st.Paused || st.App != "Safari" {
+		t.Fatalf("pause = (%+v, %d, %q), want paused Safari", st, code, msg)
+	}
+
+	// Empty correction text must be rejected with 400.
+	if _, code, msg := d.mobileComputerControl("correct", "   "); code != 400 || msg != "bad_request" {
+		t.Fatalf("empty correct = (%d, %q), want (400, bad_request)", code, msg)
+	}
+
+	st, code, msg = d.mobileComputerControl("correct", "点右边那个链接")
+	if code != 0 || msg != "" || st.Paused {
+		t.Fatalf("correct = (%+v, %d, %q), want unpaused", st, code, msg)
+	}
+	err := computer.WaitWhilePaused(context.Background())
+	var corr *computer.Correction
+	if !errors.As(err, &corr) || corr.Text != "点右边那个链接" {
+		t.Fatalf("WaitWhilePaused = %v, want Correction(点右边那个链接)", err)
+	}
+
+	if _, code, msg := d.mobileComputerControl("unknown", ""); code != 400 || msg != "bad_request" {
+		t.Fatalf("unknown action = (%d, %q), want (400, bad_request)", code, msg)
 	}
 }

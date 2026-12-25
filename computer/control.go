@@ -8,6 +8,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/monsterxx03/tachi/pkg/logger"
 )
 
 // State 是电脑操作此刻在做什么——给画它的人（桌面的状态浮条）看的那一份。
@@ -218,6 +220,34 @@ func SetMode(on bool) {
 	}
 }
 
+// ClearPendingStop clears any stop / pause / correction latched during the lingering gap
+// between operations (when no operation is currently active). Call this when a new user
+// turn begins so stopping the previous turn never spills into and aborts the new turn's
+// first computer action.
+func ClearPendingStop() {
+	ctl.mu.Lock()
+	if ctl.st.Active {
+		ctl.mu.Unlock()
+		return
+	}
+	changed := ctl.stopped || ctl.correction != "" || ctl.st.Paused || ctl.st.Handoff || ctl.st.PauseReason != ""
+	ctl.stopped = false
+	ctl.correction = ""
+	ctl.st.Paused = false
+	ctl.st.Handoff = false
+	ctl.st.PauseReason = ""
+	var st State
+	var obs func(State)
+	if changed {
+		broadcastLocked()
+		st, obs = ctl.st, ctl.observer
+	}
+	ctl.mu.Unlock()
+	if changed && obs != nil {
+		obs(st)
+	}
+}
+
 // CurrentState returns a copy of the state right now.
 func CurrentState() State {
 	ctl.mu.Lock()
@@ -356,14 +386,50 @@ func Pause(reason string) {
 	}
 }
 
-// Resume lets a paused sequence go on. The activity watcher's movement anchor is reset so
-// the pointer the user just used to click 「继续」 does not immediately look like activity.
+// TogglePause switches between paused and running when an operation is active or lingering.
+// It returns true if it paused, false if it resumed or was a no-op (idle).
+func TogglePause(reason string) bool {
+	ctl.mu.Lock()
+	if ctl.st.Paused {
+		nativeWatchReanchor()
+		ctl.st.Paused = false
+		ctl.st.PauseReason = ""
+		if ctl.st.Lingering && !ctl.st.Active {
+			touchLingerLocked()
+		}
+		broadcastLocked()
+		st, obs := ctl.st, ctl.observer
+		ctl.mu.Unlock()
+		if obs != nil {
+			obs(st)
+		}
+		return false
+	}
+	if !ctl.st.Active && !ctl.st.Lingering {
+		ctl.mu.Unlock()
+		return false
+	}
+	ctl.st.Paused = true
+	ctl.st.PauseReason = reason
+	broadcastLocked()
+	st, obs := ctl.st, ctl.observer
+	ctl.mu.Unlock()
+	if obs != nil {
+		obs(st)
+	}
+	return true
+}
+
+// Resume lets a paused sequence go on. The activity watcher's flag and movement anchor
+// are reset BEFORE clearing Paused so the mouse move / click the user just used to hit
+// 「继续」 cannot be picked up by the 50ms poll ticker and immediately pause again.
 func Resume() {
 	ctl.mu.Lock()
 	if !ctl.st.Paused {
 		ctl.mu.Unlock()
 		return
 	}
+	nativeWatchReanchor()
 	ctl.st.Paused = false
 	ctl.st.PauseReason = ""
 	if ctl.st.Lingering && !ctl.st.Active {
@@ -376,7 +442,27 @@ func Resume() {
 	if obs != nil {
 		obs(st)
 	}
-	nativeWatchReanchor()
+}
+
+// pauseFromWatch pauses an actively running sequence when the user-activity watcher saw
+// real input. Unlike Pause(), it never leaks a pause into the Lingering gap after an
+// operation has already finished, and it logs the exact triggering event for diagnosis.
+func pauseFromWatch(detail string) {
+	ctl.mu.Lock()
+	if !ctl.st.Active || ctl.st.Paused {
+		ctl.mu.Unlock()
+		return
+	}
+	ctl.st.Paused = true
+	ctl.st.PauseReason = "检测到你在动鼠标或键盘"
+	broadcastLocked()
+	st, obs := ctl.st, ctl.observer
+	ctl.mu.Unlock()
+	logger.New("computer").Info(context.Background(), "computer: paused by user activity",
+		"app", st.App, "window_id", st.Window.ID, "detail", detail)
+	if obs != nil {
+		obs(st)
+	}
 }
 
 // Stop is the emergency stop: the running sequence stops at its next step — and if it is
@@ -537,9 +623,10 @@ func WaitWhilePaused(ctx context.Context) error {
 // 少了这一条，每个动作都会触发「用户活动」而把自己暂停。
 
 type activityWatch struct {
-	mu      sync.Mutex
-	running bool
-	done    chan struct{}
+	mu       sync.Mutex
+	running  bool
+	done     chan struct{}
+	pollDone chan struct{}
 }
 
 var watch activityWatch
@@ -557,6 +644,7 @@ func startActivityWatch() {
 	}
 	ready := make(chan bool, 1)
 	done := make(chan struct{})
+	pollDone := make(chan struct{})
 	go func() {
 		// 事件 tap 挂在线程自己的 run loop 上：建它和跑它必须在同一个 OS 线程。
 		runtime.LockOSThread()
@@ -575,7 +663,9 @@ func startActivityWatch() {
 	}
 	watch.running = true
 	watch.done = done
+	watch.pollDone = pollDone
 	go func() {
+		defer close(pollDone)
 		t := time.NewTicker(watchPollInterval)
 		defer t.Stop()
 		for {
@@ -583,8 +673,13 @@ func startActivityWatch() {
 			case <-done:
 				return
 			case <-t.C:
-				if nativeWatchTake() {
-					Pause("检测到你在动鼠标或键盘")
+				select {
+				case <-done:
+					return
+				default:
+				}
+				if detail, ok := nativeWatchTake(); ok {
+					pauseFromWatch(detail)
 				}
 			}
 		}
@@ -599,5 +694,6 @@ func stopActivityWatch() {
 	}
 	nativeWatchStop()
 	<-watch.done
+	<-watch.pollDone
 	watch.running = false
 }

@@ -256,6 +256,7 @@ func (d *desktopApp) answerPermission(sessionID, toolID, decision string) error 
 	select {
 	case ask.answer <- decision:
 		d.notifyAskAnswered(sessionID, toolID, askKindPermission)
+		d.afterAskAnswered(sessionID, toolID)
 		return nil
 	default:
 		// Buffered with capacity 1 and deleted by the waiting goroutine, so this

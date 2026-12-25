@@ -9,6 +9,10 @@ package computer
 #import <ApplicationServices/ApplicationServices.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <AppKit/AppKit.h>
+#import <dispatch/dispatch.h>
+#include <dlfcn.h>
+#include <math.h>
+#include <pthread.h>
 #import <stdbool.h>
 #import <stdio.h>
 #import <stdlib.h>
@@ -348,8 +352,10 @@ static void ax_dump(tachi_sb *b, AXUIElementRef el, int depth, int maxDepth,
     sb_addc(b, '}');
 }
 
+static uint32_t ax_window_id(AXUIElementRef w);
+
 // tachi_computer_snapshot_json 读一个应用每个窗口的辅助功能树，返回 JSON：
-// {"windows":[{"title","bounds","root","nodes","truncated"}]}
+// {"windows":[{"window_id","title","bounds","root","nodes","truncated"}]}
 // 可操作元素带 "ref":"eN"，这些元素的 AXUIElementRef 保留住并按编号放进 out_elems
 // （调用方负责 free(out_elems) 并对每个条目 tachi_ax_release）。
 //
@@ -381,6 +387,13 @@ static char *tachi_computer_snapshot_json(int32_t pid, int maxNodes, int maxDept
                 if (i) sb_addc(&b, ',');
                 AXUIElementSetMessagingTimeout(w, 2.0);
                 sb_addc(&b, '{');
+
+                uint32_t axwid = ax_window_id(w);
+                if (axwid != 0) {
+                    sb_adds(&b, "\"window_id\":");
+                    sb_addi(&b, (int64_t)axwid);
+                    sb_addc(&b, ',');
+                }
 
                 sb_adds(&b, "\"title\":");
                 CFTypeRef t = ax_get(w, kAXTitleAttribute);
@@ -767,13 +780,18 @@ done:
 
 // ── 合成输入 ────────────────────────────────────────────────────────────────
 
-static CGEventSourceRef tachi_event_source(void) {
-    return CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
-}
-
 // 我们合成的事件带一个 user-data 魔数：活动监听凭它把「自己打的字/点的鼠标」和用户的
 // 真动作分开（少了它，每个动作都会触发「用户活动」而把自己暂停）。
 #define TACHI_SYNTHETIC_UD 0x54414348LL
+
+// 用 kCGEventSourceStatePrivate 隔离合成事件源：不继承物理 HID 的修饰键状态，也不会被
+// 上一次合成组合键留在 HID 里的 Cmd/Shift 等标志污染到后续的回车、点击或打字。
+// 同时在事件源上也打上 TACHI_SYNTHETIC_UD，确保系统派生的关联事件也带合成标记。
+static CGEventSourceRef tachi_event_source(void) {
+    CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStatePrivate);
+    if (src) CGEventSourceSetUserData(src, TACHI_SYNTHETIC_UD);
+    return src;
+}
 
 static void tachi_mark(CGEventRef e) {
     if (e) CGEventSetIntegerValueField(e, kCGEventSourceUserData, TACHI_SYNTHETIC_UD);
@@ -781,7 +799,7 @@ static void tachi_mark(CGEventRef e) {
 
 static void tachi_post_move(CGEventSourceRef src, CGPoint pt) {
     CGEventRef e = CGEventCreateMouseEvent(src, kCGEventMouseMoved, pt, kCGMouseButtonLeft);
-    if (e) { tachi_mark(e); CGEventPost(kCGHIDEventTap, e); CFRelease(e); }
+    if (e) { CGEventSetFlags(e, 0); tachi_mark(e); CGEventPost(kCGHIDEventTap, e); CFRelease(e); }
 }
 
 // button: 0 left, 1 right, 2 middle. count: 1 or 2 (double click).
@@ -801,6 +819,7 @@ static int32_t tachi_click_at(double x, double y, int32_t button, int32_t count)
     for (int i = 1; i <= count; i++) {
         CGEventRef d = CGEventCreateMouseEvent(src, downType, pt, mb);
         if (!d) { CFRelease(src); return -1; }
+        CGEventSetFlags(d, 0);
         CGEventSetIntegerValueField(d, kCGMouseEventClickState, i);
         tachi_mark(d);
         CGEventPost(kCGHIDEventTap, d);
@@ -808,6 +827,7 @@ static int32_t tachi_click_at(double x, double y, int32_t button, int32_t count)
         usleep(25000);
         CGEventRef u = CGEventCreateMouseEvent(src, upType, pt, mb);
         if (u) {
+            CGEventSetFlags(u, 0);
             CGEventSetIntegerValueField(u, kCGMouseEventClickState, i);
             tachi_mark(u);
             CGEventPost(kCGHIDEventTap, u);
@@ -828,6 +848,7 @@ static int32_t tachi_input_drag(double x1, double y1, double x2, double y2) {
     usleep(30000);
     CGEventRef d = CGEventCreateMouseEvent(src, kCGEventLeftMouseDown, a, kCGMouseButtonLeft);
     if (!d) { CFRelease(src); return -1; }
+    CGEventSetFlags(d, 0);
     tachi_mark(d);
     CGEventPost(kCGHIDEventTap, d);
     CFRelease(d);
@@ -837,11 +858,11 @@ static int32_t tachi_input_drag(double x1, double y1, double x2, double y2) {
         double t = (double)i / (double)steps;
         CGPoint p = CGPointMake(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t);
         CGEventRef m = CGEventCreateMouseEvent(src, kCGEventLeftMouseDragged, p, kCGMouseButtonLeft);
-        if (m) { tachi_mark(m); CGEventPost(kCGHIDEventTap, m); CFRelease(m); }
+        if (m) { CGEventSetFlags(m, 0); tachi_mark(m); CGEventPost(kCGHIDEventTap, m); CFRelease(m); }
         usleep(10000);
     }
     CGEventRef u = CGEventCreateMouseEvent(src, kCGEventLeftMouseUp, b, kCGMouseButtonLeft);
-    if (u) { tachi_mark(u); CGEventPost(kCGHIDEventTap, u); CFRelease(u); }
+    if (u) { CGEventSetFlags(u, 0); tachi_mark(u); CGEventPost(kCGHIDEventTap, u); CFRelease(u); }
     CFRelease(src);
     return 0;
 }
@@ -854,6 +875,7 @@ static int32_t tachi_input_scroll(double x, double y, int32_t dy, int32_t dx) {
     usleep(15000);
     CGEventRef e = CGEventCreateScrollWheelEvent(src, kCGScrollEventUnitLine, 2, dy, dx);
     if (!e) { CFRelease(src); return -1; }
+    CGEventSetFlags(e, 0);
     CGEventSetLocation(e, pt);
     tachi_mark(e);
     CGEventPost(kCGHIDEventTap, e);
@@ -868,17 +890,36 @@ static int32_t tachi_input_key(int32_t keycode, uint64_t mods) {
     CGEventFlags flags = (CGEventFlags)mods;
     CGEventRef kd = CGEventCreateKeyboardEvent(src, (CGKeyCode)keycode, true);
     if (!kd) { CFRelease(src); return -1; }
-    if (flags) CGEventSetFlags(kd, flags);
+    CGEventSetFlags(kd, flags);
     tachi_mark(kd);
     CGEventPost(kCGHIDEventTap, kd);
     CFRelease(kd);
     usleep(20000);
     CGEventRef ku = CGEventCreateKeyboardEvent(src, (CGKeyCode)keycode, false);
     if (ku) {
-        if (flags) CGEventSetFlags(ku, flags);
+        CGEventSetFlags(ku, flags);
         tachi_mark(ku);
         CGEventPost(kCGHIDEventTap, ku);
         CFRelease(ku);
+    }
+    if (flags) {
+        // 组合键发完后显式发一次 flags=0 的 FlagsChanged，清掉窗口服务器 / 应用侧
+        // NSEvent.modifierFlags 里残留的修饰键，否则紧接着的回车或点击在 Safari 等应用里
+        // 会被当成 Cmd+Return / Cmd+Click（在后台新开标签页）。
+        usleep(10000);
+        CGKeyCode modCode = 55; // kVK_Command
+        if (flags & kCGEventFlagMaskCommand) modCode = 55;
+        else if (flags & kCGEventFlagMaskShift) modCode = 56;
+        else if (flags & kCGEventFlagMaskAlternate) modCode = 58;
+        else if (flags & kCGEventFlagMaskControl) modCode = 59;
+        CGEventRef fc = CGEventCreateKeyboardEvent(src, modCode, false);
+        if (fc) {
+            CGEventSetType(fc, kCGEventFlagsChanged);
+            CGEventSetFlags(fc, 0);
+            tachi_mark(fc);
+            CGEventPost(kCGHIDEventTap, fc);
+            CFRelease(fc);
+        }
     }
     CFRelease(src);
     return 0;
@@ -902,6 +943,7 @@ static int32_t tachi_input_type(const char *utf8) {
         if (n > 20) n = 20;
         CGEventRef kd = CGEventCreateKeyboardEvent(src, 0, true);
         if (!kd) break;
+        CGEventSetFlags(kd, 0);
         CGEventKeyboardSetUnicodeString(kd, (UniCharCount)n, buf + i);
         tachi_mark(kd);
         CGEventPost(kCGHIDEventTap, kd);
@@ -909,6 +951,7 @@ static int32_t tachi_input_type(const char *utf8) {
         usleep(8000);
         CGEventRef ku = CGEventCreateKeyboardEvent(src, 0, false);
         if (ku) {
+            CGEventSetFlags(ku, 0);
             CGEventKeyboardSetUnicodeString(ku, (UniCharCount)n, buf + i);
             tachi_mark(ku);
             CGEventPost(kCGHIDEventTap, ku);
@@ -943,6 +986,7 @@ static int32_t tachi_input_post_type(int32_t pid, const char *utf8) {
         if (n > 20) n = 20;
         CGEventRef kd = CGEventCreateKeyboardEvent(src, 0, true);
         if (!kd) break;
+        CGEventSetFlags(kd, 0);
         CGEventKeyboardSetUnicodeString(kd, (UniCharCount)n, buf + i);
         tachi_mark(kd);
         CGEventPostToPid((pid_t)pid, kd);
@@ -950,6 +994,7 @@ static int32_t tachi_input_post_type(int32_t pid, const char *utf8) {
         usleep(8000);
         CGEventRef ku = CGEventCreateKeyboardEvent(src, 0, false);
         if (ku) {
+            CGEventSetFlags(ku, 0);
             CGEventKeyboardSetUnicodeString(ku, (UniCharCount)n, buf + i);
             tachi_mark(ku);
             CGEventPostToPid((pid_t)pid, ku);
@@ -985,9 +1030,82 @@ static AXUIElementRef ax_window_of_element(AXUIElementRef el) {
     return NULL;
 }
 
-// ax_window_is 判断 AXWindow 是不是 win 描述的那个窗口：位置/大小差之和 <= 8，标题（都有时）
-// 相等或互相包含（与 tachi_focused_window_matches 同一套口径）。
-static int ax_window_is(AXUIElementRef w, const char *title, double x, double y, double width, double height) {
+// ax_window_id 通过 ApplicationServices 的 _AXUIElementGetWindow 取 AXWindow 对应的
+// CGWindowID（与窗口服务器的 window_id 同一空间）。运行时 dlsym 查找，找不到或失败返回 0。
+typedef AXError (*tachi_ax_get_window_fn)(AXUIElementRef, CGWindowID *);
+static uint32_t ax_window_id(AXUIElementRef w) {
+    static tachi_ax_get_window_fn fn = NULL;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        fn = (tachi_ax_get_window_fn)dlsym(RTLD_DEFAULT, "_AXUIElementGetWindow");
+    });
+    if (!fn || !w) return 0;
+    CGWindowID wid = 0;
+    if (fn(w, &wid) == kAXErrorSuccess && wid != 0) return (uint32_t)wid;
+    return 0;
+}
+
+// tachi_norm_title 去掉窗口标题首尾的装饰符（如 Chrome 播音频时在 CG 标题加的 “...”🔊），
+// 只作兜底标题比对用。
+static NSString *tachi_norm_title(NSString *s) {
+    if (!s) return @"";
+    NSCharacterSet *ws = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    NSString *cur = [s stringByTrimmingCharactersInSet:ws];
+    NSArray<NSString *> *affixes = @[@"🔊", @"🔇", @"🔉", @"🔈", @"“", @"”", @"\"", @"'"];
+    BOOL changed = YES;
+    while (changed && cur.length > 0) {
+        changed = NO;
+        cur = [cur stringByTrimmingCharactersInSet:ws];
+        for (NSString *a in affixes) {
+            if ([cur hasPrefix:a]) {
+                cur = [cur substringFromIndex:a.length];
+                changed = YES;
+            }
+            if ([cur hasSuffix:a]) {
+                cur = [cur substringToIndex:cur.length - a.length];
+                changed = YES;
+            }
+        }
+    }
+    return [cur stringByTrimmingCharactersInSet:ws];
+}
+
+// ax_titles_compat 判断 CG 标题与 AX 标题是否兼容（剥掉首尾引号/喇叭图标后相等或互相包含）。
+static int ax_titles_compat(CFStringRef axTitle, CFStringRef want) {
+    if (!axTitle || !want) return 1;
+    if (CFEqual(axTitle, want)) return 1;
+    if (CFStringFind(axTitle, want, 0).location != kCFNotFound ||
+        CFStringFind(want, axTitle, 0).location != kCFNotFound) {
+        return 1;
+    }
+    @autoreleasepool {
+        NSString *a = tachi_norm_title((__bridge NSString *)axTitle);
+        NSString *b = tachi_norm_title((__bridge NSString *)want);
+        if (a.length == 0 || b.length == 0) return 1;
+        if ([a isEqualToString:b]) return 1;
+        return ([a rangeOfString:b].location != NSNotFound ||
+                [b rangeOfString:a].location != NSNotFound) ? 1 : 0;
+    }
+}
+
+// C 可调用包装，给单测直接验算标题兼容口径。
+static int32_t tachi_titles_compat_utf8(const char *axUTF8, const char *wantUTF8) {
+    CFStringRef a = axUTF8 ? CFStringCreateWithCString(NULL, axUTF8, kCFStringEncodingUTF8) : NULL;
+    CFStringRef b = wantUTF8 ? CFStringCreateWithCString(NULL, wantUTF8, kCFStringEncodingUTF8) : NULL;
+    int32_t r = ax_titles_compat(a, b);
+    if (a) CFRelease(a);
+    if (b) CFRelease(b);
+    return r;
+}
+
+// ax_window_is 判断 AXWindow 是不是 win 描述的那个窗口：优先用 CGWindowID 精确比对
+// （避免 Chrome 播音频等场景下 CG 标题带 “...”🔊、AX 标题带「- 正在播放音频 - Google Chrome」
+// 导致同一个窗口误判）；取不到窗口号时再落回位置/大小差之和 <= 8 + 规范化标题兼容比对。
+static int ax_window_is(AXUIElementRef w, uint32_t winID, const char *title, double x, double y, double width, double height) {
+    if (winID != 0) {
+        uint32_t got = ax_window_id(w);
+        if (got != 0) return got == winID ? 1 : 0;
+    }
     CGPoint pt = {0, 0};
     CGSize sz = {0, 0};
     if (!ax_bounds(w, &pt, &sz)) return 0;
@@ -997,11 +1115,8 @@ static int ax_window_is(AXUIElementRef w, const char *title, double x, double y,
         CFTypeRef t = ax_get(w, kAXTitleAttribute);
         CFStringRef want = CFStringCreateWithCString(NULL, title, kCFStringEncodingUTF8);
         int ok = 1;
-        if (t && want && CFGetTypeID(t) == CFStringGetTypeID() && !CFEqual(t, want)) {
-            CFStringRef axTitle = (CFStringRef)t;
-            int compat = CFStringFind(axTitle, want, 0).location != kCFNotFound ||
-                CFStringFind(want, axTitle, 0).location != kCFNotFound;
-            if (!compat) ok = 0;
+        if (t && want && CFGetTypeID(t) == CFStringGetTypeID()) {
+            ok = ax_titles_compat((CFStringRef)t, want);
         }
         if (want) CFRelease(want);
         if (t) CFRelease(t);
@@ -1013,13 +1128,13 @@ static int ax_window_is(AXUIElementRef w, const char *title, double x, double y,
 // tachi_ax_press_at_point 对 pid 的应用做一次按坐标的辅助功能命中测试，找到的控件有 AXPress
 // 就按下去。这是「不激活应用、不动指针」的点击：AX 按应用自身算坐标，别的应用的窗口盖在上面
 // 也能命中。但同一应用的窗口层级归它自己算：目标窗口上面盖着它自己的弹窗/面板时，命中的
-// 是上面那个窗口里的控件——所以命中后拿控件所属的 AXWindow 和 win（title/wx/wy/ww/wh）比
-// 一下，不是它就连按都不按、把那个窗口的标题写进 desc 返回 4（调用方按老规矩让模型改快照
+// 是上面那个窗口里的控件——所以命中后拿控件所属的 AXWindow 和 win（winID/title/wx/wy/ww/wh）
+// 比一下，不是它就连按都不按、把那个窗口的标题写进 desc 返回 4（调用方按老规矩让模型改快照
 // 那个窗口）。返回 0 成功；1 该点没有这个应用的控件；2 控件没有 AXPress；3 AXPress 失败；
 // 4 命中的控件属于同一应用的另一个窗口（desc = 那个窗口的标题）。成功时 desc 是控件的
 // 「角色 "标题"」。
 static int32_t tachi_ax_press_at_point(int32_t pid, double x, double y,
-                                       const char *title, double wx, double wy, double ww, double wh,
+                                       uint32_t winID, const char *title, double wx, double wy, double ww, double wh,
                                        char *desc, size_t descLen) {
     if (desc && descLen) desc[0] = 0;
     if (pid <= 0) return 1;
@@ -1036,7 +1151,7 @@ static int32_t tachi_ax_press_at_point(int32_t pid, double x, double y,
     // 窗口（AX 的应用级命中测试按它自己的窗口层级算）。不是就返回 4，desc 写那个窗口的标题。
     AXUIElementRef elwin = ax_window_of_element(el);
     if (elwin) {
-        int match = ax_window_is(elwin, title, wx, wy, ww, wh);
+        int match = ax_window_is(elwin, winID, title, wx, wy, ww, wh);
         if (!match) {
             if (desc && descLen) {
                 CFTypeRef wt = ax_get(elwin, kAXTitleAttribute);
@@ -1098,44 +1213,22 @@ static int32_t tachi_frontmost_pid(void) {
 
 // tachi_focused_window_matches 回答：这个应用的焦点窗口是不是 win 描述的那个窗口。
 // 合成键盘输入打在焦点窗口上，所以它是「打键盘之前必须成立」的那条检查。
-static int32_t tachi_focused_window_matches(int32_t pid, const char *title, double x, double y, double w, double h) {
+static int32_t tachi_focused_window_matches(int32_t pid, uint32_t winID, const char *title, double x, double y, double w, double h) {
     AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
     if (!app) return 0;
     AXUIElementSetMessagingTimeout(app, 2.0);
     CFTypeRef fw = ax_get(app, kAXFocusedWindowAttribute);
     if (!fw) { CFRelease(app); return 0; }
-    AXUIElementRef fwin = (AXUIElementRef)fw;
-    int ok = 0;
-    CGPoint pt = {0, 0};
-    CGSize sz = {0, 0};
-    if (ax_bounds(fwin, &pt, &sz)) {
-        double d = fabs(pt.x - x) + fabs(pt.y - y) + fabs(sz.width - w) + fabs(sz.height - h);
-        ok = d <= 8.0;
-    }
-    // 标题只做兼容性比对：窗口服务器的标题和 AX 的常常不一样——备忘录的 CG 标题是
-    // 「iCloud全部备忘录」，AX 里是「iCloud全部备忘录 – 65个备忘录」。要求 CFEqual 会把
-    // 同一个窗口判成不是它，于是 type/key 永远被拒。接受相等或一方包含另一方。
-    if (ok && title && title[0]) {
-        CFTypeRef t = ax_get(fwin, kAXTitleAttribute);
-        CFStringRef want = CFStringCreateWithCString(NULL, title, kCFStringEncodingUTF8);
-        if (t && want && CFGetTypeID(t) == CFStringGetTypeID() && !CFEqual(t, want)) {
-            CFStringRef axTitle = (CFStringRef)t;
-            int compat = CFStringFind(axTitle, want, 0).location != kCFNotFound ||
-                CFStringFind(want, axTitle, 0).location != kCFNotFound;
-            if (!compat) ok = 0;
-        }
-        if (want) CFRelease(want);
-        if (t) CFRelease(t);
-    }
+    int ok = ax_window_is((AXUIElementRef)fw, winID, title, x, y, w, h);
     CFRelease(fw);
     CFRelease(app);
     return ok ? 1 : 0;
 }
 
-// ax_best_window 按标题与矩形在这个应用的 AXWindow 里挑最接近那个（retain 过，调用方
-// CFRelease）。标题相等大幅加分，其余按位置/大小的差之和（与窗口服务器给的 bounds 同一个
-// 坐标空间）。窗口激活与窗口搬运用同一套选法。
-static AXUIElementRef ax_best_window(int32_t pid, const char *title, double x, double y, double w, double h) {
+// ax_best_window 按窗口号、标题与矩形在这个应用的 AXWindow 里挑最接近那个（retain 过，
+// 调用方 CFRelease）。先按 CGWindowID 精确命中；取不到时按标题兼容 + 位置/大小差之和挑。
+// 窗口激活与窗口搬运用同一套选法。
+static AXUIElementRef ax_best_window(int32_t pid, uint32_t winID, const char *title, double x, double y, double w, double h) {
     AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
     if (!app) return NULL;
     AXUIElementSetMessagingTimeout(app, 2.0);
@@ -1144,14 +1237,26 @@ static AXUIElementRef ax_best_window(int32_t pid, const char *title, double x, d
     if (wins && CFGetTypeID(wins) == CFArrayGetTypeID()) {
         CFArrayRef arr = (CFArrayRef)wins;
         CFIndex n = CFArrayGetCount(arr);
+        if (winID != 0) {
+            for (CFIndex i = 0; i < n; i++) {
+                AXUIElementRef el = (AXUIElementRef)CFArrayGetValueAtIndex(arr, i);
+                if (ax_window_id(el) == winID) {
+                    CFRetain(el);
+                    CFRelease(wins);
+                    CFRelease(app);
+                    return el;
+                }
+            }
+        }
         CFStringRef want = title ? CFStringCreateWithCString(NULL, title, kCFStringEncodingUTF8) : NULL;
         double bestScore = 1e18;
         for (CFIndex i = 0; i < n; i++) {
             AXUIElementRef el = (AXUIElementRef)CFArrayGetValueAtIndex(arr, i);
             double score = 0;
             CFTypeRef t = ax_get(el, kAXTitleAttribute);
-            if (want && t && CFGetTypeID(t) == CFStringGetTypeID() && CFEqual(t, want)) {
-                score -= 100000;
+            if (want && t && CFGetTypeID(t) == CFStringGetTypeID()) {
+                if (CFEqual(t, want)) score -= 100000;
+                else if (ax_titles_compat((CFStringRef)t, want)) score -= 50000;
             }
             if (t) CFRelease(t);
             CGPoint pt = {0, 0};
@@ -1172,15 +1277,15 @@ static AXUIElementRef ax_best_window(int32_t pid, const char *title, double x, d
     return best;
 }
 
-// tachi_input_activate 把应用带到前台并抬起其中的目标窗口（按标题/位置最接近的那个）。
-static int32_t tachi_input_activate(int32_t pid, const char *title, double x, double y, double w, double h) {
+// tachi_input_activate 把应用带到前台并抬起其中的目标窗口（按窗口号/标题/位置最接近的那个）。
+static int32_t tachi_input_activate(int32_t pid, uint32_t winID, const char *title, double x, double y, double w, double h) {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     NSRunningApplication *ra = [NSRunningApplication runningApplicationWithProcessIdentifier:(pid_t)pid];
     if (ra) {
         [ra activateWithOptions:NSApplicationActivateAllWindows];
         usleep(120000);
     }
-    AXUIElementRef best = ax_best_window(pid, title, x, y, w, h);
+    AXUIElementRef best = ax_best_window(pid, winID, title, x, y, w, h);
     if (best) {
         AXUIElementSetMessagingTimeout(best, 2.0);
         AXUIElementPerformAction(best, kAXRaiseAction);
@@ -1192,16 +1297,18 @@ static int32_t tachi_input_activate(int32_t pid, const char *title, double x, do
 
 // ── 用户活动监听（listenOnly） ──────────────────────────────────────────────
 
+static pthread_mutex_t g_watch_mu = PTHREAD_MUTEX_INITIALIZER;
 static CFMachPortRef g_watch_tap = NULL;
 static CFRunLoopRef  g_watch_loop = NULL;
-static volatile int  g_watch_activity = 0;
-static volatile int  g_watch_has_anchor = 0;
-static volatile double g_watch_ax = 0, g_watch_ay = 0;
+static int           g_watch_activity = 0;
+static int           g_watch_has_anchor = 0;
+static double        g_watch_ax = 0, g_watch_ay = 0;
+static char          g_watch_detail[256] = "";
 
 // 大幅移动的判据：指针离开锚点（开始/恢复操作时它所在的位置）超过 40 点。
 #define TACHI_WATCH_MOVE_PT 40.0
 
-static void tachi_watch_anchor(void) {
+static void tachi_watch_anchor_locked(void) {
     CGEventRef e = CGEventCreate(NULL);
     if (e) {
         CGPoint p = CGEventGetLocation(e);
@@ -1212,63 +1319,103 @@ static void tachi_watch_anchor(void) {
     }
 }
 
-// tachi_watch_is_voice_hotkey 放行电脑模式下的语音快捷键（Cmd+Shift+M）：
-// 用户在 AI 操作期间按它说话插话（steer），不该被当成「动了键盘」而把正在跑的动作暂停。
-static int tachi_watch_is_voice_hotkey(CGEventRef event) {
+// tachi_watch_is_allowed_hotkey 放行电脑模式自己的全局快捷键：
+// - Cmd+Shift+M（语音插话）：不该被当成「动了键盘」而暂停正在跑的动作；
+// - Cmd+Alt+,（暂停/继续切换）：按它恢复时不该被监听抢先重新暂停。
+static int tachi_watch_is_allowed_hotkey(CGEventRef event) {
     CGEventFlags flags = CGEventGetFlags(event);
     CGEventFlags mods = flags & (kCGEventFlagMaskCommand | kCGEventFlagMaskShift |
                                  kCGEventFlagMaskControl | kCGEventFlagMaskAlternate);
-    if (mods != (kCGEventFlagMaskCommand | kCGEventFlagMaskShift)) {
-        return 0;
-    }
     int64_t code = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
-    if (code == 46) { // kVK_ANSI_M
-        return 1;
-    }
     UniChar ch = 0;
     UniCharCount actual = 0;
     CGEventKeyboardGetUnicodeString(event, 1, &actual, &ch);
-    return actual == 1 && (ch == 'm' || ch == 'M');
+    if (mods == (kCGEventFlagMaskCommand | kCGEventFlagMaskShift)) {
+        if (code == 46) return 1; // kVK_ANSI_M
+        return actual == 1 && (ch == 'm' || ch == 'M');
+    }
+    if (mods == (kCGEventFlagMaskCommand | kCGEventFlagMaskAlternate)) {
+        if (code == 43) return 1; // kVK_ANSI_Comma
+        return actual == 1 && ch == ',';
+    }
+    return 0;
 }
 
 static CGEventRef tachi_watch_cb(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *user) {
     if (!event) return event;
+    if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+        if (g_watch_tap) CGEventTapEnable(g_watch_tap, true);
+        return event;
+    }
     int64_t ud = CGEventGetIntegerValueField(event, kCGEventSourceUserData);
     if (ud == TACHI_SYNTHETIC_UD) {
         // 自己合成的还是忽略；但合成移动会把指针挪走，锚点要跟着走——否则用户随后
         // 轻轻动一下鼠标，距离仍按「旧锚点 → 新指针」算，会被误判成大幅移动而暂停。
         if (type == kCGEventMouseMoved || type == kCGEventLeftMouseDragged) {
             CGPoint p = CGEventGetLocation(event);
+            pthread_mutex_lock(&g_watch_mu);
             g_watch_ax = p.x;
             g_watch_ay = p.y;
             g_watch_has_anchor = 1;
+            pthread_mutex_unlock(&g_watch_mu);
         }
         return event;
     }
+    int64_t pid = CGEventGetIntegerValueField(event, kCGEventSourceUnixProcessID);
     switch (type) {
-    case kCGEventKeyDown:
-        if (tachi_watch_is_voice_hotkey(event)) {
+    case kCGEventKeyDown: {
+        if (tachi_watch_is_allowed_hotkey(event)) {
             break;
         }
+        int64_t code = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
+        uint64_t flags = (uint64_t)CGEventGetFlags(event);
+        pthread_mutex_lock(&g_watch_mu);
+        if (!g_watch_activity) {
+            snprintf(g_watch_detail, sizeof(g_watch_detail),
+                     "key_down keycode=%lld flags=0x%llx src_pid=%lld ud=0x%llx",
+                     (long long)code, (unsigned long long)flags, (long long)pid, (unsigned long long)ud);
+        }
         g_watch_activity = 1;
+        pthread_mutex_unlock(&g_watch_mu);
         break;
+    }
     case kCGEventLeftMouseDown:
     case kCGEventRightMouseDown:
     case kCGEventOtherMouseDown:
-    case kCGEventScrollWheel:
+    case kCGEventScrollWheel: {
+        CGPoint p = CGEventGetLocation(event);
+        const char *kind = (type == kCGEventScrollWheel) ? "scroll" : "mouse_down";
+        pthread_mutex_lock(&g_watch_mu);
+        if (!g_watch_activity) {
+            snprintf(g_watch_detail, sizeof(g_watch_detail),
+                     "%s type=%d pt=%.0f,%.0f src_pid=%lld ud=0x%llx",
+                     kind, (int)type, p.x, p.y, (long long)pid, (unsigned long long)ud);
+        }
         g_watch_activity = 1;
+        pthread_mutex_unlock(&g_watch_mu);
         break;
+    }
     case kCGEventMouseMoved:
-    case kCGEventLeftMouseDragged:
+    case kCGEventLeftMouseDragged: {
+        CGPoint p = CGEventGetLocation(event);
+        pthread_mutex_lock(&g_watch_mu);
         if (g_watch_has_anchor) {
-            CGPoint p = CGEventGetLocation(event);
             double dx = p.x - g_watch_ax;
             double dy = p.y - g_watch_ay;
-            if (dx * dx + dy * dy >= TACHI_WATCH_MOVE_PT * TACHI_WATCH_MOVE_PT) {
+            double dist2 = dx * dx + dy * dy;
+            if (dist2 >= TACHI_WATCH_MOVE_PT * TACHI_WATCH_MOVE_PT) {
+                if (!g_watch_activity) {
+                    snprintf(g_watch_detail, sizeof(g_watch_detail),
+                             "mouse_move type=%d from=%.0f,%.0f to=%.0f,%.0f dist=%.0f src_pid=%lld ud=0x%llx",
+                             (int)type, g_watch_ax, g_watch_ay, p.x, p.y, sqrt(dist2),
+                             (long long)pid, (unsigned long long)ud);
+                }
                 g_watch_activity = 1;
             }
         }
+        pthread_mutex_unlock(&g_watch_mu);
         break;
+    }
     default:
         break;
     }
@@ -1292,9 +1439,12 @@ static int32_t tachi_watch_start(void) {
     g_watch_loop = CFRunLoopGetCurrent();
     CFRunLoopAddSource(g_watch_loop, src, kCFRunLoopCommonModes);
     CFRelease(src);
-    CGEventTapEnable(g_watch_tap, true);
+    pthread_mutex_lock(&g_watch_mu);
     g_watch_activity = 0;
-    tachi_watch_anchor();
+    g_watch_detail[0] = 0;
+    tachi_watch_anchor_locked();
+    pthread_mutex_unlock(&g_watch_mu);
+    CGEventTapEnable(g_watch_tap, true);
     return 0;
 }
 
@@ -1308,14 +1458,28 @@ static void tachi_watch_stop(void) {
     if (g_watch_loop) CFRunLoopStop(g_watch_loop);
 }
 
-static int32_t tachi_watch_take(void) {
-    if (g_watch_activity) { g_watch_activity = 0; return 1; }
-    return 0;
+static int32_t tachi_watch_take(char *buf, size_t bufLen) {
+    pthread_mutex_lock(&g_watch_mu);
+    int32_t hit = g_watch_activity ? 1 : 0;
+    if (hit) {
+        if (buf && bufLen) {
+            snprintf(buf, bufLen, "%s", g_watch_detail);
+        }
+        g_watch_activity = 0;
+        g_watch_detail[0] = 0;
+    } else if (buf && bufLen) {
+        buf[0] = 0;
+    }
+    pthread_mutex_unlock(&g_watch_mu);
+    return hit;
 }
 
 static void tachi_watch_reanchor(void) {
+    pthread_mutex_lock(&g_watch_mu);
     g_watch_activity = 0;
-    tachi_watch_anchor();
+    g_watch_detail[0] = 0;
+    tachi_watch_anchor_locked();
+    pthread_mutex_unlock(&g_watch_mu);
 }
 
 // ── 剪贴板（`paste` 动作：写文本 → Cmd+V → 等焦点元素确认 → 还原原剪贴板） ──────
@@ -1556,14 +1720,14 @@ static void tachi_vdisplay_bounds(uint32_t did, double *x, double *y, double *w,
 // 还大时先摆位置会被系统夹回（实测：标题栏被夹在菜单栏下，y 停在 30）。
 // 返回 0 成功；1 没找到窗口；2 设置失败（AX 错误）；3 设置成功但窗口没落到位（应用夹住/
 // 忽略，实际位置和大小写进 out 参数）。
-static int32_t tachi_window_frame_set(int32_t pid, const char *title, double x, double y, double w, double h,
+static int32_t tachi_window_frame_set(int32_t pid, uint32_t winID, const char *title, double x, double y, double w, double h,
                                       int setPos, double nx, double ny, int setSize, double nw, double nh,
                                       double *outx, double *outy, double *outw, double *outh) {
     if (outx) *outx = 0;
     if (outy) *outy = 0;
     if (outw) *outw = 0;
     if (outh) *outh = 0;
-    AXUIElementRef el = ax_best_window(pid, title, x, y, w, h);
+    AXUIElementRef el = ax_best_window(pid, winID, title, x, y, w, h);
     if (!el) return 1;
     AXUIElementSetMessagingTimeout(el, 2.0);
     AXError e = kAXErrorSuccess;
@@ -1718,11 +1882,18 @@ func releaseHandles(hs []unsafe.Pointer) {
 	}
 }
 
-// pickWindowTree 选出那个 window_id 对应的 AXWindow：AX 没有公开的窗口号，只能按位置、
-// 大小、标题最接近的那个来配（窗口服务器与 AX 是同一个坐标空间）。
+// pickWindowTree 选出那个 window_id 对应的 AXWindow：优先按 CGWindowID 精确命中，
+// 取不到时再按位置、大小、标题最接近的那个来配（窗口服务器与 AX 是同一个坐标空间）。
 func pickWindowTree(wins []*WindowTree, win Window) *WindowTree {
 	if len(wins) == 0 {
 		return nil
+	}
+	if win.ID != 0 {
+		for _, wt := range wins {
+			if wt.WindowID == win.ID {
+				return wt
+			}
+		}
 	}
 	best := wins[0]
 	bestScore := treeScore(best, win)
@@ -1912,7 +2083,7 @@ func nativePressElementAtPoint(win Window, x, y float64) (string, error) {
 	defer C.free(unsafe.Pointer(ct))
 	var desc [200]C.char
 	r := C.tachi_ax_press_at_point(C.int32_t(win.PID), C.double(x), C.double(y),
-		ct, C.double(win.X), C.double(win.Y), C.double(win.Width), C.double(win.Height),
+		C.uint32_t(win.ID), ct, C.double(win.X), C.double(win.Y), C.double(win.Width), C.double(win.Height),
 		&desc[0], C.size_t(len(desc)))
 	label := C.GoString(&desc[0])
 	switch r {
@@ -1947,7 +2118,7 @@ func nativePressElementAtPoint(win Window, x, y float64) (string, error) {
 func nativeActivate(win Window) error {
 	ct := C.CString(win.Title)
 	defer C.free(unsafe.Pointer(ct))
-	C.tachi_input_activate(C.int32_t(win.PID), ct,
+	C.tachi_input_activate(C.int32_t(win.PID), C.uint32_t(win.ID), ct,
 		C.double(win.X), C.double(win.Y), C.double(win.Width), C.double(win.Height))
 	return nil
 }
@@ -1967,7 +2138,7 @@ func nativeSetWindowFrame(win Window, setPos bool, x, y float64, setSize bool, w
 		size = 1
 	}
 	var gotx, goty, gotw, goth C.double
-	r := C.tachi_window_frame_set(C.int32_t(win.PID), ct,
+	r := C.tachi_window_frame_set(C.int32_t(win.PID), C.uint32_t(win.ID), ct,
 		C.double(win.X), C.double(win.Y), C.double(win.Width), C.double(win.Height),
 		pos, C.double(x), C.double(y), size, C.double(w), C.double(h),
 		&gotx, &goty, &gotw, &goth)
@@ -2028,14 +2199,28 @@ func nativeFrontmostPID() int32 {
 func nativeFocusedWindowMatches(win Window) bool {
 	ct := C.CString(win.Title)
 	defer C.free(unsafe.Pointer(ct))
-	return C.tachi_focused_window_matches(C.int32_t(win.PID), ct,
+	return C.tachi_focused_window_matches(C.int32_t(win.PID), C.uint32_t(win.ID), ct,
 		C.double(win.X), C.double(win.Y), C.double(win.Width), C.double(win.Height)) != 0
+}
+
+func nativeTitlesCompat(axTitle, wantTitle string) bool {
+	ca := C.CString(axTitle)
+	defer C.free(unsafe.Pointer(ca))
+	cb := C.CString(wantTitle)
+	defer C.free(unsafe.Pointer(cb))
+	return C.tachi_titles_compat_utf8(ca, cb) != 0
 }
 
 func nativeWatchStart() bool { return C.tachi_watch_start() == 0 }
 func nativeWatchRun()        { C.tachi_watch_run() }
 func nativeWatchStop()       { C.tachi_watch_stop() }
-func nativeWatchTake() bool  { return C.tachi_watch_take() != 0 }
+func nativeWatchTake() (string, bool) {
+	var buf [256]C.char
+	if C.tachi_watch_take(&buf[0], C.size_t(len(buf))) == 0 {
+		return "", false
+	}
+	return C.GoString(&buf[0]), true
+}
 func nativeWatchReanchor()   { C.tachi_watch_reanchor() }
 
 // PasteText inserts text through the clipboard: save every clipboard item → set the text →

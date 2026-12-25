@@ -34,7 +34,25 @@ export interface SessionSummary {
    * 取的是最近的那一次 —— 列表回答的是「它什么时候会自己动」，不是「最后一次是什么时候」。
    */
   cronNext?: string;
+  /** 这段对话当前在电脑端开启了「电脑模式」 */
+  computerMode?: boolean;
 }
+
+/** 电脑端的「电脑模式」及实时操作状态（用于聊天页顶部电脑控制条） */
+export interface ComputerState {
+  available: boolean;
+  mode: boolean;
+  sessionId?: string;
+  active: boolean;
+  lingering: boolean;
+  app?: string;
+  action?: string;
+  paused: boolean;
+  handoff: boolean;
+  reason?: string;
+}
+
+export type ComputerControlAction = 'pause' | 'resume' | 'stop' | 'correct';
 
 /**
  * 这台电脑的「保持唤醒」开关。它不属于任何一段会话 —— 一整台机器只有一个值。
@@ -251,6 +269,7 @@ export interface Snapshot {
   usage: UsageInfo;
   context: ContextInfo;
   attachments: AttachmentRef[];
+  computer?: ComputerState;
 }
 
 export interface SessionState {
@@ -449,12 +468,14 @@ export type ServerEvent =
    * 带着完整的新状态，广播给每一条连接 —— 收到就照它画，不用再读什么。
    */
   | { type: 'awake_changed'; awake: AwakeState }
+  /** 这台电脑的电脑模式或操作状态变了（进入/退出、当前步骤、暂停/接管/继续）；广播给每一条连接 */
+  | { type: 'computer_state'; computer: ComputerState }
   /** 某段会话的「在跑 / 在等」变了；广播给每一条连接（列表那一行要跟着亮） */
   | { type: 'session_state'; sessionId: string; running: boolean; waiting: WaitingText }
   | { type: 'lagged' };
 
 /** 这条消息是从哪块屏来的；用来决定自己要不要再画一次 */
-export type MessageOrigin = 'desktop' | 'mobile' | 'badge' | 'cron';
+export type MessageOrigin = 'desktop' | 'mobile' | 'badge' | 'cron' | 'computer_bar';
 
 /** 手机发出去的命令 */
 export type SendMode = 'send' | 'steer' | 'interrupt';

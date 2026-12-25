@@ -12,6 +12,7 @@ import (
 
 	cmds "github.com/monsterxx03/tachi/agent/commands"
 	"github.com/monsterxx03/tachi/agent/tools"
+	"github.com/monsterxx03/tachi/computer"
 	"github.com/monsterxx03/tachi/llm"
 	"github.com/monsterxx03/tachi/session"
 )
@@ -189,13 +190,113 @@ func (d *desktopApp) mobileSendWithReply(id, text, mode string, attachments []st
 }
 
 // mobileStop cancels the named session's turn. It is addressed by id, not by "whatever the
-// window is showing" (Stop is the window's version of this).
+// window is showing" (Stop is the window's version of this). When this session owns Computer
+// Mode (or a computer action is active/paused), stop the computer operation immediately too.
 func (d *desktopApp) mobileStop(id string) (int, string) {
 	if d.sessionRecord(id) == nil {
 		return http.StatusNotFound, "no_session"
 	}
+	if d.isComputerModeSession(id) {
+		computer.Stop()
+	}
 	d.stopTurnFor(id)
 	return 0, ""
+}
+
+func (d *desktopApp) mobileComputerStateFor(st computer.State) mobileComputerState {
+	d.mu.Lock()
+	sid := d.computerModeSession
+	d.mu.Unlock()
+	return mobileComputerState{
+		Available: computer.Available(),
+		Mode:      st.Mode,
+		SessionID: sid,
+		Active:    st.Active,
+		Lingering: st.Lingering,
+		App:       st.App,
+		Action:    st.Action,
+		Paused:    st.Paused,
+		Handoff:   st.Handoff,
+		Reason:    st.PauseReason,
+	}
+}
+
+func (d *desktopApp) mobileComputerState() mobileComputerState {
+	return d.mobileComputerStateFor(computer.CurrentState())
+}
+
+func (d *desktopApp) notifyMobileComputerStateFor(st computer.State) {
+	d.mobileBroadcast(map[string]any{
+		"type":     mobileEvComputerState,
+		"computer": d.mobileComputerStateFor(st),
+	})
+}
+
+func (d *desktopApp) notifyMobileComputerState() {
+	d.notifyMobileComputerStateFor(computer.CurrentState())
+}
+
+// mobileSetComputerMode turns Computer Mode on or off for a session from the phone.
+func (d *desktopApp) mobileSetComputerMode(id string, enabled bool) (mobileComputerState, int, string) {
+	ss := d.sessionRecord(id)
+	if ss == nil {
+		return d.mobileComputerState(), http.StatusNotFound, "no_session"
+	}
+	if ss.Kind != "" || ss.ThreadID != "" {
+		return d.mobileComputerState(), http.StatusConflict, "read_only"
+	}
+	if !enabled {
+		if d.isComputerModeSession(id) {
+			d.exitComputerMode()
+		}
+		return d.mobileComputerState(), 0, ""
+	}
+	if !computer.Available() {
+		return d.mobileComputerState(), http.StatusConflict, "当前电脑不支持电脑模式（仅 macOS 桌面端可用）"
+	}
+	st := computer.Status()
+	if !st.Accessibility || !st.ScreenCapture {
+		var msg string
+		switch {
+		case !st.Accessibility && !st.ScreenCapture:
+			msg = "请先在电脑上授权「辅助功能」和「屏幕录制」"
+		case !st.Accessibility:
+			msg = "请先在电脑上授权「辅助功能」"
+		default:
+			msg = "请先在电脑上授权「屏幕录制」"
+		}
+		return d.mobileComputerState(), http.StatusConflict, msg
+	}
+	d.enterComputerMode(id)
+	return d.mobileComputerState(), 0, ""
+}
+
+// mobileComputerControl routes pause / resume / stop / correct actions from the phone's
+// computer-mode control bar straight to the desktop computer controller.
+func (d *desktopApp) mobileComputerControl(action, text string) (mobileComputerState, int, string) {
+	switch strings.TrimSpace(action) {
+	case "pause":
+		d.blurComputerBar()
+		computer.Pause("你在手机上点了暂停")
+	case "resume":
+		d.blurComputerBar()
+		computer.Resume()
+	case "stop":
+		d.blurComputerBar()
+		computer.Stop()
+	case "correct":
+		trimmed := strings.TrimSpace(text)
+		if trimmed == "" {
+			return d.mobileComputerState(), http.StatusBadRequest, "bad_request"
+		}
+		d.blurComputerBar()
+		computer.Correct(trimmed)
+	default:
+		return d.mobileComputerState(), http.StatusBadRequest, "bad_request"
+	}
+	st := d.mobileComputerState()
+	d.notifyMobileComputerState()
+	return st, 0, ""
 }
 
 // mobileDeleteSession deletes a conversation from the phone. It goes through DeleteSession, so

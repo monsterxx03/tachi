@@ -171,7 +171,7 @@ func TestRunComputerActionValidation(t *testing.T) {
 		{Type: "nope"},
 	}
 	for _, a := range cases {
-		if _, _, err := runComputerAction(context.Background(), win, a, false); err == nil {
+		if _, _, err := runComputerAction(context.Background(), win, a, false, nil); err == nil {
 			t.Errorf("action %+v: expected an error", a)
 		}
 	}
@@ -221,7 +221,7 @@ func TestComputerActRejectsUnknownSnapshotMode(t *testing.T) {
 }
 
 func TestPressWithoutRefIsRejected(t *testing.T) {
-	if _, _, err := actionClick(computer.Window{ID: 1}, computerAction{Type: "press"}, false); err == nil {
+	if _, _, err := actionClick(computer.Window{ID: 1}, computerAction{Type: "press"}, false, nil); err == nil {
 		t.Fatal("press without a ref must be rejected")
 	}
 }
@@ -455,7 +455,7 @@ func TestBackgroundOnlyRefusesForegroundActions(t *testing.T) {
 		{Type: "activate"},
 	}
 	for _, a := range cases {
-		_, _, err := runComputerAction(context.Background(), win, a, true)
+		_, _, err := runComputerAction(context.Background(), win, a, true, nil)
 		if err == nil {
 			t.Errorf("action %+v: expected a background-only refusal", a)
 			continue
@@ -470,7 +470,7 @@ func TestBackgroundOnlyTypeRefusalNamesMode(t *testing.T) {
 	// 目标不在前台（桩构建 FrontmostPID 恒为 0）→ 后台投递在桩构建上必然失败，应该给出
 	// background-only 的拒绝而不是去激活目标。
 	win := computer.Window{ID: 1, PID: 12345, App: "Notes", Width: 400, Height: 300}
-	_, _, err := runComputerAction(context.Background(), win, computerAction{Type: "type", Text: "hi"}, true)
+	_, _, err := runComputerAction(context.Background(), win, computerAction{Type: "type", Text: "hi"}, true, nil)
 	if err == nil || !strings.Contains(err.Error(), "background-only") {
 		t.Fatalf("err = %v, want a background-only refusal", err)
 	}
@@ -481,7 +481,7 @@ func TestBackgroundOnlyClickRefusalNamesMode(t *testing.T) {
 	// 而不是回退到前台合成点击。
 	win := computer.Window{ID: 1, PID: 12345, App: "Notes", Width: 400, Height: 300}
 	x, y := 120.0, 150.0
-	_, _, err := runComputerAction(context.Background(), win, computerAction{Type: "click", X: &x, Y: &y}, true)
+	_, _, err := runComputerAction(context.Background(), win, computerAction{Type: "click", X: &x, Y: &y}, true, nil)
 	if err == nil || !strings.Contains(err.Error(), "background-only") {
 		t.Fatalf("err = %v, want a background-only refusal", err)
 	}
@@ -615,15 +615,36 @@ func TestComputerLoopGuardDetectsRepeatsCyclesAndStalls(t *testing.T) {
 		t.Errorf("cmd+c copy should not trigger unchanged warning, got: %q", w)
 	}
 
-	// 6. 连续 4 次纯 wait 无进展：报 wait 停滞警告。
+	// 6. 连续 2 次纯 wait 无进展：报 wait 停滞警告。
 	guard.reset(104)
-	for i := 0; i < 3; i++ {
-		if w := guard.record(104, []computerAction{{Type: "wait", Seconds: 1}}, uiProgressUnchanged, now.Add(time.Duration(i)*time.Second)); w != "" {
-			t.Errorf("wait #%d should not warn yet, got: %q", i+1, w)
-		}
+	if w := guard.record(104, []computerAction{{Type: "wait", Seconds: 1}}, uiProgressUnchanged, now); w != "" {
+		t.Errorf("1st wait should not warn yet, got: %q", w)
 	}
-	wWait := guard.record(104, []computerAction{{Type: "wait", Seconds: 1}}, uiProgressUnchanged, now.Add(4*time.Second))
-	if !strings.Contains(wWait, "Waited 4 consecutive times") {
-		t.Errorf("4th wait must warn, got: %q", wWait)
+	wWait := guard.record(104, []computerAction{{Type: "wait", Seconds: 1}}, uiProgressUnchanged, now.Add(2*time.Second))
+	if !strings.Contains(wWait, "Waited 2 consecutive times") {
+		t.Errorf("2nd wait must warn, got: %q", wWait)
+	}
+}
+
+func TestFormatComputerWindowsIncludesModalDialogsAndExcludesProtected(t *testing.T) {
+	wins := []computer.Window{
+		{ID: 100, App: "NetAuthAgent", Bundle: "com.apple.NetAuthAgent", Title: "选择您要在“ugreen.local”上装载的宗卷", PID: 6284, Layer: 8, OnScreen: true, Width: 420, Height: 260},
+		{ID: 101, App: "SecurityAgent", Bundle: "com.apple.SecurityAgent", Title: "密码", PID: 99, Layer: 8, OnScreen: true, Width: 400, Height: 200},
+		{ID: 102, App: "控制中心", Bundle: "com.apple.controlcenter", Title: "Wi-Fi", PID: 88, Layer: 8, OnScreen: true, Width: 300, Height: 300},
+		{ID: 103, App: "Tooltip", Bundle: "com.example.app", Title: "hint", PID: 77, Layer: 3, OnScreen: true, Width: 40, Height: 20},
+		{ID: 104, App: "访达", Bundle: "com.apple.finder", Title: "最近使用", PID: 767, Layer: 0, OnScreen: true, Width: 920, Height: 436},
+	}
+	out := formatComputerWindowsWithFrontmost(wins, nil, 6284)
+	if !strings.Contains(out, "window_id=100") || !strings.Contains(out, "[dialog]  [frontmost]") {
+		t.Fatalf("expected non-sensitive modal dialog to be listed as [dialog] [frontmost], got:\n%s", out)
+	}
+	if strings.Contains(out, "window_id=101") || strings.Contains(out, "SecurityAgent") {
+		t.Fatalf("SecurityAgent must remain hidden, got:\n%s", out)
+	}
+	if strings.Contains(out, "window_id=102") || strings.Contains(out, "window_id=103") {
+		t.Fatalf("system chrome and tiny tooltips must be excluded, got:\n%s", out)
+	}
+	if !strings.Contains(out, "window_id=104") {
+		t.Fatalf("normal Finder window must still be listed, got:\n%s", out)
 	}
 }

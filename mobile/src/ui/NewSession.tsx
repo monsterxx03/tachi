@@ -16,6 +16,7 @@ import { machineColor } from './machineColor';
  */
 export function NewSession({
   devices,
+  initialDeviceKey,
   reachable,
   loadProjects,
   busy,
@@ -23,6 +24,8 @@ export function NewSession({
   onCreate,
 }: {
   devices: Device[];
+  /** 会话列表当前已选中的机器 tab（deviceKey）；非空时优先默认选中这台，不被上次记忆覆盖 */
+  initialDeviceKey?: string | null;
   /** 这一轮读到没有（键是 deviceKey）：连不上的那台仍然可以选，只是先说一声 */
   reachable: Record<string, boolean>;
   /** 某一台上能挑的项目（项目属于那台机器，不是这台手机的） */
@@ -33,9 +36,17 @@ export function NewSession({
 }) {
   const { tokens: t, isDark } = useTheme();
   const back = useEdgeBack(onClose, { unmounts: true });
-  // 只有一台电脑时直接默认选中，省去多余一步点击；多台时仍要求手选，避免建错机器
-  const [deviceIndex, setDeviceIndex] = useState<number | null>(() => (devices.length === 1 ? 0 : null));
+  const pinnedIndex = initialDeviceKey
+    ? devices.findIndex((d) => deviceKey(d) === initialDeviceKey)
+    : -1;
+  // 会话列表已选中某台机器 tab 时直接默认选它；否则只有一台电脑时默认选中，多台再按上次记忆回填
+  const [deviceIndex, setDeviceIndex] = useState<number | null>(() =>
+    pinnedIndex >= 0 ? pinnedIndex : devices.length === 1 ? 0 : null,
+  );
   const [projects, setProjects] = useState<ProjectRef[]>([]);
+  const projectsRef = useRef<ProjectRef[]>([]);
+  projectsRef.current = projects;
+  const userPickedProjectRef = useRef(false);
   const [loadingProjects, setLoadingProjects] = useState(false);
   // '' = 无项目（普通会话），否则就是项目 id
   const [projectId, setProjectId] = useState('');
@@ -51,6 +62,20 @@ export function NewSession({
       if (dead || restoredRef.current) return;
       restoredRef.current = true;
       if (!prefs) return;
+      if (pinnedIndex >= 0) {
+        // 已按当前机器 tab 锁定初始机器：只在「上次记忆也是同一台」时回填目录与项目，不切走机器
+        const pinned = devices[pinnedIndex];
+        if (!pinned || deviceKey(pinned) !== prefs.device) return;
+        setWorkingDir(prefs.workingDir);
+        if (prefs.projectId && !userPickedProjectRef.current) {
+          if (projectsRef.current.some((p) => p.id === prefs.projectId && p.runnable)) {
+            setProjectId(prefs.projectId);
+          } else {
+            restoreProjectRef.current = { device: prefs.device, projectId: prefs.projectId };
+          }
+        }
+        return;
+      }
       const idx = devices.findIndex((d) => deviceKey(d) === prefs.device);
       if (idx < 0) return;
       setDeviceIndex(idx);
@@ -60,10 +85,11 @@ export function NewSession({
     return () => {
       dead = true;
     };
-  }, [devices]);
+  }, [devices, pinnedIndex]);
 
   const pick = (id: string) => {
     hapticSelect();
+    userPickedProjectRef.current = true;
     setProjectId(id);
   };
 
@@ -72,7 +98,6 @@ export function NewSession({
     if (deviceIndex == null) return;
     let dead = false;
     const dev = devices[deviceIndex];
-    const restore = restoreProjectRef.current;
     setProjects([]);
     setProjectId('');
     setLoadingProjects(true);
@@ -80,11 +105,13 @@ export function NewSession({
       .then((list) => {
         if (dead) return;
         setProjects(list);
+        const restore = restoreProjectRef.current;
         // 带回来的项目还在这台机器上才选中；不在了（删掉/不可用）就停在「无项目」
         if (
           restore &&
           dev &&
           restore.device === deviceKey(dev) &&
+          !userPickedProjectRef.current &&
           list.some((p) => p.id === restore.projectId && p.runnable)
         ) {
           setProjectId(restore.projectId);

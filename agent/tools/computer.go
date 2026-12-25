@@ -78,16 +78,40 @@ func (t ComputerListWindowsTool) ExecuteContext(_ context.Context, _ string) (st
 }
 
 // formatComputerWindows renders the window list for the model: standard on-screen windows
-// (layer 0), with red-line apps dropped entirely.
+// (layer 0) plus non-sensitive floating/modal system dialogs (layer 1..10, e.g. SMB volume
+// pickers and alert dialogs), with red-line apps dropped entirely.
 func formatComputerWindows(wins []computer.Window, denyApps []string) string {
 	return formatComputerWindowsWithFrontmost(wins, denyApps, 0)
+}
+
+// isListableComputerWindow reports whether a window belongs in the desktop window list:
+// normal app windows (layer 0) plus interactive floating/modal dialogs (layer 1..10 such as
+// Finder/NetAuthAgent sheets and alerts), excluding system chrome (Dock, menu bar, status
+// icons, Control Center, notifications) and tiny/invisible helper windows.
+func isListableComputerWindow(w computer.Window) bool {
+	if !w.OnScreen || w.Layer < 0 || w.Layer > 10 {
+		return false
+	}
+	if w.Title == computer.CueWindowTitle {
+		return false
+	}
+	if w.Layer > 0 {
+		if w.Width < 80 || w.Height < 40 {
+			return false
+		}
+		switch w.Bundle {
+		case "com.apple.dock", "com.apple.WindowManager", "com.apple.controlcenter", "com.apple.notificationcenterui":
+			return false
+		}
+	}
+	return true
 }
 
 func formatComputerWindowsWithFrontmost(wins []computer.Window, denyApps []string, frontmostPID int32) string {
 	visible := make([]computer.Window, 0, min(len(wins), computerListMaxWindows))
 	hidden := 0
 	for _, w := range wins {
-		if w.Layer != 0 || !w.OnScreen {
+		if !isListableComputerWindow(w) {
 			continue
 		}
 		if _, denied := computer.Denied(denyApps, w.App, w.Bundle); denied {
@@ -105,7 +129,7 @@ func formatComputerWindowsWithFrontmost(wins []computer.Window, denyApps []strin
 	}
 
 	// Mark the frontmost app's topmost listed window as [frontmost]; when the
-	// frontmost process has no layer-0 window here (e.g. Tachi's floating bar
+	// frontmost process has no listed window here (e.g. Tachi's floating bar
 	// currently has focus), mark the first listed window in z-order as [topmost].
 	frontIdx := -1
 	if frontmostPID > 0 {
@@ -120,10 +144,13 @@ func formatComputerWindowsWithFrontmost(wins []computer.Window, denyApps []strin
 	var b strings.Builder
 	for i, w := range visible {
 		tag := ""
+		if w.Layer > 0 {
+			tag += "  [dialog]"
+		}
 		if frontIdx >= 0 && i == frontIdx {
-			tag = "  [frontmost]"
+			tag += "  [frontmost]"
 		} else if frontIdx < 0 && i == 0 {
-			tag = "  [topmost]"
+			tag += "  [topmost]"
 		}
 		fmt.Fprintf(&b, "window_id=%d  app=%q  bundle=%s  title=%q  pid=%d  bounds=%d,%d %dx%d%s\n",
 			w.ID, oneLine(w.App, computerLabelMaxRunes),
@@ -828,7 +855,7 @@ func (t ComputerActTool) ExecuteContext(ctx context.Context, args string) (strin
 				i+1, len(in.Actions), a.Type, err, len(in.Actions)-i-1)
 		}
 		computer.SetAction(computerActionLabel(a))
-		desc, pt, err := runComputerAction(ctx, *win, a, computer.LiveBackgroundMode(t.BackgroundOnly))
+		desc, pt, err := runComputerAction(ctx, *win, a, computer.LiveBackgroundMode(t.BackgroundOnly), t.DenyApps)
 		if err != nil {
 			return "", fmt.Errorf("action %d/%d (%s) failed: %w — %d later action(s) were NOT run",
 				i+1, len(in.Actions), a.Type, err, len(in.Actions)-i-1)
@@ -839,8 +866,14 @@ func (t ComputerActTool) ExecuteContext(ctx context.Context, args string) (strin
 		fmt.Fprintf(&b, "%d. %s — %s\n", i+1, a.Type, desc)
 	}
 	if snapMode != "" {
-		// 末尾自动快照：先等界面安静（省掉模型手动 wait），再读一张——一次调用 = 动作 + 验证。
-		progress := settleAfterActions(ctx, *win, beforeSnap)
+		// 末尾自动快照：纯 wait 批次已经按调用方要求等过了，不再额外加跑最多 3 秒的 settle，
+		// 只比对一次当前画面是否有变化就立刻截图/读树；有真实动作时先等界面安静再拍。
+		var progress computerUIProgress
+		if allWaitActions(in.Actions) {
+			progress = probeWaitProgress(*win, beforeSnap)
+		} else {
+			progress = settleAfterActions(ctx, *win, beforeSnap)
+		}
 		computerPointerMemo.clear(win.ID)
 		var snapMarker *pointerMarker
 		if snapMode == "screenshot" {
@@ -884,7 +917,7 @@ func windowNotFound(id uint32, denyApps []string) error {
 	shown := 0
 	if wins, err := computer.Windows(); err == nil {
 		for _, w := range wins {
-			if w.Layer != 0 || !w.OnScreen {
+			if !isListableComputerWindow(w) {
 				continue
 			}
 			if _, denied := computer.Denied(denyApps, w.App, w.Bundle); denied {
@@ -900,18 +933,44 @@ func windowNotFound(id uint32, denyApps []string) error {
 	return errors.New(b.String())
 }
 
+func allWaitActions(actions []computerAction) bool {
+	if len(actions) == 0 {
+		return false
+	}
+	for _, a := range actions {
+		if a.Type != "wait" {
+			return false
+		}
+	}
+	return true
+}
+
+func probeWaitProgress(win computer.Window, beforeSnap *windowProbeState) computerUIProgress {
+	if beforeSnap == nil {
+		return uiProgressUnknown
+	}
+	after, err := sampleWindowState(win)
+	if err != nil {
+		return uiProgressUnknown
+	}
+	if windowStateChanged(*beforeSnap, after) {
+		return uiProgressChanged
+	}
+	return uiProgressUnchanged
+}
+
 // runComputerAction performs one action and returns a one-line description plus the screen
 // landing point (when the action involved pointer coordinates).
 // backgroundOnly 对应 config computer.background_only：为真时任何要「切前台 / 动指针」的
 // 路都直接报错，而不是回退到合成输入。
-func runComputerAction(ctx context.Context, win computer.Window, a computerAction, backgroundOnly bool) (string, *pointerMarker, error) {
+func runComputerAction(ctx context.Context, win computer.Window, a computerAction, backgroundOnly bool, denyApps []string) (string, *pointerMarker, error) {
 	switch a.Type {
 	case "click", "press":
-		return actionClick(win, a, backgroundOnly)
+		return actionClick(win, a, backgroundOnly, denyApps)
 	case "drag":
-		return actionDrag(win, a, backgroundOnly)
+		return actionDrag(win, a, backgroundOnly, denyApps)
 	case "scroll":
-		return actionScroll(win, a, backgroundOnly)
+		return actionScroll(win, a, backgroundOnly, denyApps)
 	case "type":
 		if a.Text == "" {
 			return "", nil, errors.New("type needs text")
@@ -925,7 +984,7 @@ func runComputerAction(ctx context.Context, win computer.Window, a computerActio
 				return "", nil, fmt.Errorf("could not type into %s in the background: %w; this session is background-only (computer.background_only) — nothing was typed", win.App, err)
 			}
 		}
-		if err := requireKeyInputTarget(win, "typing", backgroundOnly); err != nil {
+		if err := requireKeyInputTarget(win, "typing", backgroundOnly, denyApps); err != nil {
 			return "", nil, err
 		}
 		// 一律走 Unicode 键盘事件（中文实测可行，也绕开输入法组字）。不走剪贴板：粘贴后没法
@@ -939,7 +998,7 @@ func runComputerAction(ctx context.Context, win computer.Window, a computerActio
 		if a.Text == "" {
 			return "", nil, errors.New("paste needs text")
 		}
-		if err := requireKeyInputTarget(win, "paste", backgroundOnly); err != nil {
+		if err := requireKeyInputTarget(win, "paste", backgroundOnly, denyApps); err != nil {
 			return "", nil, err
 		}
 		if err := computer.PasteText(a.Text); err != nil {
@@ -950,7 +1009,7 @@ func runComputerAction(ctx context.Context, win computer.Window, a computerActio
 		if strings.TrimSpace(a.Key) == "" {
 			return "", nil, errors.New("key needs a key name")
 		}
-		if err := requireKeyInputTarget(win, "a key press", backgroundOnly); err != nil {
+		if err := requireKeyInputTarget(win, "a key press", backgroundOnly, denyApps); err != nil {
 			return "", nil, err
 		}
 		if err := computer.PressKey(a.Key, a.Modifiers); err != nil {
@@ -1068,7 +1127,7 @@ func waitForWindowChange(
 	}
 }
 
-func actionClick(win computer.Window, a computerAction, backgroundOnly bool) (string, *pointerMarker, error) {
+func actionClick(win computer.Window, a computerAction, backgroundOnly bool, denyApps []string) (string, *pointerMarker, error) {
 	if a.Type == "press" && a.Ref == "" {
 		return "", nil, errors.New("press needs a ref (or use click with x+y)")
 	}
@@ -1106,18 +1165,18 @@ func actionClick(win computer.Window, a computerAction, backgroundOnly bool) (st
 		if err != nil {
 			return "", nil, err
 		}
-		return clickAtPoint(win, x, y, button, count, "the centre of "+a.Ref, plainLeft, backgroundOnly)
+		return clickAtPoint(win, x, y, button, count, "the centre of "+a.Ref, plainLeft, backgroundOnly, denyApps)
 	}
 	if a.X == nil || a.Y == nil {
 		return "", nil, errors.New("click needs ref or x+y")
 	}
-	return clickAtPoint(win, *a.X, *a.Y, button, count, "", plainLeft, backgroundOnly)
+	return clickAtPoint(win, *a.X, *a.Y, button, count, "", plainLeft, backgroundOnly, denyApps)
 }
 
 // clickAtPoint 是「点屏幕点 x,y」的共同后半段：普通左键先对那个点做辅助功能的按坐标命中
 // 测试并 AXPress（后台、不移动指针、被盖住也能命中）；不行时按开关决定是回退到前台合成
 // 点击还是拒绝（computer.background_only）。label 非空时用在结果/错误描述里（ref 的中心）。
-func clickAtPoint(win computer.Window, x, y float64, button computer.MouseButton, count int, label string, plainLeft, backgroundOnly bool) (string, *pointerMarker, error) {
+func clickAtPoint(win computer.Window, x, y float64, button computer.MouseButton, count int, label string, plainLeft, backgroundOnly bool, denyApps []string) (string, *pointerMarker, error) {
 	mark := &pointerMarker{X: x, Y: y, Action: "click", At: time.Now()}
 	if count >= 2 {
 		mark.Action = "double-click"
@@ -1144,7 +1203,7 @@ func clickAtPoint(win computer.Window, x, y float64, button computer.MouseButton
 		return "", nil, fmt.Errorf("no pressable accessibility control at %s; a synthetic left click would bring %s to the front and move the pointer, and this session is background-only (computer.background_only) — nothing was done",
 			what, win.App)
 	}
-	if err := requireClickTarget(win, x, y); err != nil {
+	if err := requireClickTarget(win, x, y, denyApps); err != nil {
 		return "", nil, err
 	}
 	computer.CueClick(x, y)
@@ -1157,7 +1216,7 @@ func clickAtPoint(win computer.Window, x, y float64, button computer.MouseButton
 	return fmt.Sprintf("clicked %.0f,%.0f (%s ×%d)", x, y, button, count), mark, nil
 }
 
-func actionDrag(win computer.Window, a computerAction, backgroundOnly bool) (string, *pointerMarker, error) {
+func actionDrag(win computer.Window, a computerAction, backgroundOnly bool, denyApps []string) (string, *pointerMarker, error) {
 	if err := requireForegroundAllowed(win, "drag", backgroundOnly); err != nil {
 		return "", nil, err
 	}
@@ -1169,12 +1228,12 @@ func actionDrag(win computer.Window, a computerAction, backgroundOnly bool) (str
 	if err != nil {
 		return "", nil, err
 	}
-	if err := requireClickTarget(win, x1, y1); err != nil {
+	if err := requireClickTarget(win, x1, y1, denyApps); err != nil {
 		return "", nil, err
 	}
 	// 终点也核对一遍：拖拽是「放到那里」，落进别的窗口（红线应用、Tachi 自己的浮条）比
 	// 点错一下后果更大。
-	if err := requireClickTarget(win, x2, y2); err != nil {
+	if err := requireClickTarget(win, x2, y2, denyApps); err != nil {
 		return "", nil, fmt.Errorf("drag destination: %w", err)
 	}
 	computer.CueClick(x1, y1)
@@ -1185,7 +1244,7 @@ func actionDrag(win computer.Window, a computerAction, backgroundOnly bool) (str
 	return fmt.Sprintf("dragged %.0f,%.0f → %.0f,%.0f", x1, y1, x2, y2), mark, nil
 }
 
-func actionScroll(win computer.Window, a computerAction, backgroundOnly bool) (string, *pointerMarker, error) {
+func actionScroll(win computer.Window, a computerAction, backgroundOnly bool, denyApps []string) (string, *pointerMarker, error) {
 	if err := requireForegroundAllowed(win, "scroll", backgroundOnly); err != nil {
 		return "", nil, err
 	}
@@ -1227,7 +1286,7 @@ func actionScroll(win computer.Window, a computerAction, backgroundOnly bool) (s
 	case a.X != nil && a.Y != nil:
 		x, y = *a.X, *a.Y
 	}
-	if err := requireClickTarget(win, x, y); err != nil {
+	if err := requireClickTarget(win, x, y, denyApps); err != nil {
 		return "", nil, err
 	}
 	if err := computer.Scroll(x, y, dx, dy); err != nil {
@@ -1268,16 +1327,16 @@ func requireForegroundAllowed(win computer.Window, what string, backgroundOnly b
 
 // requireKeyInputTarget 是键盘类动作「往哪发」的检查：目标已经在前台就走原有的焦点
 // 窗口检查；不在前台时，background_only 打开就拒，否则自动激活（原有行为）。
-func requireKeyInputTarget(win computer.Window, what string, backgroundOnly bool) error {
+func requireKeyInputTarget(win computer.Window, what string, backgroundOnly bool, denyApps []string) error {
 	if computer.FrontmostPID() != win.PID {
 		if err := requireForegroundAllowed(win, what, backgroundOnly); err != nil {
 			return err
 		}
 	}
-	return requireKeyTarget(win)
+	return requireKeyTarget(win, denyApps)
 }
 
-func requireFrontApp(win computer.Window) error {
+func requireFrontApp(win computer.Window, denyApps []string) error {
 	if computer.FrontmostPID() == win.PID {
 		return nil
 	}
@@ -1291,12 +1350,36 @@ func requireFrontApp(win computer.Window) error {
 		}
 		time.Sleep(40 * time.Millisecond)
 	}
-	return fmt.Errorf("could not bring %q to the front (frontmost pid is %d) — synthetic input would go to another app", win.App, computer.FrontmostPID())
+	frontPID := computer.FrontmostPID()
+	return describeFrontmostBlock(win, frontPID, denyApps)
+}
+
+// describeFrontmostBlock turns an activation failure into actionable guidance: if a visible
+// modal/system dialog is holding the frontmost slot, tell the model its window_id (or tell it
+// to hand off to the user when a protected security/system dialog is in front).
+func describeFrontmostBlock(target computer.Window, frontPID int32, denyApps []string) error {
+	if wins, err := computer.Windows(); err == nil && frontPID > 0 {
+		for _, w := range wins {
+			if w.PID != frontPID || !w.OnScreen || w.Layer < 0 || w.Layer >= 1000 {
+				continue
+			}
+			if _, denied := computer.Denied(denyApps, w.App, w.Bundle); denied {
+				return fmt.Errorf("could not bring %q to the front — a protected system/security dialog is currently in front (pid=%d); call ComputerHandoff so the user can handle it instead of retrying",
+					target.App, frontPID)
+			}
+			if isListableComputerWindow(w) {
+				return fmt.Errorf("could not bring %q to the front — another window/dialog is holding focus: window_id=%d app=%q title=%q (pid=%d). Take ComputerSnapshot on window_id=%d to inspect or handle it (or call ComputerHandoff if it requires login/password/user approval)",
+					target.App, w.ID, w.App, oneLine(w.Title, 40), frontPID, w.ID)
+			}
+		}
+	}
+	return fmt.Errorf("could not bring %q to the front (frontmost pid is %d) — a system dialog or modal prompt may be blocking focus; check ComputerListWindows or call ComputerHandoff for the user to handle it",
+		target.App, frontPID)
 }
 
 // requireClickTarget answers "if I click at this point, does it land on the target window?".
-func requireClickTarget(win computer.Window, x, y float64) error {
-	if err := requireFrontApp(win); err != nil {
+func requireClickTarget(win computer.Window, x, y float64, denyApps []string) error {
+	if err := requireFrontApp(win, denyApps); err != nil {
 		return err
 	}
 	top, ok := computer.TopWindowAt(x, y)
@@ -1307,6 +1390,9 @@ func requireClickTarget(win computer.Window, x, y float64) error {
 		if x < win.X || x >= win.X+win.Width || y < win.Y || y >= win.Y+win.Height {
 			return fmt.Errorf("the point %.0f,%.0f is outside the target window (its screen bounds are %.0f,%.0f %.0fx%.0f) — coordinates are screen points: window top-left + image pixel",
 				x, y, win.X, win.Y, win.Width, win.Height)
+		}
+		if _, denied := computer.Denied(denyApps, top.App, top.Bundle); denied {
+			return fmt.Errorf("the point %.0f,%.0f is covered by a protected system/security dialog — call ComputerHandoff so the user can handle it", x, y)
 		}
 		title := oneLine(top.Title, 40)
 		hint := "If it is the app's own popup/panel, take ComputerSnapshot on that window_id and target it instead; otherwise activate the window or choose a different target"
@@ -1322,8 +1408,8 @@ func requireClickTarget(win computer.Window, x, y float64) error {
 }
 
 // requireKeyTarget answers "if I type now, does it go into the target window?".
-func requireKeyTarget(win computer.Window) error {
-	if err := requireFrontApp(win); err != nil {
+func requireKeyTarget(win computer.Window, denyApps []string) error {
+	if err := requireFrontApp(win, denyApps); err != nil {
 		return err
 	}
 	// 激活之后焦点窗口要过一小会儿才轮到它：给 ~600ms 的轮询，而不是一次判断定生死。

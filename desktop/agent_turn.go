@@ -11,6 +11,7 @@ import (
 	"github.com/monsterxx03/tachi/agent/systemreminder"
 	"github.com/monsterxx03/tachi/agent/tools"
 	"github.com/monsterxx03/tachi/agent/wdctx"
+	"github.com/monsterxx03/tachi/computer"
 	"github.com/monsterxx03/tachi/config"
 	"github.com/monsterxx03/tachi/llm"
 	"github.com/monsterxx03/tachi/node"
@@ -314,6 +315,10 @@ func (d *desktopApp) launchTurn(
 	pendingImages []llm.ContentPart,
 	origin messageOrigin,
 ) string {
+	// A new user turn releases any stop/pause latched during the previous turn's lingering
+	// gap so the first computer action of this turn is never falsely aborted as user-stopped.
+	computer.ClearPendingStop()
+
 	history := d.runHistory(id)
 	// An interrupted session may end with a user message and no matching
 	// assistant reply. Merge that trailing user message into the new user
@@ -884,6 +889,9 @@ func (d *desktopApp) handleEventIn(id string, ev agent.AgentEvent, lane runLane)
 				ToolID:    ev.ToolID,
 				Questions: ev.Questions,
 			})
+		}
+		if d.isComputerModeSession(id) && d.refreshComputerBar != nil {
+			d.refreshComputerBar()
 		}
 		// The turn cannot proceed without the user, so tell them — unless they
 		// are looking at this conversation already (see watching).

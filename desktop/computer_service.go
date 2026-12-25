@@ -30,15 +30,17 @@ type ComputerBarStateVO struct {
 	Handoff          bool     `json:"handoff"`
 	Reason           string   `json:"reason"`
 	StopHotkey       string   `json:"stopHotkey"`
+	PauseHotkey      string   `json:"pauseHotkey"`
 	CanBackground    bool     `json:"canBackground"`
 	BackgroundMode   bool     `json:"backgroundMode"`
 	OnVirtualDisplay bool     `json:"onVirtualDisplay"`
 	SessionID        string   `json:"sessionId"`
 	AgentRunning     bool     `json:"agentRunning"`
 	AgentStatus      string   `json:"agentStatus"`
-	AgentDetail      string   `json:"agentDetail"`
-	AgentWaiting     string   `json:"agentWaiting"`
-	QueuedSteers     []string `json:"queuedSteers"`
+	AgentDetail      string    `json:"agentDetail"`
+	AgentWaiting     string    `json:"agentWaiting"`
+	PendingAsk       *AskEvent `json:"pendingAsk,omitempty"`
+	QueuedSteers     []string  `json:"queuedSteers"`
 	VoiceAvailable   bool     `json:"voiceAvailable"`
 	VoiceState       string   `json:"voiceState"`
 	VoiceHotkey      string   `json:"voiceHotkey"`
@@ -64,6 +66,7 @@ func computerStateVO(st computer.State) ComputerBarStateVO {
 		Handoff:          st.Handoff,
 		Reason:           st.PauseReason,
 		StopHotkey:       computerStopHotkeyLabel(),
+		PauseHotkey:      computerPauseHotkeyLabel(),
 		CanBackground:    computer.VirtualDisplayAvailable(),
 		BackgroundMode:   computer.LiveBackgroundMode(false),
 		OnVirtualDisplay: onVirtual,
@@ -88,6 +91,9 @@ func (d *desktopApp) computerBarStateVO(st computer.State) ComputerBarStateVO {
 			vo.AgentStatus = string(r.state.Status)
 			vo.AgentDetail = r.state.Detail
 			vo.AgentWaiting = r.state.Waiting
+			if r.running {
+				vo.PendingAsk = d.pendingAskUserLocked(sid)
+			}
 			if len(r.pendingSteers) > 0 {
 				vo.QueuedSteers = append([]string(nil), r.pendingSteers...)
 			}
@@ -107,10 +113,30 @@ type ComputerService struct {
 func (s *ComputerService) State() ComputerBarStateVO {
 	return s.desk.computerBarStateVO(computer.CurrentState())
 }
-func (s *ComputerService) Pause()              { computer.Pause("你点了暂停") }
-func (s *ComputerService) Resume()             { computer.Resume() }
-func (s *ComputerService) Stop()               { computer.Stop() }
-func (s *ComputerService) Correct(text string) { computer.Correct(text) }
+func (s *ComputerService) Pause() {
+	if s.desk != nil {
+		s.desk.blurComputerBar()
+	}
+	computer.Pause("你点了暂停")
+}
+func (s *ComputerService) Resume() {
+	if s.desk != nil {
+		s.desk.blurComputerBar()
+	}
+	computer.Resume()
+}
+func (s *ComputerService) Stop() {
+	if s.desk != nil {
+		s.desk.blurComputerBar()
+	}
+	computer.Stop()
+}
+func (s *ComputerService) Correct(text string) {
+	if s.desk != nil {
+		s.desk.blurComputerBar()
+	}
+	computer.Correct(text)
+}
 
 // Send submits text typed into the floating bar's collapsible input box: starts a turn when
 // idle, queues a steer (without interrupting the current tool) when running, or corrects a
@@ -119,6 +145,7 @@ func (s *ComputerService) Send(text string) string {
 	if s.desk == nil {
 		return "桌面端不可用"
 	}
+	s.desk.blurComputerBar()
 	return s.desk.submitComputerBarMessage(text)
 }
 
@@ -167,6 +194,14 @@ func (s *ComputerService) FocusBar() {
 	}
 }
 
+// BlurBar resigns key-window focus from the non-activating floating bar panel so keyboard
+// input returns immediately to the frontmost app while the bar stays visible on screen.
+func (s *ComputerService) BlurBar() {
+	if s.desk != nil {
+		s.desk.blurComputerBar()
+	}
+}
+
 // ResetBarPosition clears any dragged custom position and snaps the floating bar back to its
 // default bottom-centre placement on the primary screen.
 func (s *ComputerService) ResetBarPosition() {
@@ -181,6 +216,19 @@ func (s *ComputerService) RevealMainWindow() {
 	if s.desk != nil {
 		s.desk.revealMainWindow()
 	}
+}
+
+// AnswerQuestion delivers answers chosen directly in the floating bar's inline question card
+// and immediately returns keyboard focus to the frontmost app.
+func (s *ComputerService) AnswerQuestion(sessionID string, answers map[string]string) string {
+	if s.desk == nil {
+		return "桌面端不可用"
+	}
+	s.desk.blurComputerBar()
+	if err := s.desk.answerAskUser(sessionID, answers, nil); err != nil {
+		return err.Error()
+	}
+	return "ok"
 }
 
 // EnterMode checks platform support and macOS permissions, then puts the current session into
@@ -234,6 +282,25 @@ func (d *desktopApp) isComputerModeSession(id string) bool {
 	on := d.computerModeSession == id
 	d.mu.Unlock()
 	return on
+}
+
+// afterAskAnswered runs after a pending question or permission is answered: refreshes the
+// floating bar and, when this session is in foreground Computer Mode with no remaining waits,
+// automatically re-minimises the main window so Computer Mode resumes seamlessly.
+func (d *desktopApp) afterAskAnswered(sessionID, answeredToolID string) {
+	if !d.isComputerModeSession(sessionID) {
+		return
+	}
+	if d.refreshComputerBar != nil {
+		d.refreshComputerBar()
+	}
+	if d.hasPendingAskExcluding(sessionID, answeredToolID) {
+		return
+	}
+	if d.computerViewActive() || computer.LiveBackgroundMode(false) {
+		return
+	}
+	d.minimiseMainForComputerMode()
 }
 
 func (d *desktopApp) computerBarSessionID() string {
@@ -402,6 +469,7 @@ func (d *desktopApp) enterComputerMode(id string) {
 	d.enableComputerVoiceHotkey()
 	computer.SetMode(true)
 	d.emitMCPReady()
+	d.notifyMobileComputerState()
 	if d.refreshComputerBar != nil {
 		d.refreshComputerBar()
 	}
@@ -426,6 +494,7 @@ func (d *desktopApp) exitComputerMode() {
 	d.disableComputerVoiceHotkey()
 	computer.SetMode(false)
 	d.emitMCPReady()
+	d.notifyMobileComputerState()
 	for _, w := range computer.VirtualDisplayWindows() {
 		_, _ = computer.MoveWindowFromVirtualDisplay(w)
 	}

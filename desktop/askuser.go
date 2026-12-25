@@ -53,5 +53,6 @@ func (d *desktopApp) answerAskUser(sessionID string, answers, annotations map[st
 	a.RespondToAskUser(answers, annotations)
 	d.dropAsks(sessionID, askKindAskUser)
 	d.notifyAskAnswered(sessionID, toolID, askKindAskUser)
+	d.afterAskAnswered(sessionID, toolID)
 	return nil
 }
