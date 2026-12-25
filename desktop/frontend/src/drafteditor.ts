@@ -321,14 +321,48 @@ export function setCaretAtEnd(editor: HTMLElement): void {
   if (last instanceof Text) {
     range.setStart(last, last.data.length)
   } else if (isSentinelBr(last)) {
-    const idx = Array.prototype.indexOf.call(editor.childNodes, last)
-    range.setStart(editor, idx)
+    if (last.previousSibling instanceof Text) {
+      range.setStart(last.previousSibling, last.previousSibling.data.length)
+    } else {
+      const idx = Array.prototype.indexOf.call(editor.childNodes, last)
+      range.setStart(editor, idx)
+    }
   } else {
     range.setStart(editor, editor.childNodes.length)
   }
   range.collapse(true)
   sel.removeAllRanges()
   sel.addRange(range)
+}
+
+// syncSentinels 清理不再位于末尾换行后的残留 sentinel <br>，并在删字回到末尾 '\n' 时补上，
+// 避免 WebKit 在末尾换行后继续打字时把 sentinel <br> 夹在中间撑出一行空行。
+export function syncSentinels(editor: HTMLElement): void {
+  // WebKit 在删除换行后的最后一个字符时，会自动补一个无属性的尾随 <br> 撑住空行；
+  // 把它认作 sentinel，避免 parseEditorDom 把它多算成一个 '\n'。
+  const rawTail = editor.lastChild
+  if (rawTail instanceof HTMLBRElement && !rawTail.hasAttribute(SENTINEL_ATTR) &&
+    rawTail.previousSibling instanceof Text && rawTail.previousSibling.data.endsWith('\n')) {
+    rawTail.setAttribute(SENTINEL_ATTR, '1')
+  }
+  for (const child of Array.from(editor.childNodes)) {
+    if (!isSentinelBr(child)) continue
+    const keep = child === editor.lastChild &&
+      child.previousSibling instanceof Text &&
+      child.previousSibling.data.endsWith('\n')
+    if (!keep) child.remove()
+  }
+  const tail = editor.lastChild
+  if (tail instanceof Text && tail.data.endsWith('\n')) {
+    const br = document.createElement('br')
+    br.setAttribute(SENTINEL_ATTR, '1')
+    editor.appendChild(br)
+    // 如果光标原本落在容器末尾（追加 <br> 后位于其前/后），把它拉回文本节点末尾（<br> 之前）。
+    const sel = window.getSelection()
+    if (sel && sel.isCollapsed && sel.anchorNode === editor && sel.anchorOffset >= editor.childNodes.length - 1) {
+      setCaretInNode(tail, tail.data.length)
+    }
+  }
 }
 
 function setCaretInNode(node: Node, offset: number): void {
@@ -434,33 +468,10 @@ export function handleChipKeyDown(
   return false
 }
 
-// insertNewlineAtCaret 在光标处插入一个可预测的 '\n'（配合 sentinel <br> 渲染尾随空行）。
+// insertNewlineAtCaret 在光标处插入一个可预测的 '\n'（配合 sentinel <br> 渲染尾随空行），
+// 并把光标精确落回文本节点的新换行之后（sentinel <br> 之前），避免继续输入时在中间多出一行空行。
 export function insertNewlineAtCaret(editor: HTMLElement): void {
-  const sel = window.getSelection()
-  if (!sel || sel.rangeCount === 0 || !editor.contains(sel.anchorNode)) {
-    editor.appendChild(document.createTextNode('\n'))
-    ensureChipAnchors(editor)
-    setCaretAtEnd(editor)
-    return
-  }
-  const range = sel.getRangeAt(0)
-  range.deleteContents()
-  const nl = document.createTextNode('\n')
-  range.insertNode(nl)
-  range.setStartAfter(nl)
-  range.collapse(true)
-  sel.removeAllRanges()
-  sel.addRange(range)
-  ensureChipAnchors(editor)
-  // ensureChipAnchors 可能合并了文本节点，重新把光标放到新插入的换行后
-  const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT)
-  // 若合并导致 range 失效，兜底把光标放到对应位置
-  if (!editor.contains(sel.anchorNode)) {
-    let cur = walker.nextNode()
-    while (cur && cur.nextSibling) cur = walker.nextNode()
-    if (cur instanceof Text) setCaretInNode(cur, cur.data.length)
-    else setCaretAtEnd(editor)
-  }
+  insertTextAtCaretInEditor(editor, '\n', true)
 }
 
 // insertTextAtCaretInEditor 把纯文本插在当前光标处（或末尾），不引入 HTML 标签。
@@ -469,22 +480,63 @@ export function insertTextAtCaretInEditor(editor: HTMLElement, text: string, foc
   if (focusEditor) editor.focus()
   const sel = window.getSelection()
   if (!sel || sel.rangeCount === 0 || !editor.contains(sel.anchorNode)) {
-    const node = document.createTextNode(text)
-    editor.appendChild(node)
+    editor.appendChild(document.createTextNode(text))
     ensureChipAnchors(editor)
     if (focusEditor) setCaretAtEnd(editor)
     return
   }
+
   const range = sel.getRangeAt(0)
   range.deleteContents()
-  const node = document.createTextNode(text)
-  range.insertNode(node)
-  ensureChipAnchors(editor)
-  if (focusEditor) {
-    if (editor.contains(node)) {
-      setCaretInNode(node, node.data.length)
-    } else {
-      setCaretAtEnd(editor)
+
+  // 记录插入点在所属连续文本段中的逻辑偏移，ensureChipAnchors 合并文本节点后可精确复原光标。
+  let prevNonText: Node | null = null
+  let charsBefore = 0
+  let directChild = false
+
+  if (range.startContainer instanceof Text && range.startContainer.parentNode === editor) {
+    directChild = true
+    const tn = range.startContainer
+    charsBefore = stripZws(tn.data.slice(0, range.startOffset)).length
+    let p = tn.previousSibling
+    while (p instanceof Text) {
+      charsBefore += stripZws(p.data).length
+      p = p.previousSibling
+    }
+    prevNonText = p
+    tn.insertData(range.startOffset, text)
+  } else if (range.startContainer === editor) {
+    directChild = true
+    let idx = range.startOffset
+    // 若光标意外落在尾随 sentinel <br> 之后，拉回它之前再插，防止新文字落到 <br> 后面。
+    while (idx > 0 && isSentinelBr(editor.childNodes[idx - 1] || null)) {
+      idx--
+    }
+    let i = idx - 1
+    while (i >= 0 && editor.childNodes[i] instanceof Text) {
+      charsBefore += stripZws((editor.childNodes[i] as Text).data).length
+      i--
+    }
+    prevNonText = i >= 0 ? editor.childNodes[i] : null
+    editor.insertBefore(document.createTextNode(text), editor.childNodes[idx] || null)
+  } else {
+    const node = document.createTextNode(text)
+    range.insertNode(node)
+    if (focusEditor) setCaretInNode(node, node.data.length)
+    syncSentinels(editor)
+    return
+  }
+
+  if (directChild) {
+    ensureChipAnchors(editor)
+    if (focusEditor) {
+      const target = prevNonText ? prevNonText.nextSibling : editor.firstChild
+      const added = stripZws(text).length
+      if (target instanceof Text) {
+        setCaretInNode(target, Math.min(charsBefore + added, target.data.length))
+      } else {
+        setCaretAtEnd(editor)
+      }
     }
   }
 }

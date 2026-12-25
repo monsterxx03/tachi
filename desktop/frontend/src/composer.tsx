@@ -66,6 +66,7 @@ import {
   replaceTextInCurrentRun,
   segmentsHaveQuotes,
   setCaretAtEnd,
+  syncSentinels,
 } from './drafteditor'
 
 // The input box's height.
@@ -623,6 +624,7 @@ export function useComposer(deps: ComposerDeps) {
   const syncFromEditor = useCallback(() => {
     const editor = composerRef.current
     if (!editor) return
+    syncSentinels(editor)
     const next = parseEditorDom(editor, quotesByIdRef.current)
     segmentsRef.current = next
     setSegments(next)
