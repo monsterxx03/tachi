@@ -40,11 +40,14 @@ var ctl = struct {
 	mu              sync.Mutex
 	st              State
 	stopped         bool
-	correction      string        // 「插一句话纠正」：非空时 WaitWhilePaused 把它带走并停下序列
-	relocatedNotice string        // 切后台并把窗口搬到虚拟屏后的提示：下一次 Snapshot 会清掉，否则下一次 Act 带走
-	changed         chan struct{} // 关掉它叫醒所有等着的 WaitWhilePaused
-	observer        func(State)
-	lingerGen       uint64 // 每次活动 +1；旧计时器到期看到代次不对就什么都不做
+	correction      string // 「插一句话纠正」：非空时 WaitWhilePaused 把它带走并停下序列
+	relocatedNotice string // 切后台并把窗口搬到虚拟屏后的提示：下一次 Snapshot 会清掉，否则下一次 Act 带走
+	// voiceHold 是「暂停是听到你开口才按的」（PauseForVoice）：说完是咳嗽/杂音就自动松开
+	// （ResumeVoicePause），听到的是「停」就转成普通暂停（ConfirmVoicePause）。
+	voiceHold bool
+	changed   chan struct{} // 关掉它叫醒所有等着的 WaitWhilePaused
+	observer  func(State)
+	lingerGen uint64 // 每次活动 +1；旧计时器到期看到代次不对就什么都不做
 }{
 	changed: make(chan struct{}),
 }
@@ -208,6 +211,7 @@ func SetMode(on bool) {
 		ctl.st.PauseReason = ""
 		ctl.correction = ""
 		ctl.relocatedNotice = ""
+		ctl.voiceHold = false
 		broadcastLocked()
 	}
 	st, obs := ctl.st, ctl.observer
@@ -236,6 +240,7 @@ func ClearPendingStop() {
 	ctl.st.Paused = false
 	ctl.st.Handoff = false
 	ctl.st.PauseReason = ""
+	ctl.voiceHold = false
 	var st State
 	var obs func(State)
 	if changed {
@@ -355,6 +360,7 @@ func EndOperation() {
 	ctl.st.Action = ""
 	ctl.stopped = false
 	ctl.correction = ""
+	ctl.voiceHold = false
 	ctl.st.Lingering = true
 	touchLingerLocked()
 	broadcastLocked()
@@ -376,8 +382,120 @@ func Pause(reason string) {
 		ctl.mu.Unlock()
 		return
 	}
+	ctl.voiceHold = false
 	ctl.st.Paused = true
 	ctl.st.PauseReason = reason
+	broadcastLocked()
+	st, obs := ctl.st, ctl.observer
+	ctl.mu.Unlock()
+	if obs != nil {
+		obs(st)
+	}
+}
+
+// PauseForVoice 在常驻监听刚检测到人声时就按暂停——不等整句识别完：
+// 「它正在点鼠标、你一开口它就先停住」是语音打断的样子。
+//
+// 只在真的在跑（Active）或者余辉里（Lingering，模型两串动作之间）生效。
+// 已经暂停（用户按的暂停 / 接管 / 上一次语音）时不接管那个暂停，返回 false：
+// 调用方据此知道这次「按住」是自己的，说完是杂音只松开自己按的那次。
+func PauseForVoice() bool {
+	ctl.mu.Lock()
+	if ctl.st.Paused || ctl.stopped || (!ctl.st.Active && !ctl.st.Lingering) {
+		ctl.mu.Unlock()
+		return false
+	}
+	ctl.st.Paused = true
+	ctl.st.PauseReason = "听到你说话，先停一下"
+	ctl.voiceHold = true
+	broadcastLocked()
+	st, obs := ctl.st, ctl.observer
+	ctl.mu.Unlock()
+	if obs != nil {
+		obs(st)
+	}
+	return true
+}
+
+// VoiceHoldPaused 报告当前的暂停是不是常驻语音监听一开口按下的那次（PauseForVoice）。
+//
+// gate 用它区分两种暂停：「用户自己按的暂停」新调用直接拒绝；「语音按住」那条调用该等一下——
+// 说完是杂音就放行、是指令就把那句话作为纠正交回给模型（WaitWhilePaused 返回 *Correction）。
+func VoiceHoldPaused() bool {
+	ctl.mu.Lock()
+	defer ctl.mu.Unlock()
+	return ctl.voiceHold && ctl.st.Paused
+}
+
+// PendingCorrection 报告有没有一条已经落下、还没被交给模型的纠正（语音插话或「纠正」）。
+//
+// gate 在放行一条电脑工具调用之前看它：模型可能正在流式输出时纠正就到了（没人在
+// WaitWhilePaused 上等），下一条调用该先把这句话拿走，而不是照常执行。ComputerSnapshot
+// 本身不走 WaitWhilePaused，它是靠这里接上的。
+func PendingCorrection() bool {
+	ctl.mu.Lock()
+	defer ctl.mu.Unlock()
+	return ctl.correction != ""
+}
+
+// TakePendingCorrection removes and returns a correction that no WaitWhilePaused picked up
+// (e.g. a voice or bar interruption that arrived while the model was streaming its final
+// answer, so the turn ended without another computer tool call to consume it).
+// Returns "" when an operation is still active or when there is no pending correction.
+func TakePendingCorrection() string {
+	ctl.mu.Lock()
+	defer ctl.mu.Unlock()
+	if ctl.st.Active || ctl.correction == "" {
+		return ""
+	}
+	text := ctl.correction
+	ctl.correction = ""
+	return text
+}
+
+// ResumeVoicePause 松开 PauseForVoice 按下的暂停（说出来的只是咳嗽/杂音/没认出来）。
+// 不是语音按的暂停（用户自己按的）一律不动。
+func ResumeVoicePause() {
+	ctl.mu.Lock()
+	if !ctl.voiceHold {
+		ctl.mu.Unlock()
+		return
+	}
+	ctl.voiceHold = false
+	if !ctl.st.Paused {
+		ctl.mu.Unlock()
+		return
+	}
+	nativeWatchReanchor()
+	ctl.st.Paused = false
+	ctl.st.PauseReason = ""
+	if ctl.st.Lingering && !ctl.st.Active {
+		touchLingerLocked()
+	}
+	broadcastLocked()
+	st, obs := ctl.st, ctl.observer
+	ctl.mu.Unlock()
+	if obs != nil {
+		obs(st)
+	}
+}
+
+// ConfirmVoicePause 把语音按住的那次暂停定住（听到的是「停 / 别动」）：之后和用户自己按的
+// 暂停一样，等继续/纠正/停止才放行。
+func ConfirmVoicePause(reason string) {
+	ctl.mu.Lock()
+	if !ctl.voiceHold {
+		ctl.mu.Unlock()
+		return
+	}
+	ctl.voiceHold = false
+	if !ctl.st.Paused {
+		ctl.mu.Unlock()
+		return
+	}
+	if strings.TrimSpace(reason) != "" {
+		ctl.st.PauseReason = reason
+	}
 	broadcastLocked()
 	st, obs := ctl.st, ctl.observer
 	ctl.mu.Unlock()
@@ -392,6 +510,7 @@ func TogglePause(reason string) bool {
 	ctl.mu.Lock()
 	if ctl.st.Paused {
 		nativeWatchReanchor()
+		ctl.voiceHold = false
 		ctl.st.Paused = false
 		ctl.st.PauseReason = ""
 		if ctl.st.Lingering && !ctl.st.Active {
@@ -409,6 +528,7 @@ func TogglePause(reason string) bool {
 		ctl.mu.Unlock()
 		return false
 	}
+	ctl.voiceHold = false
 	ctl.st.Paused = true
 	ctl.st.PauseReason = reason
 	broadcastLocked()
@@ -430,6 +550,7 @@ func Resume() {
 		return
 	}
 	nativeWatchReanchor()
+	ctl.voiceHold = false
 	ctl.st.Paused = false
 	ctl.st.PauseReason = ""
 	if ctl.st.Lingering && !ctl.st.Active {
@@ -482,6 +603,7 @@ func Stop() {
 		ctl.st.PauseReason = ""
 		ctl.correction = ""
 		ctl.relocatedNotice = ""
+		ctl.voiceHold = false
 		ctl.st.Lingering = false
 		ctl.st.App = ""
 		ctl.st.Window = Window{}
@@ -508,6 +630,7 @@ func Stop() {
 	ctl.st.PauseReason = ""
 	ctl.correction = ""
 	ctl.relocatedNotice = ""
+	ctl.voiceHold = false
 	broadcastLocked()
 	st, obs := ctl.st, ctl.observer
 	ctl.mu.Unlock()
@@ -535,6 +658,7 @@ func Correct(text string) {
 	ctl.st.Paused = false
 	ctl.st.PauseReason = ""
 	ctl.st.Handoff = false
+	ctl.voiceHold = false
 	if ctl.st.Lingering && !ctl.st.Active {
 		touchLingerLocked()
 	}
@@ -564,6 +688,7 @@ func WindowMovedToVirtualDisplay(win Window, notice string) {
 		ctl.st.Paused = false
 		ctl.st.Handoff = false
 		ctl.st.PauseReason = ""
+		ctl.voiceHold = false
 		if n := strings.TrimSpace(notice); n != "" && ctl.correction == "" {
 			ctl.relocatedNotice = n
 		}

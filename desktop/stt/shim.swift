@@ -168,6 +168,28 @@ public func tachiSTTRecordStop(_ samples: UnsafeMutablePointer<UnsafeMutablePoin
     return 1
 }
 
+// tachi_stt_record_drain 取走自上次调用以来新采集的样本（不停止采集），给常驻监听的轮询用。
+// 未在录音时返回 0；在录音但这段没有新样本时返回 1 和空（count = 0）。
+@_cdecl("tachi_stt_record_drain")
+public func tachiSTTRecordDrain(_ samples: UnsafeMutablePointer<UnsafeMutablePointer<Int16>?>?,
+                                _ count: UnsafeMutablePointer<Int>?) -> Int32 {
+    recordLock.lock()
+    let active = recordSession != nil
+    let got = recordSamples
+    recordSamples.removeAll(keepingCapacity: true)
+    recordLock.unlock()
+    guard active else { return 0 }
+    count?.pointee = got.count
+    guard !got.isEmpty else {
+        samples?.pointee = nil
+        return 1
+    }
+    let buffer = UnsafeMutablePointer<Int16>.allocate(capacity: got.count)
+    buffer.initialize(from: got, count: got.count)
+    samples?.pointee = buffer
+    return 1
+}
+
 // tachi_stt_record_level 返回当前录音音量（0.0..1.0），供前端画实时跳动的收音指示器。
 @_cdecl("tachi_stt_record_level")
 public func tachiSTTRecordLevel() -> Float {

@@ -503,14 +503,76 @@ const (
 	dsmlPostCloseNormal
 )
 
+func isDSMLClosingTagChar(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') ||
+		(b >= '0' && b <= '9') || b == '_' || b == '-' || b == ':'
+}
+
+// scanPostCloseClosingTags checks whether trimmed post-close text begins with
+// runaway closing-tag spam right after `</｜DSML｜ calls>`, such as:
+//   - an orphan `</｜DSML｜ ...>` closing tag, or
+//   - 2+ consecutive XML/HTML closing tags separated only by whitespace (e.g.
+//     `</br>\r\n</details>\r\n</output>\r\n</function_results>...`).
+//
+// A single closing tag (e.g. `</details>` wrapping an example) followed by
+// normal prose returns dsmlPostCloseNormal so the caller falls through to
+// regular lookahead/prose handling.
+func scanPostCloseClosingTags(trimmed string) dsmlPostCloseDecision {
+	if strings.HasPrefix(trimmed, dsmlCloseMarker) {
+		return dsmlPostCloseTrigger
+	}
+	if strings.HasPrefix(dsmlCloseMarker, trimmed) {
+		return dsmlPostClosePending
+	}
+
+	const maxTagNameLen = 64
+	s := trimmed
+	count := 0
+	for {
+		if s == "" {
+			if count > 0 {
+				return dsmlPostClosePending
+			}
+			return dsmlPostCloseNormal
+		}
+		if s == "<" {
+			return dsmlPostClosePending
+		}
+		if !strings.HasPrefix(s, "</") {
+			return dsmlPostCloseNormal
+		}
+		i := 2
+		for i < len(s) && isDSMLClosingTagChar(s[i]) && i-2 < maxTagNameLen {
+			i++
+		}
+		if i == len(s) {
+			if i-2 < maxTagNameLen {
+				return dsmlPostClosePending
+			}
+			return dsmlPostCloseNormal
+		}
+		if i == 2 || s[i] != '>' {
+			return dsmlPostCloseNormal
+		}
+		count++
+		if count >= 2 {
+			return dsmlPostCloseTrigger
+		}
+		s = strings.TrimLeft(s[i+1:], " \t\r\n")
+	}
+}
+
 // scanPostCloseRunaway inspects text emitted after `</｜DSML｜ calls>` to
 // distinguish a genuine runaway DSML leak from a healthy model discussing a
 // DSML example in prose:
 //   - `<｜begin▁of▁sentence｜>` immediately after the closing tag is always a
 //     raw tokenizer leak (dsmlPostCloseTrigger).
-//   - When allowRetry is true (standalone block inside reasoning), a second
-//     `<｜DSML｜ calls>` / `<｜DSML｜function_calls>` opening within
-//     dsmlMidStreamLookaheadBytes confirms a retry spiral (dsmlPostCloseTrigger).
+//   - When allowRetry is true (standalone block inside reasoning):
+//     - runaway closing-tag spam immediately after `</｜DSML｜ calls>` (orphan
+//       `</｜DSML｜` or 2+ consecutive `</tag>` tags such as
+//       `</br></details></output></function_results>`) triggers immediately;
+//     - a second `<｜DSML｜ calls>` / `<｜DSML｜function_calls>` opening within
+//       dsmlMidStreamLookaheadBytes confirms a retry spiral (dsmlPostCloseTrigger).
 //   - Normal prose without either signal resolves to dsmlPostCloseNormal so a
 //     healthy DeepSeek provider is never interrupted or falsely executed.
 func scanPostCloseRunaway(afterClose string, allowRetry bool) dsmlPostCloseDecision {
@@ -526,6 +588,12 @@ func scanPostCloseRunaway(afterClose string, allowRetry bool) dsmlPostCloseDecis
 	}
 	if !allowRetry {
 		return dsmlPostCloseNormal
+	}
+	switch scanPostCloseClosingTags(trimmed) {
+	case dsmlPostCloseTrigger:
+		return dsmlPostCloseTrigger
+	case dsmlPostClosePending:
+		return dsmlPostClosePending
 	}
 
 	// afterClose begins right after `</｜DSML｜ calls>` on the same line.
@@ -609,6 +677,50 @@ func findMidStreamDSML(s string, allowed map[string]bool, requireBOS bool) (pref
 	return "", nil, false
 }
 
+// findStandaloneDSML scans s for the first standalone (line-start, non-fenced),
+// complete, valid DSML tool-call block regardless of trailing text. Used only
+// as an EOF fallback when a reasoning-only response produced empty content and
+// no structured tool_calls.
+func findStandaloneDSML(s string, allowed map[string]bool) (prefix string, calls []ToolCall, ok bool) {
+	if !strings.Contains(s, dsmlMarker) {
+		return "", nil, false
+	}
+	var lines dsmlLineTracker
+	pos := 0
+	for pos < len(s) {
+		idx := strings.Index(s[pos:], dsmlMarker)
+		if idx < 0 {
+			return "", nil, false
+		}
+		openPos := pos + idx
+		lines.advance(s[pos:openPos])
+
+		afterOpen, isOpen := consumeDSMLCallsOpen(s[openPos:])
+		if !isOpen {
+			end := openPos + len(dsmlMarker)
+			lines.advance(s[openPos:end])
+			pos = end
+			continue
+		}
+
+		openEnd := len(s) - len(afterOpen)
+		closeEnd, _, closed := scanDSMLCallsClose(s, openEnd)
+		if !closed {
+			return "", nil, false
+		}
+
+		if lines.isStandalone() {
+			if parsed, _, valid := parseDSMLToolCalls(s[openPos:closeEnd], allowed); valid {
+				return s[:openPos], parsed, true
+			}
+		}
+
+		lines.advance(s[openPos:closeEnd])
+		pos = closeEnd
+	}
+	return "", nil, false
+}
+
 // pickDSMLRecovery applies one shared priority, deduplication, and warning
 // policy to both non-streaming CreateChat responses and streaming Finish.
 //
@@ -676,6 +788,11 @@ func pickDSMLRecovery(
 				// Discard any post-leak content produced after the model gave
 				// up on tool execution inside reasoning.
 				return calls, "reasoning_mid", "", strings.TrimRight(prefix, " \t\r\n"), true
+			}
+			if strings.TrimSpace(contentRaw) == "" {
+				if prefix, calls, found := findStandaloneDSML(reasoningRaw, allowed); found {
+					return calls, "reasoning_eof_trailing", "", strings.TrimRight(prefix, " \t\r\n"), true
+				}
 			}
 		}
 		if hasContentCand {
@@ -971,6 +1088,7 @@ type dsmlStreamFilter struct {
 	thinking              dsmlChannel
 	text                  dsmlChannel
 	sawStructuredToolCall bool
+	sawTextContent        bool
 	deferredFinish        bool
 	earlyRecovered        []ToolCall
 	earlySource           string
@@ -1018,11 +1136,15 @@ func (f *dsmlStreamFilter) FeedThinking(ctx context.Context, delta string, trunc
 }
 
 func (f *dsmlStreamFilter) FeedText(ctx context.Context, delta string, truncated bool, ch chan<- StreamEvent) {
+	hasVisibleText := strings.TrimSpace(delta) != ""
+	if hasVisibleText {
+		f.sawTextContent = true
+	}
 	// If reasoning buffered a single DSML block followed by normal prose
 	// (waiting for a runaway retry signal) and the model has now closed
 	// thinking cleanly to emit answer content, flush that benign thinking
 	// immediately instead of holding it until EOF.
-	if !f.sawStructuredToolCall && !f.ShouldStop() && f.thinking.hasPendingPostCloseText() {
+	if hasVisibleText && !f.sawStructuredToolCall && !f.ShouldStop() && f.thinking.hasPendingPostCloseText() {
 		f.thinking.flushAll(ch)
 	}
 	f.feedChannel(ctx, &f.text, "content", delta, truncated, ch)
@@ -1146,6 +1268,25 @@ func (f *dsmlStreamFilter) Finish(ctx context.Context, lastFinishReason *string,
 	}
 	if f.thinking.capturing {
 		thinkCand = f.thinking.captured.String()
+	}
+
+	// EOF fallback: if the stream ended cleanly with empty assistant content,
+	// no structured tool calls, and a standalone valid DSML block inside
+	// reasoning followed by trailing garbage (e.g. partial closing tags or
+	// stray text that stopped short of triggering mid-stream recovery),
+	// recover the DSML block rather than halting the agent loop with an empty
+	// assistant reply.
+	if !f.sawTextContent && f.thinking.capturing && f.thinking.blockStandalone && f.thinking.closeEnd > 0 &&
+		strings.TrimSpace(thinkCand[f.thinking.closeEnd:]) != "" {
+		if calls, _, valid := parseDSMLToolCalls(thinkCand[:f.thinking.closeEnd], f.allowed); valid {
+			trailingBytes := len(thinkCand) - f.thinking.closeEnd
+			f.thinking.resetCapture()
+			f.FlushAll(ch)
+			emitRecoveredToolCalls(calls, lastFinishReason, ch)
+			logger.FromContext(ctx).Warn(ctx, "openai: recovered tool calls from leaked DSML block",
+				"source", "reasoning_eof_trailing", "count", len(calls), "firstTool", calls[0].Function.Name, "trailingBytes", trailingBytes)
+			return
+		}
 	}
 
 	recovered, source, remainingText, remainingThinking, ok := pickDSMLRecovery(

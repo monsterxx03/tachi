@@ -634,6 +634,14 @@ func (d *desktopApp) endTurn(id, endReason string) {
 	}
 	d.flushDeferredPushes(id, now)
 	d.emitIdle(now, endReason)
+	if endReason == "complete" && d.computerBarSessionID() == now {
+		// 语音/浮条「纠正」在模型正输出最后一句时落下的话，这一轮已经不会再调电脑工具去取它；
+		// 不趁现在带走的话，下一条用户消息的 ClearPendingStop 会把它清掉。当成一条排队插话，
+		// 自动接着开下一轮。
+		if extra := strings.TrimSpace(computer.TakePendingCorrection()); extra != "" {
+			pendingSteers = append(pendingSteers, extra)
+		}
+	}
 	if len(pendingSteers) > 0 {
 		if d.refreshComputerBar != nil {
 			d.refreshComputerBar()

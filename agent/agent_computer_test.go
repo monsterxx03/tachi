@@ -428,3 +428,101 @@ func TestComputerModeSuppressesIncompatibleRemindersAndDefersFirstMessage(t *tes
 		t.Errorf("restricted run without Grep must not advertise Grep:\n%s", noGrepBlock)
 	}
 }
+
+// TestComputerGateVoiceHoldDeliversCorrection：常驻语音监听一开口按下的暂停（PauseForVoice）不是
+// 「用户按的暂停」——那条工具调用要在 gate 这门上等它说完；说完是指令就把那句话作为「用户打断」
+// 交回给模型，而不是像用户按的暂停那样被一句「paused by the user」拒绝掉（那样纠正就丢了）。
+func TestComputerGateVoiceHoldDeliversCorrection(t *testing.T) {
+	a := computerGateAgent(t)
+	a.AllowComputerAppForSession(computerTestWindow.Bundle)
+	if !computer.BeginOperation(computerTestWindow, false) {
+		t.Fatal("BeginOperation failed")
+	}
+	defer computer.EndOperation()
+	if !computer.PauseForVoice() {
+		t.Fatal("PauseForVoice should hold an active operation")
+	}
+
+	type gateResult struct {
+		tr      tools.ToolResult
+		handled bool
+		err     error
+	}
+	done := make(chan gateResult, 1)
+	go func() {
+		tr, handled, err := a.gateComputerWindow(context.Background(), computerSnapshotCall(`{"window_id":215267}`), computerTestWindow)
+		done <- gateResult{tr, handled, err}
+	}()
+	select {
+	case r := <-done:
+		t.Fatalf("gate should wait while the voice hold is active, returned: %+v", r)
+	case <-time.After(60 * time.Millisecond):
+	}
+	computer.Correct("点左边那个")
+	select {
+	case r := <-done:
+		if r.err != nil || !r.handled {
+			t.Fatalf("after correction: handled=%v err=%v", r.handled, r.err)
+		}
+		if r.tr.Status != tools.ToolResultSuccess || !strings.Contains(r.tr.Output, "点左边那个") {
+			t.Fatalf("correction not delivered: status=%v output=%q", r.tr.Status, r.tr.Output)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("gate still blocked after the correction")
+	}
+}
+
+// TestComputerGateVoiceHoldReleaseProceeds：说完是杂音（ResumeVoicePause）就放行这次调用——
+// 不是拒绝，也不消耗它。
+func TestComputerGateVoiceHoldReleaseProceeds(t *testing.T) {
+	a := computerGateAgent(t)
+	a.AllowComputerAppForSession(computerTestWindow.Bundle)
+	if !computer.BeginOperation(computerTestWindow, false) {
+		t.Fatal("BeginOperation failed")
+	}
+	defer computer.EndOperation()
+	if !computer.PauseForVoice() {
+		t.Fatal("PauseForVoice should hold an active operation")
+	}
+	done := make(chan struct {
+		handled bool
+		err     error
+	}, 1)
+	go func() {
+		_, handled, err := a.gateComputerWindow(context.Background(), computerSnapshotCall(`{"window_id":215267}`), computerTestWindow)
+		done <- struct {
+			handled bool
+			err     error
+		}{handled, err}
+	}()
+	time.Sleep(60 * time.Millisecond)
+	computer.ResumeVoicePause()
+	select {
+	case r := <-done:
+		if r.err != nil || r.handled {
+			t.Fatalf("after the hold released: handled=%v err=%v, want pass-through (false, nil)", r.handled, r.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("gate still blocked after ResumeVoicePause")
+	}
+}
+
+// TestComputerGateConsumesPendingCorrection：纠正落下时没有人在等（模型正在流式输出），
+// 下一条电脑工具调用（比如 ComputerSnapshot，它自己不走 WaitWhilePaused）要把它拿走，
+// 而不是照常执行。
+func TestComputerGateConsumesPendingCorrection(t *testing.T) {
+	a := computerGateAgent(t)
+	a.AllowComputerAppForSession(computerTestWindow.Bundle)
+	if !computer.BeginOperation(computerTestWindow, false) {
+		t.Fatal("BeginOperation failed")
+	}
+	defer computer.EndOperation()
+	computer.Correct("打开那个标签页")
+	tr, handled, err := a.gateComputerWindow(t.Context(), computerSnapshotCall(`{"window_id":215267}`), computerTestWindow)
+	if err != nil || !handled {
+		t.Fatalf("handled=%v err=%v", handled, err)
+	}
+	if tr.Status != tools.ToolResultSuccess || !strings.Contains(tr.Output, "打开那个标签页") {
+		t.Fatalf("pending correction not delivered: status=%v output=%q", tr.Status, tr.Output)
+	}
+}

@@ -210,6 +210,12 @@ func TestComputerBarSubmitCorrectsWhenPaused(t *testing.T) {
 		d.exitComputerMode()
 	})
 
+	// 纠正只有真有一轮在跑时才有人接（WaitWhilePaused 正等在工具调用里）。
+	d.mu.Lock()
+	r := d.getRun("s1")
+	r.running = true
+	d.mu.Unlock()
+
 	if !computer.BeginOperation(computer.Window{ID: 1, App: "Notes"}, false) {
 		t.Fatal("BeginOperation returned false")
 	}
@@ -222,6 +228,35 @@ func TestComputerBarSubmitCorrectsWhenPaused(t *testing.T) {
 	var corr *computer.Correction
 	if !errors.As(err, &corr) || corr.Text != "点左边那个按钮" {
 		t.Fatalf("WaitWhilePaused = %v, want Correction(点左边那个按钮)", err)
+	}
+}
+
+// TestComputerBarSubmitReleasesStalePauseWithoutRunningTurn：暂停还留着（余辉/语音定住的残留），
+// 但那一轮早就结束了——这时话不该被当成「纠正」（没人读，等于丢了），而是先松开暂停、当新
+// 消息发出去。
+func TestComputerBarSubmitReleasesStalePauseWithoutRunningTurn(t *testing.T) {
+	d := newTestApp()
+	d.enterComputerMode("s1")
+	t.Cleanup(func() {
+		d.stopSimulatedTurn()
+		computer.EndOperation()
+		d.exitComputerMode()
+	})
+
+	if !computer.BeginOperation(computer.Window{ID: 1, App: "Notes"}, false) {
+		t.Fatal("BeginOperation returned false")
+	}
+	computer.Pause("听到你说「停」，已暂停")
+
+	got := d.submitComputerBarMessage("暂停视频")
+	if got == "corrected" {
+		t.Fatal("没有在跑的一轮时不该走纠正（那句话没人读）")
+	}
+	if computer.CurrentState().Paused {
+		t.Error("没有在跑的一轮时，残留的暂停应该被松开")
+	}
+	if computer.PendingCorrection() {
+		t.Error("不该留下纠正")
 	}
 }
 

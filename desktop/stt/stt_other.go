@@ -11,4 +11,7 @@ func Transcribe(_ []int16, _ int) (Result, error) {
 	return Result{}, ErrUnavailable
 }
 
+// TranscribeSpeech 在无 cgo / headless 构建下不可用。
+func TranscribeSpeech(_ []float32) (string, error) { return "", ErrUnavailable }
+
 func resetLoadedEngines() {}

@@ -1143,4 +1143,183 @@ func TestOpenAIStream_DSMLMidThinkingRunawayRecovery(t *testing.T) {
 			t.Fatalf("truncated chunk must not recover: finish=%q calls=%+v thinking=%q", res.finishReason, res.calls, res.thinking)
 		}
 	})
+
+	t.Run("closing-tag spam after standalone DSML in thinking aborts mid-stream and recovers", func(t *testing.T) {
+		prefix := "Let me check taskwake_test.\n\n"
+		spam := "\r\n</br>\r\n</details>\r\n</output>\r\n</task>\r\n</result>\r\n" +
+			strings.Repeat("</function_results>\r\n", 10)
+		body := prefix + firstDSML + spam
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			flusher, _ := w.(http.Flusher)
+			for _, rn := range []rune(body) {
+				select {
+				case <-r.Context().Done():
+					return
+				default:
+				}
+				if _, err := w.Write([]byte(sseChunkJSON(t, map[string]any{"reasoning_content": string(rn)}, ""))); err != nil {
+					return
+				}
+				if flusher != nil {
+					flusher.Flush()
+				}
+			}
+			_, _ = w.Write([]byte(sseChunkJSON(t, map[string]any{}, "stop")))
+			_, _ = w.Write([]byte("data: [DONE]\n\n"))
+		}))
+		defer server.Close()
+
+		p := NewOpenAIProvider("key", server.URL, "deepseek/deepseek-v4.1-flash")
+		ch, err := p.CreateChatStream(t.Context(), []Message{{Role: "user", Content: "check"}}, []Tool{{Name: "Bash"}}, ChatOptions{MaxTokens: 1000})
+		requireNoError(t, err)
+
+		res := collectStream(t, ch)
+		requireNoError(t, res.streamErr)
+		if res.thinking != prefix {
+			t.Errorf("thinking = %q, want %q", res.thinking, prefix)
+		}
+		if res.text != "" {
+			t.Errorf("text = %q, want empty", res.text)
+		}
+		if res.finishReason != "tool_calls" || res.messageDeltaCount != 1 {
+			t.Errorf("finishReason=%q messageDeltaCount=%d", res.finishReason, res.messageDeltaCount)
+		}
+		if len(res.calls) != 1 || res.calls[0].Function.Name != "Bash" || res.calls[0].Function.Arguments != `{"command":"ls -la /tmp"}` {
+			t.Fatalf("calls = %+v", res.calls)
+		}
+	})
+
+	t.Run("orphan DSML closing tag after standalone block recovers mid-stream", func(t *testing.T) {
+		prefix := "Checking.\n\n"
+		body := prefix + firstDSML + "\n</｜DSML｜ invoke>\n</｜DSML｜ calls>"
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			for _, rn := range []rune(body) {
+				if _, err := w.Write([]byte(sseChunkJSON(t, map[string]any{"reasoning_content": string(rn)}, ""))); err != nil {
+					return
+				}
+			}
+			_, _ = w.Write([]byte(sseChunkJSON(t, map[string]any{}, "stop")))
+			_, _ = w.Write([]byte("data: [DONE]\n\n"))
+		}))
+		defer server.Close()
+
+		p := NewOpenAIProvider("key", server.URL, "deepseek/deepseek-v4.1-flash")
+		ch, err := p.CreateChatStream(t.Context(), []Message{{Role: "user", Content: "check"}}, []Tool{{Name: "Bash"}}, ChatOptions{MaxTokens: 1000})
+		requireNoError(t, err)
+
+		res := collectStream(t, ch)
+		requireNoError(t, res.streamErr)
+		if res.thinking != prefix || res.finishReason != "tool_calls" || len(res.calls) != 1 {
+			t.Fatalf("thinking=%q finish=%q calls=%+v", res.thinking, res.finishReason, res.calls)
+		}
+	})
+
+	t.Run("single closing tag followed by normal prose and answer content is not intercepted", func(t *testing.T) {
+		body := "<details>\n" + firstDSML + "\n</details>\nNow I will answer the user."
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			for _, rn := range []rune(body) {
+				_, _ = w.Write([]byte(sseChunkJSON(t, map[string]any{"reasoning_content": string(rn)}, "")))
+			}
+			_, _ = w.Write([]byte(sseChunkJSON(t, map[string]any{"content": "Here is the example."}, "stop")))
+			_, _ = w.Write([]byte("data: [DONE]\n\n"))
+		}))
+		defer server.Close()
+
+		p := NewOpenAIProvider("key", server.URL, "deepseek/deepseek-v4.1-flash")
+		ch, err := p.CreateChatStream(t.Context(), []Message{{Role: "user", Content: "show"}}, []Tool{{Name: "Bash"}}, ChatOptions{MaxTokens: 1000})
+		requireNoError(t, err)
+
+		res := collectStream(t, ch)
+		requireNoError(t, res.streamErr)
+		if len(res.calls) != 0 || res.finishReason != "stop" || res.thinking != body || res.text != "Here is the example." {
+			t.Fatalf("single closing tag with normal answer must not recover: finish=%q calls=%+v thinking=%q text=%q", res.finishReason, res.calls, res.thinking, res.text)
+		}
+	})
+
+	t.Run("empty-content EOF fallback recovers standalone DSML with trailing garbage in thinking", func(t *testing.T) {
+		prefix := "Need to inspect.\n\n"
+		body := prefix + firstDSML + "\r\n</function_results"
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			for _, rn := range []rune(body) {
+				_, _ = w.Write([]byte(sseChunkJSON(t, map[string]any{"reasoning_content": string(rn)}, "")))
+			}
+			// Whitespace-only content must not block the empty-content EOF fallback.
+			_, _ = w.Write([]byte(sseChunkJSON(t, map[string]any{"content": " \n"}, "stop")))
+			_, _ = w.Write([]byte("data: [DONE]\n\n"))
+		}))
+		defer server.Close()
+
+		p := NewOpenAIProvider("key", server.URL, "deepseek/deepseek-v4.1-flash")
+		ch, err := p.CreateChatStream(t.Context(), []Message{{Role: "user", Content: "check"}}, []Tool{{Name: "Bash"}}, ChatOptions{MaxTokens: 1000})
+		requireNoError(t, err)
+
+		res := collectStream(t, ch)
+		requireNoError(t, res.streamErr)
+		if res.thinking != prefix {
+			t.Errorf("thinking = %q, want %q", res.thinking, prefix)
+		}
+		if res.finishReason != "tool_calls" || res.messageDeltaCount != 1 {
+			t.Errorf("finishReason=%q messageDeltaCount=%d", res.finishReason, res.messageDeltaCount)
+		}
+		if len(res.calls) != 1 || res.calls[0].Function.Arguments != `{"command":"ls -la /tmp"}` {
+			t.Fatalf("calls = %+v", res.calls)
+		}
+	})
+
+	t.Run("non-streaming CreateChat recovers closing-tag spam and empty-content trailing junk", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			reasoning string
+			content   string
+		}{
+			{
+				name:      "closing-tag spam with empty content",
+				reasoning: "Inspect.\n\n" + firstDSML + "\r\n</br>\r\n</details>\r\n</output>\r\n</function_results>",
+				content:   "",
+			},
+			{
+				name:      "short stray trailing text with empty content",
+				reasoning: "Inspect.\n\n" + firstDSML + "\r\n</function_results",
+				content:   "",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					resp := map[string]any{
+						"choices": []any{
+							map[string]any{
+								"message": map[string]any{
+									"role":              "assistant",
+									"content":           tc.content,
+									"reasoning_content": tc.reasoning,
+								},
+								"finish_reason": "stop",
+							},
+						},
+					}
+					_ = json.NewEncoder(w).Encode(resp)
+				}))
+				defer server.Close()
+
+				p := NewOpenAIProvider("key", server.URL, "deepseek/deepseek-v4.1-flash")
+				resp, err := p.CreateChat(t.Context(), []Message{{Role: "user", Content: "check"}}, []Tool{{Name: "Bash"}}, ChatOptions{MaxTokens: 100})
+				requireNoError(t, err)
+				if resp.FinishReason != "tool_calls" || resp.Reasoning != "Inspect." || resp.Content != "" {
+					t.Fatalf("unexpected resp: finish=%q reasoning=%q content=%q", resp.FinishReason, resp.Reasoning, resp.Content)
+				}
+				if len(resp.ToolCalls) != 1 || resp.ToolCalls[0].Function.Arguments != `{"command":"ls -la /tmp"}` {
+					t.Fatalf("ToolCalls = %+v", resp.ToolCalls)
+				}
+			})
+		}
+	})
 }

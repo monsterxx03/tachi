@@ -202,6 +202,13 @@ export interface ComputerBarStateVO {
     "voiceAvailable": boolean;
     "voiceState": string;
     "voiceHotkey": string;
+
+    /**
+     * VoiceListen 是电脑模式常驻语音监听的四个状态（off/starting/listening/speaking）；
+     * VoiceListenMuted 是用户手动关掉过监听（浮条上那个「听」按钮变灰）。
+     */
+    "voiceListen": string;
+    "voiceListenMuted": boolean;
 }
 
 /**

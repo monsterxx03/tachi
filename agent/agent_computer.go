@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/monsterxx03/tachi/agent/tools"
@@ -129,11 +130,37 @@ func (a *AIAgent) gateComputerWindow(ctx context.Context, tc llm.ToolCall, win c
 			win.App, win.Bundle, pattern)), true, nil
 	}
 
-	// 2. 被用户暂停了：什么都不做，直到用户点「继续」。
-	if st := computer.CurrentState(); st.Paused {
+	// 2. 暂停中 / 有待交出的纠正。
+	//    - 常驻语音监听一开口按下的暂停（VoiceHoldPaused）：这条调用**等**它说完——是杂音就让
+	//      按住松开、继续走后面的判定；是指令就把那句话作为「用户打断」交回给模型；是「停」就
+	//      停在暂停里（等继续/纠正/停止，同一次进行中操作按下暂停时 WaitWhilePaused 的样子）。
+	//    - 已经落下、还没被等走的纠正（PendingCorrection）：模型在流式输出时纠正就到了的那种，
+	//      这条调用先把它拿走（WaitWhilePaused 立刻返回 *Correction），不照常执行。
+	//    - 用户自己按的暂停：什么都不做，直到用户点「继续」。
+	for st := computer.CurrentState(); st.Paused || computer.PendingCorrection(); st = computer.CurrentState() {
+		if st.Paused && !computer.VoiceHoldPaused() {
+			return computerRefusal(fmt.Sprintf(
+				"computer use is paused by the user (%s) — nothing was done. Wait for the user to resume before trying again",
+				st.PauseReason)), true, nil
+		}
+		err := computer.WaitWhilePaused(ctx)
+		if err == nil {
+			continue
+		}
+		var corr *computer.Correction
+		if errors.As(err, &corr) {
+			return tools.ToolResult{
+				Status: tools.ToolResultSuccess,
+				Output: fmt.Sprintf(
+					"The user interrupted and said: %q. Nothing was done — stop and follow what the user said (take a fresh ComputerSnapshot before acting again).",
+					corr.Text),
+			}, true, nil
+		}
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return tools.ToolResult{}, false, err
+		}
 		return computerRefusal(fmt.Sprintf(
-			"computer use is paused by the user (%s) — nothing was done. Wait for the user to resume before trying again",
-			st.PauseReason)), true, nil
+			"computer use is paused (%s) — nothing was done (%v)", st.PauseReason, err)), true, nil
 	}
 
 	// 「无需审批」（allowAllAsksEnabled）**不**参与：那个开关连无人值守的定时任务也会打开

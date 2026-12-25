@@ -83,6 +83,7 @@ func idleControl(t *testing.T) {
 	ctl.stopped = false
 	ctl.correction = ""
 	ctl.relocatedNotice = ""
+	ctl.voiceHold = false
 	ctl.mu.Unlock()
 }
 
@@ -422,6 +423,88 @@ func TestTogglePause(t *testing.T) {
 	EndOperation()
 }
 
+// TestPauseForVoiceHoldsAndReleases 钉的是「一开口先按住、说完杂音自动松开、听到「停」定住」。
+// 用户自己按的暂停不能被语音的自动松开带走。
+func TestPauseForVoiceHoldsAndReleases(t *testing.T) {
+	noWatch(t)
+	idleControl(t)
+	if PauseForVoice() {
+		t.Fatal("空闲时 PauseForVoice 不应生效")
+	}
+
+	BeginOperation(Window{App: "Notes"}, true)
+	defer EndOperation()
+	if !PauseForVoice() {
+		t.Fatal("操作进行中 PauseForVoice 应该按住")
+	}
+	if st := CurrentState(); !st.Paused || st.PauseReason == "" {
+		t.Fatalf("PauseForVoice 之后: %+v", st)
+	}
+	if !VoiceHoldPaused() {
+		t.Error("PauseForVoice 之后 VoiceHoldPaused 应为 true")
+	}
+	ResumeVoicePause()
+	if CurrentState().Paused {
+		t.Fatal("ResumeVoicePause 之后还停着")
+	}
+	if VoiceHoldPaused() {
+		t.Error("ResumeVoicePause 之后 VoiceHoldPaused 应为 false")
+	}
+
+	if !PauseForVoice() {
+		t.Fatal("第二次 PauseForVoice 应该按住")
+	}
+	ConfirmVoicePause("听到你说「停」，已暂停")
+	if st := CurrentState(); !st.Paused || st.PauseReason != "听到你说「停」，已暂停" {
+		t.Fatalf("ConfirmVoicePause 之后: %+v", st)
+	}
+	if VoiceHoldPaused() {
+		t.Error("ConfirmVoicePause 之后不再是语音按住（VoiceHoldPaused 应为 false）")
+	}
+	ResumeVoicePause()
+	if !CurrentState().Paused {
+		t.Fatal("ConfirmVoicePause 之后 ResumeVoicePause 不该松开")
+	}
+	Resume()
+
+	// 用户自己按的暂停：语音的 PauseForVoice 不接管，ResumeVoicePause 也不松开它。
+	Pause("用户暂停")
+	if PauseForVoice() {
+		t.Fatal("已经暂停（用户按的）时 PauseForVoice 不该接管")
+	}
+	ResumeVoicePause()
+	if !CurrentState().Paused {
+		t.Fatal("ResumeVoicePause 不该松开用户按的暂停")
+	}
+	Resume()
+}
+
+// TestPauseForVoiceInLingerCarriesIntoNextOperation：余辉里（模型两串动作之间）一开口也要按住，
+// 而且要带进下一场操作；ResumeVoicePause 再松开它。
+func TestPauseForVoiceInLingerCarriesIntoNextOperation(t *testing.T) {
+	noWatch(t)
+	idleControl(t)
+	BeginOperation(Window{App: "Notes"}, true)
+	EndOperation()
+	if !CurrentState().Lingering {
+		t.Fatal("EndOperation 之后应当在余辉里")
+	}
+	if !PauseForVoice() {
+		t.Fatal("余辉里 PauseForVoice 应该按住")
+	}
+	if !BeginOperation(Window{App: "Notes"}, true) {
+		t.Fatal("BeginOperation 失败")
+	}
+	defer EndOperation()
+	if !CurrentState().Paused {
+		t.Fatal("语音按的暂停没有带进下一场操作")
+	}
+	ResumeVoicePause()
+	if CurrentState().Paused {
+		t.Fatal("ResumeVoicePause 之后仍暂停")
+	}
+}
+
 func TestClearPendingStopReleasesLingerLatch(t *testing.T) {
 	noWatch(t)
 	idleControl(t)
@@ -445,4 +528,37 @@ func TestClearPendingStopReleasesLingerLatch(t *testing.T) {
 		t.Fatalf("next turn WaitWhilePaused = %v, want nil after ClearPendingStop", err)
 	}
 	EndOperation()
+}
+
+func TestTakePendingCorrection(t *testing.T) {
+	noWatch(t)
+	idleControl(t)
+	t.Cleanup(func() { idleControl(t) })
+
+	// 活跃操作进行中不该被 TakePendingCorrection 抢走（该由 WaitWhilePaused 接走）。
+	win := Window{ID: 1, App: "Safari"}
+	if !BeginOperation(win, false) {
+		t.Fatal("BeginOperation failed")
+	}
+	Correct("先等等看上面")
+	if got := TakePendingCorrection(); got != "" {
+		t.Fatalf("TakePendingCorrection while Active = %q, want empty", got)
+	}
+	EndOperation()
+
+	// 操作刚结束、在余辉里落下的纠正（模型正输出最后一句，不再调工具）：
+	// TakePendingCorrection 取走一次并清空。
+	Correct("把这个视频暂停")
+	if !PendingCorrection() {
+		t.Fatal("expected PendingCorrection = true")
+	}
+	if got := TakePendingCorrection(); got != "把这个视频暂停" {
+		t.Fatalf("TakePendingCorrection = %q, want %q", got, "把这个视频暂停")
+	}
+	if PendingCorrection() {
+		t.Error("PendingCorrection should be false after TakePendingCorrection")
+	}
+	if got := TakePendingCorrection(); got != "" {
+		t.Errorf("second TakePendingCorrection = %q, want empty", got)
+	}
 }

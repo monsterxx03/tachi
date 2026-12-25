@@ -190,6 +190,25 @@ func Transcribe(samples []int16, sampleRate int) (Result, error) {
 	return Result{Text: joinTranscriptParts(parts)}, nil
 }
 
+// TranscribeSpeech 直接解码一段已经是人声的音频（16 kHz，[-1,1] float32），不再过 VAD。
+// 常驻监听那条路已经由它自己的 Silero VAD 切好句了：再切一次既慢、又可能把很短的一句
+// （"停"）丢掉。
+func TranscribeSpeech(samples []float32) (string, error) {
+	if len(samples) == 0 {
+		return "", nil
+	}
+	if !ModelsReady() {
+		EnsureModelsAsync(nil)
+		return "", ErrModelsDownloading
+	}
+	sharedEngine.mu.Lock()
+	defer sharedEngine.mu.Unlock()
+	if err := sharedEngine.ensureLoadedLocked(); err != nil {
+		return "", err
+	}
+	return decodeSegment(sharedEngine.recognizer, samples), nil
+}
+
 func extractSpeechSegments(vad *sherpa.VoiceActivityDetector, samples []float32) [][]float32 {
 	vad.Reset()
 	zeros := make([]float32, vadWindowSamples)

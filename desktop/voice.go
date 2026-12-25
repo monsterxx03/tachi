@@ -275,6 +275,9 @@ func (d *desktopApp) startVoiceWithTarget(target voiceTarget) error {
 	// 这个状态在授权之前就要说出去，界面才能显示「准备中」而不是一个没反应的按钮。
 	d.setVoiceState(voicePreparing)
 	if !demo {
+		// 常驻监听（电脑模式）占着同一条麦克风采集会话：先让它让位，单次录音才开始。
+		// 单次录音收尾回到 idle 时 setVoiceState 会把监听再接回来。
+		d.suspendVoiceListen()
 		if err := eng.start(); err != nil {
 			d.abandonVoice()
 			return voiceStartError(err)
@@ -348,6 +351,10 @@ func (d *desktopApp) onVoiceModelProgress(p stt.DownloadProgress) {
 
 	if p.Phase == stt.DownloadError && p.Err != nil {
 		badgeLog().Warn(context.Background(), "desktop voice: 本地模型下载失败", "err", p.Err)
+	}
+	if p.Phase == stt.DownloadReady {
+		// 模型下好了：电脑模式如果开着且没静音，常驻监听就可以起来了。
+		d.maybeResumeVoiceListen()
 	}
 	if msg := formatVoiceDownloadNotice(p); msg != "" {
 		d.voiceNotice(msg)
@@ -460,19 +467,8 @@ func (d *desktopApp) emitVoiceText(text string) {
 	if text = strings.TrimSpace(text); text == "" {
 		d.voiceNotice("没有听到内容")
 	} else if target == voiceTargetComputerBar {
-		switch res := d.submitComputerBarMessage(text); res {
-		case "queued":
-			d.voiceNotice("已排队，将在下一步插入：" + text)
-		case "steered":
-			d.voiceNotice("已插入：" + text)
-		case "corrected":
-			d.voiceNotice("已纠正：" + text)
-		case "sent":
-			d.voiceNotice("已发送：" + text)
-		default:
-			if res != "" {
-				d.voiceNotice(res)
-			}
+		if msg := voiceSubmitNotice(d.submitComputerBarMessage(text), text); msg != "" {
+			d.voiceNotice(msg)
 		}
 	} else {
 		d.emitVoice(voiceTextEvent, map[string]any{"text": text})
@@ -528,6 +524,10 @@ func (d *desktopApp) setVoiceState(state voiceState) {
 	d.voice.state = state
 	d.voice.mu.Unlock()
 	d.emitVoice(voiceStateEvent, map[string]any{"state": string(state)})
+	if state == voiceIdle {
+		// 单次录音结束了：电脑模式如果开着，把常驻监听接回来（它给单次录音让过位）。
+		d.maybeResumeVoiceListen()
+	}
 }
 
 // voiceStartError 把采集那半的失败变成一句能讲给用户听的话。

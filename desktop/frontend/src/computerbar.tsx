@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ExternalLink, GripVertical, Keyboard, Mic, Send, X } from 'lucide-react'
+import { Ear, EarOff, ExternalLink, GripVertical, Keyboard, Mic, Send, X } from 'lucide-react'
 import { Events } from '@wailsio/runtime'
 import { ComputerService, type AskEvent, type ComputerBarStateVO } from '../bindings/github.com/monsterxx03/tachi/desktop'
 import { Icon, ICON_SM, ICON_XS } from './icons'
@@ -15,6 +15,9 @@ import type { AgentEvent } from './types'
 //      输入框开关、前后台切换、暂停 / 纠正 / 继续 / 停止 / 退出。
 
 type VoiceUiState = 'idle' | 'preparing' | 'recording' | 'transcribing'
+
+// 电脑模式常驻语音监听的状态（后端 voice:listen 事件 + VO 的 voiceListen 字段）。
+type VoiceListenState = 'off' | 'starting' | 'listening' | 'speaking'
 
 type ToolRun = {
   id: string
@@ -102,6 +105,9 @@ export default function ComputerBar() {
   const [voiceState, setVoiceState] = useState<VoiceUiState>('idle')
   const [voiceLevel, setVoiceLevel] = useState(0)
   const [notice, setNotice] = useState('')
+  // 常驻语音监听（电脑模式自动开；不用按键，一开口就先按住操作）
+  const [listenState, setListenState] = useState<VoiceListenState>('off')
+  const [listenMuted, setListenMuted] = useState(false)
 
   const sessionRef = useRef('')
   // 工具开始后标记「下一次文字 delta 开启新一段」——上一句中间输出保留到下一句到来为止，
@@ -157,6 +163,12 @@ export default function ComputerBar() {
       setVoiceState(vo.voiceState as VoiceUiState)
       if (vo.voiceState !== 'recording') setVoiceLevel(0)
     }
+    if (vo.voiceListen) {
+      if (vo.voiceListen === 'off' || vo.voiceListen === 'starting' || vo.voiceListen === 'listening' || vo.voiceListen === 'speaking') {
+        setListenState(vo.voiceListen)
+      }
+    }
+    setListenMuted(!!vo.voiceListenMuted)
   }, [applyPendingAsk])
 
   const load = useCallback(async () => {
@@ -186,6 +198,13 @@ export default function ComputerBar() {
     const offVoiceLevel = Events.On('voice:level', (ev: { data?: { level?: number } }) => {
       const level = ev?.data?.level
       if (typeof level === 'number') setVoiceLevel(Math.max(0, Math.min(1, level)))
+    })
+    const offVoiceListen = Events.On('voice:listen', (ev: { data?: { state?: string; muted?: boolean } }) => {
+      const s = ev?.data?.state
+      if (s === 'off' || s === 'starting' || s === 'listening' || s === 'speaking') {
+        setListenState(s)
+      }
+      if (typeof ev?.data?.muted === 'boolean') setListenMuted(ev.data.muted)
     })
     const offVoiceNotice = Events.On('voice:notice', (ev: { data?: { message?: string } }) => {
       const msg = ev?.data?.message?.trim()
@@ -341,6 +360,7 @@ export default function ComputerBar() {
       offBar?.()
       offVoiceState?.()
       offVoiceLevel?.()
+      offVoiceListen?.()
       offVoiceNotice?.()
       offAgentState?.()
       offUserMessage?.()
@@ -528,6 +548,14 @@ export default function ComputerBar() {
     }
   }, [])
 
+  const toggleListen = useCallback(async () => {
+    try {
+      await ComputerService.ToggleVoiceListen()
+    } catch (err) {
+      setNotice(errorText(err, '语音监听不可用'))
+    }
+  }, [])
+
   const sendCorrection = useCallback(async () => {
     const text = note.trim()
     if (!text) return
@@ -696,6 +724,28 @@ export default function ComputerBar() {
     </button>
   ) : null
 
+  // 常驻监听按钮（那只耳朵）：开着一只耳朵 = 在听；变灰 = 静音。
+  const listenTitle = listenMuted
+    ? '语音监听已关闭：点击重新打开（直接说话即可，不用按键）'
+    : listenState === 'speaking'
+      ? '正在听你说话…说完自动执行（点击关闭）'
+      : listenState === 'starting'
+        ? '正在准备语音监听…'
+        : listenState === 'listening'
+          ? '语音监听开着：直接说话就行，一开口会先把它按住（点击关闭）'
+          : '语音监听没开起来：点击重试'
+  const listenOff = listenMuted || listenState === 'off'
+  const listenBtn = st.voiceAvailable ? (
+    <button
+      className={`computer-bar-icon-btn${listenState === 'listening' ? ' is-listening' : ''}${listenState === 'speaking' ? ' is-listening is-speaking' : ''}${listenOff ? ' is-off' : ''}${listenState === 'starting' ? ' is-busy' : ''}`}
+      onClick={() => void toggleListen()}
+      title={listenTitle}
+      aria-label={listenTitle}
+    >
+      <Icon as={listenOff ? EarOff : Ear} size={ICON_SM} />
+    </button>
+  ) : null
+
   const inputToggleBtn = st.mode ? (
     <button
       className={`computer-bar-icon-btn${inputOpen ? ' is-active' : ''}`}
@@ -710,7 +760,9 @@ export default function ComputerBar() {
 
   // 顶部信息区：中间输出文字、待插入 steer、语音状态条或错误提示。
   const showVoiceStrip = voiceState === 'recording' || voiceState === 'preparing' || voiceState === 'transcribing'
-  const showFeed = !!(trimmedText || turnError || queuedSteers.length > 0 || showVoiceStrip || notice)
+  // 常驻监听「正在听你说」那一行：单次录音的状态优先（两者不会同时出现）。
+  const showListenStrip = listenState === 'speaking' && !showVoiceStrip
+  const showFeed = !!(trimmedText || turnError || queuedSteers.length > 0 || showVoiceStrip || showListenStrip || notice)
 
   // 主浮条的实时状态文字
   let mainContent: JSX.Element
@@ -778,8 +830,8 @@ export default function ComputerBar() {
     <div className={stackClass} ref={stackRef}>
       {showFeed && (
         <div className="computer-bar-feed">
-          {(showVoiceStrip || notice) && (
-            <div className={`computer-bar-banner${voiceState === 'recording' ? ' is-recording' : ''}`}>
+          {(showVoiceStrip || showListenStrip || notice) && (
+            <div className={`computer-bar-banner${voiceState === 'recording' ? ' is-recording' : ''}${showListenStrip ? ' is-listening' : ''}`}>
               {voiceState === 'recording' ? (
                 <>
                   <span className="computer-bar-rec-dot" aria-hidden="true" />
@@ -792,6 +844,11 @@ export default function ComputerBar() {
                 <span>正在连接麦克风…就绪后会响一声提示音</span>
               ) : voiceState === 'transcribing' ? (
                 <span>正在识别语音…</span>
+              ) : showListenStrip ? (
+                <>
+                  <span className="computer-bar-listen-dot" aria-hidden="true" />
+                  <span>正在听你说… 说完自动执行</span>
+                </>
               ) : (
                 <span>{notice}</span>
               )}
@@ -1037,6 +1094,7 @@ export default function ComputerBar() {
           <span className="computer-bar-dot" aria-hidden="true" />
           <div className="computer-bar-text">{mainContent}</div>
           <div className="computer-bar-actions">
+            {listenBtn}
             {voiceBtn}
             {inputToggleBtn}
             {agentWaiting && !pendingAsk && (

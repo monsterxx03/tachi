@@ -9,9 +9,15 @@ func (d *desktopApp) disableComputerVoiceHotkey()   {}
 func (d *desktopApp) voiceInputAvailable() bool     { return false }
 func (d *desktopApp) currentVoiceState() string     { return "" }
 func (d *desktopApp) toggleComputerBarVoice() error { return nil }
-func (d *desktopApp) resizeComputerBar(height int)  {}
-func (d *desktopApp) focusComputerBar()             {}
-func (d *desktopApp) blurComputerBar()              {}
-func (d *desktopApp) resetComputerBarPosition()     {}
-func (d *desktopApp) revealMainWindow()             {}
-func (d *desktopApp) minimiseMainForComputerMode()  {}
+
+// 常驻语音监听（voice_listen.go）在无头宿主上不存在：状态恒为 off，开/关/切换都是空操作。
+func (d *desktopApp) voiceListenInfo() (string, bool)   { return "off", false }
+func (d *desktopApp) enableVoiceListenForComputerMode() {}
+func (d *desktopApp) disableVoiceListen()               {}
+func (d *desktopApp) toggleVoiceListen()                {}
+func (d *desktopApp) resizeComputerBar(height int)      {}
+func (d *desktopApp) focusComputerBar()                 {}
+func (d *desktopApp) blurComputerBar()                  {}
+func (d *desktopApp) resetComputerBarPosition()         {}
+func (d *desktopApp) revealMainWindow()                 {}
+func (d *desktopApp) minimiseMainForComputerMode()      {}

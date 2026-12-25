@@ -11,6 +11,9 @@ func StartRecording() error { return ErrMicUnavailable }
 // StopRecording 在当前平台/构建下不可用。
 func StopRecording() ([]int16, int, error) { return nil, 0, ErrNotRecording }
 
+// DrainRecording 在当前平台/构建下不可用。
+func DrainRecording() ([]int16, bool) { return nil, false }
+
 // RecordLevel 在当前平台/构建下恒为 0。
 func RecordLevel() float64 { return 0 }
 

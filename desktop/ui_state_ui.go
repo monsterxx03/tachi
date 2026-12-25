@@ -57,6 +57,10 @@ type windowHost struct {
 	// transcription for hundreds of milliseconds, neither of which may wait behind the app lock.
 	voice voiceInput
 
+	// voiceListen 是电脑模式下的常驻语音监听（不用按键，一直听着；一开口先按住操作）。
+	// 和 voice 一样住在窗口这一半：无头宿主没有麦克风和浮条。
+	voiceListen voiceListen
+
 	// computerBar holds the floating computer-mode bar window controller (computer_bar.go).
 	computerBar *computerUI
 

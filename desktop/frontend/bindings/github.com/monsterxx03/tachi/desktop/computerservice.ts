@@ -149,6 +149,13 @@ export function ToggleVoiceInput(): $CancellablePromise<void> {
 }
 
 /**
+ * ToggleVoiceListen starts or stops the hands-free listener that runs while Computer Mode is on.
+ */
+export function ToggleVoiceListen(): $CancellablePromise<void> {
+    return $Call.ByID(1427629925);
+}
+
+/**
  * ViewStreamURL is the Wails binding the 「电脑画面」 panel calls to open its loopback
  * websocket to the virtual desktop stream (see computer_view.go).
  */

@@ -15,6 +15,7 @@ int32_t tachi_stt_mic_status(void);
 int32_t tachi_stt_mic_ask(double timeout_seconds);
 int32_t tachi_stt_record_start(void);
 int32_t tachi_stt_record_stop(int16_t **samples, size_t *count, double *rate);
+int32_t tachi_stt_record_drain(int16_t **samples, size_t *count);
 float tachi_stt_record_level(void);
 void tachi_stt_play_ready_chime(void);
 void tachi_stt_free_samples(int16_t *samples);
@@ -76,6 +77,23 @@ func StopRecording() ([]int16, int, error) {
 	out := make([]int16, int(count))
 	copy(out, unsafe.Slice((*int16)(unsafe.Pointer(samples)), int(count)))
 	return out, hz, nil
+}
+
+// DrainRecording 取走自上次调用以来新采集的样本（不停止录音），给常驻监听轮询用。
+// 未在录音时返回 nil（调用方据此知道采集已经不在了）。
+func DrainRecording() ([]int16, bool) {
+	var samples *C.int16_t
+	var count C.size_t
+	if C.tachi_stt_record_drain(&samples, &count) != 1 {
+		return nil, false
+	}
+	if samples == nil || count == 0 {
+		return nil, true
+	}
+	defer C.tachi_stt_free_samples(samples)
+	out := make([]int16, int(count))
+	copy(out, unsafe.Slice((*int16)(unsafe.Pointer(samples)), int(count)))
+	return out, true
 }
 
 // RecordLevel 返回当前麦克风实时音量（0.0..1.0），未在录音时返回 0。

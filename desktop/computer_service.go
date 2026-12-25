@@ -21,29 +21,33 @@ const (
 // ComputerBarStateVO 是状态浮条要画的一帧：正在操作谁、哪一步、是否被暂停，以及急停键、
 // 语音输入状态、当前会话的 agent 运行态与待插入 steer 队列。
 type ComputerBarStateVO struct {
-	Mode             bool     `json:"mode"`
-	Active           bool     `json:"active"`
-	Lingering        bool     `json:"lingering"`
-	App              string   `json:"app"`
-	Action           string   `json:"action"`
-	Paused           bool     `json:"paused"`
-	Handoff          bool     `json:"handoff"`
-	Reason           string   `json:"reason"`
-	StopHotkey       string   `json:"stopHotkey"`
-	PauseHotkey      string   `json:"pauseHotkey"`
-	CanBackground    bool     `json:"canBackground"`
-	BackgroundMode   bool     `json:"backgroundMode"`
-	OnVirtualDisplay bool     `json:"onVirtualDisplay"`
-	SessionID        string   `json:"sessionId"`
-	AgentRunning     bool     `json:"agentRunning"`
-	AgentStatus      string   `json:"agentStatus"`
+	Mode             bool      `json:"mode"`
+	Active           bool      `json:"active"`
+	Lingering        bool      `json:"lingering"`
+	App              string    `json:"app"`
+	Action           string    `json:"action"`
+	Paused           bool      `json:"paused"`
+	Handoff          bool      `json:"handoff"`
+	Reason           string    `json:"reason"`
+	StopHotkey       string    `json:"stopHotkey"`
+	PauseHotkey      string    `json:"pauseHotkey"`
+	CanBackground    bool      `json:"canBackground"`
+	BackgroundMode   bool      `json:"backgroundMode"`
+	OnVirtualDisplay bool      `json:"onVirtualDisplay"`
+	SessionID        string    `json:"sessionId"`
+	AgentRunning     bool      `json:"agentRunning"`
+	AgentStatus      string    `json:"agentStatus"`
 	AgentDetail      string    `json:"agentDetail"`
 	AgentWaiting     string    `json:"agentWaiting"`
 	PendingAsk       *AskEvent `json:"pendingAsk,omitempty"`
 	QueuedSteers     []string  `json:"queuedSteers"`
-	VoiceAvailable   bool     `json:"voiceAvailable"`
-	VoiceState       string   `json:"voiceState"`
-	VoiceHotkey      string   `json:"voiceHotkey"`
+	VoiceAvailable   bool      `json:"voiceAvailable"`
+	VoiceState       string    `json:"voiceState"`
+	VoiceHotkey      string    `json:"voiceHotkey"`
+	// VoiceListen 是电脑模式常驻语音监听的四个状态（off/starting/listening/speaking）；
+	// VoiceListenMuted 是用户手动关掉过监听（浮条上那个「听」按钮变灰）。
+	VoiceListen      string `json:"voiceListen"`
+	VoiceListenMuted bool   `json:"voiceListenMuted"`
 }
 
 // EnterComputerModeResultVO 是进入「电脑模式」的检查结果：权限齐就直接进入，缺哪项就指明哪项。
@@ -102,6 +106,7 @@ func (d *desktopApp) computerBarStateVO(st computer.State) ComputerBarStateVO {
 	d.mu.Unlock()
 	vo.VoiceAvailable = d.voiceInputAvailable()
 	vo.VoiceState = d.currentVoiceState()
+	vo.VoiceListen, vo.VoiceListenMuted = d.voiceListenInfo()
 	return vo
 }
 
@@ -155,6 +160,14 @@ func (s *ComputerService) ClearQueuedSteers() {
 		return
 	}
 	s.desk.clearComputerBarSteers()
+}
+
+// ToggleVoiceListen starts or stops the hands-free listener that runs while Computer Mode is on.
+func (s *ComputerService) ToggleVoiceListen() {
+	if s.desk == nil {
+		return
+	}
+	s.desk.toggleVoiceListen()
 }
 
 // ToggleVoiceInput starts or stops voice input routed directly to the computer-mode session
@@ -331,7 +344,10 @@ func (d *desktopApp) computerBarSessionRunning() bool {
 }
 
 // submitComputerBarMessage routes text from the floating bar (voice or expanded input box):
-//   - while paused / handoff: hands it to computer.Correct so the blocked tool wakes up;
+//   - while paused / handoff **and a turn is actually running**: hands it to computer.Correct so
+//     the blocked tool wakes up (a paused state with no running turn — e.g. leftover linger or a
+//     voice-confirmed pause after the turn ended — is released instead, and the text falls
+//     through to the idle branch: a correction with no waiter would only be dropped);
 //   - while a turn is running: delivers immediately if parked at a steer point, otherwise
 //     queues on the run so the next AgentEventSteerCheck injects it without interrupting
 //     the active tool;
@@ -340,11 +356,6 @@ func (d *desktopApp) submitComputerBarMessage(text string) string {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return ""
-	}
-	st := computer.CurrentState()
-	if st.Paused && (st.Active || st.Lingering) {
-		computer.Correct(text)
-		return "corrected"
 	}
 	sid := d.computerBarSessionID()
 	if sid == "" {
@@ -356,6 +367,18 @@ func (d *desktopApp) submitComputerBarMessage(text string) string {
 	running := r != nil && r.running
 	parked := r != nil && r.steerPoint != nil && !r.steerPoint.answered
 	d.mu.Unlock()
+
+	st := computer.CurrentState()
+	if st.Paused && (st.Active || st.Lingering) {
+		if running {
+			// 真有一轮在跑（WaitWhilePaused 正等着）：这句话是「插一句话纠正」，会交给模型。
+			computer.Correct(text)
+			return "corrected"
+		}
+		// 没有在跑的一轮：这个暂停只是余辉/语音留下的状态，纠正没有调用者会读——塞进去只会被
+		// 下一条用户消息的 ClearPendingStop 清掉。松开暂停，下面当普通一句话开新一轮。
+		computer.Resume()
+	}
 
 	if !running {
 		res := d.startTurnFrom(sid, text, text, originComputerBar)
@@ -467,6 +490,7 @@ func (d *desktopApp) enterComputerMode(id string) {
 	d.computerModeMCP = nil
 	d.mu.Unlock()
 	d.enableComputerVoiceHotkey()
+	d.enableVoiceListenForComputerMode()
 	computer.SetMode(true)
 	d.emitMCPReady()
 	d.notifyMobileComputerState()
@@ -492,6 +516,7 @@ func (d *desktopApp) exitComputerMode() {
 		}
 	}
 	d.disableComputerVoiceHotkey()
+	d.disableVoiceListen()
 	computer.SetMode(false)
 	d.emitMCPReady()
 	d.notifyMobileComputerState()
