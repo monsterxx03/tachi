@@ -4586,6 +4586,7 @@ function App() {
                           loading={mcpLoading}
                           profile={mcpProfile}
                           auth={mcpAuth}
+                          computerMode={computerMode}
                           onClose={() => setMcpOpen(false)}
                           onToggleServer={toggleServer}
                           onToggleTool={toggleTool}

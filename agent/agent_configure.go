@@ -26,7 +26,10 @@ type deferredToolProviderAdapter struct {
 // The reminder asks this per run (DeferredToolGate) and silently falls back to "yes" when the
 // provider cannot answer, so a rename here would quietly stop silencing the block for runs that
 // cannot use MCP. Checked at compile time for that reason.
-var _ systemreminder.DeferredToolGate = (*deferredToolProviderAdapter)(nil)
+var (
+	_ systemreminder.DeferredToolGate         = (*deferredToolProviderAdapter)(nil)
+	_ systemreminder.DeferredToolServerFilter = (*deferredToolProviderAdapter)(nil)
+)
 
 // Summaries is the per-server half of the reminder, offered only while the
 // search reads sentences (the Jev matcher). Under the keyword matcher a reader
@@ -67,6 +70,10 @@ func (a *deferredToolProviderAdapter) All() []systemreminder.DeferredToolRecord 
 // finish (toolView.admitsMCP states the same thing where the rule lives).
 func (a *deferredToolProviderAdapter) AdmitsDeferredTools(ctx context.Context) bool {
 	return toolViewFrom(ctx).admitsMCP()
+}
+
+func (a *deferredToolProviderAdapter) AdmitsMCPServer(ctx context.Context, server string) bool {
+	return toolViewFrom(ctx).admitsMCPServer(server)
 }
 
 // configure wires up all agent sub-systems from the extracted system config.

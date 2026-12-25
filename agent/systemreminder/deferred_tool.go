@@ -68,6 +68,13 @@ type DeferredToolGate interface {
 	AdmitsDeferredTools(ctx context.Context) bool
 }
 
+// DeferredToolServerFilter is an optional companion to DeferredToolGate for runs
+// that admit only a subset of connected MCP servers (e.g. servers manually enabled
+// during Computer Mode).
+type DeferredToolServerFilter interface {
+	AdmitsMCPServer(ctx context.Context, server string) bool
+}
+
 // serverLegend labels the lines that name a server, in both shapes of the block.
 //
 // It exists because those lines were read as anything but server names: a
@@ -85,7 +92,7 @@ const serverLegend = "可搜索的 MCP server（名字即 MCPSearchTools 的 ser
 // what can still be loaded, and a fully-loaded server has nothing to hint. The
 // counts stay the reminder's own (it holds the full list and the tracker), so
 // the two shapes can never disagree about how much is behind a line.
-func (r *DeferredToolReminder) summaryLines(all, undiscovered []DeferredToolRecord) []string {
+func (r *DeferredToolReminder) summaryLines(ctx context.Context, all, undiscovered []DeferredToolRecord) []string {
 	summarizer, ok := r.Provider.(DeferredToolSummarizer)
 	if !ok {
 		return nil
@@ -94,6 +101,7 @@ func (r *DeferredToolReminder) summaryLines(all, undiscovered []DeferredToolReco
 	if len(summaries) == 0 {
 		return nil
 	}
+	serverFilter, hasFilter := r.Provider.(DeferredToolServerFilter)
 	total := map[string]int{}
 	remaining := map[string]int{}
 	for _, t := range all {
@@ -105,6 +113,9 @@ func (r *DeferredToolReminder) summaryLines(all, undiscovered []DeferredToolReco
 	lines := []string{"  " + serverLegend}
 	var sources []string
 	for _, s := range summaries {
+		if hasFilter && !serverFilter.AdmitsMCPServer(ctx, s.Server) {
+			continue
+		}
 		left := remaining[s.Server]
 		if left == 0 {
 			continue
@@ -254,6 +265,15 @@ func (r *DeferredToolReminder) Generate(ctx context.Context, rctx Context) []str
 	}
 
 	all := r.Provider.All()
+	if serverFilter, ok := r.Provider.(DeferredToolServerFilter); ok {
+		filtered := make([]DeferredToolRecord, 0, len(all))
+		for _, t := range all {
+			if serverFilter.AdmitsMCPServer(ctx, serverOf(t.Name)) {
+				filtered = append(filtered, t)
+			}
+		}
+		all = filtered
+	}
 	if len(all) == 0 {
 		return nil
 	}
@@ -276,7 +296,7 @@ func (r *DeferredToolReminder) Generate(ctx context.Context, rctx Context) []str
 	r.markFired()
 
 	var lines []string
-	if lines = r.summaryLines(all, undiscovered); lines == nil {
+	if lines = r.summaryLines(ctx, all, undiscovered); lines == nil {
 		// The keyword shape keeps the per-tool catalog — the NAMES are what a
 		// keyword search matches on — and gains the server roster, because the
 		// server rides inside every tool name and a reader that may narrow

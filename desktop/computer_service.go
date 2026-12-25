@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/monsterxx03/tachi/computer"
@@ -166,6 +167,14 @@ func (s *ComputerService) FocusBar() {
 	}
 }
 
+// ResetBarPosition clears any dragged custom position and snaps the floating bar back to its
+// default bottom-centre placement on the primary screen.
+func (s *ComputerService) ResetBarPosition() {
+	if s.desk != nil {
+		s.desk.resetComputerBarPosition()
+	}
+}
+
 // RevealMainWindow un-minimises and brings Tachi's main window to the front (e.g. to answer
 // a permission or question card).
 func (s *ComputerService) RevealMainWindow() {
@@ -316,6 +325,50 @@ func (d *desktopApp) clearComputerBarSteers() {
 	}
 }
 
+func (d *desktopApp) isComputerModeMCPEnabled(name string) bool {
+	key := strings.ToLower(strings.TrimSpace(name))
+	if key == "" {
+		return false
+	}
+	d.mu.Lock()
+	on := d.computerModeMCP[key]
+	d.mu.Unlock()
+	return on
+}
+
+func (d *desktopApp) setComputerModeMCPEnabled(name string, enabled bool) {
+	key := strings.ToLower(strings.TrimSpace(name))
+	if key == "" {
+		return
+	}
+	d.mu.Lock()
+	if enabled {
+		if d.computerModeMCP == nil {
+			d.computerModeMCP = make(map[string]bool)
+		}
+		d.computerModeMCP[key] = true
+	} else {
+		delete(d.computerModeMCP, key)
+	}
+	d.mu.Unlock()
+}
+
+func (d *desktopApp) computerModeMCPServers() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.computerModeMCP) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(d.computerModeMCP))
+	for name, on := range d.computerModeMCP {
+		if on {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 func (d *desktopApp) enterComputerMode(id string) {
 	wasSkip := d.skipApprovalFor(id)
 	autoSkip := false
@@ -327,9 +380,11 @@ func (d *desktopApp) enterComputerMode(id string) {
 	d.mu.Lock()
 	d.computerModeSession = id
 	d.computerModeAutoSkip = autoSkip
+	d.computerModeMCP = nil
 	d.mu.Unlock()
 	d.enableComputerVoiceHotkey()
 	computer.SetMode(true)
+	d.emitMCPReady()
 	if d.refreshComputerBar != nil {
 		d.refreshComputerBar()
 	}
@@ -341,12 +396,19 @@ func (d *desktopApp) exitComputerMode() {
 	autoSkip := d.computerModeAutoSkip
 	d.computerModeSession = ""
 	d.computerModeAutoSkip = false
+	d.computerModeMCP = nil
 	d.mu.Unlock()
 	if autoSkip && prevID != "" && d.skipApprovalFor(prevID) {
 		_ = d.setSkipApprovalFor(prevID, false)
 	}
+	if prevID != "" {
+		if r := d.runOf(prevID); r != nil && r.agent != nil {
+			r.agent.NotifyDeferredToolsAdded()
+		}
+	}
 	d.disableComputerVoiceHotkey()
 	computer.SetMode(false)
+	d.emitMCPReady()
 	for _, w := range computer.VirtualDisplayWindows() {
 		_, _ = computer.MoveWindowFromVirtualDisplay(w)
 	}

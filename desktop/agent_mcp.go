@@ -69,21 +69,28 @@ func (s *AgentService) listMCPServersFor(sessionID string) []MCPServerVO {
 	cfg := d.config()
 	out := make([]MCPServerVO, 0, len(cfg.MCPServers))
 	needsAuth := d.mcpNeedsAuthSnapshot()
+	inComputerMode := d.isComputerModeSession(sessionID)
 	for _, srv := range cfg.MCPServers {
+		connected := d.mcp.IsConnected(srv.Name)
+		if inComputerMode {
+			connected = connected && d.isComputerModeMCPEnabled(srv.Name)
+		}
 		vo := MCPServerVO{
 			Name:      srv.Name,
 			Type:      string(srv.Type),
-			Connected: d.mcp.IsConnected(srv.Name),
+			Connected: connected,
 			NeedsAuth: needsAuth[srv.Name],
 		}
-		for _, t := range byServer[srv.Name] {
-			loaded := set != nil && set.Contains(t.Name)
-			vo.Tools = append(vo.Tools, MCPToolVO{
-				Name:        t.Name,
-				ToolName:    strings.TrimPrefix(t.Name, "mcp__"+t.ServerName+"__"),
-				Description: t.Description,
-				Loaded:      loaded,
-			})
+		if connected {
+			for _, t := range byServer[srv.Name] {
+				loaded := set != nil && set.Contains(t.Name)
+				vo.Tools = append(vo.Tools, MCPToolVO{
+					Name:        t.Name,
+					ToolName:    strings.TrimPrefix(t.Name, "mcp__"+t.ServerName+"__"),
+					Description: t.Description,
+					Loaded:      loaded,
+				})
+			}
 		}
 		// Loaded first, and stable otherwise. The pool lists a server's tools alphabetically; under
 		// tool search NOTHING is auto-loaded, so the loaded rows are the few this session can
@@ -172,6 +179,30 @@ func (s *AgentService) SetMCPServerEnabled(name string, enabled bool) string {
 	srv := d.mcpServerByName(name)
 	if srv == nil {
 		return "server not found"
+	}
+	// 电脑模式下 MCP 默认全部关闭，这里的手动开关只作用于本次电脑模式会话：
+	// 不写回 mcp.json，也不断开其他常规会话正在使用的全局连接。
+	if sid := d.currentID(); d.isComputerModeSession(sid) {
+		if enabled {
+			if !d.mcp.IsConnected(srv.Name) {
+				res, err := d.enableMCPServer(srv)
+				if _, ok := errors.AsType[*mcp.OAuthRequiredError](err); ok {
+					return fmt.Sprintf("「%s」需要 OAuth 授权：在面板里点「授权」", name)
+				}
+				if err != nil {
+					return res
+				}
+			}
+			d.setComputerModeMCPEnabled(srv.Name, true)
+			if r := d.runOf(sid); r != nil && r.agent != nil {
+				r.agent.NotifyDeferredToolsAdded()
+			}
+			d.emitMCPReady()
+			return "ok"
+		}
+		d.setComputerModeMCPEnabled(srv.Name, false)
+		d.emitMCPReady()
+		return "ok"
 	}
 	if enabled {
 		res, err := d.enableMCPServer(srv)
@@ -653,6 +684,9 @@ func (s *AgentService) AuthorizeMCPServer(name string) string {
 	// letting both run would spend the authorization code twice.
 	d.setMCPAuthCancel(name, cancel)
 
+	// Capture the originating session before launching the async OAuth goroutine so
+	// switching sessions mid-flow does not opt an unrelated Computer Mode session in.
+	originSID := d.currentID()
 	go func() {
 		defer d.endMCPAuth(name)
 		// The context's own release: the flow may have returned early (a failure, or a
@@ -686,6 +720,13 @@ func (s *AgentService) AuthorizeMCPServer(name string) string {
 				Message: "授权成功但连接失败：" + res,
 			})
 			return
+		}
+		if originSID != "" && d.isComputerModeSession(originSID) {
+			d.setComputerModeMCPEnabled(srv.Name, true)
+			if r := d.runOf(originSID); r != nil && r.agent != nil {
+				r.agent.NotifyDeferredToolsAdded()
+			}
+			d.emitMCPReady()
 		}
 		d.reconnectMCPTokenSiblings(srv)
 		d.emitMCPAuth(MCPAuthEvent{Server: name, Phase: mcpAuthPhaseOK, Message: "授权成功，已连接"})
@@ -729,6 +770,13 @@ func (s *AgentService) CompleteMCPServerAuth(name, redirectURL string) string {
 			return fmt.Sprintf("已拿到 token，但「%s」仍要求授权：确认 token 是否对该 server 有效", name)
 		}
 		return res
+	}
+	if sid := d.currentID(); d.isComputerModeSession(sid) {
+		d.setComputerModeMCPEnabled(srv.Name, true)
+		if r := d.runOf(sid); r != nil && r.agent != nil {
+			r.agent.NotifyDeferredToolsAdded()
+		}
+		d.emitMCPReady()
 	}
 	d.reconnectMCPTokenSiblings(srv)
 	d.emitMCPAuth(MCPAuthEvent{Server: name, Phase: mcpAuthPhaseOK, Message: "授权成功，已连接"})

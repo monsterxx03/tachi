@@ -895,10 +895,11 @@ function ToolCard({ name, title, args, summary, ok, done, change, diffOpen, dura
   )
 }
 
-function MCPPanel({ servers, loading, profile, auth, onClose, onToggleServer, onToggleTool, onToggleProfile, onAuthorize, onCompleteAuth, floating }: {
+function MCPPanel({ servers, loading, profile, auth, computerMode, onClose, onToggleServer, onToggleTool, onToggleProfile, onAuthorize, onCompleteAuth, floating }: {
   servers: any[]
   loading: Record<string, boolean>
   profile: { active: string; available: string[] }
+  computerMode?: boolean
   onClose: () => void
   onToggleServer: (name: string, enabled: boolean) => void
   onToggleTool: (name: string, enabled: boolean) => void
@@ -1002,6 +1003,11 @@ function MCPPanel({ servers, loading, profile, auth, onClose, onToggleServer, on
           <button className="mcp-close" onClick={onClose} title="关闭" aria-label="关闭"><Icon as={X} size={ICON_SM} /></button>
         </div>
         <div className="mcp-body">
+          {computerMode && (
+            <div className="mcp-computer-note">
+              电脑模式下默认关闭全部 MCP；手动开启不改写配置文件，退出后自动恢复。
+            </div>
+          )}
           {servers.length === 0 && <div className="mcp-empty">未配置 MCP 服务器（~/.tachi/mcp.json）</div>}
           {servers.map((s) => {
             const isOpen = !!expanded[s.name]
@@ -1057,7 +1063,7 @@ function MCPPanel({ servers, loading, profile, auth, onClose, onToggleServer, on
                   <span className="mcp-caret" aria-hidden="true"><Caret open={isOpen} /></span>
                   <span className="mcp-server-name">{s.name}</span>
                   <span className={`mcp-server-state ${s.connected ? 'on' : (s.needsAuth ? 'auth' : 'off')}`}>
-                    {s.connected ? '已连接' : (s.needsAuth ? '需要授权' : '未连接')}
+                    {s.connected ? '已连接' : (s.needsAuth ? '需要授权' : (computerMode ? '已关闭' : '未连接'))}
                   </span>
                   <span className="mcp-toolcount" title={`已加载 ${loadedCount} / 共 ${toolCount} 个工具`}>
                     {toolCount > 0 ? `${loadedCount}/${toolCount} 工具` : '0 工具'}

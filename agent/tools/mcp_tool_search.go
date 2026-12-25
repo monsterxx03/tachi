@@ -118,6 +118,40 @@ func NormalizeMCPServer(s string) string {
 	return strings.TrimPrefix(strings.ToLower(strings.TrimSpace(s)), MCPServerPrefix)
 }
 
+// MCPToolServer extracts the normalized server name from an MCP tool name
+// ("mcp__server__tool" → "server"), or "" if name does not match that shape.
+func MCPToolServer(name string) string {
+	rest, ok := strings.CutPrefix(name, MCPServerPrefix)
+	if !ok {
+		return ""
+	}
+	server, _, ok := strings.Cut(rest, "__")
+	if !ok {
+		return ""
+	}
+	return strings.ToLower(server)
+}
+
+type mcpServerFilterKey struct{}
+
+// WithMCPServerFilter restricts MCPSearchTools within ctx to MCP servers for
+// which allow returns true (used by per-run tool views that admit only a subset
+// of connected MCP servers, e.g. Computer Mode opt-in).
+func WithMCPServerFilter(ctx context.Context, allow func(server string) bool) context.Context {
+	if allow == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, mcpServerFilterKey{}, allow)
+}
+
+func mcpServerFilterFromCtx(ctx context.Context) func(string) bool {
+	if ctx == nil {
+		return nil
+	}
+	fn, _ := ctx.Value(mcpServerFilterKey{}).(func(string) bool)
+	return fn
+}
+
 // What the tool's description tells the model to write. One of these is picked
 // per searcher (see MCPSearchAdvice): the keyword path can only match terms
 // that appear in the tools' own text and has no answer for a sentence in
@@ -275,7 +309,8 @@ func (t *MCPSearchToolsTool) ExecuteContext(ctx context.Context, args string) (s
 	params.MaxResults = min(params.MaxResults, maxMCPSearchMaxResults)
 
 	server := NormalizeMCPServer(params.Server)
-	if err := t.checkServer(server, params.Server); err != nil {
+	filter := mcpServerFilterFromCtx(ctx)
+	if err := t.checkServer(server, params.Server, filter); err != nil {
 		return "", err
 	}
 
@@ -285,6 +320,15 @@ func (t *MCPSearchToolsTool) ExecuteContext(ctx context.Context, args string) (s
 		Server:     server,
 		MaxResults: params.MaxResults,
 	})
+	if filter != nil {
+		filtered := results[:0]
+		for _, r := range results {
+			if filter(MCPToolServer(r.Name)) {
+				filtered = append(filtered, r)
+			}
+		}
+		results = filtered
+	}
 
 	// Resolve the tracker for the session active in this tool call. The
 	// agent loop injects the session ID into the context (tools.WithSessionID);
@@ -342,15 +386,27 @@ func (t *MCPSearchToolsTool) ExecuteContext(ctx context.Context, args string) (s
 // It runs before the search, so it also covers a query that NAMES a tool: an
 // unusable `server` is a malformed argument, and the model is told to drop it
 // rather than served an answer about a candidate set it never asked for.
-func (t *MCPSearchToolsTool) checkServer(server, asWritten string) error {
+func (t *MCPSearchToolsTool) checkServer(server, asWritten string, filter func(string) bool) error {
 	if server == "" {
 		return nil
 	}
 	lister, ok := t.searcher.(MCPServerLister)
 	if !ok {
+		if filter != nil && !filter(server) {
+			return fmt.Errorf("unknown MCP server %q: not enabled in this run", asWritten)
+		}
 		return nil
 	}
 	known := lister.Servers()
+	if filter != nil {
+		allowed := make([]string, 0, len(known))
+		for _, name := range known {
+			if filter(name) {
+				allowed = append(allowed, name)
+			}
+		}
+		known = allowed
+	}
 	for _, name := range known {
 		if strings.EqualFold(name, server) {
 			return nil

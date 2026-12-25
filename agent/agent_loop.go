@@ -881,7 +881,11 @@ func (a *AIAgent) runLoop(
 	// Apply the per-run tool view (if any) before anything reads the tool set.
 	// Carrying it on the context rather than on the agent keeps it immutable
 	// and scoped to this goroutine — nothing to restore, nothing to race on.
-	ctx = withToolView(ctx, buildToolView(in.Params))
+	tv := buildToolView(in.Params)
+	ctx = withToolView(ctx, tv)
+	if tv != nil && tv.restrict && tv.mcp && len(tv.mcpServers) > 0 {
+		ctx = tools.WithMCPServerFilter(ctx, tv.admitsMCPServer)
+	}
 	ctx = withForbidToolExec(ctx, in.Params != nil && in.Params.forbidToolExec)
 
 	opts := in.Opts

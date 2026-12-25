@@ -244,6 +244,10 @@ type desktopApp struct {
 	// on computerModeSession (it was false beforehand), so exitComputerMode restores it to false.
 	// Guarded by mu.
 	computerModeAutoSkip bool
+	// computerModeMCP holds the MCP server names (lowercased) manually opted into during the
+	// active Computer Mode session. Empty by default so all MCP servers start disabled in
+	// Computer Mode without touching mcp.json or disconnecting other sessions. Guarded by mu.
+	computerModeMCP map[string]bool
 
 	// mobile is the LAN interface the phone app connects to (mobile.go): the same
 	// conversations, a third screen. nil = the interface is off. It is replaced by

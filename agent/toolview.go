@@ -56,8 +56,12 @@ type toolView struct {
 	// pool holds is a RUNTIME fact — servers connect in the background, a profile switch or a
 	// toggle adds and removes them — so a run that wanted them would have to freeze a list that
 	// is wrong a moment later. Off by default: a restricted run stays exactly as narrow as the
-	// names it was given unless it asks for these (WithMCPTools).
+	// names it was given unless it asks for these (WithMCPTools / WithMCPServers).
 	mcp bool
+	// mcpServers, when non-empty alongside mcp=true, narrows MCP admission to just those
+	// normalized server names (e.g. servers the user manually opted into during Computer Mode).
+	// Empty with mcp=true admits all connected MCP servers.
+	mcpServers map[string]bool
 
 	// extra holds run-scoped tools that are not in the agent's registry, e.g.
 	// channel mode's per-turn SendFileTool, whose callback closure captures a
@@ -217,7 +221,31 @@ func (v *toolView) admits(name string) bool {
 	if v.allow[name] {
 		return true
 	}
-	return v.mcp && (tools.IsMCPSchema(name) || tools.IsMCPSearchTool(name))
+	if !v.mcp {
+		return false
+	}
+	if tools.IsMCPSearchTool(name) {
+		return true
+	}
+	if tools.IsMCPSchema(name) {
+		return v.admitsMCPServer(tools.MCPToolServer(name))
+	}
+	return false
+}
+
+// admitsMCPServer reports whether this run admits tools belonging to server.
+func (v *toolView) admitsMCPServer(server string) bool {
+	if v == nil || !v.restrict {
+		return true
+	}
+	if !v.mcp {
+		return false
+	}
+	if len(v.mcpServers) == 0 {
+		return true
+	}
+	norm := tools.NormalizeMCPServer(server)
+	return norm != "" && v.mcpServers[norm]
 }
 
 // admitsMCP reports whether this run can use MCP at all: it may search for a deferred
@@ -258,6 +286,30 @@ func (v *toolView) isComputerMode() bool {
 func WithMCPTools() RunOption {
 	return func(p *runParams) {
 		p.mcp = true
+		p.mcpServers = nil
+	}
+}
+
+// WithMCPServers admits only the named MCP servers (plus MCPSearchTools scoped to
+// them) into a restricted run. Passing no non-empty names is a no-op so callers can
+// guard opt-in cleanly.
+func WithMCPServers(servers ...string) RunOption {
+	return func(p *runParams) {
+		added := false
+		for _, s := range servers {
+			norm := tools.NormalizeMCPServer(s)
+			if norm == "" {
+				continue
+			}
+			if p.mcpServers == nil {
+				p.mcpServers = make(map[string]bool, len(servers))
+			}
+			p.mcpServers[norm] = true
+			added = true
+		}
+		if added {
+			p.mcp = true
+		}
 	}
 }
 

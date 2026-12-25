@@ -111,3 +111,76 @@ func TestDeferredReminderStaysSilentOnARunThatCannotUseMCP(t *testing.T) {
 	block := a.collectReminders(context.Background(), a.buildReminderContext(context.Background(), true, false))
 	require.Contains(t, block, "mcp__pg__query")
 }
+
+func TestWithMCPServersNarrowsToolsReminderAndSearch(t *testing.T) {
+	a := newMCPTestAgent(t, config.DefaultConfig())
+	a.attachSharedMCPReminder()
+	a.DeferredPool().Add(&mcp.DeferredTool{
+		Name:        "mcp__pg__query",
+		ServerName:  "pg",
+		Description: "Query the PostgreSQL database",
+		Schema:      tools.Schema{Name: "mcp__pg__query"},
+	})
+	a.DeferredPool().Add(&mcp.DeferredTool{
+		Name:        "mcp__jira__get_issue",
+		ServerName:  "jira",
+		Description: "Get a Jira issue",
+		Schema:      tools.Schema{Name: "mcp__jira__get_issue"},
+	})
+	a.DeferredPool().Add(&mcp.DeferredTool{
+		Name:        "mcp__slack__post_message",
+		ServerName:  "slack",
+		Description: "Post a message to a Slack channel",
+		Schema:      tools.Schema{Name: "mcp__slack__post_message"},
+	})
+	a.Config.ToolRegistry.Register(tools.NewMCPSearchToolsTool(mcp.NewPoolSearcher(a.DeferredPool()), a.Config.MCPManager))
+
+	// Both tools were previously discovered in this session.
+	a.Config.MCPManager.SetFor("sess").Add("mcp__pg__query")
+	a.Config.MCPManager.SetFor("sess").Add("mcp__jira__get_issue")
+
+	view := buildToolView(applyRunOptions([]RunOption{
+		WithToolSet(tools.ToolNameRead),
+		WithMCPServers("pg"),
+	}))
+	ctx := withToolView(context.Background(), view)
+	ctx = tools.WithMCPServerFilter(ctx, view.admitsMCPServer)
+	ctx = tools.WithSessionID(ctx, "sess2")
+
+	// Schema / admission filter only admits pg + MCPSearchTools, never jira.
+	res := a.resolve(ctx)
+	assert.True(t, res.admits(tools.ToolNameMCPSearchTools))
+	assert.True(t, res.admits("mcp__pg__query"))
+	assert.False(t, res.admits("mcp__jira__get_issue"))
+	active := schemaNames(a.filterActiveSchemas("sess", res, res.schemas()))
+	assert.Contains(t, active, "mcp__pg__query")
+	assert.NotContains(t, active, "mcp__jira__get_issue")
+
+	// Deferred-tools reminder only advertises pg, never jira.
+	block := a.collectReminders(ctx, a.buildReminderContext(ctx, true, false))
+	assert.Contains(t, block, "mcp__pg__query")
+	assert.NotContains(t, block, "mcp__jira__get_issue")
+
+	// MCPSearchTools rejects disallowed server and filters unscoped queries to pg only.
+	search := a.Config.ToolRegistry.GetTool(tools.ToolNameMCPSearchTools)
+	require.NotNil(t, search)
+	_, err := search.ExecuteContext(ctx, `{"query":"issue","server":"jira"}`)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "pg")
+	assert.NotContains(t, err.Error(), "jira;")
+
+	out, err := search.ExecuteContext(ctx, `{"query":"select:mcp__pg__query,mcp__jira__get_issue"}`)
+	require.NoError(t, err)
+	assert.Contains(t, out, "mcp__pg__query")
+	assert.NotContains(t, out, "mcp__jira__get_issue")
+	assert.False(t, a.Config.MCPManager.SetFor("sess2").Contains("mcp__jira__get_issue"))
+
+	// Even a direct prefix lookup for a disallowed server yields no matches.
+	jiraOut, err := search.ExecuteContext(ctx, `{"query":"mcp__jira"}`)
+	require.NoError(t, err)
+	assert.NotContains(t, jiraOut, "mcp__jira__get_issue")
+
+	pgOut, err := search.ExecuteContext(ctx, `{"query":"mcp__pg"}`)
+	require.NoError(t, err)
+	assert.Contains(t, pgOut, "mcp__pg__query")
+}

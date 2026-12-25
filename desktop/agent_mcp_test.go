@@ -586,3 +586,64 @@ func TestMCPRootsReachTheServer(t *testing.T) {
 		}
 	}
 }
+
+func TestComputerModeMCPDefaultsOffAndSupportsManualOptIn(t *testing.T) {
+	d, svc, sid := newMCPToggleApp(t)
+	d.activeID = sid
+	t.Cleanup(func() { d.exitComputerMode() })
+
+	// Connect stub globally in normal mode first.
+	if res := svc.SetMCPServerEnabled(stubServer, true); res != "ok" {
+		t.Fatalf("initial SetMCPServerEnabled: %s", res)
+	}
+	before := svc.ListMCPServers()
+	if len(before) != 1 || !before[0].Connected || len(before[0].Tools) == 0 {
+		t.Fatalf("normal mode ListMCPServers = %+v, want connected with tools", before)
+	}
+
+	// Entering Computer Mode turns all MCP off by default for this session without
+	// disconnecting the shared global connection.
+	d.enterComputerMode(sid)
+	inCM := svc.ListMCPServers()
+	if len(inCM) != 1 || inCM[0].Connected || len(inCM[0].Tools) != 0 {
+		t.Fatalf("computer mode default ListMCPServers = %+v, want disconnected/empty tools", inCM)
+	}
+	if !d.mcp.IsConnected(stubServer) {
+		t.Fatal("entering computer mode must not disconnect the global MCP server")
+	}
+	if got := d.computerModeMCPServers(); len(got) != 0 {
+		t.Fatalf("computerModeMCPServers = %v, want empty", got)
+	}
+
+	// Manually enabling the server in Computer Mode opts it in for this session only.
+	if res := svc.SetMCPServerEnabled(stubServer, true); res != "ok" {
+		t.Fatalf("computer mode enable SetMCPServerEnabled: %s", res)
+	}
+	optedIn := svc.ListMCPServers()
+	if len(optedIn) != 1 || !optedIn[0].Connected || len(optedIn[0].Tools) == 0 {
+		t.Fatalf("computer mode opted-in ListMCPServers = %+v, want connected with tools", optedIn)
+	}
+	if got := d.computerModeMCPServers(); len(got) != 1 || got[0] != stubServer {
+		t.Fatalf("computerModeMCPServers = %v, want [%s]", got, stubServer)
+	}
+
+	// Manually disabling in Computer Mode turns it off for Computer Mode without dropping
+	// the global connection used by other sessions.
+	if res := svc.SetMCPServerEnabled(stubServer, false); res != "ok" {
+		t.Fatalf("computer mode disable SetMCPServerEnabled: %s", res)
+	}
+	optedOut := svc.ListMCPServers()
+	if len(optedOut) != 1 || optedOut[0].Connected || len(optedOut[0].Tools) != 0 {
+		t.Fatalf("computer mode opted-out ListMCPServers = %+v, want disconnected/empty tools", optedOut)
+	}
+	if !d.mcp.IsConnected(stubServer) {
+		t.Fatal("disabling MCP inside computer mode must not disconnect the global MCP server")
+	}
+
+	// Exiting Computer Mode restores normal-mode visibility immediately.
+	d.exitComputerMode()
+	after := svc.ListMCPServers()
+	if len(after) != 1 || !after[0].Connected || len(after[0].Tools) == 0 {
+		t.Fatalf("after exitComputerMode ListMCPServers = %+v, want restored connected with tools", after)
+	}
+}

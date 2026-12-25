@@ -375,6 +375,10 @@ func (d *desktopApp) launchTurn(
 					tools.ComputerLaunchAppTool{DenyApps: denyApps, BackgroundOnly: backgroundOnly},
 				),
 			)
+			// 电脑模式下 MCP 默认全部关闭；只有用户手动开启的 MCP 服务器才会放行。
+			if enabledMCP := d.computerModeMCPServers(); len(enabledMCP) > 0 {
+				ropts = append(ropts, agent.WithMCPServers(enabledMCP...))
+			}
 		} else {
 			// The Cron tool is available in a normal turn when this process actually
 			// schedules. It is run-scoped (the closure names this conversation), so a
