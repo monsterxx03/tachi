@@ -74,17 +74,13 @@ export CGO_CFLAGS := $(CGO_CFLAGS) -Wno-deprecated-declarations
 
 all: build
 
-# stt-shim 把 Swift 垫片（stt/shim.swift）编成静态库给 cgo 链。
+# stt-shim 把 Swift 麦克风采集垫片（stt/shim.swift，AVCaptureSession 录 16 kHz PCM）编成静态库给 cgo 链。
 #
 # 它是 build 的前置而不是独立步骤：产物不入库（是编译结果），漏掉它的表现是链接期
 # 报一句找不到 stt/libtachi_stt.a——而 cgo 会把那句话埋在一整行 clang 命令后面，
 # 看着像天书。所以让构建自己去跑，别指望人记得。
 #
-# 为什么这里会有 Swift：macOS 26 的转写 API 只在 Swift 的模块接口里存在（ObjC 头里
-# 只有老的 SFSpeechRecognizer），见 docs/2026-09-29-badge-voice-answers-design.md §7。
-#
-# 只在 macOS 上跑：Linux 的 stt 走 stt/stt_other.go（纯 Go 桩，没有 cgo 静态库要链），
-# 而这个脚本本身要 swiftc/xcrun——非 darwin 上不但没必要，还会直接把构建打断。
+# 只在 macOS 上跑：Linux 的麦克风采集走 stt/mic_other.go（纯 Go 桩），不需要 swiftc/xcrun。
 stt-shim:
 ifeq ($(UNAME_S),Darwin)
 	@stt/build_shim.sh

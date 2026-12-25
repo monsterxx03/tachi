@@ -27,6 +27,8 @@
   smoke.click('.mic-btn')
   if (!(await smoke.waitFor('.mic-btn.is-recording', '按钮进入录音态（后端推来的状态）', 8000))) return smoke.finish()
   smoke.check('点击后按钮进入录音态', true, smoke.q('.mic-btn').className)
+  if (!(await smoke.waitFor('.voice-status.is-recording', '状态行显示正在录音', 4000))) return smoke.finish()
+  smoke.check('录音中显示实时音量条', !!smoke.q('.voice-level'), '')
   smoke.check('录音中不动输入框', smoke.q('.composer-input').value === TYPED, smoke.q('.composer-input').value)
 
   smoke.click('.mic-btn')

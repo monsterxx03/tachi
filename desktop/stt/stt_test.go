@@ -1,72 +1,187 @@
-//go:build darwin && cgo
+//go:build darwin && cgo && !headless
 
 package stt
 
 import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
-// TestEngineNoteCrossesEveryLayer 是这一层的存在理由：它一次问通整条链——
-// Go → cgo → Swift → Speech.framework → 异步资产查询 → Swift → cgo → Go。
-//
-// 这条链上有四处是「猜的」而不是「已知的」，任何一处断了，人收到的都是一句看不懂的
-// 链接错误或者一个静默的空串：
-//
-//   - swiftc 编出来的静态库能不能被 cgo 链上（Swift 运行时的搜索路径对不对）；
-//   - C ABI 的字节与字符串能不能过（@_cdecl + strdup + free 的所有权）；
-//   - 用信号量把 async 收敛成同步会不会死锁（syncWait 的形状）；
-//   - SpeechTranscriber 那些属性要不要 TCC 授权（测试是裸 CLI，没有 .app 的 plist）。
-//
-// 所以断言的是**内容**而不只是「没报错」：一句 「installed=」 就说明 Swift 真的跑到了
-// 资产查询那一步，而不是返回了一个空壳。
+// TestEngineNoteCrossesEveryLayer 验证 Go → cgo → sherpa-onnx 动态库链路打通。
 func TestEngineNoteCrossesEveryLayer(t *testing.T) {
 	note := EngineNote()
 	if note == "" {
-		t.Fatal("EngineNote 是空的：垫片没被链上，或者 Swift 那边静默失败了")
+		t.Fatal("EngineNote 是空的：sherpa-onnx 未正确链接")
 	}
 	t.Logf("引擎现状: %s", note)
 
-	for _, want := range []string{"available=", "installed=", "supported="} {
+	for _, want := range []string{"engine=sherpa-onnx(", "ort=", "models_ready=", "dir="} {
 		if !strings.Contains(note, want) {
 			t.Errorf("EngineNote 少了 %q：%s", want, note)
 		}
 	}
 }
 
-// TestAvailable 只钉一件事：这个布尔必须真的来自 Speech.framework，而不是硬编码。
-//
-// 它无法断言「一定是 true」——那是机器状态（没装资产、或者系统太老），不是代码对错。
-// 但 Available 与 EngineNote 必须自洽：后者里的 available= 是 Swift 直接问出来的。
-func TestAvailableAgreesWithEngineNote(t *testing.T) {
-	note := EngineNote()
-	if note == "" {
-		t.Skip("拿不到引擎现状，连自洽都没得谈（见上一个测试）")
-	}
-	// Swift 的 Bool 在这里被拼成 1/0，和 Available() 走的是同一个属性。
-	want := "available=0"
-	if Available() {
-		want = "available=1"
-	}
-	if !strings.Contains(note, want) {
-		t.Errorf("Available()=%v 但引擎说 %q", Available(), note)
+func TestAvailableTrueOnDarwin(t *testing.T) {
+	if !Available() {
+		t.Fatal("macOS 桌面端使用本地 sherpa-onnx，Available() 应为 true")
 	}
 }
 
-// TestMicStatusCrossesEveryLayer 钉的是采集那半的第一段：Go → cgo → Swift → AVFoundation。
-//
-// 和 EngineNote 那条一样，它断言的是「跑到了」，不是某个特定值——授权状态是**这台机器**的状态
-// （没问过、给了、拒了都对），不是代码对错。
-//
-// ⚠ 这里**不**调 StartRecording：没授权时它会去弹一次系统授权窗，而有授权时它会真的开麦克风。
-// 一个测试两样都不能干（跑单测的人不会盯着屏幕等弹窗，而开着的麦克风也没人去关它）。真正的采集
-// ——引擎起不起来、录到的样本形状对不对——只能在装了 app 的机器上按一次按钮手测，`make test`
-// 覆盖不到那一段，别读成它覆盖了。
+// TestRecordLevelIdleIsZero：未录音时实时音量必须报 0（界面用 0 画一条空的音量条）。
+func TestRecordLevelIdleIsZero(t *testing.T) {
+	if got := RecordLevel(); got != 0 {
+		t.Errorf("未录音时 RecordLevel = %v, want 0", got)
+	}
+}
+
+// TestMicStatusCrossesEveryLayer 验证 Go → cgo → Swift(libtachi_stt.a) → AVFoundation 链路。
 func TestMicStatusCrossesEveryLayer(t *testing.T) {
 	switch got := micStatus(); got {
 	case micUnasked, micGranted, micDenied:
 		t.Logf("麦克风授权状态: %d（0 没问过 / 1 有 / 2 被拒）", got)
 	default:
-		t.Errorf("micStatus 返回了垫片不会给的值 %d：新符号没链上，或者返回值读错了", got)
+		t.Errorf("micStatus 返回了异常值 %d：垫片未链上或符号不匹配", got)
 	}
+}
+
+func TestTranscribeEmptyInputReturnsEmptyWithoutModels(t *testing.T) {
+	got, err := Transcribe(nil, 16000)
+	if err != nil {
+		t.Fatalf("空输入不应报错: %v", err)
+	}
+	if got.Text != "" {
+		t.Errorf("空输入文本 = %q, want empty", got.Text)
+	}
+}
+
+func TestJoinTranscriptParts(t *testing.T) {
+	cases := []struct {
+		parts []string
+		want  string
+	}{
+		{nil, ""},
+		{[]string{"你好", "世界"}, "你好世界"},
+		{[]string{"hello", "world"}, "hello world"},
+		{[]string{"打开", "Chrome", "浏览器"}, "打开Chrome浏览器"},
+		{[]string{"step1", "done"}, "step1 done"},
+	}
+	for _, tc := range cases {
+		if got := joinTranscriptParts(tc.parts); got != tc.want {
+			t.Errorf("joinTranscriptParts(%v) = %q, want %q", tc.parts, got, tc.want)
+		}
+	}
+}
+
+func TestResampleLinear(t *testing.T) {
+	in := []float32{0, 0.5, 1.0, 0.5}
+	got := resampleLinear(in, 8000, 16000)
+	if len(got) != 8 {
+		t.Fatalf("len = %d, want 8", len(got))
+	}
+	if got[0] != 0 || got[2] != 0.5 {
+		t.Errorf("resampleLinear 结果异常: %v", got)
+	}
+}
+
+func TestOpenVADWithoutModelsReturnsDownloading(t *testing.T) {
+	origDir := defaultModels.dir()
+	origAssets := defaultModels.assets
+	t.Cleanup(func() {
+		defaultModels.mu.Lock()
+		defaultModels.assets = origAssets
+		defaultModels.mu.Unlock()
+		SetModelDir(origDir)
+	})
+
+	// 指向临时空目录，并置空下载地址让后台尝试快速结束而不访问外网。
+	SetModelDir(t.TempDir())
+	defaultModels.mu.Lock()
+	defaultModels.assets = []modelAsset{
+		{relPath: sileroVADRelPath, label: "vad", approxBytes: 10, urls: nil},
+	}
+	defaultModels.mu.Unlock()
+
+	_, err := OpenVAD()
+	if !errors.Is(err, ErrModelsDownloading) {
+		t.Fatalf("OpenVAD err = %v, want ErrModelsDownloading", err)
+	}
+}
+
+// TestTranscribeRealWAV 是手工端到端验证：仅在设置 TACHI_STT_E2E_WAV（16 kHz 单声道 WAV）时运行。
+func TestTranscribeRealWAV(t *testing.T) {
+	wavPath := os.Getenv("TACHI_STT_E2E_WAV")
+	if wavPath == "" {
+		t.Skip("set TACHI_STT_E2E_WAV to run real Silero VAD + SenseVoice end-to-end test")
+	}
+	raw, err := os.ReadFile(wavPath)
+	if err != nil {
+		t.Fatalf("读 WAV 失败: %v", err)
+	}
+	pcm, hz := parsePCM16WAV(t, raw)
+
+	t0 := time.Now()
+	if err := EnsureModels(context.Background(), func(p DownloadProgress) {
+		t.Logf("download: phase=%s file=%s pct=%d%% (%d/%d)", p.Phase, p.File, p.Percent, p.DownloadedBytes, p.TotalBytes)
+	}); err != nil {
+		t.Fatalf("EnsureModels 失败: %v", err)
+	}
+	t.Logf("models ready in %v (%s)", time.Since(t0), EngineNote())
+
+	t1 := time.Now()
+	got, err := Transcribe(pcm, hz)
+	if err != nil {
+		t.Fatalf("Transcribe 失败: %v", err)
+	}
+	t.Logf("1st Transcribe (含模型冷加载): %v -> %q", time.Since(t1), got.Text)
+
+	t2 := time.Now()
+	got2, err := Transcribe(pcm, hz)
+	if err != nil {
+		t.Fatalf("2nd Transcribe 失败: %v", err)
+	}
+	t.Logf("2nd Transcribe (热推理): %v -> %q", time.Since(t2), got2.Text)
+
+	if strings.TrimSpace(got2.Text) == "" {
+		t.Fatal("转写结果为空")
+	}
+}
+
+func parsePCM16WAV(t *testing.T, data []byte) ([]int16, int) {
+	t.Helper()
+	if len(data) < 44 || string(data[0:4]) != "RIFF" || string(data[8:12]) != "WAVE" {
+		t.Fatal("不是合法 WAV 文件")
+	}
+	hz := 16000
+	offset := 12
+	for offset+8 <= len(data) {
+		id := string(data[offset : offset+4])
+		size := int(binary.LittleEndian.Uint32(data[offset+4 : offset+8]))
+		bodyStart := offset + 8
+		bodyEnd := bodyStart + size
+		if bodyEnd > len(data) {
+			break
+		}
+		if id == "fmt " && size >= 16 {
+			hz = int(binary.LittleEndian.Uint32(data[bodyStart+4 : bodyStart+8]))
+		} else if id == "data" {
+			n := size / 2
+			out := make([]int16, n)
+			for i := range n {
+				out[i] = int16(binary.LittleEndian.Uint16(data[bodyStart+i*2 : bodyStart+i*2+2]))
+			}
+			return out, hz
+		}
+		offset = bodyEnd
+		if size%2 == 1 {
+			offset++
+		}
+	}
+	t.Fatal("WAV 里没找到 data chunk")
+	return nil, 0
 }

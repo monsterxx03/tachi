@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"sync"
@@ -13,17 +14,13 @@ import (
 	"github.com/monsterxx03/tachi/desktop/stt"
 )
 
-// 桌面的语音输入：一个按钮，把麦克风里的一段话变成输入框里的一行字。
+// 桌面的语音输入：一个按钮，把麦克风里的一段话变成输入框里的一行字（或电脑浮条里的直接指令）。
 //
-// 和 badge 那条路的关系要说清楚，因为它决定了这个文件里几乎没有音频代码：
+// 和 badge 那条路共用本地离线转写（desktop/stt：Silero VAD + SenseVoice-Small，经 sherpa-onnx
+// 跑在 CPU 上，不联网、不依赖系统版本）；输入统一为 16 kHz 单声道 Int16。
 //
-//   - **共用转写那一半**（desktop/stt）：同一套 zh-CN/en-US 双模块、同一个 Choose 判据、
-//     同一句「为什么没转出来」。它吃的是「16 kHz 单声道 Int16」，而那段样本从哪来不关心
-//     ——设备那条路从 BLE 上来（desktop/badge.go 解 ADPCM），这里从麦克风来（stt 的采集
-//     半边）。所以这里不重复任何识别逻辑。
-//   - **不共用投递**：设备上没有键盘，所以它转出来的字直接成为一条消息（badge:voice，
-//     前端 submit→route）；桌面有键盘，所以这里给的是**草稿**——填进输入框，由人改完再
-//     回车。这就是为什么是两个事件而不是一个（voice:text vs badge:voice）。
+// 区别只在投递：设备上没有键盘，所以它转出来的字直接成为一条消息（badge:voice）；桌面有键盘，
+// 所以主窗口里给的是草稿（voice:text），电脑浮条里则直接提交/插入 steer。
 //
 // 状态机在 Go 侧，因为「还在录吗」「录了多久」是后端知道的事实：界面只反映它，并决定什么
 // 时候请求变化（点一下开始、再点一下结束）。看门狗也在这里——它是一次**后端**的收尾，界面
@@ -38,7 +35,13 @@ const (
 	voiceStateEvent  = "voice:state"
 	voiceTextEvent   = "voice:text"
 	voiceNoticeEvent = "voice:notice"
+	// voiceLevelEvent 是录音中的实时音量（0..1，约 70ms 一次），只驱动界面上那条随声音
+	// 跳动的音量条；它不参与状态机，离开 recording 后前端自己清零。
+	voiceLevelEvent = "voice:level"
 )
+
+// voiceLevelInterval 是实时音量推送的间隔：比一帧（16ms）慢、比肉眼反应（~100ms）快。
+const voiceLevelInterval = 70 * time.Millisecond
 
 // voiceMaxRecord 是一次录音的上限（看门狗）。
 //
@@ -87,8 +90,14 @@ type voiceInput struct {
 	stopTimer *time.Timer
 	// state 是最后一次推给界面的状态（只用于推送去重，不参与判定）。
 	state voiceState
+	// levelStop 关闭时实时音量那条 goroutine 退出；每次进入录音态时新建一次。
+	levelStop chan struct{}
 	// target 记这次录音是从主窗口还是电脑模式浮条/全局快捷键发起的。
 	target voiceTarget
+	// modelDownloading 标记当前是否已向 stt 注册了模型下载进度回调，避免重复点击叠加订阅。
+	modelDownloading bool
+	// lastDownload 记住最近一次下载进度，重复点击时可立即回显当前百分比。
+	lastDownload stt.DownloadProgress
 	// engine 是这台机器上真正做采集/识别的两个动作。零值表示用真的（engineOf）——正常启动
 	// 那条路不必记得初始化它，而单测能换成一个假的（见 voice_test.go）。
 	//
@@ -97,20 +106,28 @@ type voiceInput struct {
 	engine *voiceEngine
 }
 
-// voiceEngine 是采集与识别这两个动作，默认就是 stt 的那两个函数。
-//
-// 抽成字段（而不是直接调 stt）的理由和 link 那条 alive 一样：这一层真正能在主机上验的是
-// **状态机**——「重复开始是空操作」「识别中不接受新的开始」「起不来要把占位还回去」「看门狗
-// 到点自己收尾」。它们一个都不需要麦克风，而真麦克风、真授权、真识别只能手测。
+// voiceEngine 是采集、模型就绪检查与识别动作，默认直连 desktop/stt。
 type voiceEngine struct {
-	start      func() error
-	stop       func() ([]int16, int, error)
-	transcribe func([]int16, int) (stt.Result, error)
+	start        func() error
+	stop         func() ([]int16, int, error)
+	transcribe   func([]int16, int) (stt.Result, error)
+	ensureModels func(func(stt.DownloadProgress)) bool
+	// level 读当前麦克风实时音量（0..1）；chime 在麦克风真的开始收音后响一声提示音。
+	// 两者都可为 nil（单测的假引擎零值即是），nil 时跳过。
+	level func() float64
+	chime func()
 }
 
-// defaultVoiceEngine 是这台机器上真的那两个动作。
+// defaultVoiceEngine 是这台机器上真的那组动作。
 func defaultVoiceEngine() voiceEngine {
-	return voiceEngine{start: stt.StartRecording, stop: stt.StopRecording, transcribe: stt.Transcribe}
+	return voiceEngine{
+		start:        stt.StartRecording,
+		stop:         stt.StopRecording,
+		transcribe:   stt.Transcribe,
+		ensureModels: stt.EnsureModelsAsync,
+		level:        stt.RecordLevel,
+		chime:        stt.PlayReadyChime,
+	}
 }
 
 // engineOf 拿这次要用的实现：没被换过就是真的。
@@ -122,15 +139,13 @@ func (v *voiceInput) engineOf() voiceEngine {
 }
 
 var (
-	errVoiceUnsupported  = errors.New("这台机器做不了本机语音识别（需要 macOS 26 及以上）")
+	errVoiceUnsupported  = errors.New("这台机器暂不支持本机语音输入")
 	errVoiceNotRecording = errors.New("当前没有在录音")
 	errVoiceBusy         = errors.New("上一次语音还在转写")
 )
 
 // VoiceInputAvailable 回答「这个按钮在这台机器上有没有意义」。
-//
-// 界面据此决定显不显示它。macOS 26 之前转写那半根本不存在（stt.Available 为 false），
-// 放一个按了只能报错的按钮不如不放。
+// 界面据此决定显不显示麦克风按钮。
 func (s *AgentService) VoiceInputAvailable() bool {
 	return s.desk.voiceInputAvailable()
 }
@@ -211,6 +226,9 @@ func (d *desktopApp) startVoice() error {
 }
 
 func (d *desktopApp) startVoiceWithTarget(target voiceTarget) error {
+	eng := d.voice.engineOf()
+	_, demo := voiceDemoText()
+
 	d.voice.mu.Lock()
 	if d.voice.recording {
 		d.voice.mu.Unlock()
@@ -222,6 +240,32 @@ func (d *desktopApp) startVoiceWithTarget(target voiceTarget) error {
 		d.voice.mu.Unlock()
 		return errVoiceBusy
 	}
+	if !demo && eng.ensureModels != nil {
+		if d.voice.modelDownloading {
+			cur := d.voice.lastDownload
+			d.voice.mu.Unlock()
+			d.voiceNotice(formatVoiceDownloadNotice(cur))
+			return nil
+		}
+		d.voice.modelDownloading = true
+		d.voice.mu.Unlock()
+
+		ready := eng.ensureModels(d.onVoiceModelProgress)
+		if !ready {
+			return nil
+		}
+
+		d.voice.mu.Lock()
+		d.voice.modelDownloading = false
+		if d.voice.recording {
+			d.voice.mu.Unlock()
+			return nil
+		}
+		if d.voice.state == voiceTranscribing {
+			d.voice.mu.Unlock()
+			return errVoiceBusy
+		}
+	}
 	// 先占住这次录音，再去做那件可能要等几十秒的事（授权窗）：等的过程中第二次按下必须
 	// 看到「已经在录」，而不是又开一条。
 	d.voice.recording = true
@@ -230,8 +274,8 @@ func (d *desktopApp) startVoiceWithTarget(target voiceTarget) error {
 
 	// 这个状态在授权之前就要说出去，界面才能显示「准备中」而不是一个没反应的按钮。
 	d.setVoiceState(voicePreparing)
-	if _, demo := voiceDemoText(); !demo {
-		if err := d.voice.engineOf().start(); err != nil {
+	if !demo {
+		if err := eng.start(); err != nil {
 			d.abandonVoice()
 			return voiceStartError(err)
 		}
@@ -245,7 +289,87 @@ func (d *desktopApp) startVoiceWithTarget(target voiceTarget) error {
 	d.voice.mu.Unlock()
 
 	d.setVoiceState(voiceRecording)
+	if !demo {
+		// 到了这一刻麦克风已经真的在收音（stt.StartRecording 等到第一帧音频才返回），
+		// 才响提示音——用户听到「叮」时开口，第一个字不会被吞掉。
+		if eng.chime != nil {
+			eng.chime()
+		}
+		d.startVoiceLevelPump(eng)
+	}
 	return nil
+}
+
+// startVoiceLevelPump 在录音期间定时把实时音量推给界面。
+// 由 d.voice.levelStop 收口（stopVoiceLevelPump），而不是靠状态轮询：结束与开始的先后
+// 次序在并发下没有保证，显式的关掉才不会有两条 goroutine 同时推。
+func (d *desktopApp) startVoiceLevelPump(eng voiceEngine) {
+	if eng.level == nil {
+		return
+	}
+	stop := make(chan struct{})
+	d.voice.mu.Lock()
+	d.voice.levelStop = stop
+	d.voice.mu.Unlock()
+	go func() {
+		ticker := time.NewTicker(voiceLevelInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				d.emitVoice(voiceLevelEvent, map[string]any{"level": eng.level()})
+			}
+		}
+	}()
+}
+
+// stopVoiceLevelPump 停掉实时音量推送（未在推时是空操作）。
+func (d *desktopApp) stopVoiceLevelPump() {
+	d.voice.mu.Lock()
+	stop := d.voice.levelStop
+	d.voice.levelStop = nil
+	d.voice.mu.Unlock()
+	if stop != nil {
+		close(stop)
+	}
+}
+
+const bytesPerMiB = 1024 * 1024
+
+func (d *desktopApp) onVoiceModelProgress(p stt.DownloadProgress) {
+	d.voice.mu.Lock()
+	d.voice.lastDownload = p
+	if p.Phase == stt.DownloadReady || p.Phase == stt.DownloadError {
+		d.voice.modelDownloading = false
+	}
+	d.voice.mu.Unlock()
+
+	if p.Phase == stt.DownloadError && p.Err != nil {
+		badgeLog().Warn(context.Background(), "desktop voice: 本地模型下载失败", "err", p.Err)
+	}
+	if msg := formatVoiceDownloadNotice(p); msg != "" {
+		d.voiceNotice(msg)
+	}
+}
+
+func formatVoiceDownloadNotice(p stt.DownloadProgress) string {
+	switch p.Phase {
+	case stt.DownloadReady:
+		return "本地语音模型已就绪，可以开始说话了"
+	case stt.DownloadError:
+		return "本地语音模型下载失败，请检查网络或代理后重试"
+	case stt.DownloadDownloading:
+		if p.TotalBytes > 0 && p.DownloadedBytes > 0 {
+			doneMB := float64(p.DownloadedBytes) / bytesPerMiB
+			totalMB := float64(p.TotalBytes) / bytesPerMiB
+			return fmt.Sprintf("正在后台下载本地语音模型 %d%%（%.0f / %.0f MB）…", p.Percent, doneMB, totalMB)
+		}
+		return "首次使用，正在后台下载本地语音模型（约 230 MB）…"
+	default:
+		return ""
+	}
 }
 
 // finishVoice 是这次录音唯一的收尾入口（用户点停止、看门狗到点，两条路都走这里）。
@@ -266,6 +390,7 @@ func (d *desktopApp) finishVoice() error {
 		d.voice.stopTimer = nil
 	}
 	d.voice.mu.Unlock()
+	d.stopVoiceLevelPump()
 
 	text, demo := voiceDemoText()
 	if demo {
@@ -307,20 +432,10 @@ func (d *desktopApp) transcribeVoiceInput(pcm []int16, hz int) {
 	started := time.Now()
 	got, err := d.voice.engineOf().transcribe(pcm, hz)
 	if err != nil {
-		// 原因原文进日志（「哪门语言缺离线资产」和「引擎坏了」在 err 里分得开），界面上那句
-		// 人话由 voiceFailureText 决定——和设备那条路用的是同一个函数。
-		badgeLog().Warn(ctx, "desktop voice: transcription failed",
-			"err", err, "missing", strings.Join(got.Missing, ","))
-		d.voiceNotice(voiceFailureText(got.Installing))
+		badgeLog().Warn(ctx, "desktop voice: transcription failed", "err", err)
+		d.voiceNotice(voiceFailureText(err))
 		d.setVoiceState(voiceIdle)
 		return
-	}
-	if len(got.Missing) > 0 {
-		// 降级：少的那门语言这次没跑成（多半是它的离线资产不在）。这件事不进日志，就等于
-		// 悄悄给出一句质量更差的文本。
-		badgeLog().Warn(ctx, "desktop voice: 有语言没跑成，这次只用剩下的那门转写",
-			"missing", strings.Join(got.Missing, ","),
-			"installing", strings.Join(got.Installing, ","))
 	}
 	d.setVoiceState(voiceIdle)
 	d.emitVoiceText(got.Text)
@@ -372,6 +487,7 @@ func (d *desktopApp) abandonVoice() {
 	d.voice.recording = false
 	d.voice.target = voiceTargetDraft
 	d.voice.mu.Unlock()
+	d.stopVoiceLevelPump()
 	d.setVoiceState(voiceIdle)
 }
 

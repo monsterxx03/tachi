@@ -98,8 +98,9 @@ export default function ComputerBar() {
   const askKeyRef = useRef('')
   const askFocusedRef = useRef(false)
 
-  // 语音输入状态与瞬时提示
+  // 语音输入状态、实时音量与瞬时提示
   const [voiceState, setVoiceState] = useState<VoiceUiState>('idle')
+  const [voiceLevel, setVoiceLevel] = useState(0)
   const [notice, setNotice] = useState('')
 
   const sessionRef = useRef('')
@@ -154,6 +155,7 @@ export default function ComputerBar() {
     }
     if (vo.voiceState) {
       setVoiceState(vo.voiceState as VoiceUiState)
+      if (vo.voiceState !== 'recording') setVoiceLevel(0)
     }
   }, [applyPendingAsk])
 
@@ -178,7 +180,12 @@ export default function ComputerBar() {
       const s = ev?.data?.state
       if (s === 'idle' || s === 'preparing' || s === 'recording' || s === 'transcribing') {
         setVoiceState(s)
+        if (s !== 'recording') setVoiceLevel(0)
       }
+    })
+    const offVoiceLevel = Events.On('voice:level', (ev: { data?: { level?: number } }) => {
+      const level = ev?.data?.level
+      if (typeof level === 'number') setVoiceLevel(Math.max(0, Math.min(1, level)))
     })
     const offVoiceNotice = Events.On('voice:notice', (ev: { data?: { message?: string } }) => {
       const msg = ev?.data?.message?.trim()
@@ -333,6 +340,7 @@ export default function ComputerBar() {
       window.removeEventListener('tachi:computerbar-reset-pos', onResetPos)
       offBar?.()
       offVoiceState?.()
+      offVoiceLevel?.()
       offVoiceNotice?.()
       offAgentState?.()
       offUserMessage?.()
@@ -639,7 +647,7 @@ export default function ComputerBar() {
   const voiceTitle = voiceState === 'recording'
     ? `点击或按 ${voiceKey} 结束录音并发送`
     : voiceState === 'preparing'
-      ? '正在准备麦克风…'
+      ? '正在连接麦克风…就绪后会响一声提示音'
       : voiceState === 'transcribing'
         ? '正在识别语音…'
         : `语音输入（${voiceKey}，操作期间不中断、作为插话插入）`
@@ -776,9 +784,12 @@ export default function ComputerBar() {
                 <>
                   <span className="computer-bar-rec-dot" aria-hidden="true" />
                   <span>正在录音… 再按 {voiceKey} 或点麦克风{agentRunning ? '作为插话插入' : '发送'}</span>
+                  <span className="computer-bar-level" aria-hidden="true">
+                    <span className="computer-bar-level-fill" style={{ width: `${Math.round(voiceLevel * 100)}%` }} />
+                  </span>
                 </>
               ) : voiceState === 'preparing' ? (
-                <span>正在准备麦克风…</span>
+                <span>正在连接麦克风…就绪后会响一声提示音</span>
               ) : voiceState === 'transcribing' ? (
                 <span>正在识别语音…</span>
               ) : (

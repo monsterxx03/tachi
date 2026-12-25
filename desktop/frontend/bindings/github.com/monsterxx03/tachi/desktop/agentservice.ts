@@ -1862,9 +1862,7 @@ export function ToggleVoiceInput(): $CancellablePromise<void> {
 
 /**
  * VoiceInputAvailable 回答「这个按钮在这台机器上有没有意义」。
- * 
- * 界面据此决定显不显示它。macOS 26 之前转写那半根本不存在（stt.Available 为 false），
- * 放一个按了只能报错的按钮不如不放。
+ * 界面据此决定显不显示麦克风按钮。
  */
 export function VoiceInputAvailable(): $CancellablePromise<boolean> {
     return $Call.ByID(2876796569);

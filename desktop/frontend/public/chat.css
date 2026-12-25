@@ -916,6 +916,46 @@ body.is-resizing-y .composer-resizer::after {
   50% { opacity: 0.55; }
 }
 
+/* The voice status line above the box (preparing / recording / transcribing). It shares the slot
+   with .paste-notice — they are never news at the same moment. While recording it carries a
+   level bar fed by `voice:level`, so a muted mic or a live one is readable at a glance. */
+.voice-status {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  max-width: var(--reading-width);
+  margin: 0 auto 6px;
+  font-size: var(--fs-label);
+  color: var(--text-dim);
+}
+.voice-status.is-recording {
+  color: var(--red-strong);
+  font-weight: 500;
+}
+.voice-status-dot {
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--red-strong);
+  animation: mic-pulse 1.1s ease-in-out infinite;
+}
+.voice-level {
+  flex: 0 1 72px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(176, 49, 52, 0.18);
+  overflow: hidden;
+}
+.voice-level-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--red-strong);
+  transition: width 70ms linear;
+}
+
 /* One row, always — integrated into the bottom of the composer dock with a quiet hairline so the
    input and its controls read as one composed surface rather than floating loose controls. */
 .composer-status {

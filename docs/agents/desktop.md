@@ -216,10 +216,11 @@ driver 那一半有四个陷阱，每一个都会让一次看起来是绿的运�
 
 ## 桌面语音输入（输入框的麦克风按钮）
 
-- **它复用了徽章那条路的转写那一半，投递那一半一点没复用。** 转写是同一个调用（`stt.Transcribe`，同一批 zh-CN/en-US 模块，同一个 `Choose`，同一批「为什么失败了」的句子——`voiceFailureText` 同时服务两个调用方）；不同的是文本去哪：设备没有键盘，所以它的语音变成一条消息（`badge:voice` → 前端的 `submit`），而桌面有键盘，所以这里的语音变成一份草稿，在光标处拼进输入框（`voice:text`）。故意是两个事件——把它们合成一个，会让「发送」和「填进框里」变成同一个词。
+- **它复用了徽章那条路的转写那一半，投递那一半一点没复用。** 转写是同一个调用（`stt.Transcribe`：本地 Silero VAD + SenseVoice-Small，经 sherpa-onnx 跑在 CPU 上，以及同一个 `voiceFailureText`）；不同的是文本去哪：设备没有键盘，所以它的语音变成一条消息（`badge:voice` → 前端的 `submit`），而桌面有键盘，所以这里的语音变成一份草稿，在光标处拼进输入框（`voice:text`），电脑浮条里则直接提交/插入 steer。首次使用若模型尚未就绪，会在后台自动下载到 `~/.tachi/models/stt/` 并通过 `voice:notice` 推送进度，期间不占用麦克风。
 - **状态机（包括那 60s 看门狗）归后端所有**（`desktop/voice.go`：idle → preparing → recording → transcribing → idle）。按钮画的是 `voice:state`，点击只是请求一次状态转移——一个本地布尔量恰好会在最不该出错的那一刻和麦克风不一致（有史以来第一次授权窗口：在那里再点一下会「停掉」一段还没开始的录音）。看门狗的作用，是不让一段被遗弃的录音白白把麦克风占着、而屏幕上什么都不说。
+- **preparing 包含「等麦克风真的开始收音」，就绪后有提示音与实时音量**：`stt.StartRecording` 不会在 `startRunning()` 返回时就宣告成功，而是等到第一帧真实音频落进 `RecordSink` 才返回（上限 2.5s，见 `docs/agents/badge.md`）；所以按钮亮红 / `recording` 那一刻麦克风已经在收音，而且首帧之前的样本照样留着、开头不会丢字。进入 recording 后后端响一声轻提示音（`stt.PlayReadyChime`，`voiceEngine.chime`），并约每 70ms 推一次 `voice:level`（`voiceEngine.level` 读 `stt.RecordLevel`）驱动输入框上方和电脑浮条里的音量条；离开 recording 前端把音量清零，后端 `stopVoiceLevelPump` 收掉那条 goroutine。`voice:level` 不参与状态机，demo 替身下两者都不跑。
 - **按钮和 ⌘⇧M 快捷键是同一个调用**（`ToggleVoiceInput`，不是 start/stop）：方向取决于麦克风是否开着，而这件事只有 Go 知道，所以这个决定不能活在两个读滞后事件调用方里。按钮读到的那个状态是给**绘制**用的（红色脉冲、禁用等待）——绝不用于做决定。**它故意是一个应用内按键**：系统级的那种（`app.GlobalShortcut`、Carbon 热键）会从其他所有应用手里夺走这个组合，而且要等到窗口能被唤回才划得来——那是另一步，不是这一步的放大版。它的键被选成菜单栏没用掉的（`TestApplicationMenuFreesTheFrontendKeys`）：菜单加速键是在页面看到事件**之前**处理的，所以撞键就是一个死键，任何前端测试都观察不到。
-- **麦克风是第二个 TCC 权限，有自己的 plist 键**，跟语音权限并列：一个包里没有 `NSMicrophoneUsageDescription`，打开麦克风时不会拿到错误——它会被杀掉（`docs/agents/badge.md` 里那个蓝牙坑，同一类失败）。它也是授予**应用包**的，所以这个按钮只能在一个包里被行使（`make -C desktop run`）；一个裸二进制、或者 `go test`，都拿不到这个授权——这就是为什么 `desktop/stt` 自己的测试只读授权**状态**、从不录音。
+- **麦克风需要 `NSMicrophoneUsageDescription` 权限键**（转写改由本地模型完成后不再需要苹果的 `NSSpeechRecognitionUsageDescription`）：一个包里没有 `NSMicrophoneUsageDescription`，打开麦克风时不会拿到错误——它会被杀掉（`docs/agents/badge.md` 里那个蓝牙坑，同一类失败）。它也是授予**应用包**的，所以这个按钮只能在一个包里被行使（`make -C desktop run`）；一个裸二进制、或者 `go test`，都拿不到这个授权——这就是为什么 `desktop/stt` 自己的测试只读授权**状态**、从不录音。
 - **一次冒烟运行绝不能碰麦克风**：`TACHI_DEMO_VOICE_TEXT` 顶替采集和识别（这个环境变量名在 `itest/desktop/sandbox.go` 里又抄了一遍，那个文件不能 import 应用自己的包）。真录音会在跑套件那台机器上弹出 TCC 提示、并把房间里的一切录下来——跟 MCP OAuth 那条路拿到一个 headless fetch 是同一个理由。这个替身换掉的是音频，绝不换那些状态或事件，所以 `voice-input` 断言的是与「音频从哪来」无关的那一半。
 
 ## 桌面启动器（热键呼出的应用面板）

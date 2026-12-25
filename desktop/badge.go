@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -494,19 +495,9 @@ func (d *desktopApp) transcribeVoice(ctx context.Context, u link.VoiceUpload) {
 	started := time.Now()
 	got, err := stt.Transcribe(pcm, hz)
 	if err != nil {
-		// 原因原文进日志——「哪门语言缺离线资产」和「引擎坏了」在 err 里是分得开的；
-		// 屏幕上那句人话由 voiceFailureText 决定。
-		badgeLog().Warn(ctx, "badge voice: transcription failed",
-			"err", err, "missing", strings.Join(got.Missing, ","))
-		d.voiceError(ctx, u.ID, voiceFailureText(got.Installing))
+		badgeLog().Warn(ctx, "badge voice: transcription failed", "err", err)
+		d.voiceError(ctx, u.ID, voiceFailureText(err))
 		return
-	}
-	if len(got.Missing) > 0 {
-		// 降级：少的那门语言这次没跑成（多半是它的离线资产不在，垫片已经在后台装）。
-		// 这件事不进日志，就等于悄悄给出一句质量更差的文本。
-		badgeLog().Warn(ctx, "badge voice: 有语言没跑成，这次只用剩下的那门转写",
-			"missing", strings.Join(got.Missing, ","),
-			"installing", strings.Join(got.Installing, ","))
 	}
 	text := got.Text
 	// 空文本不是错误：那多半是「按下了但没说话」，而识别如实回答了。
@@ -566,32 +557,14 @@ func (d *desktopApp) voiceError(ctx context.Context, id uint64, message string) 
 	badgeLog().Info(ctx, "badge voice: 失败原因已回给设备", "message", message)
 }
 
-// voiceFailureText 是设备屏幕上那一句「这句话为什么没了」。
-//
-// 缺离线资产和别的失败必须是两句话：前者是这台机器的一次性状态（垫片已经在后台下载它，
-// 下一次说话可能就好了），后者才是「这里坏了」。framework 的原文（英文、带错误码）只进
-// 日志——那是给排查用的，屏幕上要的是人话（设计文档 §5）。
-func voiceFailureText(installing []string) string {
-	if len(installing) == 0 {
+// voiceFailureText 是设备屏幕与桌面提示条上那一句「这句话为什么没了」。
+func voiceFailureText(err error) string {
+	switch {
+	case errors.Is(err, stt.ErrModelsDownloading):
+		return "正在后台下载本地语音模型，请稍后再试"
+	case errors.Is(err, stt.ErrUnavailable):
 		return "转写失败：本机语音识别不可用"
+	default:
+		return "转写失败：本地语音识别出错"
 	}
-	names := make([]string, 0, len(installing))
-	for _, locale := range installing {
-		names = append(names, voiceLanguageName(locale))
-	}
-	return "转写失败：还没有 " + strings.Join(names, "、") + " 的离线识别资产（正在下载）"
-}
-
-// voiceLanguageName 把垫片报回来的 locale 变成屏幕上念得出的那个词。
-//
-// 认不出就原样显示：看不认识的字，比看一个编错的名字强——垫片那边多一门语言时，这里不
-// 改也能跑（只是那个词难看一点）。
-func voiceLanguageName(locale string) string {
-	switch locale {
-	case "zh-CN":
-		return "中文"
-	case "en-US":
-		return "英文"
-	}
-	return locale
 }

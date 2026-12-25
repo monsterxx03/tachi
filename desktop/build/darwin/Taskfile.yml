@@ -202,7 +202,49 @@ tasks:
       # local-identity re-sign, which runs after `wails3 package`). A bundle is signed as a whole, so
       # a file added afterwards leaves the seal matching a file list that no longer exists.
       - cp "{{.BIN_DIR}}/tachi" "{{.BIN_DIR}}/{{.APP_NAME}}.app/Contents/MacOS/tachi"
+      - task: bundle:stt:libs
+        vars:
+          BUNDLE_DIR: "{{.BIN_DIR}}/{{.APP_NAME}}.app"
       - task: codesign:adhoc
+
+  # Copy sherpa-onnx & onnxruntime dylibs into Contents/Frameworks/ and point the binary's
+  # rpath there so the .app bundle is self-contained on any Mac.
+  # Uses `install -m 755` because files in Go's module cache are read-only (0444), which would
+  # cause codesign to fail when rewriting the signature on copied dylibs.
+  bundle:stt:libs:
+    summary: Copies sherpa-onnx native dylibs into an app bundle's Contents/Frameworks
+    internal: true
+    cmds:
+      - |
+        MOD_DIR="$(GOWORK=off go list -m -f '{{`{{.Dir}}`}}' github.com/k2-fsa/sherpa-onnx-go-macos)"
+        FW_DIR="{{.BUNDLE_DIR}}/Contents/Frameworks"
+        mkdir -p "$FW_DIR"
+        BIN="{{.BUNDLE_DIR}}/Contents/MacOS/{{.APP_NAME}}"
+        ARCHS="$(lipo -archs "$BIN" 2>/dev/null || uname -m)"
+        for lib in libsherpa-onnx-c-api.dylib libonnxruntime.dylib; do
+          rm -f "$FW_DIR/$lib"
+          if echo "$ARCHS" | grep -q "arm64" && echo "$ARCHS" | grep -q "x86_64"; then
+            lipo -create \
+              "$MOD_DIR/lib/aarch64-apple-darwin/$lib" \
+              "$MOD_DIR/lib/x86_64-apple-darwin/$lib" \
+              -output "$FW_DIR/$lib"
+            chmod 755 "$FW_DIR/$lib"
+          elif echo "$ARCHS" | grep -q "arm64"; then
+            install -m 755 "$MOD_DIR/lib/aarch64-apple-darwin/$lib" "$FW_DIR/$lib"
+          else
+            install -m 755 "$MOD_DIR/lib/x86_64-apple-darwin/$lib" "$FW_DIR/$lib"
+          fi
+        done
+        RPATHS="$(otool -l "$BIN")"
+        case "$RPATHS" in
+          *"@executable_path/../Frameworks"*) ;;
+          *) install_name_tool -add_rpath "@executable_path/../Frameworks" "$BIN" ;;
+        esac
+        for old_rpath in "$MOD_DIR/lib/aarch64-apple-darwin" "$MOD_DIR/lib/x86_64-apple-darwin"; do
+          case "$RPATHS" in
+            *"$old_rpath"*) install_name_tool -delete_rpath "$old_rpath" "$BIN" ;;
+          esac
+        done
 
   codesign:adhoc:
     summary: Ad-hoc signs the app bundle
@@ -221,6 +263,9 @@ tasks:
         fi
       - cp "{{.BIN_DIR}}/{{.APP_NAME}}" "{{.BIN_DIR}}/{{.APP_NAME}}.dev.app/Contents/MacOS"
       - cp "build/darwin/Info.dev.plist" "{{.BIN_DIR}}/{{.APP_NAME}}.dev.app/Contents/Info.plist"
+      - task: bundle:stt:libs
+        vars:
+          BUNDLE_DIR: "{{.BIN_DIR}}/{{.APP_NAME}}.dev.app"
       - codesign --force --deep --sign - "{{.BIN_DIR}}/{{.APP_NAME}}.dev.app"
       - '"{{.BIN_DIR}}/{{.APP_NAME}}.dev.app/Contents/MacOS/{{.APP_NAME}}"'
 

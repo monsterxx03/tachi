@@ -85,6 +85,25 @@ html.is-computerbar #root {
   animation: computer-bar-pulse 1.1s ease-in-out infinite;
 }
 
+/* 录音中的实时音量条（由 voice:level 驱动）：一眼确认麦克风真的收到了声音。 */
+.computer-bar-level {
+  flex: 1 1 auto;
+  min-width: 36px;
+  max-width: 110px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(224, 49, 49, 0.18);
+  overflow: hidden;
+}
+
+.computer-bar-level-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: #e03131;
+  transition: width 70ms linear;
+}
+
 .computer-bar-steers {
   display: flex;
   align-items: center;

@@ -461,6 +461,8 @@ export function useComposer(deps: ComposerDeps) {
   const [voiceState, setVoiceState] = useState<VoiceUiState>('idle')
   const [voiceAvailable, setVoiceAvailable] = useState(false)
   const [voiceNotice, setVoiceNotice] = useState('')
+  // 录音中麦克风的实时音量（0..1，后端约 70ms 推一次），只驱动状态行里那条音量条。
+  const [voiceLevel, setVoiceLevel] = useState(0)
   // IME composition state. Some WebKit builds fire compositionend BEFORE the Enter keydown
   // that commits the candidate, so the ref is cleared on the next macrotask — that keeps the
   // guard active for the committing Enter without swallowing a later, genuine Enter-to-send.
@@ -1312,7 +1314,11 @@ export function useComposer(deps: ComposerDeps) {
   useEffect(() => {
     const offState = Events.On('voice:state', (event) => {
       const state = (event.data as { state?: string } | undefined)?.state
-      if (state) setVoiceState(state as VoiceUiState)
+      if (state) {
+        setVoiceState(state as VoiceUiState)
+        // 离开录音后音量条归零：不会有一个残留的半格音量。
+        if (state !== 'recording') setVoiceLevel(0)
+      }
     })
     const offText = Events.On('voice:text', (event) => {
       const text = (event.data as { text?: string } | undefined)?.text
@@ -1323,7 +1329,11 @@ export function useComposer(deps: ComposerDeps) {
       const message = (event.data as { message?: string } | undefined)?.message
       if (message) setVoiceNotice(message)
     })
-    return () => { offState(); offText(); offNotice() }
+    const offLevel = Events.On('voice:level', (event) => {
+      const level = (event.data as { level?: number } | undefined)?.level
+      if (typeof level === 'number') setVoiceLevel(Math.max(0, Math.min(1, level)))
+    })
+    return () => { offState(); offText(); offNotice(); offLevel() }
   }, [insertAtCaret])
 
   // toggleVoice is the whole gesture — the button's click and the ⌘⇧M shortcut call the same one.
@@ -1910,7 +1920,7 @@ export function useComposer(deps: ComposerDeps) {
     // pasted/dropped images (the strip above the box; folded into the text at send)
     onPaste, pasteError, attachments, attachImage, removeAttachment,
     // voice input (the microphone button; the backend owns the state, this reads it)
-    voiceState, voiceAvailable, voiceNotice, toggleVoice,
+    voiceState, voiceAvailable, voiceNotice, voiceLevel, toggleVoice,
     // transient composer hint (bare /commit in a multi-root session)
     slashHint,
   }
@@ -1960,7 +1970,7 @@ type VoiceUiState = 'idle' | 'preparing' | 'recording' | 'transcribing'
 function voiceButtonLabel(state: VoiceUiState): string {
   switch (state) {
     case 'recording': return '正在录音，再点一下结束（语音输入）'
-    case 'preparing': return '正在准备…首次使用请在系统弹窗里点「允许」'
+    case 'preparing': return '正在连接麦克风…就绪后会响一声提示音（首次使用需在系统弹窗里点「允许」）'
     case 'transcribing': return '正在识别…'
     default: return '语音输入：点一下开始录音'
   }
@@ -2085,7 +2095,7 @@ export function ComposerControls({ running, canSend, sendingNow, onSend, onStop,
 // value — so what is rendered and what is sent can never disagree. The <footer> around it
 // (and the status row that shares that footer) belongs to the caller.
 export function Composer({ api, running, cronRunning, onStop, onPageTurn, status }: { api: ComposerApi; running: boolean; cronRunning?: boolean; onStop: () => void; onPageTurn: (delta: number) => void; status?: ReactNode }) {
-  const { input, isEmpty, canSend, composerRef, composingRef, syncFromEditor, saveCurrentRange, syncAtRef, closeAt, at, setAt, acceptAt, cmdOpen, cmdMatches, cmdIdx, setCmdIdx, setCmdDismissed, cmdQuery, acceptCommand, commitOpen, commitItems, commitIdx, setCommitIdx, commitChoiceAt, toggleCommitChoice, dismissCommitPicker, pending, dropPending, editPending, clearPending, sendPendingNow, sendingNow, send, focusTranscript, inputStyle, startHeightDrag, onHeightKey, nudgeHeight, onPaste, pasteError, attachments, removeAttachment, voiceState, voiceAvailable, voiceNotice, slashHint, toggleVoice, inspected, setInspected, removeInspectedQuote } = api
+  const { input, isEmpty, canSend, composerRef, composingRef, syncFromEditor, saveCurrentRange, syncAtRef, closeAt, at, setAt, acceptAt, cmdOpen, cmdMatches, cmdIdx, setCmdIdx, setCmdDismissed, cmdQuery, acceptCommand, commitOpen, commitItems, commitIdx, setCommitIdx, commitChoiceAt, toggleCommitChoice, dismissCommitPicker, pending, dropPending, editPending, clearPending, sendPendingNow, sendingNow, send, focusTranscript, inputStyle, startHeightDrag, onHeightKey, nudgeHeight, onPaste, pasteError, attachments, removeAttachment, voiceState, voiceAvailable, voiceNotice, voiceLevel, slashHint, toggleVoice, inspected, setInspected, removeInspectedQuote } = api
   const [composing, setComposing] = useState(false)
 
   // 斜杠补全打开时把系统输入法切到英文（和终端面板同一套原生切换 `SetInputMethod`），
@@ -2098,9 +2108,15 @@ export function Composer({ api, running, cronRunning, onStop, onPageTurn, status
     void AgentService.SetInputMethod(cmdOpen ? 'en' : 'zh').catch(() => {})
   }, [cmdOpen])
 
-  // ONE line above the box, because a paste failure and a recording's complaint can never both be
-  // news at the same moment — and two stacked notices would push the conversation up twice.
+  // ONE line above the box: the voice status (preparing / recording / transcribing) or a paste
+  // failure or a recording's complaint or a slash hint — they are never news at the same moment,
+  // and two stacked lines would push the conversation up twice.
   const notice = pasteError ? `⚠ ${pasteError}` : voiceNotice ? voiceNotice : slashHint
+  const voiceStatusText =
+    voiceState === 'preparing' ? '正在连接麦克风…就绪后会响一声提示音'
+      : voiceState === 'recording' ? '正在录音，再点一下结束'
+        : voiceState === 'transcribing' ? '正在识别…'
+          : ''
   const voiceLabel = voiceButtonLabel(voiceState)
   const placeholder = running ? '正在运行…Enter 加入待发送' : '发送消息给 Tachi…（@ 文件，# 会话/节点）'
 
@@ -2118,7 +2134,17 @@ export function Composer({ api, running, cronRunning, onStop, onPageTurn, status
           aria-orientation="horizontal" aria-label="调整输入框高度" tabIndex={0}
           title="向上拖动加高输入框（↑ ↓ 也可以）"
           onPointerDown={startHeightDrag} onKeyDown={onHeightKey} />
-        {notice && <div className="paste-notice">{notice}</div>}
+        {voiceStatusText ? (
+          <div className={`voice-status${voiceState === 'recording' ? ' is-recording' : ''}`} role="status">
+            {voiceState === 'recording' && <span className="voice-status-dot" aria-hidden="true" />}
+            <span>{voiceStatusText}</span>
+            {voiceState === 'recording' && (
+              <span className="voice-level" aria-hidden="true">
+                <span className="voice-level-fill" style={{ width: `${Math.round(voiceLevel * 100)}%` }} />
+              </span>
+            )}
+          </div>
+        ) : notice && <div className="paste-notice">{notice}</div>}
         {cmdOpen && (
           <CommandPicker
             items={cmdMatches}

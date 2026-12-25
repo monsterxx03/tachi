@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -350,4 +351,125 @@ func TestVoiceToggleIsSilentWhileTranscribing(t *testing.T) {
 
 	close(f.gate)
 	waitVoiceState(t, d, voiceIdle)
+}
+
+// TestVoiceFirstUseDownloadsModelsBeforeOpeningMic：模型未就绪时，首次点击先触发后台下载
+// 而不打开麦克风；下载中重复点击不重复订阅；下载完成后下一次点击正常录音。
+func TestVoiceFirstUseDownloadsModelsBeforeOpeningMic(t *testing.T) {
+	f := &fakeVoice{samples: []int16{1, 2}, text: "测试"}
+	var ensureCalls int
+	var savedCb func(stt.DownloadProgress)
+	ready := false
+
+	e := f.engine()
+	e.ensureModels = func(cb func(stt.DownloadProgress)) bool {
+		ensureCalls++
+		if ready {
+			return true
+		}
+		savedCb = cb
+		cb(stt.DownloadProgress{Phase: stt.DownloadDownloading, Percent: 0})
+		return false
+	}
+	d := newTestApp()
+	d.voice.engine = &e
+
+	if err := d.toggleVoice(); err != nil {
+		t.Fatalf("首次触发下载不应报错: %v", err)
+	}
+	if ensureCalls != 1 {
+		t.Fatalf("ensureModels 调用 = %d, want 1", ensureCalls)
+	}
+	if starts, _ := f.counts(); starts != 0 {
+		t.Fatalf("模型未就绪时不应开麦，startCalls = %d", starts)
+	}
+	if got := d.voice.currentState(); got != "" && got != voiceIdle {
+		t.Fatalf("下载中按钮应保持空闲，得到 %q", got)
+	}
+
+	// 下载中再次点击：不重复调 ensureModels，也不开麦
+	if err := d.toggleVoice(); err != nil {
+		t.Fatalf("下载中再点不应报错: %v", err)
+	}
+	if ensureCalls != 1 {
+		t.Fatalf("下载中再点重复调用了 ensureModels: %d", ensureCalls)
+	}
+
+	// 模拟下载完成
+	ready = true
+	savedCb(stt.DownloadProgress{Phase: stt.DownloadReady, Percent: 100})
+
+	// 下载完成后，下一次点击正常开麦录音
+	if err := d.toggleVoice(); err != nil {
+		t.Fatalf("下载完成后开麦: %v", err)
+	}
+	if starts, _ := f.counts(); starts != 1 {
+		t.Fatalf("下载完成后应正常开麦，startCalls = %d", starts)
+	}
+	_ = d.finishVoice()
+	waitVoiceState(t, d, voiceIdle)
+}
+
+// TestVoiceChimesAndPumpsLevelOnlyWhileRecording 钉的是「就绪反馈」那条路：提示音只在
+// 麦克风真的开始收音（start 返回 nil）之后响，没响过就不算就绪；实时音量只在录音期间推，
+// 收尾（finishVoice）后那条 goroutine 必须停下来。
+func TestVoiceChimesAndPumpsLevelOnlyWhileRecording(t *testing.T) {
+	f := &fakeVoice{samples: []int16{1, 2}, text: "好了"}
+	e := f.engine()
+	chimes := 0
+	e.chime = func() { chimes++ }
+	var levelCalls atomic.Int32
+	e.level = func() float64 { levelCalls.Add(1); return 0.5 }
+	d := newTestApp()
+	d.voice.engine = &e
+
+	// 起不来的时候不能响提示音（否则用户会以为可以说话了）。
+	f.startErr = stt.ErrMicDenied
+	if err := d.startVoice(); err == nil {
+		t.Fatal("采集起不来，startVoice 却成功了")
+	}
+	if chimes != 0 {
+		t.Errorf("采集失败却响了 %d 次提示音, want 0", chimes)
+	}
+	f.mu.Lock()
+	f.startErr = nil
+	f.mu.Unlock()
+
+	if err := d.startVoice(); err != nil {
+		t.Fatalf("开始: %v", err)
+	}
+	if chimes != 1 {
+		t.Errorf("就绪提示音响了 %d 次, want 1", chimes)
+	}
+	// 音量那条 goroutine 在录音期间会推（至少一拍）。
+	deadline := time.Now().Add(time.Second)
+	for levelCalls.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if levelCalls.Load() == 0 {
+		t.Error("录音期间一次音量都没推")
+	}
+
+	if err := d.finishVoice(); err != nil {
+		t.Fatalf("收尾: %v", err)
+	}
+	waitVoiceState(t, d, voiceIdle)
+	// 收尾后必须停：等几拍，读数不再涨。
+	before := levelCalls.Load()
+	time.Sleep(4 * voiceLevelInterval)
+	if after := levelCalls.Load(); after != before {
+		t.Errorf("收尾后音量还在推: %d → %d", before, after)
+	}
+}
+
+func TestVoiceFailureText(t *testing.T) {
+	if got := voiceFailureText(stt.ErrModelsDownloading); !strings.Contains(got, "下载") {
+		t.Errorf("ErrModelsDownloading 提示 = %q", got)
+	}
+	if got := voiceFailureText(stt.ErrUnavailable); !strings.Contains(got, "不可用") {
+		t.Errorf("ErrUnavailable 提示 = %q", got)
+	}
+	if got := voiceFailureText(errors.New("boom")); !strings.Contains(got, "出错") {
+		t.Errorf("generic error 提示 = %q", got)
+	}
 }
