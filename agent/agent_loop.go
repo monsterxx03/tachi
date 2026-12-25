@@ -963,6 +963,7 @@ func (a *AIAgent) runLoop(
 		if newCtx, compacted := a.maybeAutoCompact(ctx, rs, in, &opts, ch); compacted {
 			// Compaction swaps the current session; carry the refreshed
 			// context (new session ID) forward into subsequent iterations.
+			rs.resetComputerFast()
 			ctx = newCtx
 			continue
 		}
@@ -987,11 +988,17 @@ func (a *AIAgent) runLoop(
 		// duration. Best-effort: failures are logged, never fatal.
 		requestStart := time.Now()
 
-		streamCh, err := in.Provider.CreateChatStream(ctx, rs.Messages, llmTools, opts)
+		callOpts, fastComputer := a.computerChatOptionsForCall(rs, in.Provider, opts)
+		if fastComputer {
+			a.Config.Logger.Info(ctx, "Agent: computer mode fast thinking step",
+				"iteration", rs.APICalls, "fastStep", rs.computerFastSteps, "thinking", requestThinking(callOpts))
+		}
+
+		streamCh, err := in.Provider.CreateChatStream(ctx, rs.Messages, llmTools, callOpts)
 		if err != nil {
 			// Request context + (near-zero) duration recorded now, since the
 			// call never produced a stream to await.
-			a.recordAPIRequest(ctx, rs, in.Provider, opts, llmTools, requestStart)
+			a.recordAPIRequest(ctx, rs, in.Provider, callOpts, llmTools, requestStart)
 			// A request the provider REJECTS fails here rather than mid-stream — a 400 arrives as
 			// an error from this call, before any stream exists. And "no stream was opened" is NOT
 			// "this turn produced nothing": from the second iteration on, the turn has already run
@@ -1015,7 +1022,7 @@ func (a *AIAgent) runLoop(
 		})
 		// The call's duration is now known — record the request (with start
 		// time + duration) once, on both success and stream error.
-		a.recordAPIRequest(ctx, rs, in.Provider, opts, llmTools, requestStart)
+		a.recordAPIRequest(ctx, rs, in.Provider, callOpts, llmTools, requestStart)
 		if err != nil {
 			exitReason := ExitReasonError
 			if ctx.Err() != nil {
@@ -1247,6 +1254,7 @@ func (a *AIAgent) executeAndAppendTools(
 	a.Config.Logger.Info(ctx, "Agent: executeToolCalls returned", "toolMsgCount", len(toolMsgs), "toolCallCount", len(acc.toolCalls))
 	rs.append(toolMsgs...)
 	rs.LengthRetries = 0
+	updateComputerFastState(rs, acc.toolCalls, toolMsgs)
 	return outcomeContinue
 }
 
@@ -1287,6 +1295,7 @@ func (a *AIAgent) applySteer(ctx context.Context, rs *RunState, params *runParam
 			msg.ContentParts = append(msg.ContentParts, images...)
 		}
 		rs.append(msg)
+		rs.resetComputerFast()
 		a.Config.Logger.Info(ctx, "Agent: steer: injected RoleSteer msg", "steerText", strutil.Truncate(steerInput.Text, 80))
 		if steerInput.Text != "" {
 			// The steer message is appended to rs.Messages, so it becomes the
@@ -1372,6 +1381,7 @@ func (a *AIAgent) handleLengthFinish(
 	ch chan<- AgentEvent,
 ) loopOutcome {
 	rs.LengthRetries++
+	rs.resetComputerFast()
 	a.Config.Logger.Info(ctx, "Agent: continuation", "text", acc.text.String(), "finishReason", acc.finishReason, "retry", rs.LengthRetries, "maxRetries", maxLengthContinueRetries)
 
 	a.recordAssistantTurn(rs, acc.text.String(), acc.usage, acc.thinkBlocks)

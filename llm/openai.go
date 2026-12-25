@@ -268,6 +268,9 @@ func (p *OpenAIProvider) CreateChat(ctx context.Context, messages []Message, too
 			req.ExtraBody = map[string]any{"thinking": map[string]string{"type": "disabled"}}
 		case opts.Thinking != nil && *opts.Thinking:
 			req.ExtraBody = map[string]any{"thinking": map[string]string{"type": "enabled"}}
+			if opts.ThinkingEffort != "" {
+				req.ReasoningEffort = opts.ThinkingEffort
+			}
 		case opts.ThinkingEffort != "":
 			req.ExtraBody = map[string]any{"thinking": map[string]string{"type": "enabled"}}
 			req.ReasoningEffort = opts.ThinkingEffort
@@ -352,6 +355,9 @@ func (p *OpenAIProvider) CreateChatStream(ctx context.Context, messages []Messag
 			req.ExtraBody = map[string]any{"thinking": map[string]string{"type": "disabled"}}
 		case opts.Thinking != nil && *opts.Thinking:
 			req.ExtraBody = map[string]any{"thinking": map[string]string{"type": "enabled"}}
+			if opts.ThinkingEffort != "" {
+				req.ReasoningEffort = opts.ThinkingEffort
+			}
 		case opts.ThinkingEffort != "":
 			req.ExtraBody = map[string]any{"thinking": map[string]string{"type": "enabled"}}
 			req.ReasoningEffort = opts.ThinkingEffort

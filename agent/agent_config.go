@@ -482,6 +482,17 @@ type RunState struct {
 	// repeated once per iteration, paid for at the tail of a growing prompt (the one
 	// place a prompt cache never helps). Only the run goroutine touches this.
 	injectedReminders map[string]string
+
+	// computerFastReady / computerFastSteps track per-turn fast-action thinking
+	// downgrade during desktop computer mode (computer_thinking.go). Only the run
+	// goroutine accesses them.
+	computerFastReady bool
+	computerFastSteps int
+}
+
+func (rs *RunState) resetComputerFast() {
+	rs.computerFastReady = false
+	rs.computerFastSteps = 0
 }
 
 // seedReminders records the pieces a turn's first injection carried. Called once per
