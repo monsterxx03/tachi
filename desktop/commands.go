@@ -958,12 +958,33 @@ func runStopAllCommand(c *commandRun) error {
 }
 
 func runDreamCommand(c *commandRun) error {
-	if strings.EqualFold(strings.TrimSpace(c.args), "status") {
+	args := strings.Fields(strings.TrimSpace(c.args))
+	if len(args) > 0 && strings.EqualFold(args[0], "status") {
 		c.ech <- agent.AgentEvent{
 			Type:      agent.AgentEventTextDelta,
 			TextDelta: c.desk.dreamStatusText(),
 		}
 		return nil
+	}
+	if len(args) > 0 && strings.EqualFold(args[0], "migrate") {
+		force := len(args) > 1 && (strings.EqualFold(args[1], "--force") || strings.EqualFold(args[1], "force"))
+		c.ech <- agent.AgentEvent{
+			Type:      agent.AgentEventTextDelta,
+			TextDelta: "开始清洗并迁移旧记忆（旧文件会整包备份至 legacy/）...\n",
+		}
+		results, err := c.desk.runDreamMigrate(c.ctx, force)
+		var b strings.Builder
+		if len(results) == 0 && err == nil {
+			b.WriteString("没有发现需要迁移的旧记忆。")
+		} else {
+			for _, r := range results {
+				b.WriteString("- " + r.Summary() + "\n")
+			}
+		}
+		if b.Len() > 0 {
+			c.ech <- agent.AgentEvent{Type: agent.AgentEventTextDelta, TextDelta: b.String()}
+		}
+		return err
 	}
 	if cfg := c.desk.config(); cfg == nil || !cfg.Dream.Enabled {
 		c.ech <- agent.AgentEvent{
@@ -983,7 +1004,7 @@ func runDreamCommand(c *commandRun) error {
 
 	c.ech <- agent.AgentEvent{
 		Type:      agent.AgentEventTextDelta,
-		TextDelta: "开始整理记忆：读取上次整理之后的新会话，合并进主题文件。完成后会通知你。",
+		TextDelta: "开始整理记忆：提炼新会话干货并精简名片与档案。完成后会通知你。",
 	}
 
 	started := time.Now()

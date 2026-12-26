@@ -367,9 +367,9 @@ func NewAIAgentWithConfig(ctx context.Context, cfg AgentConfig) (*AIAgent, *mcp.
 		}
 	}
 
-	// Resolve dedicated keyword provider (must be after configure, which creates a.Config.Memory)
+	// Wire Jev memory relevance matcher when Jev is configured.
 	if cfg.FullConfig != nil {
-		a.resolveKeywordProvider(cfg.FullConfig)
+		a.wireMemoryJevMatcher(cfg.FullConfig)
 	}
 
 	// Post-configure: SkipMemoryRecall must be set after configure
@@ -639,67 +639,89 @@ func (a *AIAgent) SetSessionManager(sm SessionManager) {
 	a.wireMemorySessionProvider(sm)
 }
 
-// wireMemorySessionProvider points the CURRENT topic backend's temporal-query fallback at sm.
-//
-// It is a method (rather than three lines inside SetSessionManager) because two callers need
-// it and they run at different times: SetSessionManager at construction, and ReloadMemory
-// after it has built a NEW backend — the wiring lives ON the backend object, so a rebuilt one
-// silently loses the fallback ("我们最近聊过什么"型查询退化成纯关键词) unless it is re-applied.
-// One shared helper is what keeps those two from drifting.
+// wireMemorySessionProvider points the current memory backend's past-chat
+// search at sm. Shared by SetSessionManager and ReloadMemory.
 func (a *AIAgent) wireMemorySessionProvider(sm SessionManager) {
 	if sm == nil || a.Config.Memory == nil {
 		return
 	}
-	tb, ok := a.Config.Memory.Backend.(*memory.TopicBackend)
-	if !ok || tb == nil {
+	lb, ok := a.Config.Memory.Backend.(*memory.LocalBackend)
+	if !ok || lb == nil {
 		return
 	}
-	tb.SetSessionProvider(&topicSessionProvider{manager: sm})
-	a.Config.Logger.Info(context.Background(), "Memory: session provider wired for topic backend")
+	lb.SetSessionSearcher(&localSessionSearcher{manager: sm})
+	a.Config.Logger.Info(context.Background(), "Memory: session searcher wired for local backend")
 }
 
-// topicSessionProvider adapts SessionManager to memory.SessionProvider,
-// allowing TopicBackend to fall back to recent session summaries when
-// keyword-based topic search yields no results (temporal queries).
-type topicSessionProvider struct {
+// wireMemoryJevMatcher attaches (or clears) the optional Jev relevance judge
+// on the current LocalBackend. Safe to call after settings saves.
+func (a *AIAgent) wireMemoryJevMatcher(cfg *config.Config) {
+	if a.Config.Memory == nil {
+		return
+	}
+	lb, ok := a.Config.Memory.Backend.(*memory.LocalBackend)
+	if !ok || lb == nil {
+		return
+	}
+	if cfg == nil || !cfg.Jev.Configured() {
+		lb.SetJevMatcher(nil)
+		return
+	}
+	judge := newJevJudge(cfg, a.Config.Logger)
+	if judge == nil {
+		lb.SetJevMatcher(nil)
+		return
+	}
+	lb.SetJevMatcher(memory.NewJevMatcher(judge, cfg, a.usageRecorder(), a.sessionID, cfg.Memory.Timeout, a.Config.Logger))
+}
+
+// RefreshMemoryJev refreshes the Jev relevance matcher on a live agent after
+// `jev.*` settings change.
+func (a *AIAgent) RefreshMemoryJev(cfg *config.Config) {
+	a.wireMemoryJevMatcher(cfg)
+}
+
+// localSessionSearcher adapts SessionManager to memory.SessionSearcher so
+// MemoryRecall(source="sessions") can search past conversation transcripts
+// without polluting long-term memory.
+type localSessionSearcher struct {
 	manager SessionManager
 }
 
-// recentUserMsgCount is how many recent user messages to include per session
-// in the temporal query fallback. Two messages gives enough context to answer
-// "what did we talk about recently" without being overly verbose.
-const recentUserMsgCount = 2
+const (
+	sessionSearchMaxSnippets = 3
+	sessionSearchSnippetLen  = 220
+)
 
-// maxMsgLength caps individual user messages in session summaries to keep
-// the total recall output bounded (200 chars is enough to convey topic).
-const maxMsgLength = 200
-
-func (p *topicSessionProvider) RecentSessions(ctx context.Context, limit int) ([]memory.RecentSession, error) {
+func (p *localSessionSearcher) SearchSessions(_ context.Context, query string, days int, limit int) ([]memory.SessionHit, error) {
 	sessions, err := p.manager.List()
 	if err != nil {
 		return nil, err
 	}
 
-	// "Recent" means recently USED, not recently created: a conversation
-	// started a month ago and continued this morning is the one the user
-	// remembers. List() sorts by CreatedAt, so re-sort here.
 	sort.SliceStable(sessions, func(i, j int) bool {
 		return sessions[i].UpdatedAt.After(sessions[j].UpdatedAt)
 	})
 
-	// Never offer the conversation being served — including its compaction
-	// siblings, which are the SAME conversation under another session id.
-	// Without this, a turn with no topic match injected the current session's
-	// own last messages as "memories from past sessions".
+	// Never return the conversation currently being served (including its
+	// compaction siblings).
 	currentID, currentConv := "", ""
 	if cur := p.manager.Current(); cur != nil {
 		currentID = cur.ID
 		currentConv = cur.LogicalConversationID()
 	}
 
-	result := make([]memory.RecentSession, 0, limit)
+	var cutoff time.Time
+	if days > 0 {
+		cutoff = time.Now().AddDate(0, 0, -days)
+	}
+
+	q := strings.ToLower(strings.TrimSpace(query))
+	terms := strings.Fields(q)
+
+	hits := make([]memory.SessionHit, 0, limit)
 	for _, s := range sessions {
-		if len(result) >= limit {
+		if len(hits) >= limit {
 			break
 		}
 		if s.ID == currentID {
@@ -708,26 +730,84 @@ func (p *topicSessionProvider) RecentSessions(ctx context.Context, limit int) ([
 		if currentConv != "" && s.LogicalConversationID() == currentConv {
 			continue
 		}
-		msgs, err := p.manager.LoadSessionMessages(s.ID)
-		recent := []string{}
-		if err == nil {
-			// Collect last N user messages in reverse order (most recent first).
-			for j := len(msgs) - 1; j >= 0 && len(recent) < recentUserMsgCount; j-- {
-				if msgs[j].Type == session.MessageTypeUser {
-					text := strutil.TruncateFitted(msgs[j].Content, maxMsgLength)
-					recent = append(recent, text)
+		if !cutoff.IsZero() && s.UpdatedAt.Before(cutoff) {
+			continue
+		}
+
+		msgs, loadErr := p.manager.LoadSessionMessages(s.ID)
+		if q == "" {
+			// Empty query: list recent conversations with their last 2 user messages.
+			var snips []string
+			if loadErr == nil {
+				for j := len(msgs) - 1; j >= 0 && len(snips) < 2; j-- {
+					if msgs[j].Type == session.MessageTypeUser && strings.TrimSpace(msgs[j].Content) != "" {
+						snips = append(snips, strutil.TruncateFitted(msgs[j].Content, sessionSearchSnippetLen))
+					}
+				}
+			}
+			hits = append(hits, memory.SessionHit{
+				SessionID: s.ID,
+				Title:     s.Title,
+				UpdatedAt: s.UpdatedAt,
+				Snippets:  snips,
+			})
+			continue
+		}
+
+		// Keyword query: match title or message contents.
+		titleMatched := matchesQueryTerms(strings.ToLower(s.Title), q, terms)
+		var snips []string
+		if loadErr == nil {
+			for j := len(msgs) - 1; j >= 0 && len(snips) < sessionSearchMaxSnippets; j-- {
+				if msgs[j].Type != session.MessageTypeUser && msgs[j].Type != session.MessageTypeAssistant {
+					continue
+				}
+				body := strings.TrimSpace(msgs[j].Content)
+				if body == "" {
+					continue
+				}
+				if matchesQueryTerms(strings.ToLower(body), q, terms) {
+					prefix := "User: "
+					if msgs[j].Type == session.MessageTypeAssistant {
+						prefix = "Assistant: "
+					}
+					snips = append(snips, prefix+strutil.TruncateFitted(body, sessionSearchSnippetLen))
 				}
 			}
 		}
-		result = append(result, memory.RecentSession{
-			ID:             s.ID,
-			Title:          s.Title,
-			RecentMessages: recent,
-			CreatedAt:      s.CreatedAt,
-			UpdatedAt:      s.UpdatedAt,
+		if !titleMatched && len(snips) == 0 {
+			continue
+		}
+		if len(snips) == 0 && loadErr == nil {
+			for j := len(msgs) - 1; j >= 0 && len(snips) < 2; j-- {
+				if msgs[j].Type == session.MessageTypeUser && strings.TrimSpace(msgs[j].Content) != "" {
+					snips = append(snips, "User: "+strutil.TruncateFitted(msgs[j].Content, sessionSearchSnippetLen))
+				}
+			}
+		}
+		hits = append(hits, memory.SessionHit{
+			SessionID: s.ID,
+			Title:     s.Title,
+			UpdatedAt: s.UpdatedAt,
+			Snippets:  snips,
 		})
 	}
-	return result, nil
+	return hits, nil
+}
+
+func matchesQueryTerms(lowerText, fullQuery string, terms []string) bool {
+	if strings.Contains(lowerText, fullQuery) {
+		return true
+	}
+	if len(terms) <= 1 {
+		return false
+	}
+	for _, t := range terms {
+		if !strings.Contains(lowerText, t) {
+			return false
+		}
+	}
+	return true
 }
 
 // SetContextWindow sets the model's context window size for token-warning reminders.

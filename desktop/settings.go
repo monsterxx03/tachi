@@ -390,9 +390,10 @@ var settingsTable = []settingApply{
 		Key:      "jev",
 		Category: catModel,
 		Mode:     applyPush,
-		Apply: func(d *desktopApp, _ *config.Config) error {
+		Apply: func(d *desktopApp, cfg *config.Config) error {
 			return pushError("Jev", d.applyToLiveAgents(func(a *agent.AIAgent) error {
 				a.RefreshMCPSearch()
+				a.RefreshMemoryJev(cfg)
 				return nil
 			}))
 		},
@@ -805,7 +806,6 @@ var settingChoices = map[string]func(*config.Config) []string{
 	"run_provider":            providerNames,
 	"subagent.provider":       providerNames,
 	"review.provider":         providerNames,
-	"memory.keyword_provider": providerNames,
 	"dream.provider":          providerNames,
 	"providers.*.type":        providerTypes,
 	"badge.transport":         badgeTransports,

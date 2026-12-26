@@ -46,6 +46,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "tailnet" {
 		os.Exit(runTailnetStatusCLI(os.Args[2:]))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "dream" {
+		os.Exit(runDreamCLI(os.Args[2:]))
+	}
 
 	// One host per base directory — see host_lock.go. Taken before the config is read, so a second
 	// launch leaves no listener, no scheduler and no stray state behind: it says why and exits.

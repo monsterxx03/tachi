@@ -8,40 +8,43 @@ import (
 	"github.com/monsterxx03/tachi/pkg/strutil"
 )
 
-// RecordMemory implements tools.MemoryRecorder. It persists an explicit
-// LLM-initiated memory to the backend's inbox (the only live write path —
-// bulk memory production is the Dream pipeline's job, writing topic files
-// offline).
-//
-// tags land in the entry's 关键词 line (recall scores that line) and scope picks
-// the domain: a user preference recorded while working in a project must not
-// become invisible in every other project.
-//
-// Returns an error if memory is not configured or no session is active.
-func (a *AIAgent) RecordMemory(ctx context.Context, content string, tags []string, scope string) error {
-	if a.Config.Memory == nil {
-		return fmt.Errorf("memory backend not configured")
-	}
-	if a.Config.SessionManager == nil {
-		return fmt.Errorf("session manager not configured")
-	}
-	sess := a.Config.SessionManager.Current()
-	if sess == nil {
-		return fmt.Errorf("no active session")
-	}
-	storeScope, err := memory.ParseStoreScope(scope)
-	if err != nil {
-		return err
+// MutateMemory implements tools.MemoryRecorder. It immediately applies an add,
+// update, or delete to profile.md or memories.json under the domain lock and
+// marks the reminder dirty so the updated profile/catalog takes effect on the
+// next turn.
+func (a *AIAgent) MutateMemory(ctx context.Context, req memory.MutateRequest) (*memory.MutateResult, error) {
+	if a.Config.Memory == nil || a.Config.Memory.Backend == nil {
+		return nil, fmt.Errorf("memory backend not configured")
 	}
 
-	storeCtx, cancel := context.WithTimeout(ctx, a.Config.FullConfig.Memory.Timeout)
+	if a.Config.SessionManager != nil {
+		if sess := a.Config.SessionManager.Current(); sess != nil && req.Source == "" {
+			req.Source = "session:" + sess.ID
+		}
+	}
+
+	timeout := a.Config.FullConfig.Memory.Timeout
+	if timeout <= 0 {
+		timeout = memory.DomainLockTimeout
+	}
+	opCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	if err := a.Config.Memory.Backend.Store(storeCtx, content, tags, storeScope); err != nil {
-		a.Config.Logger.Error(ctx, "RecordMemory: store failed", err)
-		return err
+	res, err := a.Config.Memory.Backend.Mutate(opCtx, req)
+	if err != nil {
+		a.Config.Logger.Error(ctx, "RecordMemory: mutate failed", err)
+		return nil, err
 	}
-	a.Config.Logger.Info(ctx, "RecordMemory: stored",
-		"content", strutil.Truncate(content, 60), "tags", fmt.Sprintf("%v", tags), "scope", scope)
-	return nil
+
+	if a.memoryReminder != nil {
+		a.memoryReminder.MarkDirty(a.sessionID())
+	}
+
+	a.Config.Logger.Info(ctx, "RecordMemory: mutated",
+		"action", string(res.Action),
+		"target", string(res.Target),
+		"domain", res.Domain,
+		"id", res.ID,
+		"content", strutil.Truncate(req.Content, 60))
+	return res, nil
 }

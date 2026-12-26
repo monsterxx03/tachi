@@ -99,7 +99,6 @@ func (c *Config) ExpandProviderAliases() {
 		}
 		adv.JudgeModel = resolve(adv.JudgeModel)
 	}
-	c.Memory.KeywordProvider = resolve(c.Memory.KeywordProvider)
 	c.DeepResearch.QueryGeneratorProvider = resolve(c.DeepResearch.QueryGeneratorProvider)
 	c.Dream.Provider = resolve(c.Dream.Provider)
 }

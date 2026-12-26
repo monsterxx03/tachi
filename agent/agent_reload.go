@@ -140,21 +140,16 @@ func (a *AIAgent) memoryReminderFor(register bool) *systemreminder.MemoryRecallR
 	if a.memoryReminder != nil {
 		return a.memoryReminder
 	}
-	a.memoryReminder = &systemreminder.MemoryRecallReminder{
-		CanGrep: func(ctx context.Context) bool {
-			return toolViewFrom(ctx).admits(tools.ToolNameGrep)
-		},
-	}
+	a.memoryReminder = &systemreminder.MemoryRecallReminder{}
 	if register && a.Config.ReminderCollector != nil {
 		a.Config.ReminderCollector.AddReminder(a.memoryReminder)
 	}
 	return a.memoryReminder
 }
 
-// initMemoryBackend builds the memory backend from cfg and wires the keyword extractor into it.
+// initMemoryBackend builds the memory backend from cfg.
 // Shared by configure() and ReloadMemory.
 func (a *AIAgent) initMemoryBackend(ctx context.Context, memCfg config.MemoryConfig) error {
-	// BaseDir is runtime-only (yaml:"-") — inject the state base dir here.
 	memCfg.BaseDir = config.BaseDir()
 	backend, err := memory.New(memCfg.Type, memCfg, a.Config.Logger)
 	if err != nil {
@@ -162,17 +157,6 @@ func (a *AIAgent) initMemoryBackend(ctx context.Context, memCfg config.MemoryCon
 	}
 	a.Config.Memory = &MemoryState{Backend: backend}
 	a.Config.Logger.Info(ctx, "Memory: using backend", "type", memCfg.Type)
-
-	// Wire keyword extractor for topic backend. Requires a stateless LLM provider —
-	// skip when nil (e.g. `tachi tools`) or when the main backend is an external ACP
-	// agent (a dedicated memory.keyword_provider, if configured, is wired separately
-	// by resolveKeywordProvider).
-	if tb, ok := backend.(*memory.TopicBackend); ok && a.Provider() != nil && !a.IsACP() {
-		ext := NewLLMKeywordExtractor(a.Provider(), a.Model(), keywordExtractionBudget(memCfg), a.Config.Logger)
-		ext.SetSessionIDResolver(a.sessionID)
-		tb.SetKeywordExtractor(ext)
-		a.Config.Logger.Info(ctx, "Memory: keyword extractor wired for topic backend")
-	}
 	return nil
 }
 
@@ -181,7 +165,11 @@ func (a *AIAgent) initMemoryBackend(ctx context.Context, memCfg config.MemoryCon
 func (a *AIAgent) registerMemoryTools() {
 	if a.Config.Memory != nil && a.Config.Memory.Backend != nil {
 		a.RegisterTool(tools.NewRecordMemoryTool(a))
-		a.RegisterTool(tools.NewMemoryRecallTool(a.Config.Memory.Backend))
+		a.RegisterTool(tools.NewMemoryRecallTool(a.Config.Memory.Backend, func(_ context.Context, ids []string) {
+			if a.memoryReminder != nil {
+				a.memoryReminder.MarkShown(a.sessionID(), ids)
+			}
+		}))
 		return
 	}
 	a.UnregisterTool(tools.ToolNameRecordMemory)
@@ -189,23 +177,10 @@ func (a *AIAgent) registerMemoryTools() {
 }
 
 // ReloadMemory swaps the memory backend for the one cfg describes.
-//
-// The order matters: the old backend is unhooked FIRST (its tools unregistered, the reminder
-// pointed at nil), because a backend that is being replaced must not answer one more recall —
-// and because initMemoryBackend can fail, in which case the agent is left with memory off
-// rather than with a half-installed pair.
-//
-// A rebuilt backend is not the same object as a constructed one: two things are attached to
-// it by callers that run AFTER configure (the dedicated keyword provider, and the topic
-// backend's session fallback) and one flag lives only in memory, so all three are re-applied
-// below. Dropping them is a silent degradation — the settings page promises `memory.*` is hot.
 func (a *AIAgent) ReloadMemory(ctx context.Context, cfg *config.Config) error {
 	if cfg == nil {
 		return errors.New("ReloadMemory: no config")
 	}
-	// SkipRecall is the one part of MemoryState that is NOT derived from config: `tachi run`
-	// sets it, and the loop reads it per turn (agent_loop.go). A reload must not quietly turn
-	// recall back on.
 	skipRecall := a.Config.Memory != nil && a.Config.Memory.SkipRecall
 	a.Config.Memory = nil
 	a.registerMemoryTools()
@@ -218,15 +193,13 @@ func (a *AIAgent) ReloadMemory(ctx context.Context, cfg *config.Config) error {
 	if err := a.initMemoryBackend(ctx, cfg.Memory); err != nil {
 		return err
 	}
-	// The three re-attachments, in one place so neither can be forgotten alone: the runtime
-	// flag, the dedicated keyword provider, and the session fallback (see the method comment).
 	a.Config.Memory.SkipRecall = skipRecall
-	a.resolveKeywordProvider(cfg)
+	a.wireMemoryJevMatcher(cfg)
 	a.wireMemorySessionProvider(a.Config.SessionManager)
 	a.registerMemoryTools()
 	limit := cfg.Memory.RecallLimit
 	if limit <= 0 {
-		limit = 5
+		limit = memory.DefaultAutoRecallLimit
 	}
 	r := a.memoryReminderFor(true)
 	r.SetPolicy(limit, cfg.Memory.Timeout)

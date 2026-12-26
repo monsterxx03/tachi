@@ -524,7 +524,7 @@ func TestDescribeLeafMarksCredentialLeaves(t *testing.T) {
 	plain := []string{
 		"providers.0.name",
 		"providers.0.base_url",
-		"memory.keyword_provider",
+		"dream.provider",
 		"web_search.providers.0.base_url",
 		"web_fetch.providers.0.type",
 		"web.addr",

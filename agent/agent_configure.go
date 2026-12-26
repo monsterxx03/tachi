@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"errors"
 	"os"
 	"time"
 
@@ -13,7 +12,6 @@ import (
 	"github.com/monsterxx03/tachi/agent/tools"
 	"github.com/monsterxx03/tachi/browser"
 	"github.com/monsterxx03/tachi/config"
-	"github.com/monsterxx03/tachi/llm"
 )
 
 // deferredToolProviderAdapter adapts mcp.DeferredPool to the
@@ -586,7 +584,7 @@ func (a *AIAgent) buildReminderCollectorFrom(sysCfg SystemReminderConfig) {
 	if a.Config.Memory != nil {
 		limit := sysCfg.MemoryRecallLimit
 		if limit <= 0 {
-			limit = 5
+			limit = memory.DefaultAutoRecallLimit
 		}
 		r := a.memoryReminderFor(false)
 		r.SetPolicy(limit, sysCfg.MemoryRecallTimeout)
@@ -603,45 +601,4 @@ func (a *AIAgent) buildReminderCollectorFrom(sysCfg SystemReminderConfig) {
 func (a *AIAgent) gitReminderEnabled() bool {
 	cfg := a.Config.FullConfig
 	return cfg == nil || cfg.SystemReminder.GitReminder == nil || *cfg.SystemReminder.GitReminder
-}
-
-// resolveKeywordProvider resolves the configured KeywordProvider from config
-// and wires it into the TopicBackend's keyword extractor. This must be called
-// AFTER configure() creates the memory backend.
-//
-// It is safe to call when memory is not configured or when no topic backend
-// is in use — it checks a.Config.Memory before doing anything.
-func (a *AIAgent) resolveKeywordProvider(cfg *config.Config) {
-	if a.Config.Memory == nil || a.Provider() == nil {
-		return
-	}
-	tb, ok := a.Config.Memory.Backend.(*memory.TopicBackend)
-	if !ok {
-		return
-	}
-
-	kpName := cfg.Memory.KeywordProvider
-	if kpName == "" {
-		return // no dedicated keyword provider configured; main provider is already set
-	}
-
-	resolved, err := llm.BuildProvider(cfg, kpName)
-	if errors.Is(err, llm.ErrProviderNotFound) {
-		a.Config.Logger.Info(context.Background(), "Memory: keyword_provider not found, falling back to main provider", "provider", kpName)
-		return
-	}
-	if err != nil {
-		a.Config.Logger.Error(context.Background(), "Memory: failed to resolve keyword provider, falling back to main provider", err, "provider", kpName)
-		return
-	}
-
-	// Wrap the dedicated provider for usage billing (main provider is
-	// already wrapped at construction), and anchor extraction to the
-	// current session. The row's provider name comes from the provider
-	// itself (BuildProvider-resolved).
-	sp := wrapForUsage(resolved.Provider, a.usageRecorder(), cfg)
-	ext := NewLLMKeywordExtractor(sp, resolved.Model, keywordExtractionBudget(cfg.Memory), a.Config.Logger)
-	ext.SetSessionIDResolver(a.sessionID)
-	tb.SetKeywordExtractor(ext)
-	a.Config.Logger.Info(context.Background(), "Memory: keyword extractor re-wired with dedicated provider", "provider", kpName, "type", resolved.Type, "model", resolved.Model)
 }

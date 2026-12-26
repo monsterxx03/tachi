@@ -270,15 +270,25 @@ func TestComputerModeToolViewHidesBrowserAndBash(t *testing.T) {
 
 type stubReminderMemory struct{}
 
-func (stubReminderMemory) Store(context.Context, string, []string, memory.StoreScope) error {
-	return nil
+func (stubReminderMemory) ProfileAndCatalog(context.Context) (*memory.ProfileAndCatalog, error) {
+	return &memory.ProfileAndCatalog{GlobalProfile: []string{"remembered coding rule"}, Fingerprint: "cm-fp"}, nil
 }
 
-func (stubReminderMemory) Recall(context.Context, string, int) ([]memory.Entry, error) {
-	return []memory.Entry{{ID: "fact-cm", Content: "remembered coding rule", Timestamp: time.Now().Unix()}}, nil
+func (stubReminderMemory) AutoMatch(context.Context, string, map[string]struct{}, int) ([]memory.Entry, error) {
+	return []memory.Entry{{ID: "#g1", Domain: memory.DomainGlobal, Title: "Rule", Content: "remembered coding rule", Timestamp: time.Now().Unix()}}, nil
 }
 
-func (stubReminderMemory) ReinforceFacts(context.Context, []string) error { return nil }
+func (stubReminderMemory) GetByIDs(context.Context, []string) ([]memory.Entry, error) { return nil, nil }
+func (stubReminderMemory) SearchArchive(context.Context, string, int) ([]memory.Entry, error) {
+	return nil, nil
+}
+func (stubReminderMemory) SearchSessions(context.Context, string, int, int) ([]memory.SessionHit, error) {
+	return nil, nil
+}
+func (stubReminderMemory) Mutate(context.Context, memory.MutateRequest) (*memory.MutateResult, error) {
+	return &memory.MutateResult{}, nil
+}
+func (stubReminderMemory) RecordHits(context.Context, []string) error { return nil }
 
 type stubReminderTerminals struct{}
 
@@ -389,8 +399,8 @@ func TestComputerModeSuppressesIncompatibleRemindersAndDefersFirstMessage(t *tes
 		"Bash(wait_name",
 		"Pprof debug server",
 		"Repo Rules",
+		"User profile",
 		"remembered coding rule",
-		"using the Grep tool",
 	}
 	if hasGit {
 		wantList = append(wantList, "Git branch: main")

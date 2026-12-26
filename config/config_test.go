@@ -882,7 +882,6 @@ func TestExpandProviderAliases(t *testing.T) {
 				JudgeModel: "fast",
 			},
 		},
-		Memory:       MemoryConfig{KeywordProvider: "fast"},
 		DeepResearch: DeepResearchConfig{QueryGeneratorProvider: "main_provider"},
 		Dream:        DreamConfig{Provider: "fast"},
 		Providers: []ProviderConfig{
@@ -907,7 +906,6 @@ func TestExpandProviderAliases(t *testing.T) {
 		assert.Equal(t, []string{"deepseek-v4-pro", "deepseek-v4-flash"}, adv.Models)
 		assert.Equal(t, "deepseek-v4-pro", adv.JudgeModel)
 	}
-	assert.Equal(t, "deepseek-v4-pro", cfg.Memory.KeywordProvider)
 	assert.Equal(t, "deepseek-v4-flash", cfg.DeepResearch.QueryGeneratorProvider)
 	assert.Equal(t, "deepseek-v4-pro", cfg.Dream.Provider)
 	// The map is preserved — ProviderConfig and runtime inputs still need it.

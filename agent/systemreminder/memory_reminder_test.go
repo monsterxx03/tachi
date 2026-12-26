@@ -2,6 +2,7 @@ package systemreminder
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -10,30 +11,56 @@ import (
 	"github.com/monsterxx03/tachi/agent/wdctx"
 )
 
-// stubMemoryBackend is a memory.Backend that returns one entry, so Generate exercises the
-// whole path (recall → reinforce → render) without any storage.
-type stubMemoryBackend struct{}
-
-func (stubMemoryBackend) Store(context.Context, string, []string, memory.StoreScope) error {
-	return nil
+type stubMemoryBackend struct {
+	pc      *memory.ProfileAndCatalog
+	entries []memory.Entry
 }
 
-func (stubMemoryBackend) Recall(context.Context, string, int) ([]memory.Entry, error) {
-	return []memory.Entry{{ID: "fact-1", Content: "a remembered thing", Timestamp: time.Now().Unix()}}, nil
+func (s stubMemoryBackend) ProfileAndCatalog(context.Context) (*memory.ProfileAndCatalog, error) {
+	if s.pc != nil {
+		return s.pc, nil
+	}
+	return &memory.ProfileAndCatalog{
+		GlobalProfile: []string{"Keep answers short"},
+		ProjectCatalog: []memory.CatalogItem{
+			{ID: "#p1", Domain: memory.DomainProject, Title: "Keep desktop webview", UpdatedAt: time.Now()},
+		},
+		Fingerprint: "fp-1",
+	}, nil
 }
 
-func (stubMemoryBackend) ReinforceFacts(context.Context, []string) error { return nil }
+func (s stubMemoryBackend) AutoMatch(_ context.Context, _ string, exclude map[string]struct{}, _ int) ([]memory.Entry, error) {
+	entries := s.entries
+	if entries == nil {
+		entries = []memory.Entry{{ID: "#p1", Domain: memory.DomainProject, Title: "Keep desktop webview", Content: "Stay on webview.", Timestamp: time.Now().Unix()}}
+	}
+	var out []memory.Entry
+	for _, e := range entries {
+		if _, skip := exclude[memory.NormalizeID(e.ID)]; !skip {
+			out = append(out, e)
+		}
+	}
+	return out, nil
+}
 
-// TestMemoryRecallReminder_SwapBackendIsSafeUnderConcurrentGenerate is the race the reload
-// path creates: the settings goroutine swaps what the reminder points at (memory.* saved)
-// while the turn goroutine generates. A torn interface read — or a Generate that mixed a new
-// backend with the old policy — is what the lock exists to prevent; run this with -race.
+func (stubMemoryBackend) GetByIDs(context.Context, []string) ([]memory.Entry, error) { return nil, nil }
+func (stubMemoryBackend) SearchArchive(context.Context, string, int) ([]memory.Entry, error) {
+	return nil, nil
+}
+func (stubMemoryBackend) SearchSessions(context.Context, string, int, int) ([]memory.SessionHit, error) {
+	return nil, nil
+}
+func (stubMemoryBackend) Mutate(context.Context, memory.MutateRequest) (*memory.MutateResult, error) {
+	return &memory.MutateResult{}, nil
+}
+func (stubMemoryBackend) RecordHits(context.Context, []string) error { return nil }
+
 func TestMemoryRecallReminder_SwapBackendIsSafeUnderConcurrentGenerate(t *testing.T) {
 	r := &MemoryRecallReminder{}
-	r.SetPolicy(5, 0)
+	r.SetPolicy(2, 0)
 	r.SetBackend(stubMemoryBackend{})
 
-	rctx := Context{CurrentPrompt: "what did we talk about?"}
+	rctx := Context{CurrentPrompt: "what did we talk about?", SessionID: "s1"}
 	const rounds = 300
 
 	var wg sync.WaitGroup
@@ -42,7 +69,7 @@ func TestMemoryRecallReminder_SwapBackendIsSafeUnderConcurrentGenerate(t *testin
 		defer wg.Done()
 		for i := range rounds {
 			if i%2 == 0 {
-				r.SetBackend(nil) // memory turned off mid-conversation
+				r.SetBackend(nil)
 				continue
 			}
 			r.SetPolicy(i, time.Millisecond)
@@ -51,21 +78,46 @@ func TestMemoryRecallReminder_SwapBackendIsSafeUnderConcurrentGenerate(t *testin
 	}()
 
 	for range rounds {
-		// nil and non-nil backends alternate, so both the early return and the full
-		// path are exercised against the concurrent writes.
 		_ = r.Generate(t.Context(), rctx)
 	}
 	wg.Wait()
 
-	// The reminder must still be usable, and the policy it reports must be the last one set.
 	r.SetBackend(stubMemoryBackend{})
+	r.MarkDirty("s1")
 	if got := r.Generate(t.Context(), rctx); len(got) == 0 {
-		t.Error("no output after the concurrent swaps — the reminder is unusable")
+		t.Error("no output after concurrent swaps — reminder is unusable")
 	}
 }
 
-// TestMemoryRecallReminder_BackendAccessorAndPolicy pins the small read/set API the reload
-// path relies on (ReloadMemory sets both; the reminder reports what is in effect).
+func TestMemoryRecallReminder_ProfileOnceAndDedupAutoHits(t *testing.T) {
+	r := &MemoryRecallReminder{}
+	r.SetPolicy(2, 2*time.Second)
+	r.SetBackend(stubMemoryBackend{})
+
+	rctx := Context{CurrentPrompt: "check webview", SessionID: "sess-a"}
+
+	// First turn: emits both Leg 1 (profile + catalog) and Leg 2 (#p1).
+	first := strings.Join(r.Generate(t.Context(), rctx), "\n")
+	if !strings.Contains(first, "Keep answers short") || !strings.Contains(first, "#p1 Keep desktop webview") {
+		t.Fatalf("first turn missing Leg 1 profile/catalog:\n%s", first)
+	}
+	if !strings.Contains(first, "Matched memories for this message") {
+		t.Fatalf("first turn missing Leg 2 auto-match:\n%s", first)
+	}
+
+	// Second turn with same fingerprint and #p1 already shown: emits NOTHING!
+	if second := r.Generate(t.Context(), rctx); len(second) != 0 {
+		t.Fatalf("second turn should emit nothing when fingerprint unchanged and #p1 already shown, got:\n%v", second)
+	}
+
+	// After MarkDirty (e.g. live RecordMemory edit), Leg 1 re-emits.
+	r.MarkDirty("sess-a")
+	third := strings.Join(r.Generate(t.Context(), rctx), "\n")
+	if !strings.Contains(third, "Keep answers short") {
+		t.Fatalf("expected Leg 1 re-emit after MarkDirty, got:\n%s", third)
+	}
+}
+
 func TestMemoryRecallReminder_BackendAccessorAndPolicy(t *testing.T) {
 	r := &MemoryRecallReminder{}
 	if r.Backend() != nil {
@@ -76,51 +128,58 @@ func TestMemoryRecallReminder_BackendAccessorAndPolicy(t *testing.T) {
 	if r.Backend() == nil {
 		t.Error("SetBackend did not take")
 	}
-	r.SetPolicy(3, 2*time.Second)
-	if _, limit, timeout := r.snapshot(); limit != 3 || timeout != 2*time.Second {
-		t.Errorf("snapshot() = (%d, %v), want (3, 2s)", limit, timeout)
+	r.SetPolicy(2, 2*time.Second)
+	if _, limit, timeout := r.snapshot(); limit != 2 || timeout != 2*time.Second {
+		t.Errorf("snapshot() = (%d, %v), want (2, 2s)", limit, timeout)
 	}
 }
 
-// recordingMemoryBackend is a memory.Backend that records the working directory the ctx
-// it was called with carries, so a test can assert what Generate handed it.
 type recordingMemoryBackend struct {
-	mu      sync.Mutex
-	recallW string
-	hadDir  bool
-	reinfW  string
+	mu       sync.Mutex
+	profileW string
+	autoW    string
+	hadDir   bool
+	hitW     string
 }
 
-func (b *recordingMemoryBackend) Store(context.Context, string, []string, memory.StoreScope) error {
+func (b *recordingMemoryBackend) ProfileAndCatalog(ctx context.Context) (*memory.ProfileAndCatalog, error) {
+	b.mu.Lock()
+	b.profileW, b.hadDir = wdctx.MaybeDir(ctx)
+	b.mu.Unlock()
+	return &memory.ProfileAndCatalog{GlobalProfile: []string{"Rule"}, Fingerprint: "fp"}, nil
+}
+
+func (b *recordingMemoryBackend) AutoMatch(ctx context.Context, _ string, _ map[string]struct{}, _ int) ([]memory.Entry, error) {
+	b.mu.Lock()
+	b.autoW, _ = wdctx.MaybeDir(ctx)
+	b.mu.Unlock()
+	return []memory.Entry{{ID: "#p1", Domain: memory.DomainProject, Title: "Build", Content: "Use make build", Timestamp: time.Now().Unix()}}, nil
+}
+
+func (b *recordingMemoryBackend) GetByIDs(context.Context, []string) ([]memory.Entry, error) {
+	return nil, nil
+}
+func (b *recordingMemoryBackend) SearchArchive(context.Context, string, int) ([]memory.Entry, error) {
+	return nil, nil
+}
+func (b *recordingMemoryBackend) SearchSessions(context.Context, string, int, int) ([]memory.SessionHit, error) {
+	return nil, nil
+}
+func (b *recordingMemoryBackend) Mutate(context.Context, memory.MutateRequest) (*memory.MutateResult, error) {
+	return &memory.MutateResult{}, nil
+}
+func (b *recordingMemoryBackend) RecordHits(ctx context.Context, _ []string) error {
+	b.mu.Lock()
+	b.hitW, _ = wdctx.MaybeDir(ctx)
+	b.mu.Unlock()
 	return nil
 }
 
-func (b *recordingMemoryBackend) Recall(ctx context.Context, _ string, _ int) ([]memory.Entry, error) {
-	b.mu.Lock()
-	b.recallW, b.hadDir = wdctx.MaybeDir(ctx)
-	b.mu.Unlock()
-	return []memory.Entry{{ID: "fact-1", Content: "a remembered thing", Timestamp: time.Now().Unix()}}, nil
-}
-
-func (b *recordingMemoryBackend) ReinforceFacts(ctx context.Context, _ []string) error {
-	b.mu.Lock()
-	b.reinfW, _ = wdctx.MaybeDir(ctx)
-	b.mu.Unlock()
-	return nil
-}
-
-// TestMemoryRecallReminder_KeepsTurnWorkingDir pins the ctx recall runs under.
-//
-// The project memory domain is resolved from the working directory the ctx carries
-// (memory.TopicBackend.projectRootFor), so a detached context — context.Background() —
-// silently hides every project fact: the process cwd fallback is "/" for a
-// Finder-launched desktop, and project memory stops being recalled (and reinforced)
-// on every turn. This test fails if Generate ever drops the turn's ctx again.
 func TestMemoryRecallReminder_KeepsTurnWorkingDir(t *testing.T) {
 	work := t.TempDir()
 	b := &recordingMemoryBackend{}
 	r := &MemoryRecallReminder{}
-	r.SetPolicy(5, 2*time.Second)
+	r.SetPolicy(2, 2*time.Second)
 	r.SetBackend(b)
 
 	lines := r.Generate(wdctx.WithDir(t.Context(), work), Context{CurrentPrompt: "what did we decide about the build?"})
@@ -128,10 +187,10 @@ func TestMemoryRecallReminder_KeepsTurnWorkingDir(t *testing.T) {
 		t.Fatal("no output — recall did not run")
 	}
 
-	if !b.hadDir || b.recallW != work {
-		t.Errorf("Recall ctx working dir = (%q, %v), want %q — the turn's ctx was dropped", b.recallW, b.hadDir, work)
+	if !b.hadDir || b.profileW != work || b.autoW != work {
+		t.Errorf("ctx working dir = (profile=%q, auto=%q, had=%v), want %q", b.profileW, b.autoW, b.hadDir, work)
 	}
-	if b.reinfW != work {
-		t.Errorf("ReinforceFacts ctx working dir = %q, want %q — reinforcement would land in the wrong domain", b.reinfW, work)
+	if b.hitW != work {
+		t.Errorf("RecordHits ctx working dir = %q, want %q", b.hitW, work)
 	}
 }

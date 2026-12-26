@@ -1,159 +1,336 @@
-// Package memory provides a session memory system for Tachi.
-// The TopicBackend uses local Markdown topic files searched via ripgrep,
-// produced offline by the AutoDream system.
+// Package memory provides a single-machine, black-box memory layer for Tachi.
+//
+// Each memory domain — global (~/.tachi/memory) and project (<git root>/.tachi/memory) —
+// holds four things:
+//   - profile.md:    short always-on preferences/rules injected at conversation start
+//   - memories.json: compact durable archive (ID, title, bilingual triggers, content, hit stats)
+//   - state.json:    background consolidation watermarks and legacy migration status
+//   - legacy/:       read-only backup of pre-redesign topic/inbox files after migration
 package memory
 
 import (
 	"context"
-	"crypto/sha256"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/monsterxx03/tachi/config"
+	"github.com/monsterxx03/tachi/pkg/fileutil"
 	"github.com/monsterxx03/tachi/pkg/logger"
 )
 
-// DreamStateFile is the filename for dream state persistence in each memory domain.
-const DreamStateFile = "last_dream.json"
-
-// InboxFile is where direct writes (the MemoryRecord tool) land, and
-// InboxProcessingFile is where a RUNNING dream moves it (see dream/inbox.go).
-//
-// The name lives here because recall searches both: while a dream is running
-// the memories it is consolidating must not disappear from recall.
+// New-layout filenames inside a memory domain directory.
 const (
-	InboxFile           = "inbox.md"
-	InboxProcessingFile = "inbox.processing.md"
+	ProfileFile = "profile.md"
+	ArchiveFile = "memories.json"
+	StateFile   = "state.json"
+	LockFile    = "memory.lock"
+	LegacyDir   = "legacy"
+
+	// Legacy filenames recognized during detection and backup migration.
+	LegacyIndexFile      = "index.md"
+	LegacyDreamStateFile = "last_dream.json"
+	LegacyTopicsDir      = "topics"
+	InboxFile            = "inbox.md"
+	InboxProcessingFile  = "inbox.processing.md"
 )
 
-// Entry is a memory record exchanged between backends and the agent.
-type Entry struct {
-	ID        string   // unique identifier (the decay-state key for topic facts)
-	SessionID string   // source session ID
-	Summary   string   // one-line summary
-	Tags      []string // keyword tags
-	Content   string   // detailed content
-	Timestamp int64    // unix timestamp
-	Score     float64  // relevance score from backend recall
-}
+// Domain prefixes and operational bounds.
+const (
+	DomainGlobal  = "global"
+	DomainProject = "project"
 
-// FactState tracks decay information for a single fact in a topic file.
-// Used by both the Dream orchestrator (scanning topics) and TopicBackend
-// (applying decay multipliers during recall + reinforcing on hit).
-type FactState struct {
-	ID             string    `json:"id"`
-	TopicFile      string    `json:"topic_file"`
-	Decay          float64   `json:"decay"`
-	Reinforcements int       `json:"reinforcements"`
-	LastReinforced time.Time `json:"last_reinforced"`
-	CreatedAt      time.Time `json:"created_at"`
-	Superseded     bool      `json:"superseded"`
-}
+	IDPrefixGlobal  = "#g"
+	IDPrefixProject = "#p"
 
-// FactID generates the stable fact identifier used for decay tracking.
-// Format: "topic:<filename>:<sha256_hex8>"
-//
-// The hash covers the fact's IDENTITY, which the heading is preferred for (see
-// factIdentity): the whole text would make every clarification the dream writes
-// a brand-new fact, resetting how often it was recalled and how old it is —
-// exactly the two numbers the decay system exists to track.
-func FactID(topicFile, content string) string {
-	h := sha256.Sum256([]byte(factIdentity(content)))
-	return fmt.Sprintf("topic:%s:%x", topicFile, h[:4])
-}
+	MaxProfileItems        = 20
+	MaxCatalogEntries      = 50
+	DefaultAutoRecallLimit = 2
+	DefaultSearchLimit     = 5
+	MaxSearchLimit         = 20
+	MaxContentRunes        = 1000
+	DomainLockTimeout      = 5 * time.Second
+	ArchiveSchemaVersion   = 1
+)
 
-// factIdentity is what a fact is "the same as" across dream rewrites: its
-// entry heading when it has one, and the whole block otherwise (inbox entries
-// have a "## <timestamp>" heading, which is also a stable identity).
-//
-// Two blocks in one file sharing a heading would share a decay state; the dream
-// prompt forbids duplicate facts, and a shared state is a milder failure than
-// every rewrite being treated as new.
-func factIdentity(block string) string {
-	// Prefer "## " by HEADING LEVEL, not position: the first block of every
-	// topic file also carries the file's own "# <title>", and the entry's
-	// heading is what identifies the fact (mirrors extractTitle).
-	for _, prefix := range []string{"## ", "# "} {
-		for line := range strings.SplitSeq(block, "\n") {
-			if trimmed := strings.TrimSpace(line); strings.HasPrefix(trimmed, prefix) {
-				return trimmed
-			}
-		}
-	}
-	return block
-}
-
-// StoreScope selects which memory domain a direct write lands in.
-//
-// The domain is the difference between a fact that follows the user
-// ("prefers terse answers") and one that only makes sense in one repository
-// ("deploy runs make deploy"). Before scope existed every write landed in the
-// project domain whenever the process happened to be inside a git repository,
-// so a preference learned in project A was invisible in project B.
+// StoreScope selects which memory domain a write targets.
 type StoreScope string
 
 const (
-	// ScopeAuto keeps the old behaviour: project when a project domain exists,
-	// global otherwise. Correct for "facts about what we are working on".
-	ScopeAuto StoreScope = ""
-	// ScopeGlobal applies in every project and outside one.
-	ScopeGlobal StoreScope = "global"
-	// ScopeProject is knowledge about one repository. It falls back to global
-	// when there is no project domain — a misplaced memory can still be found;
-	// a dropped one cannot.
+	ScopeAuto    StoreScope = ""
+	ScopeGlobal  StoreScope = "global"
 	ScopeProject StoreScope = "project"
 )
 
-// ParseStoreScope validates a scope from the tool layer ("" = auto).
+// ParseStoreScope validates a scope parameter ("" = automatic).
 func ParseStoreScope(s string) (StoreScope, error) {
-	switch StoreScope(s) {
+	switch StoreScope(strings.ToLower(strings.TrimSpace(s))) {
 	case ScopeAuto, ScopeGlobal, ScopeProject:
-		return StoreScope(s), nil
+		return StoreScope(strings.ToLower(strings.TrimSpace(s))), nil
 	default:
 		return "", fmt.Errorf("unknown memory scope %q (want global, project, or empty)", s)
 	}
 }
 
-// Backend is the abstract interface for memory storage.
-//
-// Memory has two paths: recall (MemoryRecall tool + system reminders) and
-// direct writes (MemoryRecord tool). Turn/compact/session-scoped ingestion
-// used to go through Store as well, but with TopicBackend the production of
-// memory is asynchronous (the Dream pipeline writes topic files offline),
-// so Store now carries direct writes only.
-type Backend interface {
-	// Store appends a direct memory entry (from the MemoryRecord tool) to the
-	// backend's inbox. Tags are written into the entry's 关键词 line so recall
-	// can match them; scope selects the domain.
-	Store(ctx context.Context, content string, tags []string, scope StoreScope) error
+// TargetKind chooses between the always-on profile and the on-demand archive.
+type TargetKind string
 
-	// Recall searches relevant memories by query. Called on every user message.
-	// limit controls max returned entries.
-	Recall(ctx context.Context, query string, limit int) ([]Entry, error)
+const (
+	TargetProfile TargetKind = "profile"
+	TargetArchive TargetKind = "archive"
+)
 
-	// ReinforceFacts strengthens the decay state of the facts a recall
-	// returned — each one gets its reinforcement counter incremented, its
-	// last_reinforced timestamp updated, and its decay reset to 1.0.
-	//
-	// BATCHED because one recall returns up to five entries, and the state file
-	// is a whole JSON document: a per-entry call rewrote it five times on the
-	// user's critical path. Implementations ignore ids they do not know
-	// (session fallback entries are not facts).
-	//
-	// Only TopicBackend implements this.
-	ReinforceFacts(ctx context.Context, entryIDs []string) error
+// ParseTargetKind validates a target parameter (empty defaults to archive).
+func ParseTargetKind(s string) (TargetKind, error) {
+	switch TargetKind(strings.ToLower(strings.TrimSpace(s))) {
+	case "", TargetArchive:
+		return TargetArchive, nil
+	case TargetProfile:
+		return TargetProfile, nil
+	default:
+		return "", fmt.Errorf("unknown memory target %q (want profile or archive)", s)
+	}
 }
 
-// New creates a backend by type. Only "topic" is supported.
-func New(backendType string, cfg config.MemoryConfig, logger *logger.Logger) (Backend, error) {
-	if cfg.Timeout <= 0 {
-		cfg.Timeout = 10 * time.Second
+// MutationAction is the verb for live writes and dream consolidation ops.
+type MutationAction string
+
+const (
+	ActionAdd    MutationAction = "add"
+	ActionUpdate MutationAction = "update"
+	ActionDelete MutationAction = "delete"
+)
+
+// ParseMutationAction validates an action parameter (empty defaults to add).
+func ParseMutationAction(s string) (MutationAction, error) {
+	switch MutationAction(strings.ToLower(strings.TrimSpace(s))) {
+	case "", ActionAdd:
+		return ActionAdd, nil
+	case ActionUpdate:
+		return ActionUpdate, nil
+	case ActionDelete:
+		return ActionDelete, nil
+	default:
+		return "", fmt.Errorf("unknown memory action %q (want add, update, or delete)", s)
 	}
-	switch backendType {
-	case "topic":
-		return NewTopicBackend(cfg, logger)
+}
+
+// MemoryRecord is one durable entry inside memories.json.
+type MemoryRecord struct {
+	ID        string    `json:"id"`
+	Title     string    `json:"title"`
+	Content   string    `json:"content"`
+	Triggers  []string  `json:"triggers,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+	LastHitAt time.Time `json:"last_hit_at,omitempty"`
+	HitCount  int       `json:"hit_count,omitempty"`
+	Source    string    `json:"source,omitempty"`
+}
+
+// ArchiveData is the on-disk JSON schema of memories.json.
+type ArchiveData struct {
+	Version int            `json:"version"`
+	NextID  int            `json:"next_id"`
+	Records []MemoryRecord `json:"records"`
+}
+
+// DomainState is the on-disk JSON schema of state.json.
+// It unifies migration status, profile conflict-detection timestamp, and
+// Dream consolidation watermarks in one file per domain.
+type DomainState struct {
+	Migrated          bool                 `json:"migrated,omitempty"`
+	MigratedAt        time.Time            `json:"migrated_at,omitempty"`
+	MigrationSummary  string               `json:"migration_summary,omitempty"`
+	ProfileUpdatedAt  time.Time            `json:"profile_updated_at,omitempty"`
+	LastDreamAt       time.Time            `json:"last_dream_at,omitempty"`
+	SessionsDreamed   int                  `json:"sessions_dreamed,omitempty"`
+	LastAdded         int                  `json:"last_added,omitempty"`
+	LastUpdated       int                  `json:"last_updated,omitempty"`
+	LastDeleted       int                  `json:"last_deleted,omitempty"`
+	Errors            []string             `json:"errors,omitempty"`
+	SessionWatermarks map[string]time.Time `json:"session_watermarks,omitempty"`
+	Backlog           bool                 `json:"backlog,omitempty"`
+}
+
+// CatalogItem is one line in the thin archive directory shown to the LLM.
+type CatalogItem struct {
+	ID        string
+	Domain    string
+	Title     string
+	UpdatedAt time.Time
+}
+
+// ProfileAndCatalog is the first-leg snapshot injected at conversation start
+// (and refreshed only when fingerprint changes).
+type ProfileAndCatalog struct {
+	GlobalProfile  []string
+	ProjectProfile []string
+	GlobalCatalog  []CatalogItem
+	ProjectCatalog []CatalogItem
+	OverflowCount  int
+	Fingerprint    string
+}
+
+// Entry is a recalled memory item returned to reminders or tools.
+type Entry struct {
+	ID        string
+	Domain    string
+	Title     string
+	Content   string
+	Triggers  []string
+	Timestamp int64
+	Score     float64
+	MatchedBy string // "trigger", "jev", "id", "search"
+}
+
+// SessionHit is a matching past conversation snippet returned by past-chat lookup.
+type SessionHit struct {
+	SessionID string
+	Title     string
+	UpdatedAt time.Time
+	Snippets  []string
+}
+
+// SessionSearcher searches past conversation transcripts (excluding the current
+// conversation and its compaction siblings).
+type SessionSearcher interface {
+	SearchSessions(ctx context.Context, query string, days int, limit int) ([]SessionHit, error)
+}
+
+// MutateRequest describes an immediate add/update/delete from the RecordMemory tool.
+type MutateRequest struct {
+	Action   MutationAction
+	Target   TargetKind
+	Scope    StoreScope
+	ID       string
+	Match    string // substring or exact line to locate a profile item on update/delete
+	Title    string
+	Content  string
+	Triggers []string
+	Source   string
+}
+
+// MutateResult reports what Mutate persisted.
+type MutateResult struct {
+	Action  MutationAction `json:"action"`
+	Target  TargetKind     `json:"target"`
+	Domain  string         `json:"domain"`
+	ID      string         `json:"id,omitempty"`
+	Message string         `json:"message"`
+}
+
+// Op is one atomic change applied under the domain lock (used by both live
+// Mutate and background Dream/Migration).
+type Op struct {
+	Action   MutationAction `json:"action"`
+	Target   TargetKind     `json:"target"`
+	ID       string         `json:"id,omitempty"`
+	Match    string         `json:"match,omitempty"`
+	Title    string         `json:"title,omitempty"`
+	Content  string         `json:"content,omitempty"`
+	Triggers []string       `json:"triggers,omitempty"`
+	Source   string         `json:"source,omitempty"`
+}
+
+// ApplySummary reports how many ops were applied or skipped due to fresher live edits.
+type ApplySummary struct {
+	Added           int
+	Updated         int
+	Deleted         int
+	SkippedConflict int
+	LastID          string
+}
+
+// Backend is the memory interface consumed by the reminder, tools, and agent.
+type Backend interface {
+	// ProfileAndCatalog returns the always-on profile bullets and thin archive directory.
+	ProfileAndCatalog(ctx context.Context) (*ProfileAndCatalog, error)
+
+	// AutoMatch performs second-leg fast matching against archive entries for the
+	// user's message, skipping IDs already shown in this conversation.
+	AutoMatch(ctx context.Context, query string, excludeIDs map[string]struct{}, limit int) ([]Entry, error)
+
+	// GetByIDs fetches full archive entries by ID (e.g. "#p1", "#g2").
+	GetByIDs(ctx context.Context, ids []string) ([]Entry, error)
+
+	// SearchArchive searches the full archive (global + project) by query.
+	SearchArchive(ctx context.Context, query string, limit int) ([]Entry, error)
+
+	// SearchSessions searches past conversations (separated from long-term memory).
+	SearchSessions(ctx context.Context, query string, days int, limit int) ([]SessionHit, error)
+
+	// Mutate immediately adds, updates, or deletes a profile item or archive record.
+	Mutate(ctx context.Context, req MutateRequest) (*MutateResult, error)
+
+	// RecordHits increments hit counts and last-hit timestamps in one batched lock write.
+	RecordHits(ctx context.Context, ids []string) error
+}
+
+// New constructs a LocalBackend. Both "local" and legacy "topic" map to it so
+// existing config.yaml files keep working without edits.
+func New(backendType string, cfg config.MemoryConfig, l *logger.Logger) (*LocalBackend, error) {
+	switch strings.ToLower(strings.TrimSpace(backendType)) {
+	case "local", "topic":
+		return NewLocalBackend(cfg, l)
 	default:
 		return nil, fmt.Errorf("unknown memory backend: %s", backendType)
 	}
+}
+
+// FindGitRoot walks upward from dir to find the enclosing git repository root.
+// Pure Go (does not fork git).
+func FindGitRoot(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return ""
+	}
+	for {
+		if fileutil.Exists(filepath.Join(abs, ".git")) {
+			return abs
+		}
+		parent := filepath.Dir(abs)
+		if parent == abs {
+			return ""
+		}
+		abs = parent
+	}
+}
+
+// ProjectMemoryDir returns "<git root>/.tachi/memory" for workDir, or "" when
+// workDir is empty or outside any git repository.
+func ProjectMemoryDir(workDir string) string {
+	root := FindGitRoot(workDir)
+	if root == "" {
+		return ""
+	}
+	return filepath.Join(root, ".tachi", "memory")
+}
+
+// SplitByHR splits legacy Markdown topic files on standalone "---" lines.
+// Retained for legacy migration.
+func SplitByHR(content string) []string {
+	lines := strings.Split(content, "\n")
+	var blocks []string
+	var cur []string
+	flush := func() {
+		s := strings.TrimSpace(strings.Join(cur, "\n"))
+		if s != "" {
+			blocks = append(blocks, s)
+		}
+		cur = cur[:0]
+	}
+	for _, line := range lines {
+		if strings.TrimSpace(line) == "---" {
+			flush()
+			continue
+		}
+		cur = append(cur, line)
+	}
+	flush()
+	return blocks
 }

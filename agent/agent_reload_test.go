@@ -160,8 +160,8 @@ func TestReloadMemorySwapsBackendAndReminder(t *testing.T) {
 	a.SetSessionManager(newTestSessionManager(t, "anthropic"))
 
 	cfg := &config.Config{}
-	cfg.Memory.Type = "topic"
-	cfg.Memory.DecayHalfLifeDays = 7
+	cfg.Memory.Type = "local"
+	cfg.Memory.PruneStaleDays = 60
 	require.NoError(t, a.ReloadMemory(ctx, cfg))
 	require.NotNil(t, a.Config.Memory)
 	require.NotNil(t, a.Config.Memory.Backend)
@@ -174,15 +174,16 @@ func TestReloadMemorySwapsBackendAndReminder(t *testing.T) {
 	if a.memoryReminder.Backend() == nil {
 		t.Error("the reminder was not pointed at the new backend")
 	}
-	if tb, ok := a.Config.Memory.Backend.(*memory.TopicBackend); !ok {
-		t.Fatalf("backend is %T, want *memory.TopicBackend", a.Config.Memory.Backend)
-	} else if !tb.SessionProviderWired() {
-		t.Error("the rebuilt backend lost its session provider: temporal queries would degrade silently")
+	if lb, ok := a.Config.Memory.Backend.(*memory.LocalBackend); !ok {
+		t.Fatalf("backend is %T, want *memory.LocalBackend", a.Config.Memory.Backend)
+	} else if !lb.SessionSearcherWired() {
+		t.Error("the rebuilt backend lost its session searcher: past-chat lookup would degrade silently")
 	}
 	first := a.Config.Memory.Backend
 
-	// A different backend type replaces the first one, and the reminder follows it.
-	cfg.Memory.DecayHalfLifeDays = 30
+	// Legacy "topic" alias also constructs a fresh LocalBackend.
+	cfg.Memory.Type = "topic"
+	cfg.Memory.PruneStaleDays = 30
 	require.NoError(t, a.ReloadMemory(ctx, cfg))
 	if a.Config.Memory.Backend == first {
 		t.Error("the backend was not rebuilt")
@@ -191,7 +192,7 @@ func TestReloadMemorySwapsBackendAndReminder(t *testing.T) {
 	// SkipRecall is not derived from config — it belongs to the process (`tachi run` sets it)
 	// and the loop reads it per turn, so a reload must carry it over rather than reset it.
 	a.Config.Memory.SkipRecall = true
-	cfg.Memory.DecayHalfLifeDays = 1
+	cfg.Memory.PruneStaleDays = 10
 	require.NoError(t, a.ReloadMemory(ctx, cfg))
 	assert.True(t, a.Config.Memory.SkipRecall, "a reload turned recall back on for a run that had suppressed it")
 

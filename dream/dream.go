@@ -1,16 +1,15 @@
-// Package dream implements AutoDream — the background memory consolidation
-// system that periodically reviews session history and distills knowledge
-// into topic files.
+// Package dream implements background memory consolidation and automatic legacy
+// memory migration for Tachi's redesigned single-machine memory layer.
 //
-// The package is designed to be invoked from any execution context (channel
-// mode SystemScheduler, CLI command, TUI hook, etc.). It owns the gate logic,
-// lock management, session grouping, and state persistence — but delegates
-// the actual LLM sub-agent execution to a caller-provided RunFunc.
+// Compared to the legacy file-rewriting sub-agent, the redesigned Dream is a
+// lightweight janitor: it reads the current profile + archive + new incremental
+// conversation turns, produces structured add/update/delete operations, and
+// applies them atomically under each domain's flock with conflict protection
+// so live user edits always win.
 package dream
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -19,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/monsterxx03/tachi/agent/memory"
@@ -30,59 +30,43 @@ import (
 	"github.com/monsterxx03/tachi/session"
 )
 
-// MaxConcurrentDreams limits parallel dream sub-agents across all domains.
+// MaxConcurrentDreams limits parallel dream runs across domains.
 const MaxConcurrentDreams = 3
 
-// DefaultMaxSessionsPerRun is the batch size when none is configured. Small on
-// purpose: each session contributes up to MaxSummaryChars of conversation, and
-// a prompt that overflows is a wasted run, not a partial one.
+// DefaultMaxSessionsPerRun bounds how many sessions one dream pass reads.
 const DefaultMaxSessionsPerRun = 8
 
-// State records the last successful dream execution for a memory domain.
+// State mirrors the dream-owned subset of memory.DomainState (stored in state.json).
 type State struct {
-	LastDreamAt     time.Time                    `json:"last_dream_at"`
-	SessionsDreamed int                          `json:"sessions_dreamed"`
-	TopicsCreated   int                          `json:"topics_created"`
-	FactsAdded      int                          `json:"facts_added"`
-	FactsSuperseded int                          `json:"facts_superseded"`
-	FactsPruned     int                          `json:"facts_pruned"`
-	Errors          []string                     `json:"errors,omitempty"`
-	FactStates      map[string]*memory.FactState `json:"fact_states,omitempty"`
-
-	// SessionWatermarks records, per session, how far a dream has read. It is
-	// what lets ONE run take a bounded batch without skipping the rest: the
-	// old single LastDreamAt could only move forward, so a run that could not
-	// fit every active session (a months-long backlog, or a long outage) would
-	// either overflow the prompt or mark the unprocessed sessions done forever.
-	//
-	// A missing entry falls back to LastDreamAt, which is exactly the old
-	// behaviour for state written before this field existed.
+	LastDreamAt       time.Time            `json:"last_dream_at"`
+	SessionsDreamed   int                  `json:"sessions_dreamed"`
+	Added             int                  `json:"last_added"`
+	Updated           int                  `json:"last_updated"`
+	Deleted           int                  `json:"last_deleted"`
+	Errors            []string             `json:"errors,omitempty"`
 	SessionWatermarks map[string]time.Time `json:"session_watermarks,omitempty"`
-
-	// Backlog is true when the last run hit the per-run session cap and left
-	// active sessions behind. The cooldown gate ignores it as long as it is
-	// set, so a backlog drains at the caller's tick rate instead of at
-	// min_interval.
-	Backlog bool `json:"backlog,omitempty"`
+	Backlog           bool                 `json:"backlog,omitempty"`
+	Migrated          bool                 `json:"migrated,omitempty"`
+	MigratedAt        time.Time            `json:"migrated_at,omitempty"`
+	MigrationSummary  string               `json:"migration_summary,omitempty"`
 }
 
-// Status provides a snapshot of the orchestrator's current dream execution state.
+// Status provides a snapshot of the orchestrator's active dream runs.
 type Status struct {
-	Running int            // number of domains currently being dreamed
-	Domains []DomainStatus // state per domain (in progress + completed)
+	Running int
+	Domains []DomainStatus
 }
 
 // DomainStatus describes the dream state for a single memory domain.
 type DomainStatus struct {
-	Domain      string    // "project" or "global"
-	Root        string    // git root or ""
-	InProgress  bool      // currently being dreamed
-	StartedAt   time.Time // when current run started (zero if not in progress)
-	ActiveCount int       // number of sessions being processed
-	LastState   State     // last completed dream state (from last_dream.json)
+	Domain      string
+	Root        string
+	InProgress  bool
+	StartedAt   time.Time
+	ActiveCount int
+	LastState   State
 }
 
-// inFlightInfo tracks a domain that is currently being dreamed.
 type inFlightInfo struct {
 	startedAt   time.Time
 	domain      string
@@ -93,55 +77,29 @@ type inFlightInfo struct {
 
 // SessionGroup groups sessions by their memory domain (project or global).
 type SessionGroup struct {
-	Domain     string             // "global" or "project"
-	Root       string             // git root or ""
-	MemoryRoot string             // memory directory path
-	Sessions   []*session.Session // all sessions belonging to this domain
+	Domain     string // "global" or "project"
+	Root       string // git root or ""
+	MemoryRoot string // memory directory path
+	Sessions   []*session.Session
 }
 
 // Plan holds a validated group ready for dream execution.
 type Plan struct {
-	Group          SessionGroup       // domain metadata (Root, MemoryRoot, etc.)
-	ActiveSessions []*session.Session // sessions with activity since last dream (capped)
+	Group          SessionGroup
+	ActiveSessions []*session.Session
 	LastState      State
-	// Backlog says this plan left active sessions behind because the per-run
-	// cap was hit. It is written into the saved State so the NEXT run skips the
-	// cooldown and continues draining.
-	Backlog bool
+	Backlog        bool
 }
 
-// RunFunc is the callback invoked for each domain that passes the gates.
-// Implementations should run the dream sub-agent pipeline (Orient → Gather →
-// Consolidate → Prune) and return the resulting State to persist.
-//
-// Plan.ActiveSessions contains only sessions with new content since the last
-// dream — the sub-agent should focus on these.
-//
-// The memoryRoot is guaranteed to exist (EnsureMemoryDir is called before).
+// RunFunc executes consolidation for one qualifying domain plan.
 type RunFunc func(ctx context.Context, plan Plan) (State, error)
 
-// Config holds runtime parameters for dream execution.
+// Config holds runtime parameters for dream orchestration.
 type Config struct {
-	Logger        *logger.Logger
-	MaxConcurrent int // max parallel dream sub-agents (0 → use default)
-
-	// MaxSessionsPerRun caps how many sessions one sub-agent is asked to read
-	// (0 → DefaultMaxSessionsPerRun). One prompt has to hold them all: an
-	// unbounded run over a backlog produces a request no model accepts, and a
-	// failed run advances nothing. What is left over keeps its watermark and
-	// goes into the next batch.
+	Logger            *logger.Logger
+	MaxConcurrent     int
 	MaxSessionsPerRun int
-
-	// MinInterval is the least time that must have passed since a domain's last
-	// successful dream before it is dreamed again (0 → no cooldown).
-	//
-	// It exists for TIMER-DRIVEN entry points — the desktop checks every half hour
-	// while the app happens to be open. Gate 1 alone (new activity since last
-	// dream) would let every tick consolidate the handful of messages typed since
-	// the previous check, turning a background job into an LLM call per tick. An
-	// hourly-or-daily cron entry does not need it: its schedule already IS the
-	// interval.
-	MinInterval time.Duration
+	MinInterval       time.Duration
 }
 
 // Orchestrator coordinates dream execution across memory domains.
@@ -155,6 +113,9 @@ type Orchestrator struct {
 // NewOrchestrator creates a dream Orchestrator.
 func NewOrchestrator(cfg Config) *Orchestrator {
 	l := cfg.Logger
+	if l == nil {
+		l = logger.Default()
+	}
 	return &Orchestrator{
 		cfg:        cfg,
 		logger:     l.With("source", "dream"),
@@ -162,9 +123,7 @@ func NewOrchestrator(cfg Config) *Orchestrator {
 	}
 }
 
-// Status returns a snapshot of the orchestrator's current execution state.
-// It includes both in-progress domains and their last completed state from disk.
-// The returned domains are sorted by (domain, root) for deterministic output.
+// Status returns a snapshot of in-progress domains and their last saved state.
 func (o *Orchestrator) Status() Status {
 	o.mu.RLock()
 	defer o.mu.RUnlock()
@@ -180,49 +139,54 @@ func (o *Orchestrator) Status() Status {
 			LastState:   LoadState(info.memoryRoot),
 		})
 	}
-
 	sort.Slice(domains, func(i, j int) bool {
 		return domains[i].Domain+":"+domains[i].Root <
 			domains[j].Domain+":"+domains[j].Root
 	})
-
-	return Status{
-		Running: len(domains),
-		Domains: domains,
-	}
+	return Status{Running: len(domains), Domains: domains}
 }
 
-// domainKey returns a unique key for a SessionGroup used for inProgress tracking.
 func (o *Orchestrator) domainKey(g SessionGroup) string {
-	if g.Domain == "global" {
-		return "global"
+	if g.Domain == memory.DomainGlobal {
+		return memory.DomainGlobal
 	}
-	return "project:" + g.Root
+	return memory.DomainProject + ":" + g.Root
 }
 
-// Run is the main entry point. It lists sessions, groups by domain, checks
-// gates, and invokes runFn for each qualifying domain.
-//
-// It reports how many domains were actually dreamed (0 = every domain was
-// skipped by a gate). Callers that only care about the error ignore it; the
-// desktop's manual trigger shows it, because "nothing ran" and "ran, but there
-// was no new material" are different answers to a person who just asked.
+// Run groups sessions by domain, enforces cooldown/activity/lock gates, and runs
+// runFn on each qualifying domain. Returns the number of domains processed.
 func (o *Orchestrator) Run(ctx context.Context, sessions []*session.Session, runFn RunFunc) (int, error) {
-	// Filter sessions marked as skip_dream.
 	sessions = FilterSkippedSessions(sessions)
-
-	// Group by memory domain (project vs global).
 	groups := GroupSessionsByDomain(sessions)
 
-	// Check gates for each domain and build execution plans.
+	// Ensure the global domain is checked for pending legacy migration even
+	// when every session in the store was started inside a git repository.
+	globalDir := filepath.Join(config.BaseDir(), "memory")
+	if memory.NeedsMigration(globalDir) {
+		hasGlobal := false
+		for _, g := range groups {
+			if g.Domain == memory.DomainGlobal {
+				hasGlobal = true
+				break
+			}
+		}
+		if !hasGlobal {
+			groups = append(groups, SessionGroup{
+				Domain:     memory.DomainGlobal,
+				MemoryRoot: globalDir,
+			})
+		}
+	}
+
 	var plans []Plan
 	for _, g := range groups {
 		lastState := LoadState(g.MemoryRoot)
 
-		// Gate 2: minimum interval since this domain's last dream (timer-driven
-		// entry points only). Checked before Gate 1's session scan because it is
-		// two fields — a tick that lands inside the cooldown must not do work.
-		if o.cfg.MinInterval > 0 && !lastState.Backlog && !lastState.LastDreamAt.IsZero() &&
+		// If the domain still has unmigrated legacy files, bypass cooldown and
+		// activity gates so automatic migration runs on the next tick.
+		needsMigrate := memory.NeedsMigration(g.MemoryRoot)
+
+		if !needsMigrate && o.cfg.MinInterval > 0 && !lastState.Backlog && !lastState.LastDreamAt.IsZero() &&
 			time.Since(lastState.LastDreamAt) < o.cfg.MinInterval {
 			o.logger.Info(ctx, "skipped — dreamed more recently than min interval",
 				"domain", g.Domain, "root", g.Root,
@@ -230,16 +194,13 @@ func (o *Orchestrator) Run(ctx context.Context, sessions []*session.Session, run
 			continue
 		}
 
-		// Gate 3: at least one session with activity since its own watermark.
 		active := ActiveSessions(lastState, g.Sessions)
-		if len(active) == 0 {
+		if !needsMigrate && len(active) == 0 {
 			o.logger.Info(ctx, "skipped — no sessions with activity since last dream",
 				"domain", g.Domain, "root", g.Root)
 			continue
 		}
 
-		// Newest activity first: recent conversations are what recall needs
-		// most, and the batch cap must not spend itself on months-old ones.
 		sort.SliceStable(active, func(i, j int) bool {
 			return active[i].UpdatedAt.After(active[j].UpdatedAt)
 		})
@@ -251,7 +212,6 @@ func (o *Orchestrator) Run(ctx context.Context, sessions []*session.Session, run
 				"domain", g.Domain, "root", g.Root, "cap", maxSessions)
 		}
 
-		// Gate 4: acquire domain lock (no concurrent dream on same domain).
 		if !AcquireLock(g.MemoryRoot) {
 			o.logger.Info(ctx, "skipped — lock held by another process", "domain", g.Domain, "root", g.Root)
 			continue
@@ -268,7 +228,6 @@ func (o *Orchestrator) Run(ctx context.Context, sessions []*session.Session, run
 	return len(plans), o.executePlans(ctx, plans, runFn)
 }
 
-// executePlans runs dream sub-agents for each plan, limited by concurrency.
 func (o *Orchestrator) executePlans(ctx context.Context, plans []Plan, runFn RunFunc) error {
 	maxConcurrent := o.cfg.MaxConcurrent
 	if maxConcurrent <= 0 {
@@ -277,11 +236,9 @@ func (o *Orchestrator) executePlans(ctx context.Context, plans []Plan, runFn Run
 	sem := syncx.NewSemaphore(maxConcurrent)
 	var wg sync.WaitGroup
 
-	// Register all domains as in-progress before starting any of them.
 	o.mu.Lock()
 	for _, p := range plans {
-		key := o.domainKey(p.Group)
-		o.inProgress[key] = &inFlightInfo{
+		o.inProgress[o.domainKey(p.Group)] = &inFlightInfo{
 			startedAt:   time.Now(),
 			domain:      p.Group.Domain,
 			root:        p.Group.Root,
@@ -293,8 +250,6 @@ func (o *Orchestrator) executePlans(ctx context.Context, plans []Plan, runFn Run
 
 	for _, plan := range plans {
 		if err := sem.Acquire(ctx); err != nil {
-			// Context canceled while waiting for a slot — let the running
-			// sub-agents finish before returning.
 			wg.Wait()
 			return err
 		}
@@ -309,7 +264,6 @@ func (o *Orchestrator) executePlans(ctx context.Context, plans []Plan, runFn Run
 				o.mu.Unlock()
 			}()
 
-			// Ensure memory directory structure exists.
 			if err := EnsureMemoryDir(p.Group.MemoryRoot); err != nil {
 				o.logger.Error(ctx, "failed to create memory dir", err, "domain", p.Group.Domain, "root", p.Group.Root)
 				return
@@ -323,7 +277,7 @@ func (o *Orchestrator) executePlans(ctx context.Context, plans []Plan, runFn Run
 
 			state.Backlog = p.Backlog
 			state.SessionWatermarks = pruneWatermarks(state.SessionWatermarks, p.Group.Sessions)
-			if err := SaveState(p.Group.MemoryRoot, state); err != nil {
+			if err := SaveState(ctx, p.Group.MemoryRoot, state); err != nil {
 				o.logger.Error(ctx, "failed to save state", err, "domain", p.Group.Domain, "root", p.Group.Root)
 			} else {
 				o.logger.Info(ctx, "completed", "domain", p.Group.Domain, "root", p.Group.Root)
@@ -335,9 +289,6 @@ func (o *Orchestrator) executePlans(ctx context.Context, plans []Plan, runFn Run
 	return nil
 }
 
-// --- Session filtering ---
-
-// maxSessionsPerRun resolves the batch cap.
 func (o *Orchestrator) maxSessionsPerRun() int {
 	if o.cfg.MaxSessionsPerRun > 0 {
 		return o.cfg.MaxSessionsPerRun
@@ -345,13 +296,7 @@ func (o *Orchestrator) maxSessionsPerRun() int {
 	return DefaultMaxSessionsPerRun
 }
 
-// ActiveSessions returns the sessions with activity past their own watermark.
-//
-// A session without an entry falls back to LastDreamAt — state written before
-// per-session watermarks existed behaves exactly as it did. LastDreamAt is
-// deliberately NOT used as a floor for a session that HAS a watermark: after a
-// run, LastDreamAt is later than an unprocessed session's last update, and
-// taking the max would put that session to sleep forever.
+// ActiveSessions returns sessions with activity past their own watermark.
 func ActiveSessions(lastState State, sessions []*session.Session) []*session.Session {
 	var active []*session.Session
 	for _, s := range sessions {
@@ -366,8 +311,6 @@ func ActiveSessions(lastState State, sessions []*session.Session) []*session.Ses
 	return active
 }
 
-// pruneWatermarks drops entries for sessions that no longer exist, so the
-// state file does not grow with every session ever dreamed.
 func pruneWatermarks(marks map[string]time.Time, sessions []*session.Session) map[string]time.Time {
 	if len(marks) == 0 {
 		return nil
@@ -385,26 +328,6 @@ func pruneWatermarks(marks map[string]time.Time, sessions []*session.Session) ma
 	return out
 }
 
-// ActiveSessionsSince returns sessions that have been updated after the given
-// time. If since is zero (first dream), all sessions are considered active.
-//
-// This correctly handles the channel-mode case where a single long-lived
-// session accumulates messages over days — as long as UpdatedAt advances,
-// it will be picked up by the next dream.
-func ActiveSessionsSince(since time.Time, sessions []*session.Session) []*session.Session {
-	if since.IsZero() {
-		return sessions
-	}
-
-	var active []*session.Session
-	for _, s := range sessions {
-		if s.UpdatedAt.After(since) {
-			active = append(active, s)
-		}
-	}
-	return active
-}
-
 // FilterSkippedSessions removes sessions with SkipDream=true.
 func FilterSkippedSessions(sessions []*session.Session) []*session.Session {
 	filtered := make([]*session.Session, 0, len(sessions))
@@ -416,35 +339,28 @@ func FilterSkippedSessions(sessions []*session.Session) []*session.Session {
 	return filtered
 }
 
-// --- Session grouping ---
-
-// GroupSessionsByDomain groups sessions by git root (project domain) or global.
+// GroupSessionsByDomain groups sessions by git root (project) or global.
 func GroupSessionsByDomain(sessions []*session.Session) []SessionGroup {
 	groups := make(map[string]*SessionGroup)
-
 	for _, s := range sessions {
-		workingDir := s.WorkingDir
-		projRoot := FindGitRoot(workingDir)
-
+		projRoot := FindGitRoot(s.WorkingDir)
 		var key string
 		var group *SessionGroup
-
 		if projRoot != "" {
 			key = "project:" + projRoot
 			group = &SessionGroup{
-				Domain:     "project",
+				Domain:     memory.DomainProject,
 				Root:       projRoot,
 				MemoryRoot: filepath.Join(projRoot, ".tachi", "memory"),
 			}
 		} else {
-			key = "global"
+			key = memory.DomainGlobal
 			group = &SessionGroup{
-				Domain:     "global",
+				Domain:     memory.DomainGlobal,
 				Root:       "",
 				MemoryRoot: filepath.Join(config.BaseDir(), "memory"),
 			}
 		}
-
 		if _, ok := groups[key]; !ok {
 			groups[key] = group
 		}
@@ -458,118 +374,108 @@ func GroupSessionsByDomain(sessions []*session.Session) []SessionGroup {
 	return result
 }
 
-// --- Lock management ---
+// --- Lock management (cross-process dream gate) ---
 
-// AcquireLock attempts to atomically create dream.lock in the memory dir.
-// Returns true if the lock was acquired.
+// AcquireLock atomically creates dream.lock in memoryDir.
 func AcquireLock(memoryDir string) bool {
-	// Ensure directory exists before attempting lock.
-	_ = os.MkdirAll(memoryDir, 0700)
-
+	_ = os.MkdirAll(memoryDir, 0o700)
 	lockPath := filepath.Join(memoryDir, "dream.lock")
 
-	// Try atomic create.
-	f, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0644)
+	f, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err == nil {
 		defer f.Close()
-		fmt.Fprintf(f, "%d:%s", os.Getpid(), time.Now().Format(time.RFC3339))
+		_, _ = fmt.Fprintf(f, "%d:%s", os.Getpid(), time.Now().Format(time.RFC3339))
 		return true
 	}
-
 	if !errors.Is(err, os.ErrExist) {
 		return false
 	}
 
-	// Lock file exists — check if stale.
 	data, readErr := os.ReadFile(lockPath)
 	if readErr != nil {
 		return false
 	}
-
 	parts := strings.SplitN(strings.TrimSpace(string(data)), ":", 2)
 	if len(parts) != 2 {
-		// Corrupt lock file — take over.
 		_ = fileutil.RemoveIgnoreNotExist(lockPath)
 		return AcquireLock(memoryDir)
 	}
-
 	pid, pidErr := strconv.Atoi(parts[0])
-	timestamp, timeErr := time.Parse(time.RFC3339, parts[1])
+	ts, timeErr := time.Parse(time.RFC3339, parts[1])
 
-	// Check PID liveness.
-	if pidErr == nil {
-		if proc, findErr := os.FindProcess(pid); findErr == nil {
-			if proc.Signal(nil) == nil {
-				// Process still alive — lock is valid.
-				return false
-			}
+	if pidErr == nil && pid > 0 {
+		err := syscall.Kill(pid, 0)
+		if err == nil || errors.Is(err, syscall.EPERM) {
+			return false // process is alive
 		}
+		// Process is dead (ESRCH): stale lock — take over immediately.
+		_ = fileutil.RemoveIgnoreNotExist(lockPath)
+		return AcquireLock(memoryDir)
 	}
-
-	// Check timestamp freshness (defense in depth).
-	if timeErr == nil && time.Since(timestamp) < 5*time.Minute {
+	if timeErr == nil && time.Since(ts) < 5*time.Minute {
 		return false
 	}
-
-	// Lock is stale — remove and retry.
 	_ = fileutil.RemoveIgnoreNotExist(lockPath)
 	return AcquireLock(memoryDir)
 }
 
-// ReleaseLock removes the dream.lock file for the given memory dir.
+// ReleaseLock removes dream.lock from memoryDir.
 func ReleaseLock(memoryDir string) {
 	_ = fileutil.RemoveIgnoreNotExist(filepath.Join(memoryDir, "dream.lock"))
 }
 
-// --- State persistence ---
+// --- State persistence (backed by unified memory/state.json) ---
 
-// LoadState reads last_dream.json from the memory directory.
+// LoadState reads Dream fields from state.json in memoryRoot.
 func LoadState(memoryRoot string) State {
-	data, err := os.ReadFile(filepath.Join(memoryRoot, memory.DreamStateFile))
-	if err != nil {
-		return State{} // First run or missing.
+	st := memory.ReadState(memoryRoot)
+	return State{
+		LastDreamAt:       st.LastDreamAt,
+		SessionsDreamed:   st.SessionsDreamed,
+		Added:             st.LastAdded,
+		Updated:           st.LastUpdated,
+		Deleted:           st.LastDeleted,
+		Errors:            st.Errors,
+		SessionWatermarks: st.SessionWatermarks,
+		Backlog:           st.Backlog,
+		Migrated:          st.Migrated,
+		MigratedAt:        st.MigratedAt,
+		MigrationSummary:  st.MigrationSummary,
 	}
-	var state State
-	if err := json.Unmarshal(data, &state); err != nil {
-		return State{}
-	}
-	return state
 }
 
-// SaveState writes last_dream.json to the memory directory.
-// Uses a temp-file + rename to avoid corruption on crash (atomic write) —
-// a torn file would silently reset LastDreamAt and trigger a full re-dream.
-func SaveState(memoryRoot string, state State) error {
-	statePath := filepath.Join(memoryRoot, memory.DreamStateFile)
-	return fileutil.AtomicWriteJSONShared(statePath, &state)
+// SaveState merges Dream fields into state.json under the domain lock so
+// ProfileUpdatedAt and migration metadata are never clobbered.
+func SaveState(ctx context.Context, memoryRoot string, s State) error {
+	return memory.UpdateState(ctx, memoryRoot, func(dst *memory.DomainState) {
+		if !s.LastDreamAt.IsZero() {
+			dst.LastDreamAt = s.LastDreamAt
+		}
+		dst.SessionsDreamed = s.SessionsDreamed
+		dst.LastAdded = s.Added
+		dst.LastUpdated = s.Updated
+		dst.LastDeleted = s.Deleted
+		dst.Errors = s.Errors
+		dst.SessionWatermarks = s.SessionWatermarks
+		dst.Backlog = s.Backlog
+		if s.Migrated {
+			dst.Migrated = true
+			if !s.MigratedAt.IsZero() {
+				dst.MigratedAt = s.MigratedAt
+			}
+			if s.MigrationSummary != "" {
+				dst.MigrationSummary = s.MigrationSummary
+			}
+		}
+	})
 }
 
-// --- Helpers ---
-
-// FindGitRoot returns the git root for dir, or "" if not in a git repo.
-// Pure Go implementation — does not fork a process.
+// FindGitRoot delegates to memory.FindGitRoot.
 func FindGitRoot(dir string) string {
-	if dir == "" {
-		return ""
-	}
-	dir, err := filepath.Abs(dir)
-	if err != nil {
-		return ""
-	}
-	for {
-		if fileutil.Exists(filepath.Join(dir, ".git")) {
-			return dir
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-		dir = parent
-	}
-	return ""
+	return memory.FindGitRoot(dir)
 }
 
-// EnsureMemoryDir creates the memory directory structure if it doesn't exist.
+// EnsureMemoryDir creates the memory root directory.
 func EnsureMemoryDir(memoryRoot string) error {
-	return os.MkdirAll(filepath.Join(memoryRoot, "topics"), 0700)
+	return os.MkdirAll(memoryRoot, 0o700)
 }

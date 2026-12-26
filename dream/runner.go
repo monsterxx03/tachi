@@ -3,186 +3,242 @@ package dream
 import (
 	"context"
 	"fmt"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/monsterxx03/tachi/agent"
-	"github.com/monsterxx03/tachi/agent/tools"
-	"github.com/monsterxx03/tachi/agent/wdctx"
+	"github.com/monsterxx03/tachi/agent/memory"
 	"github.com/monsterxx03/tachi/config"
 	"github.com/monsterxx03/tachi/llm"
 	"github.com/monsterxx03/tachi/pkg/logger"
 	"github.com/monsterxx03/tachi/session"
 )
 
-// RunConfig holds the parameters needed to execute a dream sub-agent.
+// RunConfig holds the parameters needed to execute a dream consolidation or migration run.
 type RunConfig struct {
-	// FallbackProvider is used when DreamConfig doesn't specify its own provider.
 	FallbackProvider llm.Provider
-
-	// DreamProvider from config — if set, dream resolves its own provider.
-	DreamProvider string // provider name (empty → use fallback)
-
-	// Config is the full config, used to resolve DreamProvider via the shared
-	// config.BuildProvider (env-aware API keys + field validation). Required
-	// when DreamProvider is set.
-	Config *config.Config
-
-	// Recorder, when non-nil, is used for usage-ledger rows instead of the
-	// process-wide recorder (agent.WrapProviderForUsage). Tests inject a
-	// temp-dir recorder for isolation; production leaves it nil.
-	Recorder *llm.UsageRecorder
-
-	MaxIter         int
-	MaxTokens       int
-	MaxMessageChars int // max chars per message in prompt (default 2000)
-	Logger          *logger.Logger
+	DreamProvider    string
+	Config           *config.Config
+	Recorder         *llm.UsageRecorder
+	MaxIter          int // kept for config compatibility; single-call dream ignores it
+	MaxTokens        int
+	MaxMessageChars  int
+	Logger           *logger.Logger
+	OnProgress       func(string) // optional human-readable progress callback (CLI / /dream)
 }
 
-// RunDream executes the full dream pipeline for one domain plan.
-// It creates a sandboxed sub-agent with restricted tools (ReadFile, Grep, Glob,
-// WriteFile) and a PathPolicy limiting writes to the memory directory.
+// RunDream runs one lightweight consolidation pass for plan.
 //
-// Provider resolution: DreamProvider (from config) > FallbackProvider (main).
+// If the domain still has unmigrated legacy files, it runs MigrateDomain first
+// so every machine upgrades seamlessly without manual steps.
 func RunDream(ctx context.Context, plan Plan, cfg RunConfig, loadMessages func(id string) ([]session.Message, error)) (State, error) {
 	l := cfg.Logger
+	if l == nil {
+		l = logger.Default()
+	}
 	l = l.With("source", "dream:run")
 
-	l.Info(ctx, "starting",
-		"domain", plan.Group.Domain, "root", plan.Group.Root, "memory_root", plan.Group.MemoryRoot, "active_sessions", len(plan.ActiveSessions))
-
-	// Resolve provider. The ledger row's provider name comes from the
-	// provider itself (Provider.ProviderName), so no name is threaded here.
-	provider, err := resolveProvider(cfg)
+	provider, err := resolveAndWrapProvider(cfg)
 	if err != nil {
 		return State{}, err
 	}
-	// Usage billing: dream agents are bare NewAIAgent constructions whose
-	// provider never passes through NewAIAgentWithConfig's wrapping — wrap it
-	// here so dream LLM calls land in the ledger (idempotent: an already
-	// wrapped fallback, e.g. TUI's main provider, passes through untouched).
-	if cfg.Recorder != nil {
-		provider = llm.WrapRecordingProvider(provider, cfg.Recorder, nil, nil)
-	} else {
-		provider = agent.WrapProviderForUsage(provider, cfg.Config)
+
+	globalDir := filepath.Join(config.BaseDir(), "memory")
+	_ = EnsureMemoryDir(globalDir)
+	_ = EnsureMemoryDir(plan.Group.MemoryRoot)
+
+	// Step 0: automatic one-time legacy migration if needed.
+	var migratedState State
+	effectiveLastState := plan.LastState
+	if memory.NeedsMigration(plan.Group.MemoryRoot) {
+		l.Info(ctx, "legacy memory detected — running automatic cleanup migration",
+			"domain", plan.Group.Domain, "memory_root", plan.Group.MemoryRoot)
+		mres, merr := migrateDomainUnlocked(ctx, MigrateOptions{
+			Domain:     plan.Group.Domain,
+			Root:       plan.Group.Root,
+			MemoryRoot: plan.Group.MemoryRoot,
+			GlobalDir:  globalDir,
+			RunConfig:  cfg,
+		}, provider)
+		if merr != nil {
+			l.Error(ctx, "automatic legacy migration failed", merr, "domain", plan.Group.Domain)
+			return State{}, merr
+		}
+		// Reload state.json because migration carries over legacy last_dream_at
+		// and session_watermarks from last_dream.json — preventing this pass from
+		// re-dreaming months of already-consolidated sessions.
+		effectiveLastState = LoadState(plan.Group.MemoryRoot)
+		migratedState.Migrated = true
+		migratedState.MigratedAt = time.Now()
+		migratedState.MigrationSummary = mres.Summary()
 	}
 
-	// Take the inbox aside before anything is read: from here on, a memory
-	// recorded by a live conversation lands in a fresh inbox.md that this run
-	// never touches, so clearing the consumed snapshot cannot delete it.
-	inboxTaken, inboxErr := TakeInbox(plan.Group.MemoryRoot, l)
-	if inboxErr != nil {
-		// A failure here must not abort the whole dream: the sessions are still
-		// worth consolidating, and the inbox is left exactly as it was.
-		l.Error(ctx, "dream: inbox handoff failed; continuing without inbox", inboxErr)
-	}
-
-	// Capture the watermark BEFORE building summaries: messages arriving
-	// after this point are not included in the prompt, so they must remain
-	// eligible for the next dream. Using the completion time as LastDreamAt
-	// would silently skip them (their session's UpdatedAt would be older
-	// than the watermark).
+	// Capture snapshotAt BEFORE reading profiles, archives, or sessions so:
+	//   1. Any live chat edit made while Dream thinks is protected by conflictGuard.
+	//   2. Any message arriving after snapshotAt stays eligible for the next Dream.
 	snapshotAt := time.Now()
 
-	// Build session summaries (pre-filtered to user+assistant only), bounded
-	// by the per-run prompt budget. `through` is how far this run may move each
-	// session's watermark.
 	summaryBudget := 0
+	pruneStaleDays := 60
 	if cfg.Config != nil {
 		summaryBudget = cfg.Config.Dream.MaxSummaryChars
+		if cfg.Config.Memory.PruneStaleDays > 0 {
+			pruneStaleDays = cfg.Config.Memory.PruneStaleDays
+		}
 	}
+
 	summaries, through := buildSessionSummaries(
-		plan.ActiveSessions, loadMessages, plan.LastState, cfg.MaxMessageChars, summaryBudget, snapshotAt, l)
+		plan.ActiveSessions, loadMessages, effectiveLastState, cfg.MaxMessageChars, summaryBudget, snapshotAt, l)
 
-	// Build prompt.
-	systemPrompt, userPrompt := BuildPrompt(plan, summaries, cfg.MaxMessageChars)
-
-	// Create a sandboxed agent (bare: SkipConfigure skips built-in tools /
-	// skills / reminders so the whitelist below is exhaustive).
-	maxIter := cfg.MaxIter
-	if maxIter <= 0 {
-		maxIter = 30
+	if len(summaries) == 0 {
+		st := migratedState
+		st.LastDreamAt = snapshotAt
+		if !effectiveLastState.LastDreamAt.IsZero() && len(through) == 0 {
+			st.LastDreamAt = effectiveLastState.LastDreamAt
+		}
+		st.SessionWatermarks = mergeWatermarks(effectiveLastState.SessionWatermarks, through)
+		return st, nil
 	}
-	dreamAgent, _, _ := agent.NewAIAgentWithConfig(ctx, agent.AgentConfig{
-		Resolved:       &llm.ResolvedProvider{Provider: provider},
-		MaxIterations:  maxIter,
-		PermissionMode: agent.PermissionModeSkip,
-		SkipConfigure:  true,
+
+	globalProfile, _ := memory.ReadProfile(globalDir)
+	globalArchive, _ := memory.ReadArchive(globalDir)
+	var projectProfile []string
+	var projectArchive *memory.ArchiveData
+	if plan.Group.Domain == memory.DomainProject {
+		projectProfile, _ = memory.ReadProfile(plan.Group.MemoryRoot)
+		projectArchive, _ = memory.ReadArchive(plan.Group.MemoryRoot)
+	}
+
+	sysPrompt, userPrompt := BuildDreamPrompts(
+		plan, globalProfile, globalArchive, projectProfile, projectArchive,
+		summaries, cfg.MaxMessageChars, pruneStaleDays,
+	)
+
+	callCtx := llm.WithUsageKind(ctx, llm.UsageKindDream)
+	maxTokens := dreamMaxOutputTokens(cfg.MaxTokens)
+	content, err := chatComplete(callCtx, provider, []llm.Message{
+		{Role: "system", Content: sysPrompt},
+		{Role: "user", Content: userPrompt},
+	}, llm.ChatOptions{
+		MaxTokens: maxTokens,
+		Thinking:  new(false),
 	})
-
-	// Register only allowed tools: ReadFile, Grep, Glob, WriteFile.
-	dreamAgent.RegisterTool(tools.NewReadTool())
-	dreamAgent.RegisterTool(tools.GrepTool{})
-	dreamAgent.RegisterTool(tools.GlobTool{})
-	dreamAgent.RegisterTool(tools.NewWriteTool())
-
-	// Inject PathPolicy: restrict WriteFile to only the memory directory.
-	policy := &tools.PathPolicy{
-		AllowedWriteDirs: []string{plan.Group.MemoryRoot},
+	if err != nil {
+		return State{}, fmt.Errorf("dream llm call: %w", err)
 	}
-	ctx = tools.WithPathPolicy(ctx, policy)
 
-	// Set working directory to memory root so relative paths resolve there.
-	ctx = wdctx.WithDir(ctx, plan.Group.MemoryRoot)
+	out, err := ParseConsolidationOutput(content)
+	if err != nil {
+		return State{}, err
+	}
 
-	// Run the dream agent. Recorded as a one-off transcript (global dir) so
-	// bad memory consolidations can be traced back to the exact run.
-	eventCh := dreamAgent.RunOneOffStream(ctx, provider, systemPrompt, userPrompt, llm.ChatOptions{
-		MaxTokens: cfg.MaxTokens,
-	}, agent.WithOneOffMeta(&agent.OneOffMeta{
-		Kind:  llm.UsageKindDream,
-		Extra: map[string]string{"domain": plan.Group.Domain, "root": plan.Group.Root},
-	}))
+	// Tag source on all ops and apply with snapshotAt conflict protection.
+	tagOpsSource(out.GlobalOps, "dream")
+	tagOpsSource(out.ProjectOps, "dream")
 
-	// Drain events.
-	var lastErr error
-	for ev := range eventCh {
-		if ev.Type == agent.AgentEventError && ev.Result != nil && ev.Result.Error != nil {
-			lastErr = ev.Result.Error
-			l.Error(ctx, "dream agent error", lastErr, "domain", plan.Group.Domain, "root", plan.Group.Root)
+	var totalAdded, totalUpdated, totalDeleted int
+	if len(out.GlobalOps) > 0 {
+		s, err := memory.ApplyOps(ctx, globalDir, memory.IDPrefixGlobal, out.GlobalOps, snapshotAt)
+		if err != nil {
+			return State{}, fmt.Errorf("dream apply global ops: %w", err)
 		}
+		totalAdded += s.Added
+		totalUpdated += s.Updated
+		totalDeleted += s.Deleted
 	}
-
-	if lastErr != nil {
-		// The agent saw the inbox but did not finish: put the raw material back
-		// so the next run can complete the job.
-		if inboxTaken {
-			FinishInbox(plan.Group.MemoryRoot, false, l)
+	if plan.Group.Domain == memory.DomainProject && len(out.ProjectOps) > 0 {
+		s, err := memory.ApplyOps(ctx, plan.Group.MemoryRoot, memory.IDPrefixProject, out.ProjectOps, snapshotAt)
+		if err != nil {
+			return State{}, fmt.Errorf("dream apply project ops: %w", err)
 		}
-		return State{}, lastErr
+		totalAdded += s.Added
+		totalUpdated += s.Updated
+		totalDeleted += s.Deleted
 	}
 
-	// Post-dream: scan topic files and update decay states. Reload the
-	// latest on-disk state first so reinforcements recorded by TopicBackend
-	// while this dream was running are preserved — ScanTopicFacts merges
-	// them into the fresh scan (plan.LastState.FactStates is stale by the
-	// duration of the dream).
-	latestState := LoadState(plan.Group.MemoryRoot)
-	halfLifeDays := 0
-	if cfg.Config != nil {
-		halfLifeDays = cfg.Config.Memory.DecayHalfLifeDays
-	}
-	factStates := ScanTopicFacts(plan.Group.MemoryRoot, latestState.FactStates, l, halfLifeDays)
+	st := migratedState
+	st.LastDreamAt = snapshotAt
+	st.SessionsDreamed = len(summaries)
+	st.Added = totalAdded
+	st.Updated = totalUpdated
+	st.Deleted = totalDeleted
+	st.SessionWatermarks = mergeWatermarks(effectiveLastState.SessionWatermarks, through)
 
-	// Close the handoff: on success the consumed snapshot is gone, whatever the
-	// agent did with it. inbox.md itself is never touched — it belongs to the
-	// live writers.
-	if inboxTaken {
-		FinishInbox(plan.Group.MemoryRoot, true, l)
-	}
-
-	state := State{
-		LastDreamAt:       snapshotAt,
-		SessionsDreamed:   len(summaries),
-		SessionWatermarks: mergeWatermarks(plan.LastState.SessionWatermarks, through),
-		FactStates:        factStates,
-	}
-
-	l.Info(ctx, "completed successfully", "domain", plan.Group.Domain, "root", plan.Group.Root)
-	return state, nil
+	l.Info(ctx, "completed lightweight dream",
+		"domain", plan.Group.Domain, "sessions", len(summaries),
+		"added", totalAdded, "updated", totalUpdated, "deleted", totalDeleted,
+		"summary", out.Summary)
+	return st, nil
 }
 
-// resolveProvider picks the provider: DreamProvider config > FallbackProvider.
-// resolveProvider picks the provider: DreamProvider config > FallbackProvider.
+func tagOpsSource(ops []memory.Op, src string) {
+	for i := range ops {
+		if ops[i].Source == "" {
+			ops[i].Source = src
+		}
+	}
+}
+
+// dreamMaxOutputTokens picks a generous ceiling for structured JSON ops so
+// responses are never truncated mid-object.
+func dreamMaxOutputTokens(configured int) int {
+	const (
+		defaultDreamMaxTokens = 8192
+		capDreamMaxTokens     = 16384
+	)
+	if configured <= 0 {
+		return defaultDreamMaxTokens
+	}
+	if configured > capDreamMaxTokens {
+		return capDreamMaxTokens
+	}
+	if configured < defaultDreamMaxTokens {
+		return defaultDreamMaxTokens
+	}
+	return configured
+}
+
+// chatComplete prefers CreateChatStream so long JSON consolidation responses
+// keep bytes flowing through proxies/gateways without idle read timeouts.
+// Falls back to CreateChat when a test stub returns a nil stream channel.
+func chatComplete(ctx context.Context, provider llm.Provider, messages []llm.Message, opts llm.ChatOptions) (string, error) {
+	ch, err := provider.CreateChatStream(ctx, messages, nil, opts)
+	if err != nil {
+		return "", err
+	}
+	if ch == nil {
+		resp, cerr := provider.CreateChat(ctx, messages, nil, opts)
+		if cerr != nil {
+			return "", cerr
+		}
+		return resp.Content, nil
+	}
+	var sb strings.Builder
+	for ev := range ch {
+		switch ev.Type {
+		case llm.StreamEventTextDelta:
+			sb.WriteString(ev.TextDelta)
+		case llm.StreamEventError:
+			if ev.Error != nil {
+				return "", ev.Error
+			}
+		}
+	}
+	return sb.String(), nil
+}
+
+func resolveAndWrapProvider(cfg RunConfig) (llm.Provider, error) {
+	provider, err := resolveProvider(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Recorder != nil {
+		return llm.WrapRecordingProvider(provider, cfg.Recorder, nil, nil), nil
+	}
+	return agent.WrapProviderForUsage(provider, cfg.Config), nil
+}
+
 func resolveProvider(cfg RunConfig) (llm.Provider, error) {
 	if cfg.DreamProvider != "" {
 		if cfg.Config == nil {
@@ -194,38 +250,24 @@ func resolveProvider(cfg RunConfig) (llm.Provider, error) {
 		}
 		return resolved.Provider, nil
 	}
-
-	// Use fallback.
 	if cfg.FallbackProvider == nil {
 		return nil, fmt.Errorf("dream: no provider available")
 	}
 	return cfg.FallbackProvider, nil
 }
 
-// Context around the watermark, and the default prompt budget. The budget is
-// mirrored by config.dream.max_summary_chars; it exists because a run that
-// overflows the model's window fails completely, and a failed run advances no
-// watermark.
 const (
 	contextPairsBefore       = 2
 	defaultSummaryCharBudget = 100_000
 )
 
-// buildSessionSummaries loads the sessions in the caller's order (newest
-// activity first) and returns both the prompt material and the watermark each
-// session may advance to.
-//
-// Within one session the pairs are taken OLDEST first: the watermark is a
-// cursor, so a session too long for this run has to continue from where it
-// stopped next time, not skip its middle. A session that does not fit is left
-// out and its watermark is untouched.
 func buildSessionSummaries(
 	sessions []*session.Session,
 	loadMessages func(string) ([]session.Message, error),
 	lastState State,
 	maxMessageChars, budget int,
 	snapshotAt time.Time,
-	logger *logger.Logger,
+	l *logger.Logger,
 ) ([]SessionSummary, map[string]time.Time) {
 	if maxMessageChars <= 0 {
 		maxMessageChars = 2000
@@ -243,25 +285,19 @@ func buildSessionSummaries(
 		if !ok {
 			cutoff = lastState.LastDreamAt
 		}
-
 		msgs, err := loadMessages(sess.ID)
 		if err != nil {
-			if logger != nil {
-				logger.Error(context.Background(), "failed to load messages", err, "id", sess.ID)
+			if l != nil {
+				l.Error(context.Background(), "failed to load messages", err, "id", sess.ID)
 			}
 			continue
 		}
-
 		pairs := FilterSessionMessages(msgs)
 		if len(pairs) == 0 {
-			// Nothing extractable here. Mark it read so every run does not
-			// load the same file again for nothing.
 			through[sess.ID] = snapshotAt
 			continue
 		}
 
-		// Find the first pair that starts after this session's watermark. If
-		// the watermark is zero (first dream), include all pairs.
 		firstNewIdx := 0
 		if !cutoff.IsZero() {
 			firstNewIdx = -1
@@ -272,17 +308,11 @@ func buildSessionSummaries(
 				}
 			}
 			if firstNewIdx == -1 {
-				// No new pairs (UpdatedAt moved but no conversation did — a
-				// title edit, say). Nothing left to do for this session.
 				through[sess.ID] = snapshotAt
 				continue
 			}
 		}
 
-		// NEW pairs are taken first. Progress must not depend on whether the
-		// context pairs happen to fit the budget: taking context first could
-		// spend everything on turns an earlier run already read, and the
-		// cursor would never move.
 		var included []MessagePair
 		lastIncluded := time.Time{}
 		stopped := false
@@ -297,13 +327,9 @@ func buildSessionSummaries(
 			lastIncluded = pairs[i].Timestamp
 		}
 		if len(included) == 0 {
-			// Not even one new pair fits: stop, and leave this session (and
-			// every later one) for the next run.
 			break
 		}
 
-		// Context pairs go in FRONT, chronologically, and only while the budget
-		// still holds them.
 		contextStart := firstNewIdx
 		for c := 0; c < contextPairsBefore && contextStart > 0; c++ {
 			cand := pairs[contextStart-1]
@@ -321,28 +347,21 @@ func buildSessionSummaries(
 		summaries = append(summaries, summary)
 
 		if !stopped {
-			// Everything this session had was included.
 			through[sess.ID] = snapshotAt
 		} else {
-			// Advance only as far as the last NEW pair actually included.
 			through[sess.ID] = lastIncluded
 		}
-
 		if stopped {
 			break
 		}
 	}
-
 	return summaries, through
 }
 
-// pairCost is what one exchange adds to the prompt, after the per-message
-// truncation BuildPrompt applies.
 func pairCost(p MessagePair, maxMessageChars int) int {
 	return min(len(p.User), maxMessageChars) + min(len(p.Assistant), maxMessageChars)
 }
 
-// mergeWatermarks layers this run's progress over the previous map.
 func mergeWatermarks(previous, updates map[string]time.Time) map[string]time.Time {
 	if len(previous) == 0 && len(updates) == 0 {
 		return nil

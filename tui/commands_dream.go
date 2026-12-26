@@ -22,6 +22,9 @@ func (m *Model) handleDreamCommandDispatch() tea.Cmd {
 	switch sub {
 	case "status":
 		return m.handleDreamStatusCommand()
+	case "migrate":
+		force := len(parts) > 2 && (strings.EqualFold(parts[2], "--force") || strings.EqualFold(parts[2], "force"))
+		return m.handleDreamMigrateCommand(force)
 	default:
 		// /dream or /dream run — trigger dream.
 		return m.handleDreamCommand()
@@ -68,8 +71,8 @@ func (m *Model) handleDreamStatusCommand() tea.Cmd {
 		if !last.LastDreamAt.IsZero() {
 			lastDreamAgo := time.Since(last.LastDreamAt).Round(time.Minute)
 			fmt.Fprintf(&b, "- 上次完成：%v 前\n", lastDreamAgo)
-			fmt.Fprintf(&b, "- 上次结果：%d sessions, %d facts, %d superseded, %d pruned\n",
-				last.SessionsDreamed, last.FactsAdded, last.FactsSuperseded, last.FactsPruned)
+			fmt.Fprintf(&b, "- 上次结果：%d sessions, +%d / ~%d / -%d\n",
+				last.SessionsDreamed, last.Added, last.Updated, last.Deleted)
 		} else {
 			b.WriteString("- 上次完成：首次运行\n")
 		}
@@ -80,6 +83,59 @@ func (m *Model) handleDreamStatusCommand() tea.Cmd {
 		Content: b.String(),
 	})
 	return nil
+}
+
+// handleDreamMigrateCommand runs one-time legacy cleanup migration across all known domains.
+func (m *Model) handleDreamMigrateCommand(force bool) tea.Cmd {
+	provider := m.agent.Provider()
+	if provider == nil {
+		m.chatview.AddMessage(chatMessage{
+			Role:    "assistant",
+			Content: "No LLM provider configured — cannot migrate memory",
+		})
+		return nil
+	}
+	var sessions []*session.Session
+	if sm := m.agent.SessionManager(); sm != nil {
+		sessions, _ = sm.List()
+	}
+	m.chatview.AddMessage(chatMessage{
+		Role:    "assistant",
+		Content: "🧠 **开始清洗并迁移旧记忆**（旧文件会备份至 `legacy/`）...",
+	})
+
+	ch := make(chan string, 4)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		defer cancel()
+		dreamProvider := ""
+		if m.cfg != nil {
+			dreamProvider = m.cfg.Dream.Provider
+		}
+		results, err := dream.MigrateAllDomains(ctx, sessions, nil, force, dream.RunConfig{
+			FallbackProvider: provider,
+			DreamProvider:    dreamProvider,
+			Config:           m.cfg,
+			MaxTokens:        m.chatOpts.MaxTokens,
+			Logger:           m.logger,
+		})
+		var b strings.Builder
+		if len(results) == 0 && err == nil {
+			b.WriteString("🧠 没有发现需要迁移的旧记忆。")
+		} else {
+			b.WriteString("🧠 **迁移完成**\n")
+			for _, r := range results {
+				b.WriteString("- " + r.Summary() + "\n")
+			}
+			if err != nil {
+				fmt.Fprintf(&b, "\n部分域出错：%v", err)
+			}
+		}
+		ch <- b.String()
+		ch <- dreamDoneSentinel
+		close(ch)
+	}()
+	return readNextDreamStatus(ch)
 }
 
 // handleDreamCommand triggers AutoDream memory consolidation synchronously

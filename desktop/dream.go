@@ -16,7 +16,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -244,24 +243,63 @@ func (d *desktopApp) dreamStatusText() string {
 
 	for _, dom := range domains {
 		state := dream.LoadState(dom.root)
-		inboxBytes := int64(0)
-		if info, err := os.Stat(filepath.Join(dom.root, memory.InboxFile)); err == nil {
-			inboxBytes = info.Size()
-		}
-		topicCount := 0
-		if entries, err := os.ReadDir(filepath.Join(dom.root, "topics")); err == nil {
-			for _, e := range entries {
-				if !e.IsDir() && strings.HasSuffix(e.Name(), ".md") {
-					topicCount++
-				}
-			}
-		}
+		prof, _ := memory.ReadProfile(dom.root)
+		arch, _ := memory.ReadArchive(dom.root)
 		last := "从未整理"
 		if !state.LastDreamAt.IsZero() {
 			last = state.LastDreamAt.Format("2006-01-02 15:04")
 		}
-		fmt.Fprintf(&b, "- %s（%s）：上次整理 %s；待整理 %d 字节；主题文件 %d 个\n",
-			dom.name, dom.root, last, inboxBytes, topicCount)
+		migTag := ""
+		if memory.NeedsMigration(dom.root) {
+			migTag = "；有待迁移的旧记忆（可运行 /dream migrate）"
+		} else if state.Migrated {
+			migTag = "；已迁移"
+		}
+		fmt.Fprintf(&b, "- %s（%s）：上次整理 %s；常驻名片 %d 条；精简档案 %d 条%s\n",
+			dom.name, dom.root, last, len(prof), len(arch.Records), migTag)
 	}
 	return b.String()
+}
+
+// runDreamMigrate runs legacy cleanup migration across the global domain and
+// every project domain known to the session store (plus the current session's dir).
+func (d *desktopApp) runDreamMigrate(ctx context.Context, forceFromBackup bool) ([]*dream.MigrateResult, error) {
+	cfg := d.config()
+	if cfg == nil {
+		return nil, errors.New("配置未加载")
+	}
+	sm := d.newSessionManager()
+	var sessions []*session.Session
+	if sm != nil {
+		sessions, _ = sm.List()
+	}
+	var extraDirs []string
+	if id := d.currentID(); id != "" && sm != nil {
+		if sess, err := sm.Load(id); err == nil && sess.WorkingDir != "" {
+			extraDirs = append(extraDirs, sess.WorkingDir)
+		}
+	}
+	name := cfg.DefaultProviderName()
+	if name == "" {
+		return nil, errors.New("没有配置模型 provider")
+	}
+	resolved, err := llm.BuildProvider(cfg, name)
+	if err != nil {
+		return nil, fmt.Errorf("解析模型 provider 失败：%w", err)
+	}
+	if !d.beginDreamPass() {
+		return nil, errors.New("记忆整理/迁移正在进行中，请稍候再试")
+	}
+	defer d.endDreamPass()
+
+	passCtx, cancel := context.WithTimeout(ctx, desktopDreamPassTimeout)
+	defer cancel()
+
+	return dream.MigrateAllDomains(passCtx, sessions, extraDirs, forceFromBackup, dream.RunConfig{
+		FallbackProvider: resolved.Provider,
+		DreamProvider:    cfg.Dream.Provider,
+		Config:           cfg,
+		MaxTokens:        cfg.MaxTokens,
+		Logger:           logger.New("desktop"),
+	})
 }

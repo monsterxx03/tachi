@@ -636,7 +636,7 @@ func TestTheLikelyEditsStayHot(t *testing.T) {
 		"web_search.max_results", "web_fetch.timeout", "tool_result.max_chars",
 		"checkpoints.enabled", "checkpoints.max_files", "checkpoints.retain",
 		"system_reminder.git_reminder",
-		"memory.type", "memory.decay_half_life_days",
+		"memory.type", "memory.prune_stale_days",
 		"subagent.worktree", "subagent.max_concurrency",
 		"active_mcp_profile", "mcp_tool_search.enabled", "mcp_tool_refresh.interval",
 		"compact.auto", "compact.threshold", "oneoff.enabled", "max_tokens",
@@ -882,7 +882,7 @@ providers:
 	// and memory speak for eleven leaves each; only their `provider` leaf is a choice).
 	for _, key := range []string{
 		"provider", "title_provider", "commit_provider", "run_provider",
-		"subagent.provider", "review.provider", "memory.keyword_provider",
+		"subagent.provider", "review.provider", "dream.provider",
 	} {
 		f, ok := byKey[key]
 		if !ok {

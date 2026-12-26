@@ -155,6 +155,25 @@ func main() {
 				Action: runTailnetStatus,
 			},
 			{
+				Name:  "dream",
+				Usage: "Inspect memory status or migrate legacy memories",
+				Commands: []*cli.Command{
+					{
+						Name:   "status",
+						Usage:  "Show global and current project memory status",
+						Action: runDreamStatus,
+					},
+					{
+						Name:  "migrate",
+						Usage: "Clean and migrate legacy memory files into the new layout (keeps legacy/ backup)",
+						Flags: []cli.Flag{
+							&cli.BoolFlag{Name: "force", Usage: "Re-run migration from legacy/ backup"},
+						},
+						Action: runDreamMigrate,
+					},
+				},
+			},
+			{
 				Name:  "transcript",
 				Usage: "Visualize session transcripts",
 				Commands: []*cli.Command{
