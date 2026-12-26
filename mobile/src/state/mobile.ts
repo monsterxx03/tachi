@@ -118,6 +118,14 @@ export interface MobileApi {
     deviceIndex: number,
     opts: { name?: string; primary: string; additional?: string[] },
   ) => Promise<{ project?: ProjectRef; error?: string }>;
+  /** 编辑指定电脑上的项目（改名 / 改主目录 / 改附加目录） */
+  updateProjectOn: (
+    deviceIndex: number,
+    id: string,
+    opts: { name: string; primary: string; additional?: string[] },
+  ) => Promise<{ project?: ProjectRef; error?: string }>;
+  /** 删除指定电脑上的项目（保留会话，仅解除项目归属） */
+  deleteProjectOn: (deviceIndex: number, id: string) => Promise<{ error?: string }>;
   /** 浏览指定电脑上的目录（空路径默认从该电脑的主目录开始） */
   browseDirsFor: (deviceIndex: number, path?: string) => Promise<BrowseDirResult>;
   openId: string | null;
@@ -478,6 +486,33 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
           const r = await api.listSessions(d, REFRESH_TIMEOUT_MS);
           applySessions(index, r.sessions);
           setReachable((m) => (m[key] === true ? m : { ...m, [key]: true }));
+          // 顺手同步这台机器的项目表：这样多台电脑下，空项目或刚改过的项目都能在抽屉里看到
+          void api
+            .projects(d)
+            .then((pr) => {
+              setProjectsByKey((prev) => {
+                const cur = prev[key];
+                if (
+                  cur &&
+                  cur.length === pr.projects.length &&
+                  cur.every(
+                    (x, i) =>
+                      x.id === pr.projects[i].id &&
+                      x.name === pr.projects[i].name &&
+                      x.primary === pr.projects[i].primary &&
+                      x.runnable === pr.projects[i].runnable &&
+                      (x.additional?.join('\0') ?? '') === (pr.projects[i].additional?.join('\0') ?? ''),
+                  )
+                ) {
+                  return prev;
+                }
+                return { ...prev, [key]: pr.projects };
+              });
+              if (index === activeDeviceRef.current) {
+                setProjects(pr.projects);
+              }
+            })
+            .catch(() => undefined);
         } catch {
           setReachable((m) => (m[key] === false ? m : { ...m, [key]: false }));
           void healQuiet(d);
@@ -1903,6 +1938,74 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
     [],
   );
 
+  const updateProjectOn = useCallback(
+    async (
+      deviceIndex: number,
+      id: string,
+      opts: { name: string; primary: string; additional?: string[] },
+    ): Promise<{ project?: ProjectRef; error?: string }> => {
+      const d = devicesRef.current[deviceIndex];
+      if (!d) return { error: '先选一台电脑' };
+      try {
+        const r = await api.updateProject(d, id, opts);
+        const key = deviceKey(d);
+        setProjectsByKey((prev) => {
+          const cur = prev[key] ?? [];
+          const has = cur.some((p) => p.id === r.project.id);
+          return {
+            ...prev,
+            [key]: has
+              ? cur.map((p) => (p.id === r.project.id ? r.project : p))
+              : [r.project, ...cur],
+          };
+        });
+        if (deviceIndex === activeDeviceRef.current) {
+          setProjects((cur) => {
+            const has = cur.some((p) => p.id === r.project.id);
+            return has
+              ? cur.map((p) => (p.id === r.project.id ? r.project : p))
+              : [r.project, ...cur];
+          });
+        }
+        void refreshAll();
+        return { project: r.project };
+      } catch (e) {
+        if (e instanceof ApiError && e.code === 'http_404') {
+          return { error: '这台电脑的桌面端还是旧版本，暂不支持从手机编辑项目' };
+        }
+        return { error: messageOfError(e) };
+      }
+    },
+    [refreshAll],
+  );
+
+  const deleteProjectOn = useCallback(
+    async (deviceIndex: number, id: string): Promise<{ error?: string }> => {
+      const d = devicesRef.current[deviceIndex];
+      if (!d) return { error: '先选一台电脑' };
+      try {
+        await api.deleteProject(d, id);
+        const key = deviceKey(d);
+        setProjectsByKey((prev) => {
+          const cur = prev[key];
+          if (!cur) return prev;
+          return { ...prev, [key]: cur.filter((p) => p.id !== id) };
+        });
+        if (deviceIndex === activeDeviceRef.current) {
+          setProjects((cur) => cur.filter((p) => p.id !== id));
+        }
+        void refreshAll();
+        return {};
+      } catch (e) {
+        if (e instanceof ApiError && e.code === 'http_404') {
+          return { error: '这台电脑的桌面端还是旧版本，暂不支持从手机删除项目' };
+        }
+        return { error: messageOfError(e) };
+      }
+    },
+    [refreshAll],
+  );
+
   const browseDirsFor = useCallback(
     async (deviceIndex: number, path?: string): Promise<BrowseDirResult> => {
       const d = devicesRef.current[deviceIndex];
@@ -2037,6 +2140,8 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
     projectsByKey,
     projectsFor,
     createProjectOn,
+    updateProjectOn,
+    deleteProjectOn,
     browseDirsFor,
     openId,
     chat,

@@ -571,6 +571,10 @@ function Shell() {
     from: 'list' | 'newSession';
     deviceKey: string | null;
   } | null>(null);
+  const [editingProject, setEditingProject] = useState<{
+    deviceIndex: number;
+    project: ProjectRef;
+  } | null>(null);
   const [createdForNewSession, setCreatedForNewSession] = useState<{
     seq: number;
     deviceKey: string;
@@ -718,6 +722,10 @@ function Shell() {
         setAddingDevice(false);
         return true;
       }
+      if (editingProject) {
+        setEditingProject(null);
+        return true;
+      }
       if (newProjectOrigin) {
         setNewProjectOrigin(null);
         return true;
@@ -747,7 +755,7 @@ function Shell() {
       return false;
     });
     return () => sub.remove();
-  }, [openFile, openUpload, previewPath, showTerminal, showFiles, showInfo, newProjectOrigin, showNew, showSettings, deviceDetail, addingDevice, projectDrawerOpen, openIdRef, closeChat, wide, sideCollapsed]);
+  }, [openFile, openUpload, previewPath, showTerminal, showFiles, showInfo, editingProject, newProjectOrigin, showNew, showSettings, deviceDetail, addingDevice, projectDrawerOpen, openIdRef, closeChat, wide, sideCollapsed]);
 
   useEffect(() => {
     const sub = AppState.addEventListener('change', (state) => {
@@ -793,6 +801,54 @@ function Shell() {
   const openNewProjectFromList = useCallback(() => {
     setNewProjectOrigin({ from: 'list', deviceKey: filterKey });
   }, [filterKey]);
+  const openEditProjectFromList = useCallback(
+    (projectName: string) => {
+      void (async () => {
+        const target = projectName.trim();
+        if (!target) return;
+        const deviceIndices = filterKey
+          ? m.devices
+              .map((d, i) => ({ d, i }))
+              .filter(({ d }) => deviceKey(d) === filterKey)
+              .map(({ i }) => i)
+          : m.devices.map((_, i) => i);
+
+        const matches: { deviceIndex: number; project: ProjectRef }[] = [];
+        for (const idx of deviceIndices) {
+          const d = m.devices[idx];
+          if (!d) continue;
+          const key = deviceKey(d);
+          let list = m.projectsByKey[key];
+          if (!list) {
+            list = await m.projectsFor(idx);
+          }
+          const hit = list.find((p) => p.name.trim() === target);
+          if (hit) matches.push({ deviceIndex: idx, project: hit });
+        }
+
+        if (matches.length === 0) {
+          Alert.alert('找不到项目信息', '对应电脑当前连不上或项目已不存在，请稍后重试。');
+          return;
+        }
+        if (matches.length === 1) {
+          setEditingProject(matches[0]);
+          return;
+        }
+        Alert.alert(
+          `选择要编辑的「${target}」`,
+          '多台电脑上都有同名项目，请选择哪一台：',
+          [
+            ...matches.map((item) => ({
+              text: m.devices[item.deviceIndex]?.label || m.devices[item.deviceIndex]?.baseUrl || '电脑',
+              onPress: () => setEditingProject(item),
+            })),
+            { text: '取消', style: 'cancel' as const },
+          ],
+        );
+      })();
+    },
+    [filterKey, m.devices, m.projectsByKey, m.projectsFor],
+  );
   const openNewProjectFromNewSession = useCallback((devKey: string | null) => {
     setNewProjectOrigin({ from: 'newSession', deviceKey: devKey });
   }, []);
@@ -864,6 +920,7 @@ function Shell() {
       onSettings={openSettings}
       onNew={openNew}
       onNewProject={openNewProjectFromList}
+      onEditProject={openEditProjectFromList}
       onRefresh={m.refresh}
       onDelete={m.deleteSessionOn}
       onPin={m.setPinnedOn}
@@ -973,10 +1030,49 @@ function Shell() {
     return res;
   };
 
+  const updateProject = async (
+    deviceIndex: number,
+    id: string,
+    opts: { name: string; primary: string; additional?: string[] },
+  ): Promise<{ project?: ProjectRef; error?: string }> => {
+    const prevName = editingProject?.project.name ?? '';
+    const res = await m.updateProjectOn(deviceIndex, id, opts);
+    if (!res.project) return res;
+    setEditingProject(null);
+    if (
+      projectFilter?.kind === 'project' &&
+      prevName &&
+      projectFilter.name === prevName &&
+      res.project.name !== prevName
+    ) {
+      const nextProj: ProjectFilter = { kind: 'project', name: res.project.name };
+      filterTouchedRef.current = true;
+      setProjectFilter(nextProj);
+      void saveListFilterPrefs({ device: filterKey, project: nextProj });
+    }
+    return res;
+  };
+
+  const deleteProject = async (
+    deviceIndex: number,
+    id: string,
+  ): Promise<{ error?: string }> => {
+    const prevName = editingProject?.project.name ?? '';
+    const res = await m.deleteProjectOn(deviceIndex, id);
+    if (res.error) return res;
+    setEditingProject(null);
+    if (projectFilter?.kind === 'project' && prevName && projectFilter.name === prevName) {
+      filterTouchedRef.current = true;
+      setProjectFilter(null);
+      void saveListFilterPrefs({ device: filterKey, project: null });
+    }
+    return res;
+  };
+
   if (!m.ready) return <SafeAreaView style={[styles.root, { backgroundColor: t.bg }]} edges={['top', 'bottom']} />;
 
   const chromeBg =
-    m.pairing && !addingDevice && !showNew && !newProjectOrigin && !showSettings && (wide || !m.openId)
+    m.pairing && !addingDevice && !showNew && !newProjectOrigin && !editingProject && !showSettings && (wide || !m.openId)
       ? t.sid
       : t.bg;
 
@@ -984,7 +1080,7 @@ function Shell() {
     <SafeAreaView style={[styles.root, { backgroundColor: chromeBg }]} edges={['top']}>
       <Animated.View style={[styles.root, kbStyle]}>
         <StatusBar style={isDark ? 'light' : 'dark'} />
-        {m.pairing && m.error && !addingDevice && !showNew && !newProjectOrigin ? (
+        {m.pairing && m.error && !addingDevice && !showNew && !newProjectOrigin && !editingProject ? (
           <NoticeBar text={m.error} onDismiss={m.dismissError} />
         ) : null}
 
@@ -1030,6 +1126,16 @@ function Shell() {
               </View>
             ) : null}
           </View>
+        ) : editingProject ? (
+          <NewProject
+            devices={m.devices}
+            editing={editingProject}
+            reachable={m.reachable}
+            browseDirs={m.browseDirsFor}
+            onClose={() => setEditingProject(null)}
+            onUpdate={updateProject}
+            onDelete={deleteProject}
+          />
         ) : newProjectOrigin ? (
           <NewProject
             devices={m.devices}

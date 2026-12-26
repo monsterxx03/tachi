@@ -256,6 +256,8 @@ func (m *mobileServer) handler() http.Handler {
 	mux.HandleFunc("POST /v1/sessions", m.guard(m.handleCreateSession))
 	mux.HandleFunc("GET /v1/projects", m.guard(m.handleProjects))
 	mux.HandleFunc("POST /v1/projects", m.guard(m.handleCreateProject))
+	mux.HandleFunc("POST /v1/projects/{id}", m.guard(m.handleUpdateProject))
+	mux.HandleFunc("DELETE /v1/projects/{id}", m.guard(m.handleDeleteProject))
 	mux.HandleFunc("GET /v1/fs/dirs", m.guard(m.handleBrowseDirs))
 	mux.HandleFunc("GET /v1/providers", m.guard(m.handleProviders))
 	mux.HandleFunc("GET /v1/awake", m.guard(m.handleAwake))

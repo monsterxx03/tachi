@@ -185,6 +185,7 @@ func main() {
 	defer func() { _ = hostLock.Release() }()
 
 	desk := newDesktopApp()
+	desk.restoreAwake()
 	// The launcher panel (launcher.go): a second, hidden window plus a system-wide key. It is
 	// built here because it is a service the page can call, and installed below because a window
 	// cannot be created before the application exists.

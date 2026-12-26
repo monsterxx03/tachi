@@ -87,6 +87,11 @@ type uiState struct {
 	// 0 = 不自动关. It is a POINTER because "never set" (→ the 3-hour default) and "set to 不自动关"
 	// are different answers, and omitempty would collapse them into the same file.
 	AwakeMinutes *int `json:"awakeMinutes,omitempty"`
+	// AwakeOn and AwakeUntil persist an active 「保持唤醒」 across Tachi restarts: when the app
+	// starts again, an indefinite switch (AwakeUntil == "") or one whose deadline is still in the
+	// future re-acquires the OS sleep assertion automatically.
+	AwakeOn    bool   `json:"awakeOn,omitempty"`
+	AwakeUntil string `json:"awakeUntil,omitempty"`
 	// WindowFrame is where the window was when it last went away (see window_geometry.go for why a
 	// remembered frame is checked rather than trusted). Only the WINDOWED build writes it; a headless
 	// host shares this file but has no window, so it leaves the field alone rather than clearing it.

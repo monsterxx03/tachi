@@ -16,13 +16,13 @@ import (
 //
 // 三条不变量：
 //
-//  1. **断言跟着进程走**。macOS 的 IOPMAssertion 与 logind 的 inhibitor fd 都在进程消失时由内核
-//     收回，所以崩溃、被杀、断电都不会把一台机器永久钉在醒着 —— 这也正是不把「开着」写进磁盘的
-//     理由：进程不在了，那个状态就不再是真的。
+//  1. **断言跟着进程走**。macOS 的 caffeinate 与 logind 的 inhibitor fd 都在进程消失时由内核
+//     收回，所以崩溃、被杀、断电都不会把一台机器永久钉在醒着；同时将开关状态与截止时间落盘，
+//     Tachi 下次启动时若仍处于开启且未过截止时间，会自动重新向系统申请断言。
 //  2. **只有一条写入路径**（desktopApp.setAwake）。托盘、手机、到点自动关都从这里过，所以两块屏
 //     不可能各说一套。广播也只从这里发（emitAwakeChanged）。
-//  3. **时长是偏好，落盘**（desktop_ui.json 的 awakeMinutes，默认 3 小时，0 = 不自动关）。它跟
-//     着这台机器走，与「现在开着没有」无关 —— 后者每次启动都是关的。
+//  3. **偏好与状态落盘**（desktop_ui.json 的 awakeMinutes / awakeOn / awakeUntil）：默认 3 小时，
+//     0 = 不自动关；重启 Tachi 后会按未过期的记录自动恢复，已过期则自动清零保持关闭。
 //
 // 挡不住的事，说清而不是假装：合上盖子（没有外接屏时）由硬件与系统决定，任何用户态断言都拦不了；
 // Linux 上屏幕变黑是桌面自己的守护进程（Hyprland 下是 hypridle）干的，这里只挡「机器睡」。
@@ -130,18 +130,16 @@ func (c *awakeController) set(on bool, minutes *int) (awakeState, error) {
 	}
 	if minutes != nil && *minutes != c.durationMin {
 		c.durationMin = *minutes
-		// The preference is written outside the lock (the file write is slow and nobody else
-		// needs it), but the value is captured here so a later change cannot be stored twice.
-		saved := c.durationMin
-		defer saveAwakeMinutes(saved)
 	}
 
 	if !on {
 		c.releaseLocked()
+		c.until = time.Time{}
 		c.gen++
 		c.stopTimerLocked()
 		st := c.stateLocked()
 		c.mu.Unlock()
+		saveAwakeState(st)
 		c.notify(st)
 		return st, nil
 	}
@@ -153,6 +151,7 @@ func (c *awakeController) set(on bool, minutes *int) (awakeState, error) {
 			// refuses must not look like it is being kept awake.
 			st := c.stateLocked()
 			c.mu.Unlock()
+			saveAwakeState(st)
 			logger.New("desktop").Error(context.Background(), "awake: the operating system refused the assertion", err)
 			return st, err
 		}
@@ -162,8 +161,64 @@ func (c *awakeController) set(on bool, minutes *int) (awakeState, error) {
 	c.armLocked()
 	st := c.stateLocked()
 	c.mu.Unlock()
+	saveAwakeState(st)
 	c.notify(st)
 	return st, nil
+}
+
+// restore re-acquires the OS sleep assertion on startup if 「保持唤醒」 was left on before the
+// previous process exited and its deadline (if any) has not yet passed.
+func (c *awakeController) restore() awakeState {
+	persisted := loadUIState()
+	c.mu.Lock()
+	if persisted.AwakeMinutes != nil && validAwakeMinutes(*persisted.AwakeMinutes) {
+		c.durationMin = *persisted.AwakeMinutes
+	}
+	if !persisted.AwakeOn {
+		st := c.stateLocked()
+		c.mu.Unlock()
+		return st
+	}
+
+	var deadline time.Time
+	if persisted.AwakeUntil != "" {
+		parsed, err := time.Parse(time.RFC3339, persisted.AwakeUntil)
+		if err != nil || !parsed.After(time.Now()) {
+			// Already expired while Tachi was not running: stay off and clear stale flag.
+			st := c.stateLocked()
+			c.mu.Unlock()
+			saveAwakeState(st)
+			return st
+		}
+		deadline = parsed
+	} else if c.durationMin > 0 {
+		deadline = time.Now().Add(time.Duration(c.durationMin) * time.Minute)
+	}
+
+	if c.kind == nil {
+		kind, err := c.acquire(awakeWhy)
+		if err != nil {
+			st := c.stateLocked()
+			c.mu.Unlock()
+			logger.New("desktop").Error(context.Background(), "awake: failed to restore assertion on startup", err)
+			return st
+		}
+		c.kind = kind
+	}
+	c.gen++
+	c.stopTimerLocked()
+	if deadline.IsZero() {
+		c.until = time.Time{}
+	} else {
+		c.until = deadline
+		gen := c.gen
+		c.timer = c.after(time.Until(deadline), func() { c.expire(gen) })
+	}
+	st := c.stateLocked()
+	c.mu.Unlock()
+	saveAwakeState(st)
+	c.notify(st)
+	return st
 }
 
 // armLocked (re)schedules the auto-off for the current generation. Called with c.mu held.
@@ -193,6 +248,7 @@ func (c *awakeController) expire(gen int) {
 	c.gen++
 	st := c.stateLocked()
 	c.mu.Unlock()
+	saveAwakeState(st)
 	c.notify(st)
 }
 
@@ -234,22 +290,32 @@ func loadAwakeMinutes() int {
 	return *st.AwakeMinutes
 }
 
-func saveAwakeMinutes(m int) {
-	if !validAwakeMinutes(m) {
+func saveAwakeState(cur awakeState) {
+	if !validAwakeMinutes(cur.DurationMin) {
 		return
 	}
+	wantUntil := ""
+	if cur.On {
+		wantUntil = cur.Until
+	}
 	updateUIState(func(st *uiState) bool {
-		if st.AwakeMinutes != nil && *st.AwakeMinutes == m {
+		sameMin := st.AwakeMinutes != nil && *st.AwakeMinutes == cur.DurationMin
+		if sameMin && st.AwakeOn == cur.On && st.AwakeUntil == wantUntil {
 			return false
 		}
-		v := m
+		v := cur.DurationMin
 		st.AwakeMinutes = &v
+		st.AwakeOn = cur.On
+		st.AwakeUntil = wantUntil
 		return true
 	})
 }
 
 // awakeState is the switch as any screen reads it (the phone's GET /v1/awake).
 func (d *desktopApp) awakeState() awakeState { return d.awake.state() }
+
+// restoreAwake restores a previously enabled 「保持唤醒」 state on app startup.
+func (d *desktopApp) restoreAwake() awakeState { return d.awake.restore() }
 
 // setAwake is the one writer every entry point goes through (tray menu, phone, the auto-off
 // timer's own broadcast). See awakeController.set.

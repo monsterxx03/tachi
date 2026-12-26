@@ -100,10 +100,11 @@ func (d *desktopApp) mobileCreateSession(projectID, workingDir string) (mobileSe
 // mobileProject is the phone's project picker row. The primary directory rides along so the
 // caller can show what the session will actually run in.
 type mobileProject struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Primary  string `json:"primary"`
-	Runnable bool   `json:"runnable"`
+	ID         string   `json:"id"`
+	Name       string   `json:"name"`
+	Primary    string   `json:"primary"`
+	Additional []string `json:"additional,omitempty"`
+	Runnable   bool     `json:"runnable"`
 }
 
 // mobileProjects lists the projects a new conversation can be created in. A project whose
@@ -114,7 +115,16 @@ func (d *desktopApp) mobileProjects() []mobileProject {
 	out := make([]mobileProject, 0, len(all))
 	for _, p := range all {
 		_, primary, ok := d.projects.drives(p.ID)
-		out = append(out, mobileProject{ID: p.ID, Name: p.Name, Primary: primary, Runnable: ok})
+		if primary == "" {
+			primary = p.WorkingDir
+		}
+		out = append(out, mobileProject{
+			ID:         p.ID,
+			Name:       p.Name,
+			Primary:    primary,
+			Additional: p.AdditionalDirs,
+			Runnable:   ok,
+		})
 	}
 	return out
 }
@@ -183,7 +193,100 @@ func (d *desktopApp) mobileCreateProject(name, primary string, additional []stri
 	}
 	d.notifyMCPRootsChanged()
 	d.emitWorkspaceChanged(p.ID, "")
-	return mobileProject{ID: p.ID, Name: p.Name, Primary: absPrimary, Runnable: true}, 0, "", ""
+	return mobileProject{ID: p.ID, Name: p.Name, Primary: absPrimary, Additional: absAdditional, Runnable: true}, 0, "", ""
+}
+
+// mobileUpdateProject edits a project's name and roots from the phone. Existing sessions keep
+// their own workspace snapshots (design invariant); only the project's label and future sessions'
+// starting roots change.
+func (d *desktopApp) mobileUpdateProject(id, name, primary string, additional []string) (mobileProject, int, string, string) {
+	p, ok := d.projects.get(strings.TrimSpace(id))
+	if !ok {
+		return mobileProject{}, http.StatusNotFound, "no_project", "项目不存在"
+	}
+	trimmedName := strings.TrimSpace(name)
+	if trimmedName == "" {
+		return mobileProject{}, http.StatusBadRequest, "bad_request", "项目名不能为空"
+	}
+	if d.projects.nameTaken(trimmedName, p.ID) {
+		return mobileProject{}, http.StatusConflict, "project_name_taken", fmt.Sprintf("已存在同名项目「%s」", trimmedName)
+	}
+	rawPrimary := strings.TrimSpace(primary)
+	if rawPrimary == "" {
+		return mobileProject{}, http.StatusBadRequest, "bad_project_dir", "请填写主目录"
+	}
+	absPrimary, err := expandRootPath(rawPrimary)
+	if err != nil {
+		return mobileProject{}, http.StatusBadRequest, "bad_project_dir", err.Error()
+	}
+	if reason := wideRootReason(absPrimary); reason != "" {
+		return mobileProject{}, http.StatusBadRequest, "bad_project_dir", reason
+	}
+	var cleanExtra []string
+	for _, dir := range additional {
+		if s := strings.TrimSpace(dir); s != "" {
+			cleanExtra = append(cleanExtra, s)
+		}
+	}
+	if len(cleanExtra) > 0 {
+		if _, err := validateRootPaths(cleanExtra); err != nil {
+			return mobileProject{}, http.StatusBadRequest, "bad_project_dir", err.Error()
+		}
+	}
+	if info, err := os.Stat(absPrimary); err != nil {
+		if !os.IsNotExist(err) {
+			return mobileProject{}, http.StatusConflict, "bad_project_dir", fmt.Sprintf("无法访问目录：%v", err)
+		}
+		if mkErr := os.MkdirAll(absPrimary, 0o755); mkErr != nil {
+			return mobileProject{}, http.StatusConflict, "bad_project_dir", fmt.Sprintf("创建目录失败：%v", mkErr)
+		}
+	} else if !info.IsDir() {
+		return mobileProject{}, http.StatusBadRequest, "bad_project_dir", fmt.Sprintf("%s 不是目录", absPrimary)
+	}
+
+	absPrimary, absAdditional, err := usableProjectRoots(absPrimary, cleanExtra)
+	if err != nil {
+		return mobileProject{}, http.StatusBadRequest, "bad_project_dir", err.Error()
+	}
+	renamed := p.Name != trimmedName
+	p.Name = trimmedName
+	p.WorkingDir = absPrimary
+	p.AdditionalDirs = absAdditional
+	p.UpdatedAt = time.Now()
+	if err := d.projects.upsert(p); err != nil {
+		return mobileProject{}, http.StatusInternalServerError, "project_update_failed", fmt.Sprintf("保存项目失败：%v", err)
+	}
+	d.notifyMCPRootsChanged()
+	d.emitWorkspaceChanged(p.ID, "")
+	if renamed {
+		d.emitSessionsChanged("")
+	}
+	return mobileProject{ID: p.ID, Name: p.Name, Primary: absPrimary, Additional: absAdditional, Runnable: true}, 0, "", ""
+}
+
+// mobileDeleteProject deletes a project from the phone and detaches its member sessions (same
+// rules as desktop DeleteProject: refused while any member is running a turn).
+func (d *desktopApp) mobileDeleteProject(id string) (int, string, string) {
+	id = strings.TrimSpace(id)
+	if _, ok := d.projects.get(id); !ok {
+		return http.StatusNotFound, "no_project", "项目不存在"
+	}
+	members := d.memberSessions(id)
+	if reason := d.detachMembers(members); reason != "" {
+		if reason == refuseDeleteProjectRunning {
+			return http.StatusConflict, "project_running", reason
+		}
+		return http.StatusInternalServerError, "project_delete_failed", reason
+	}
+	if err := d.projects.remove(id); err != nil {
+		return http.StatusInternalServerError, "project_delete_failed", fmt.Sprintf("删除项目失败：%v", err)
+	}
+	d.notifyMCPRootsChanged()
+	d.emitWorkspaceChanged(id, "")
+	if len(members) > 0 {
+		d.emitSessionsChanged("")
+	}
+	return 0, "", ""
 }
 
 // mobileSessionByID resolves one session record for the phone or answers no_session. Shared by

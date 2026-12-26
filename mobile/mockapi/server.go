@@ -134,6 +134,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/sessions", s.guard(s.handleCreateSession))
 	mux.HandleFunc("GET /v1/projects", s.guard(s.handleProjects))
 	mux.HandleFunc("POST /v1/projects", s.guard(s.handleCreateProject))
+	mux.HandleFunc("POST /v1/projects/{id}", s.guard(s.handleUpdateProject))
+	mux.HandleFunc("DELETE /v1/projects/{id}", s.guard(s.handleDeleteProject))
 	mux.HandleFunc("GET /v1/fs/dirs", s.guard(s.handleBrowseDirs))
 	mux.HandleFunc("GET /v1/providers", s.guard(s.handleProviders))
 	mux.HandleFunc("GET /v1/awake", s.guard(s.handleAwake))
@@ -304,15 +306,110 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	proj := map[string]any{
-		"id":       "p-" + strconv.FormatInt(time.Now().UnixNano(), 36),
-		"name":     name,
-		"primary":  primary,
-		"runnable": true,
+		"id":         "p-" + strconv.FormatInt(time.Now().UnixNano(), 36),
+		"name":       name,
+		"primary":    primary,
+		"additional": req.Additional,
+		"runnable":   true,
 	}
 	s.projects = append([]map[string]any{proj}, s.projects...)
 	s.mu.Unlock()
 	s.broadcast("", Event{Type: "projects_changed"})
 	writeJSON(w, http.StatusOK, map[string]any{"project": proj})
+}
+
+func (s *Server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		Name       string   `json:"name"`
+		Primary    string   `json:"primary"`
+		Additional []string `json:"additional"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		fail(w, http.StatusBadRequest, "bad_request")
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	primary := strings.TrimSpace(req.Primary)
+	if name == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad_request", "message": "项目名不能为空"})
+		return
+	}
+	if primary == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad_project_dir", "message": "请填写主目录"})
+		return
+	}
+	s.mu.Lock()
+	var target map[string]any
+	for _, p := range s.projects {
+		if p["id"] == id {
+			target = p
+		} else if p["name"] == name {
+			s.mu.Unlock()
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "project_name_taken", "message": "已存在同名项目「" + name + "」"})
+			return
+		}
+	}
+	if target == nil {
+		s.mu.Unlock()
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no_project", "message": "项目不存在"})
+		return
+	}
+	oldName, _ := target["name"].(string)
+	target["name"] = name
+	target["primary"] = primary
+	target["additional"] = req.Additional
+	target["runnable"] = true
+	if oldName != name {
+		for _, sess := range s.byID {
+			if sess.Session.ProjectName == oldName {
+				sess.Session.ProjectName = name
+			}
+		}
+	}
+	cp := make(map[string]any, len(target))
+	for k, v := range target {
+		cp[k] = v
+	}
+	s.mu.Unlock()
+	s.broadcast("", Event{Type: "projects_changed"})
+	if oldName != name {
+		s.broadcast("", Event{Type: "sessions_changed"})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"project": cp})
+}
+
+func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	s.mu.Lock()
+	idx := -1
+	oldName := ""
+	for i, p := range s.projects {
+		if p["id"] == id {
+			idx = i
+			oldName, _ = p["name"].(string)
+			break
+		}
+	}
+	if idx < 0 {
+		s.mu.Unlock()
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no_project", "message": "项目不存在"})
+		return
+	}
+	s.projects = append(s.projects[:idx], s.projects[idx+1:]...)
+	detached := false
+	for _, sess := range s.byID {
+		if oldName != "" && sess.Session.ProjectName == oldName {
+			sess.Session.ProjectName = ""
+			detached = true
+		}
+	}
+	s.mu.Unlock()
+	s.broadcast("", Event{Type: "projects_changed"})
+	if detached {
+		s.broadcast("", Event{Type: "sessions_changed"})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"accepted": true})
 }
 
 func (s *Server) handleBrowseDirs(w http.ResponseWriter, r *http.Request) {

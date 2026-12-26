@@ -196,10 +196,96 @@ func TestAwakePreferenceSurvives(t *testing.T) {
 	next := newAwakeController(nil) // same HOME, new process
 	st := next.state()
 	if st.On {
-		t.Fatal("a new controller must start off")
+		t.Fatal("a new controller must start off before restore")
 	}
 	if st.DurationMin != 90 {
 		t.Fatalf("durationMin = %d, want the stored 90", st.DurationMin)
+	}
+	// Turning it off cleared AwakeOn, so restore() must keep it off too.
+	fakeNext := &fakeSleep{}
+	next.acquire = fakeNext.acquire
+	next.after = fakeNext.after
+	if restored := next.restore(); restored.On || len(fakeNext.acquired) != 0 {
+		t.Fatalf("restore after explicit off = %+v (acquired=%d), want off", restored, len(fakeNext.acquired))
+	}
+}
+
+func TestAwakeRestoresIndefiniteAcrossRestart(t *testing.T) {
+	c, _, _ := newAwakeTestController(t)
+	zero := 0
+	if _, err := c.set(true, &zero); err != nil {
+		t.Fatalf("on(0): %v", err)
+	}
+
+	next := newAwakeController(nil)
+	fake := &fakeSleep{}
+	next.acquire = fake.acquire
+	next.after = fake.after
+	t.Cleanup(func() {
+		for _, tm := range fake.timers {
+			tm.Stop()
+		}
+	})
+
+	st := next.restore()
+	if !st.On || st.DurationMin != 0 || st.Until != "" {
+		t.Fatalf("restored = %+v, want on with durationMin=0 and no deadline", st)
+	}
+	if len(fake.acquired) != 1 || fake.fire != nil {
+		t.Fatalf("acquired=%d fire=%v, want 1 assertion with no timer", len(fake.acquired), fake.fire != nil)
+	}
+}
+
+func TestAwakeRestoresUnexpiredDeadlineAcrossRestart(t *testing.T) {
+	c, _, _ := newAwakeTestController(t)
+	m := 120
+	orig, err := c.set(true, &m)
+	if err != nil {
+		t.Fatalf("on(120): %v", err)
+	}
+
+	next := newAwakeController(nil)
+	fake := &fakeSleep{}
+	next.acquire = fake.acquire
+	next.after = fake.after
+	t.Cleanup(func() {
+		for _, tm := range fake.timers {
+			tm.Stop()
+		}
+	})
+
+	st := next.restore()
+	if !st.On || st.DurationMin != 120 || st.Until != orig.Until {
+		t.Fatalf("restored = %+v, want on with durationMin=120 and original until %q", st, orig.Until)
+	}
+	if len(fake.acquired) != 1 || fake.deadline <= 118*time.Minute || fake.deadline > 121*time.Minute {
+		t.Fatalf("acquired=%d deadline=%v, want 1 assertion with ~120m remaining", len(fake.acquired), fake.deadline)
+	}
+}
+
+func TestAwakeDoesNotRestoreExpiredDeadline(t *testing.T) {
+	config.SetBaseDir(t.TempDir())
+	m := 60
+	past := time.Now().Add(-10 * time.Minute).UTC().Format(time.RFC3339)
+	updateUIState(func(st *uiState) bool {
+		st.AwakeMinutes = &m
+		st.AwakeOn = true
+		st.AwakeUntil = past
+		return true
+	})
+
+	next := newAwakeController(nil)
+	fake := &fakeSleep{}
+	next.acquire = fake.acquire
+	next.after = fake.after
+
+	st := next.restore()
+	if st.On || st.Until != "" || len(fake.acquired) != 0 {
+		t.Fatalf("restored expired = %+v (acquired=%d), want off", st, len(fake.acquired))
+	}
+	saved := loadUIState()
+	if saved.AwakeOn || saved.AwakeUntil != "" {
+		t.Fatalf("expired awake state was not cleared on disk: %+v", saved)
 	}
 }
 

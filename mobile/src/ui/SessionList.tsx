@@ -273,6 +273,7 @@ export const SessionList = memo(function SessionList({
   onSettings,
   onNew,
   onNewProject,
+  onEditProject,
   onRefresh,
   error,
   onDelete,
@@ -299,6 +300,7 @@ export const SessionList = memo(function SessionList({
   onSettings: () => void;
   onNew: () => void;
   onNewProject?: () => void;
+  onEditProject?: (projectName: string) => void;
   onRefresh: () => void;
   error?: string | null;
   onDelete: (deviceIndex: number, id: string) => void;
@@ -702,11 +704,22 @@ export const SessionList = memo(function SessionList({
 
             {projectItems.map((item) => {
               const on = projectFilterEqual(projectFilter, item.filter);
-              const icon = item.filter.kind === 'none' ? 'inbox' : 'folder';
+              const isNamed = item.filter.kind === 'project';
+              const icon = isNamed ? 'folder' : 'inbox';
               return (
                 <Pressable
                   key={item.key}
                   onPress={() => pickProject(item.filter)}
+                  onLongPress={
+                    isNamed && onEditProject
+                      ? () => {
+                          hapticLight();
+                          closeDrawer();
+                          onEditProject(item.name);
+                        }
+                      : undefined
+                  }
+                  delayLongPress={380}
                   style={({ pressed }) => [
                     styles.drawerRow,
                     on && {
@@ -735,6 +748,24 @@ export const SessionList = memo(function SessionList({
                     <PulseDot color={t.accent} size={6} active />
                   ) : null}
                   <Text style={[styles.drawerCount, { color: t.faint }]}>{item.count}</Text>
+                  {isNamed && onEditProject ? (
+                    <Pressable
+                      onPress={(e) => {
+                        e.stopPropagation();
+                        hapticLight();
+                        closeDrawer();
+                        onEditProject(item.name);
+                      }}
+                      hitSlop={6}
+                      accessibilityLabel={`编辑项目 ${item.name}`}
+                      style={({ pressed }) => [
+                        styles.drawerEditBtn,
+                        pressed && { backgroundColor: t.washStrong },
+                      ]}
+                    >
+                      <Feather name="edit-2" size={13} color={t.faint} />
+                    </Pressable>
+                  ) : null}
                 </Pressable>
               );
             })}
@@ -1227,6 +1258,14 @@ const styles = StyleSheet.create({
   },
   drawerWaitText: { fontSize: 11, fontWeight: '600' },
   drawerCount: { fontSize: 12, minWidth: 18, textAlign: 'right' },
+  drawerEditBtn: {
+    width: 26,
+    height: 26,
+    borderRadius: 7,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: -4,
+  },
   drawerFoot: {
     paddingHorizontal: 10,
     paddingVertical: 10,

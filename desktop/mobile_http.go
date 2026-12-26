@@ -526,6 +526,28 @@ func (m *mobileServer) handleCreateProject(w http.ResponseWriter, r *http.Reques
 	mobileWriteJSON(w, map[string]any{"project": proj})
 }
 
+func (m *mobileServer) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
+	var req mobileNewProjectReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		mobileFail(w, http.StatusBadRequest, "bad_request")
+		return
+	}
+	proj, status, code, msg := m.desk.mobileUpdateProject(r.PathValue("id"), req.Name, req.Primary, req.Additional)
+	if code != "" {
+		mobileFailMessage(w, status, code, msg)
+		return
+	}
+	mobileWriteJSON(w, map[string]any{"project": proj})
+}
+
+func (m *mobileServer) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
+	if status, code, msg := m.desk.mobileDeleteProject(r.PathValue("id")); code != "" {
+		mobileFailMessage(w, status, code, msg)
+		return
+	}
+	mobileWriteJSON(w, map[string]any{"accepted": true})
+}
+
 // ── 保持唤醒 ─────────────────────────────────────────────────────────────────
 //
 // 这台电脑的一个开关，不属于任何一段会话（awake.go）。两个端点都没有 id：托盘的勾选和这里是

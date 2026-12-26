@@ -400,6 +400,23 @@ export const api = {
       }),
     }),
 
+  /** 编辑电脑上的已有项目（改名、改主目录、改附加目录） */
+  updateProject: (c: Pairing, id: string, opts: { name: string; primary: string; additional?: string[] }) =>
+    req<{ project: ProjectRef }>(c, `/v1/projects/${encodeURIComponent(id)}`, {
+      method: 'POST',
+      body: JSON.stringify({
+        name: opts.name,
+        primary: opts.primary,
+        additional: opts.additional ?? [],
+      }),
+    }),
+
+  /** 删除电脑上的已有项目（保留项目下的所有对话，自动转为无项目对话） */
+  deleteProject: (c: Pairing, id: string) =>
+    req<{ accepted: boolean }>(c, `/v1/projects/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
   /** 浏览某台电脑上的文件夹（新建项目 / 选择工作目录） */
   browseDirs: (c: Pairing, path?: string) =>
     req<BrowseDirResult>(c, path ? `/v1/fs/dirs?path=${encodeURIComponent(path)}` : '/v1/fs/dirs'),

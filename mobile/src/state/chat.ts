@@ -369,6 +369,12 @@ export function messageOfError(e: unknown): string {
         return e.detail || '这个项目目录用不了，换一个路径试试';
       case 'project_create_failed':
         return e.detail || '没能创建项目，在电脑上看看日志';
+      case 'project_update_failed':
+        return e.detail || '没能保存项目改动，在电脑上看看日志';
+      case 'project_delete_failed':
+        return e.detail || '没能删除项目，在电脑上看看日志';
+      case 'project_running':
+        return e.detail || '这个项目里还有对话正在运行，等它停下来再删除';
       case 'bad_working_dir':
         return '这个目录用不了，换一个路径试试';
       case 'create_failed':

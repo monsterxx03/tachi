@@ -71,6 +71,7 @@ export interface ProjectRef {
   id: string;
   name: string;
   primary: string;
+  additional?: string[];
   runnable: boolean;
 }
 

@@ -1,6 +1,6 @@
 import { Feather } from '@expo/vector-icons';
 import { useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 import type { Device } from '../api/storage';
 import { deviceKey } from '../api/storage';
@@ -12,42 +12,58 @@ import { hapticLight, hapticSelect } from './haptics';
 import { machineColor } from './machineColor';
 
 /**
- * 在电脑上新建一个项目：填主目录（必填，支持 ~，不存在会由电脑建出来）、可选项目名和附加目录。
+ * 在电脑上新建或编辑一个项目：填主目录（必填，支持 ~，不存在会由电脑建出来）、项目名和附加目录；
+ * 编辑模式下支持修改名称、目录以及删除项目（删除保留原有对话）。
  */
 export function NewProject({
   devices,
   initialDeviceKey,
+  editing,
   reachable,
   browseDirs,
   onClose,
   onCreate,
+  onUpdate,
+  onDelete,
 }: {
   devices: Device[];
   /** 当前已选中的电脑（deviceKey）；非空时默认选中，否则仅单台电脑时默认选中 */
   initialDeviceKey?: string | null;
+  /** 传入时进入「编辑项目」模式（锁定所属电脑，支持保存修改和删除） */
+  editing?: { deviceIndex: number; project: ProjectRef } | null;
   reachable: Record<string, boolean>;
   browseDirs?: (deviceIndex: number, path?: string) => Promise<BrowseDirResult>;
   onClose: () => void;
-  onCreate: (
+  onCreate?: (
     deviceIndex: number,
     opts: { name?: string; primary: string; additional?: string[] },
   ) => Promise<{ project?: ProjectRef; error?: string }>;
+  onUpdate?: (
+    deviceIndex: number,
+    id: string,
+    opts: { name: string; primary: string; additional?: string[] },
+  ) => Promise<{ project?: ProjectRef; error?: string }>;
+  onDelete?: (deviceIndex: number, id: string) => Promise<{ error?: string }>;
 }) {
   const { tokens: t, isDark } = useTheme();
   const back = useEdgeBack(onClose, { unmounts: true });
-  const pinnedIndex = initialDeviceKey
-    ? devices.findIndex((d) => deviceKey(d) === initialDeviceKey)
-    : -1;
+  const isEdit = Boolean(editing);
+  const pinnedIndex = editing
+    ? editing.deviceIndex
+    : initialDeviceKey
+      ? devices.findIndex((d) => deviceKey(d) === initialDeviceKey)
+      : -1;
   const [deviceIndex, setDeviceIndex] = useState<number | null>(() =>
     pinnedIndex >= 0 ? pinnedIndex : devices.length === 1 ? 0 : null,
   );
-  const [primary, setPrimary] = useState('');
-  const [name, setName] = useState('');
-  const [additional, setAdditional] = useState<string[]>([]);
+  const [primary, setPrimary] = useState(() => editing?.project.primary ?? '');
+  const [name, setName] = useState(() => editing?.project.name ?? '');
+  const [additional, setAdditional] = useState<string[]>(() => editing?.project.additional ?? []);
   const [extraDraft, setExtraDraft] = useState('');
   const [showExtraInput, setShowExtraInput] = useState(false);
   const [browsing, setBrowsing] = useState<'primary' | 'extra' | null>(null);
   const [busy, setBusy] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const addExtra = () => {
@@ -67,10 +83,15 @@ export function NewProject({
   };
 
   const submit = async () => {
-    if (busy || deviceIndex == null) return;
+    if (busy || deleting || deviceIndex == null) return;
     const trimmedPrimary = primary.trim();
     if (!trimmedPrimary) {
       setError('请填写主目录');
+      return;
+    }
+    const trimmedName = name.trim();
+    if (isEdit && !trimmedName) {
+      setError('项目名不能为空');
       return;
     }
     const extraList = extraDraft.trim()
@@ -83,11 +104,20 @@ export function NewProject({
     setBusy(true);
     setError(null);
     try {
-      const res = await onCreate(deviceIndex, {
-        name: name.trim(),
-        primary: trimmedPrimary,
-        additional: extraList,
-      });
+      const res =
+        editing && onUpdate
+          ? await onUpdate(deviceIndex, editing.project.id, {
+              name: trimmedName,
+              primary: trimmedPrimary,
+              additional: extraList,
+            })
+          : onCreate
+            ? await onCreate(deviceIndex, {
+                name: trimmedName,
+                primary: trimmedPrimary,
+                additional: extraList,
+              })
+            : { error: '暂不支持这个操作' };
       if (res.error) {
         setError(res.error);
       }
@@ -96,7 +126,40 @@ export function NewProject({
     }
   };
 
-  const canSubmit = !busy && deviceIndex != null && primary.trim().length > 0;
+  const confirmDelete = () => {
+    if (!editing || !onDelete || busy || deleting) return;
+    Alert.alert(
+      '删除这个项目？',
+      `「${editing.project.name}」删除后，项目里的所有对话都会保留，变成「无项目」对话。`,
+      [
+        { text: '取消', style: 'cancel' },
+        {
+          text: '删除',
+          style: 'destructive',
+          onPress: () => {
+            void (async () => {
+              hapticLight();
+              setDeleting(true);
+              setError(null);
+              try {
+                const res = await onDelete(editing.deviceIndex, editing.project.id);
+                if (res.error) setError(res.error);
+              } finally {
+                setDeleting(false);
+              }
+            })();
+          },
+        },
+      ],
+    );
+  };
+
+  const canSubmit =
+    !busy &&
+    !deleting &&
+    deviceIndex != null &&
+    primary.trim().length > 0 &&
+    (!isEdit || name.trim().length > 0);
 
   return (
     <Animated.View style={[styles.root, { backgroundColor: t.bg }, back.style]}>
@@ -104,30 +167,45 @@ export function NewProject({
         <Pressable onPress={onClose} style={({ pressed }) => [styles.back, pressed && { backgroundColor: t.wash }]}>
           <Feather name="chevron-left" size={22} color={t.dim} />
         </Pressable>
-        <Text style={[styles.title, { color: t.title }]}>新建项目</Text>
+        <Text style={[styles.title, { color: t.title }]}>{isEdit ? '编辑项目' : '新建项目'}</Text>
       </View>
 
       <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
         <View style={[styles.card, { borderColor: t.border, backgroundColor: t.panel }]}>
-          <Text style={[styles.cardTitle, { color: t.text }]}>建在哪台</Text>
-          {devices.map((d, i) => {
-            const dead = reachable[deviceKey(d)] === false;
-            return (
-              <Row
-                key={deviceKey(d)}
-                dot={machineColor(deviceKey(d), isDark)}
-                label={d.label || d.baseUrl}
-                hint={dead ? '现在连不上，建的时候要它在线' : d.baseUrl.replace(/^https?:\/\//, '')}
-                on={deviceIndex === i}
-                onPress={() => {
-                  hapticSelect();
-                  setDeviceIndex(i);
-                  setError(null);
-                }}
-                t={t}
-              />
-            );
-          })}
+          <Text style={[styles.cardTitle, { color: t.text }]}>{isEdit ? '所属电脑' : '建在哪台'}</Text>
+          {isEdit && deviceIndex != null && devices[deviceIndex] ? (
+            <Row
+              dot={machineColor(deviceKey(devices[deviceIndex]), isDark)}
+              label={devices[deviceIndex].label || devices[deviceIndex].baseUrl}
+              hint={
+                reachable[deviceKey(devices[deviceIndex])] === false
+                  ? '现在连不上，保存改动需要它在线'
+                  : devices[deviceIndex].baseUrl.replace(/^https?:\/\//, '')
+              }
+              on
+              onPress={() => {}}
+              t={t}
+            />
+          ) : (
+            devices.map((d, i) => {
+              const dead = reachable[deviceKey(d)] === false;
+              return (
+                <Row
+                  key={deviceKey(d)}
+                  dot={machineColor(deviceKey(d), isDark)}
+                  label={d.label || d.baseUrl}
+                  hint={dead ? '现在连不上，建的时候要它在线' : d.baseUrl.replace(/^https?:\/\//, '')}
+                  on={deviceIndex === i}
+                  onPress={() => {
+                    hapticSelect();
+                    setDeviceIndex(i);
+                    setError(null);
+                  }}
+                  t={t}
+                />
+              );
+            })
+          )}
         </View>
 
         <View style={[styles.card, { borderColor: t.border, backgroundColor: t.panel }]}>
@@ -164,7 +242,7 @@ export function NewProject({
         </View>
 
         <View style={[styles.card, { borderColor: t.border, backgroundColor: t.panel }]}>
-          <Text style={[styles.cardTitle, { color: t.text }]}>项目名称（选填）</Text>
+          <Text style={[styles.cardTitle, { color: t.text }]}>{isEdit ? '项目名称' : '项目名称（选填）'}</Text>
           <TextInput
             value={name}
             onChangeText={(text) => {
@@ -173,7 +251,7 @@ export function NewProject({
             }}
             autoCapitalize="none"
             autoCorrect={false}
-            placeholder="留空则取主目录的名字"
+            placeholder={isEdit ? '输入项目名称' : '留空则取主目录的名字'}
             placeholderTextColor={t.faint}
             style={[styles.input, { backgroundColor: t.inputBg, borderColor: t.border, color: t.text }]}
           />
@@ -282,12 +360,37 @@ export function NewProject({
           {busy ? (
             <ActivityIndicator color={t.onAccent} size="small" />
           ) : (
-            <Text style={{ color: t.onAccent, fontSize: 14, fontWeight: '600' }}>创建</Text>
+            <Text style={{ color: t.onAccent, fontSize: 14, fontWeight: '600' }}>
+              {isEdit ? '保存' : '创建'}
+            </Text>
           )}
         </Pressable>
 
+        {isEdit && onDelete ? (
+          <Pressable
+            disabled={busy || deleting}
+            onPress={confirmDelete}
+            style={({ pressed }) => [
+              styles.deleteBtn,
+              {
+                borderColor: t.redLine,
+                backgroundColor: pressed ? t.redWash : 'transparent',
+                opacity: busy || deleting ? 0.5 : 1,
+              },
+            ]}
+          >
+            {deleting ? (
+              <ActivityIndicator color={t.red} size="small" />
+            ) : (
+              <Text style={{ color: t.red, fontSize: 14, fontWeight: '600' }}>删除项目</Text>
+            )}
+          </Pressable>
+        ) : null}
+
         <Text style={[styles.hint, { color: t.faint, textAlign: 'center' }]}>
-          项目建在电脑上，电脑端侧栏也能看到它。
+          {isEdit
+            ? '修改目录只影响之后新建的对话，已有对话的工作目录不会变。'
+            : '项目建在电脑上，电脑端侧栏也能看到它。'}
         </Text>
       </ScrollView>
       <EdgeBackZone gesture={back.gesture} />
@@ -417,4 +520,5 @@ const styles = StyleSheet.create({
   errBox: { borderWidth: 1, borderRadius: 9, paddingHorizontal: 12, paddingVertical: 10 },
   hint: { fontSize: 11.5, lineHeight: 17, marginTop: 8 },
   btn: { borderRadius: 9, paddingVertical: 14, alignItems: 'center' },
+  deleteBtn: { borderRadius: 9, borderWidth: 1, paddingVertical: 13, alignItems: 'center' },
 });
