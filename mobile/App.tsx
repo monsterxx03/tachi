@@ -25,7 +25,7 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
-import type { AttachmentRef, PendingMessage, ProjectRef, SessionSummary, TerminalEntry } from './src/api/types';
+import type { AttachmentRef, PendingMessage, PermissionDecision, ProjectRef, SessionSummary, TerminalEntry } from './src/api/types';
 import { api, type Pairing as PairingInfo } from './src/api/client';
 import { deviceKey, loadSidebarPrefs, saveSidebarPrefs, type Device } from './src/api/storage';
 import type { ChatState, MobileApi } from './src/state/mobile';
@@ -342,7 +342,7 @@ const ChatPane = memo(function ChatPane({
     [pairing, openId],
   );
   const onDecide = useCallback(
-    (toolId: string, allow: boolean) => void decide(toolId, allow ? 'allow_once' : 'deny'),
+    (toolId: string, decision: PermissionDecision) => void decide(toolId, decision),
     [decide],
   );
   const onAnswer = useCallback((answers: Record<string, string>) => void answer(answers), [answer]);
@@ -961,6 +961,7 @@ function Shell() {
                 createdProject={createdForNewSession}
                 reachable={m.reachable}
                 loadProjects={m.projectsFor}
+                browseDirs={m.browseDirsFor}
                 busy={creating}
                 onClose={() => setShowNew(false)}
                 onNewProject={openNewProjectFromNewSession}
@@ -973,6 +974,7 @@ function Shell() {
                   devices={m.devices}
                   initialDeviceKey={newProjectOrigin.deviceKey}
                   reachable={m.reachable}
+                  browseDirs={m.browseDirsFor}
                   onClose={() => setNewProjectOrigin(null)}
                   onCreate={createProject}
                 />
@@ -984,6 +986,7 @@ function Shell() {
             devices={m.devices}
             initialDeviceKey={newProjectOrigin.deviceKey}
             reachable={m.reachable}
+            browseDirs={m.browseDirsFor}
             onClose={() => setNewProjectOrigin(null)}
             onCreate={createProject}
           />

@@ -457,9 +457,7 @@ func (d *desktopApp) stopTurnFor(id string) {
 // decision has one implementation, so a click on the phone and a click on the card cannot
 // behave differently (design 不变量 2).
 func (d *desktopApp) mobileAnswerPermission(id, toolID, decision string) (int, string) {
-	if decision != permAllowOnce && decision != permDeny {
-		// V1 deliberately has no 「本会话全部允许」: it is a one-shot batch grant, and a
-		// mis-tap on a phone costs too much. The desktop card keeps it.
+	if decision != permAllowOnce && decision != permAllowSession && decision != permDeny {
 		return http.StatusBadRequest, "bad_request"
 	}
 	err := d.answerPermission(id, toolID, decision)

@@ -5,6 +5,7 @@ import { routeUrl } from './tailnet';
 import type {
   AttachmentRef,
   AwakeState,
+  BrowseDirResult,
   CommandDef,
   ComputerControlAction,
   ComputerState,
@@ -21,6 +22,7 @@ import type {
   TerminalEntry,
   TerminalSnapshot,
   UploadedFile,
+  WorkspaceChanges,
   WorkspaceRoots,
 } from './types';
 
@@ -397,6 +399,14 @@ export const api = {
         additional: opts.additional ?? [],
       }),
     }),
+
+  /** 浏览某台电脑上的文件夹（新建项目 / 选择工作目录） */
+  browseDirs: (c: Pairing, path?: string) =>
+    req<BrowseDirResult>(c, path ? `/v1/fs/dirs?path=${encodeURIComponent(path)}` : '/v1/fs/dirs'),
+
+  /** 当前会话工作区未提交的 git 改动（文件清单 + 行级 diff） */
+  changes: (c: Pairing, id: string) =>
+    req<WorkspaceChanges>(c, `/v1/sessions/${encodeURIComponent(id)}/changes`),
 
   /**
    * 这台电脑的「保持唤醒」开关（不属于任何一段会话）。没传 durationMin 就沿用存着的偏好 ——

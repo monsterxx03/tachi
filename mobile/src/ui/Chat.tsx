@@ -26,6 +26,7 @@ import type {
   ComputerState,
   PendingAsk,
   PendingMessage,
+  PermissionDecision,
   SendMode,
   SessionMessage,
   SessionSummary,
@@ -1444,7 +1445,7 @@ export const Chat = memo(function Chat({
   onBack: () => void;
   /** 宽屏：收起 / 展开左边那栏。没有它（窄屏）时 header 显示返回键。 */
   onToggleList?: () => void;
-  onDecide: (toolId: string, allow: boolean) => void;
+  onDecide: (toolId: string, decision: PermissionDecision) => void;
   /** 键是问题原文、值用 ", " 连接（协议里的答案形状） */
   onAnswer: (answers: Record<string, string>) => void;
   /** 「跳过」= decline，不是「交一份空答案」 */

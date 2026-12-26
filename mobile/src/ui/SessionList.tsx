@@ -30,7 +30,7 @@ import { deviceKey } from '../api/storage';
 import type { ProjectRef, SessionSummary } from '../api/types';
 import { type OverviewRow, type Section, sectionOf } from '../state/overview';
 import { useTheme } from '../theme/ThemeContext';
-import type { ThemeTokens } from '../theme/tokens';
+import { TABULAR_NUMS, type ThemeTokens } from '../theme/tokens';
 import { PulseDot } from './controls';
 import { hapticLight, hapticSelect } from './haptics';
 import { machineColor } from './machineColor';
@@ -441,14 +441,22 @@ export const SessionList = memo(function SessionList({
     opacity: interpolate(drawerTx.value, [0, drawerW], [0, 0.18]),
   }));
 
-  const { waitingByKey, runningByKey } = useMemo(() => {
+  const { waitingByKey, runningByKey, allWaiting, allRunning } = useMemo(() => {
     const waiting: Record<string, number> = {};
     const running: Record<string, number> = {};
+    let totalW = 0;
+    let totalR = 0;
     for (const r of rows) {
-      if (r.session.waiting) waiting[r.key] = (waiting[r.key] ?? 0) + 1;
-      if (r.session.running) running[r.key] = (running[r.key] ?? 0) + 1;
+      const sec = sectionOf(r.session);
+      if (sec === 'waiting') {
+        waiting[r.key] = (waiting[r.key] ?? 0) + 1;
+        totalW += 1;
+      } else if (sec === 'running') {
+        running[r.key] = (running[r.key] ?? 0) + 1;
+        totalR += 1;
+      }
     }
-    return { waitingByKey: waiting, runningByKey: running };
+    return { waitingByKey: waiting, runningByKey: running, allWaiting: totalW, allRunning: totalR };
   }, [rows]);
 
   const chipDevices = useMemo(() => {
@@ -459,7 +467,16 @@ export const SessionList = memo(function SessionList({
       return 2;
     };
     return devices
-      .map((d, index) => ({ d, index, key: deviceKey(d), n: waitingByKey[deviceKey(d)] ?? 0 }))
+      .map((d, index) => {
+        const key = deviceKey(d);
+        return {
+          d,
+          index,
+          key,
+          waiting: waitingByKey[key] ?? 0,
+          running: runningByKey[key] ?? 0,
+        };
+      })
       .map((x) => ({ ...x, rank: rank(x.key) }))
       .sort((a, b) => a.rank - b.rank);
   }, [devices, waitingByKey, runningByKey, reachable]);
@@ -875,9 +892,26 @@ export const SessionList = memo(function SessionList({
                 styles.chip,
                 { borderColor: 'transparent' },
                 filter === null && { backgroundColor: t.accentSoft, borderColor: t.accentLine },
+                filter !== null &&
+                  allWaiting > 0 && { backgroundColor: t.amberWash, borderColor: t.amberLine },
+                filter !== null &&
+                  allWaiting === 0 &&
+                  allRunning > 0 && { borderColor: t.accentLineSoft },
               ]}
             >
               <Text style={[styles.chipText, { color: filter === null ? t.accent2 : t.dim }]}>全部</Text>
+              {allWaiting > 0 ? (
+                <View style={[styles.chipBadge, { backgroundColor: t.amberWash, borderColor: t.amberLine }]}>
+                  <PulseDot color={t.amber} size={5} active />
+                  <Text style={[styles.chipBadgeText, { color: t.amber }, TABULAR_NUMS]}>{allWaiting}</Text>
+                </View>
+              ) : null}
+              {allRunning > 0 ? (
+                <View style={[styles.chipBadge, { backgroundColor: t.accentSoft, borderColor: t.accentLine }]}>
+                  <PulseDot color={t.accent} size={5} active />
+                  <Text style={[styles.chipBadgeText, { color: t.accent2 }, TABULAR_NUMS]}>{allRunning}</Text>
+                </View>
+              ) : null}
             </Pressable>
             <ScrollView
               horizontal
@@ -885,9 +919,14 @@ export const SessionList = memo(function SessionList({
               style={styles.chips}
               contentContainerStyle={styles.chipsInner}
             >
-              {chipDevices.map(({ d, key, n }) => {
+              {chipDevices.map(({ d, key, waiting, running }) => {
                 const on = filter === key;
                 const dead = reachable[key] === false;
+                const label = d.label || d.baseUrl.replace(/^https?:\/\//, '');
+                const a11yParts = [label];
+                if (waiting > 0) a11yParts.push(`${waiting} 个等待操作`);
+                if (running > 0) a11yParts.push(`${running} 个正在运行`);
+                if (dead) a11yParts.push('连不上');
                 return (
                   <Pressable
                     key={key}
@@ -895,22 +934,37 @@ export const SessionList = memo(function SessionList({
                       hapticSelect();
                       onFilter(on ? null : key);
                     }}
+                    accessibilityLabel={a11yParts.join('，')}
                     style={[
                       styles.chip,
                       { borderColor: t.border },
+                      !on && !dead && waiting > 0 && { backgroundColor: t.amberWash, borderColor: t.amberLine },
+                      !on && !dead && waiting === 0 && running > 0 && { borderColor: t.accentLineSoft },
                       on && { backgroundColor: t.accentSoft, borderColor: t.accentLine },
                       dead && { opacity: 0.45 },
                     ]}
                   >
-                    {n > 0 ? <View style={[styles.needDot, { backgroundColor: t.amber }]} /> : null}
-                    {reconnecting ? <PulseDot color={t.amber} size={5} active /> : null}
+                    {reconnecting && waiting === 0 && running === 0 ? (
+                      <PulseDot color={t.amber} size={5} active />
+                    ) : null}
                     <Text
                       style={[styles.chipText, { color: machineColor(key, isDark) }]}
                       numberOfLines={1}
                     >
-                      {d.label || d.baseUrl.replace(/^https?:\/\//, '')}
+                      {label}
                     </Text>
-                    {n > 0 ? <Text style={[styles.chipCount, { color: t.amber }]}>{n}</Text> : null}
+                    {waiting > 0 ? (
+                      <View style={[styles.chipBadge, { backgroundColor: t.amberWash, borderColor: t.amberLine }]}>
+                        <PulseDot color={t.amber} size={5} active />
+                        <Text style={[styles.chipBadgeText, { color: t.amber }, TABULAR_NUMS]}>{waiting}</Text>
+                      </View>
+                    ) : null}
+                    {running > 0 ? (
+                      <View style={[styles.chipBadge, { backgroundColor: t.accentSoft, borderColor: t.accentLine }]}>
+                        <PulseDot color={t.accent} size={5} active />
+                        <Text style={[styles.chipBadgeText, { color: t.accent2 }, TABULAR_NUMS]}>{running}</Text>
+                      </View>
+                    ) : null}
                   </Pressable>
                 );
               })}
@@ -1230,17 +1284,26 @@ const styles = StyleSheet.create({
   chip: {
     height: 38,
     borderRadius: 19,
-    paddingHorizontal: 14,
+    paddingHorizontal: 13,
     borderWidth: 1,
     borderColor: 'transparent',
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    maxWidth: 180,
+    gap: 6,
+    maxWidth: 240,
   },
-  chipText: { fontSize: 13.5 },
-  chipCount: { fontSize: 12 },
-  needDot: { width: 6, height: 6, borderRadius: 3 },
+  chipText: { fontSize: 13.5, flexShrink: 1 },
+  chipBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+    flexShrink: 0,
+  },
+  chipBadgeText: { fontSize: 11.5, fontWeight: '600' },
 
   listContent: { paddingHorizontal: 8, paddingTop: 2, paddingBottom: 16 },
   empty: { alignItems: 'center', paddingTop: 48 },

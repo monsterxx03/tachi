@@ -134,6 +134,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/sessions", s.guard(s.handleCreateSession))
 	mux.HandleFunc("GET /v1/projects", s.guard(s.handleProjects))
 	mux.HandleFunc("POST /v1/projects", s.guard(s.handleCreateProject))
+	mux.HandleFunc("GET /v1/fs/dirs", s.guard(s.handleBrowseDirs))
 	mux.HandleFunc("GET /v1/providers", s.guard(s.handleProviders))
 	mux.HandleFunc("GET /v1/awake", s.guard(s.handleAwake))
 	mux.HandleFunc("POST /v1/awake", s.guard(s.handleSetAwake))
@@ -141,6 +142,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/sessions/{id}/files/{attachmentId}", s.guard(s.handleFile))
 	mux.HandleFunc("GET /v1/sessions/{id}/roots", s.guard(s.handleRoots))
 	mux.HandleFunc("GET /v1/sessions/{id}/tree", s.guard(s.handleTree))
+	mux.HandleFunc("GET /v1/sessions/{id}/changes", s.guard(s.handleChanges))
 	mux.HandleFunc("GET /v1/sessions/{id}/preview", s.guard(s.handlePreview))
 	mux.HandleFunc("POST /v1/sessions/{id}/files", s.guard(s.handleUpload))
 	mux.HandleFunc("GET /v1/sessions/{id}/uploads/{name}", s.guard(s.handleUploadFile))
@@ -311,6 +313,62 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	s.broadcast("", Event{Type: "projects_changed"})
 	writeJSON(w, http.StatusOK, map[string]any{"project": proj})
+}
+
+func (s *Server) handleBrowseDirs(w http.ResponseWriter, r *http.Request) {
+	path := strings.TrimSpace(r.URL.Query().Get("path"))
+	if path == "" || path == "~" || path == "/Users/demo" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"path":               "/Users/demo",
+			"displayPath":        "~",
+			"parent":             "/Users",
+			"home":               "/Users/demo",
+			"canSelect":          false,
+			"cannotSelectReason": "不能把整个主目录作为工作区",
+			"entries": []map[string]any{
+				{"name": "repos", "path": "/Users/demo/repos", "displayPath": "~/repos"},
+				{"name": "notes", "path": "/Users/demo/notes", "displayPath": "~/notes"},
+				{"name": "workspace", "path": "/Users/demo/workspace", "displayPath": "~/workspace"},
+			},
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"path":        path,
+		"displayPath": strings.Replace(path, "/Users/demo", "~", 1),
+		"parent":      "/Users/demo",
+		"home":        "/Users/demo",
+		"canSelect":   true,
+		"entries": []map[string]any{
+			{"name": "tachi", "path": path + "/tachi", "displayPath": strings.Replace(path+"/tachi", "/Users/demo", "~", 1)},
+			{"name": "shared", "path": path + "/shared", "displayPath": strings.Replace(path+"/shared", "/Users/demo", "~", 1)},
+		},
+	})
+}
+
+func (s *Server) handleChanges(w http.ResponseWriter, r *http.Request) {
+	if s.get(r.PathValue("id")) == nil {
+		fail(w, http.StatusNotFound, "no_session")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"root":   "~/repos/tachi",
+		"source": "head",
+		"files": []map[string]any{
+			{
+				"path":    "mobile/src/ui/NewSession.tsx",
+				"added":   3,
+				"removed": 1,
+				"hunks": []map[string]any{
+					{"kind": "context", "oldLine": 10, "newLine": 10, "text": "export function NewSession() {"},
+					{"kind": "del", "oldLine": 11, "newLine": 0, "text": "  const [projectId, setProjectId] = useState('');"},
+					{"kind": "add", "oldLine": 0, "newLine": 11, "text": "  const [projectId, setProjectId] = useState(initial);"},
+					{"kind": "add", "oldLine": 0, "newLine": 12, "text": "  // 自动选中当前项目"},
+					{"kind": "context", "oldLine": 12, "newLine": 13, "text": "  return null;"},
+				},
+			},
+		},
+	})
 }
 
 // handlePanels 回这段会话的三个只读面板。假数据，形状与真服务端一致。
@@ -936,6 +994,10 @@ func (s *Server) handlePermission(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	toolID := r.PathValue("toolId")
+	var req struct {
+		Decision string `json:"decision"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
 
 	s.mu.Lock()
 	idx := -1
@@ -950,6 +1012,9 @@ func (s *Server) handlePermission(w http.ResponseWriter, r *http.Request) {
 		// 过期的 tool id 要得到明确的 409，而不是静默成功
 		fail(w, http.StatusConflict, "no_such_pending_request")
 		return
+	}
+	if req.Decision == "allow_session" {
+		sess.SkipApprove = true
 	}
 	sess.Asks = append(sess.Asks[:idx], sess.Asks[idx+1:]...)
 	sess.Session.Waiting = ""

@@ -3,9 +3,10 @@ import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { Device } from '../api/storage';
 import { deviceKey, loadNewSessionPrefs, saveNewSessionPrefs } from '../api/storage';
-import type { ProjectRef } from '../api/types';
+import type { BrowseDirResult, ProjectRef } from '../api/types';
 import Animated from 'react-native-reanimated';
 import { useTheme } from '../theme/ThemeContext';
+import { DirPicker } from './DirPicker';
 import { EdgeBackZone, useEdgeBack } from './edgeBack';
 import { hapticLight, hapticSelect } from './haptics';
 import { machineColor } from './machineColor';
@@ -23,6 +24,7 @@ export function NewSession({
   createdProject,
   reachable,
   loadProjects,
+  browseDirs,
   busy,
   onClose,
   onNewProject,
@@ -41,6 +43,8 @@ export function NewSession({
   reachable: Record<string, boolean>;
   /** 某一台上能挑的项目（项目属于那台机器，不是这台手机的） */
   loadProjects: (deviceIndex: number) => Promise<ProjectRef[]>;
+  /** 浏览指定电脑上的文件夹 */
+  browseDirs?: (deviceIndex: number, path?: string) => Promise<BrowseDirResult>;
   busy: boolean;
   onClose: () => void;
   onNewProject?: (deviceKey: string | null) => void;
@@ -78,6 +82,7 @@ export function NewSession({
       : '',
   );
   const [workingDir, setWorkingDir] = useState('~/workspace');
+  const [browsingDir, setBrowsingDir] = useState(false);
   // 上次建会话选的那一套（机器、项目、目录）直接带回来：每次重选太啰嗦。项目要等它那台
   // 电脑的项目列表读回来才认得，先搁在 ref 里，列表到了再挑。
   const restoreProjectRef = useRef<{ device: string; projectId: string } | null>(null);
@@ -302,7 +307,21 @@ export function NewSession({
 
         {deviceIndex != null && projectId === '' ? (
           <View style={[styles.card, { borderColor: t.border, backgroundColor: t.panel }]}>
-            <Text style={[styles.cardTitle, { color: t.text }]}>工作目录</Text>
+            <View style={styles.cardHeaderRow}>
+              <Text style={[styles.cardTitle, { color: t.text }]}>工作目录</Text>
+              {browseDirs ? (
+                <Pressable
+                  onPress={() => {
+                    hapticSelect();
+                    setBrowsingDir(true);
+                  }}
+                  style={({ pressed }) => [styles.cardAction, pressed && { backgroundColor: t.wash }]}
+                >
+                  <Feather name="folder" size={13} color={t.accent2} />
+                  <Text style={{ color: t.accent2, fontSize: 12.5, fontWeight: '500' }}>浏览文件夹</Text>
+                </Pressable>
+              ) : null}
+            </View>
             <TextInput
               value={workingDir}
               onChangeText={(text) => {
@@ -316,7 +335,7 @@ export function NewSession({
               style={[styles.input, { backgroundColor: t.inputBg, borderColor: t.border, color: t.text }]}
             />
             <Text style={[styles.hint, { color: t.faint }]}>
-              留空就是 ~/workspace。`~` 展开成电脑上的主目录；目录不存在会替你建出来。
+              可点「浏览文件夹」挑选，留空默认 ~/workspace；目录不存在会自动建出来。
             </Text>
           </View>
         ) : null}
@@ -360,6 +379,22 @@ export function NewSession({
         </Text>
       </ScrollView>
         <EdgeBackZone gesture={back.gesture} />
+        {browseDirs && deviceIndex != null ? (
+          <DirPicker
+            visible={browsingDir}
+            title="选择工作目录"
+            machineLabel={devices[deviceIndex]?.label || devices[deviceIndex]?.baseUrl}
+            initialPath={workingDir}
+            allowWideRoot
+            browseDirs={(path) => browseDirs(deviceIndex, path)}
+            onClose={() => setBrowsingDir(false)}
+            onSelect={(selected) => {
+              userEditedDirRef.current = true;
+              setWorkingDir(selected);
+              setBrowsingDir(false);
+            }}
+          />
+        ) : null}
       </Animated.View>
   );
 }

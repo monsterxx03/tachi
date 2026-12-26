@@ -13,7 +13,7 @@ import {
 } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import type { FileSource } from '../api/client';
-import type { AgentQuestion, AttachmentRef, PendingAsk, SessionMessage } from '../api/types';
+import type { AgentQuestion, AttachmentRef, PendingAsk, PermissionDecision, PermissionKind, SessionMessage } from '../api/types';
 import { useTheme } from '../theme/ThemeContext';
 import { MONO_FONT } from '../theme/tokens';
 import { hapticLight, hapticMedium, hapticSelect } from './haptics';
@@ -157,15 +157,18 @@ export const ToolCard = memo(function ToolCard({
 function PermissionCard({
   preview,
   toolName,
+  permissionKind,
   onDecide,
 }: {
   preview: string;
   toolName: string;
-  onDecide: (allow: boolean) => void;
+  permissionKind?: PermissionKind;
+  onDecide: (decision: PermissionDecision) => void;
 }) {
   const { tokens: t } = useTheme();
   const [lines, ...rest] = preview.split('\n');
   const rule = rest.join(' ').trim();
+  const sessionLabel = permissionKind === 'mcp_search' ? '本会话不再问费用' : '本会话不再询问';
 
   return (
     // 桌面的 `.perm-form`：浮起的卡片，头是一条 wash，命令摊在正文里（等宽、不换行、横着滚），
@@ -185,7 +188,7 @@ function PermissionCard({
         <Pressable
           onPress={() => {
             hapticMedium();
-            onDecide(false);
+            onDecide('deny');
           }}
           style={({ pressed }) => [
             styles.btnGhost,
@@ -197,7 +200,7 @@ function PermissionCard({
         <Pressable
           onPress={() => {
             hapticMedium();
-            onDecide(true);
+            onDecide('allow_once');
           }}
           style={({ pressed }) => [
             styles.btnPrimary,
@@ -207,6 +210,19 @@ function PermissionCard({
           <Text style={{ color: t.onAccent, fontSize: 14.5, fontWeight: '600' }}>允许一次</Text>
         </Pressable>
       </View>
+      <Pressable
+        onPress={() => {
+          hapticMedium();
+          onDecide('allow_session');
+        }}
+        style={({ pressed }) => [
+          styles.sessionAllowRow,
+          { borderTopColor: t.border, backgroundColor: pressed ? t.washStrong : t.wash },
+        ]}
+      >
+        <Feather name="check-circle" size={14} color={t.dim} />
+        <Text style={{ color: t.dim, fontSize: 13, fontWeight: '500' }}>{sessionLabel}</Text>
+      </Pressable>
     </View>
   );
 }
@@ -525,7 +541,7 @@ export const MessageView = memo(function MessageView({
   uploadSource?: (name: string) => FileSource | null;
   onOpenUpload?: (name: string) => void;
   /** 带 toolId：卡片自己绑不上它，见下面的 PermissionCard 调用 */
-  onDecide: (toolId: string, allow: boolean) => void;
+  onDecide: (toolId: string, decision: PermissionDecision) => void;
   onAnswer: (answers: Record<string, string>) => void;
   onDecline: () => void;
   onOpenFile: (id: string) => void;
@@ -537,7 +553,8 @@ export const MessageView = memo(function MessageView({
       <PermissionCard
         preview={ask.preview}
         toolName={ask.toolName}
-        onDecide={(allow) => onDecide(ask.toolId, allow)}
+        permissionKind={ask.permissionKind}
+        onDecide={(decision) => onDecide(ask.toolId, decision)}
       />
     );
   if (ask?.kind === 'question')
@@ -706,6 +723,14 @@ const styles = StyleSheet.create({
   btnPrimary: { borderRadius: 10, paddingHorizontal: 18, paddingVertical: 12 },
   btnGhost: { borderRadius: 10, borderWidth: 1, paddingHorizontal: 18, paddingVertical: 12 },
   btnFlat: { marginRight: 'auto', paddingHorizontal: 10, paddingVertical: 12 },
+  sessionAllowRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 11,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
 
   question: { fontSize: 15, lineHeight: 22, marginBottom: 4 },
   option: {

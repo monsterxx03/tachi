@@ -18,11 +18,13 @@ import type { PickedFile } from '../api/pick';
 import { pairDiscovered } from '../api/discover';
 import type {
   AwakeState,
+  BrowseDirResult,
   CommandDef,
   ComputerControlAction,
   ComputerState,
   Panels,
   PendingMessage,
+  PermissionDecision,
   ProjectRef,
   SessionSummary,
   TerminalFrame,
@@ -116,6 +118,8 @@ export interface MobileApi {
     deviceIndex: number,
     opts: { name?: string; primary: string; additional?: string[] },
   ) => Promise<{ project?: ProjectRef; error?: string }>;
+  /** 浏览指定电脑上的目录（空路径默认从该电脑的主目录开始） */
+  browseDirsFor: (deviceIndex: number, path?: string) => Promise<BrowseDirResult>;
   openId: string | null;
   chat: ChatState;
   error: string | null;
@@ -213,7 +217,7 @@ export interface MobileApi {
   cronVersion: number;
   /** 跑一次 / 暂停 / 恢复 / 删除；成功返回 null，失败返回那句原因 */
   cronAction: (id: string, action: 'run' | 'pause' | 'resume' | 'delete') => Promise<string | null>;
-  decide: (toolId: string, decision: 'allow_once' | 'deny') => Promise<void>;
+  decide: (toolId: string, decision: PermissionDecision) => Promise<void>;
   answer: (answers: Record<string, string>) => Promise<void>;
   decline: () => Promise<void>;
   setProvider: (name: string) => Promise<void>;
@@ -1623,7 +1627,7 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
   }, [stop, flushPending]);
 
   const decide = useCallback(
-    (toolId: string, decision: 'allow_once' | 'deny') =>
+    (toolId: string, decision: PermissionDecision) =>
       withError(async () => {
         if (pairing && openIdRef.current) await api.decide(pairing, openIdRef.current, toolId, decision);
       }),
@@ -1899,6 +1903,26 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
     [],
   );
 
+  const browseDirsFor = useCallback(
+    async (deviceIndex: number, path?: string): Promise<BrowseDirResult> => {
+      const d = devicesRef.current[deviceIndex];
+      if (!d) {
+        return { path: path ?? '', displayPath: path ?? '', canSelect: false, entries: [], error: '先选一台电脑' };
+      }
+      try {
+        const res = await api.browseDirs(d, path);
+        return { ...res, entries: res.entries ?? [] };
+      } catch (e) {
+        const error =
+          e instanceof ApiError && e.code === 'http_404'
+            ? '这台电脑的桌面端还是旧版本，暂不支持浏览文件夹，可直接手输路径'
+            : messageOfError(e);
+        return { path: path ?? '', displayPath: path ?? '', canSelect: false, entries: [], error };
+      }
+    },
+    [],
+  );
+
   const loadPanels = useCallback(async (): Promise<{ panels: Panels | null; error: string | null }> => {
     const id = openIdRef.current;
     if (!pairing || !id) return { panels: null, error: '没有打开着的会话' };
@@ -2013,6 +2037,7 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
     projectsByKey,
     projectsFor,
     createProjectOn,
+    browseDirsFor,
     openId,
     chat,
     error,

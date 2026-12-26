@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -1018,4 +1019,132 @@ func (m *mobileServer) handleTree(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mobileWriteJSON(w, m.desk.listWorkspaceDir(id, raw))
+}
+
+// handleChanges answers uncommitted git changes under this session's workspace roots, using the
+// exact same working-tree diff logic the desktop changes panel uses.
+func (m *mobileServer) handleChanges(w http.ResponseWriter, r *http.Request) {
+	id, ok := m.requireMobileSession(w, r)
+	if !ok {
+		return
+	}
+	svc := &AgentService{desk: m.desk}
+	vo := svc.GetWorkingTreeChanges(id)
+	if vo.Files == nil {
+		vo.Files = []FileDiffVO{}
+	}
+	mobileWriteJSON(w, vo)
+}
+
+type mobileBrowseDirEntry struct {
+	Name        string `json:"name"`
+	Path        string `json:"path"`
+	DisplayPath string `json:"displayPath"`
+	Hidden      bool   `json:"hidden,omitempty"`
+}
+
+type mobileBrowseDirResp struct {
+	Path               string                 `json:"path"`
+	DisplayPath        string                 `json:"displayPath"`
+	Parent             string                 `json:"parent,omitempty"`
+	Home               string                 `json:"home,omitempty"`
+	CanSelect          bool                   `json:"canSelect"`
+	CannotSelectReason string                 `json:"cannotSelectReason,omitempty"`
+	Entries            []mobileBrowseDirEntry `json:"entries"`
+	Truncated          bool                   `json:"truncated,omitempty"`
+	Error              string                 `json:"error,omitempty"`
+}
+
+func mobileDisplayPath(abs, home string) string {
+	if home == "" {
+		return abs
+	}
+	if abs == home {
+		return "~"
+	}
+	if strings.HasPrefix(abs, home+string(os.PathSeparator)) {
+		return "~" + abs[len(home):]
+	}
+	return abs
+}
+
+// handleBrowseDirs lists subdirectories on this computer for the phone's folder picker when
+// creating a project or choosing a working directory. Empty path starts at $HOME.
+func (m *mobileServer) handleBrowseDirs(w http.ResponseWriter, r *http.Request) {
+	home, _ := os.UserHomeDir()
+	raw := strings.TrimSpace(r.URL.Query().Get("path"))
+	if raw == "" {
+		if home != "" {
+			raw = home
+		} else {
+			raw = string(os.PathSeparator)
+		}
+	}
+	abs, err := expandRootPath(raw)
+	if err != nil {
+		mobileWriteJSON(w, mobileBrowseDirResp{
+			Path:    raw,
+			Home:    home,
+			Entries: []mobileBrowseDirEntry{},
+			Error:   err.Error(),
+		})
+		return
+	}
+	abs = filepath.Clean(abs)
+	parent := filepath.Dir(abs)
+	if parent == abs {
+		parent = ""
+	}
+	reason := wideRootReason(abs)
+	resp := mobileBrowseDirResp{
+		Path:               abs,
+		DisplayPath:        mobileDisplayPath(abs, home),
+		Parent:             parent,
+		Home:               home,
+		CanSelect:          reason == "",
+		CannotSelectReason: reason,
+		Entries:            []mobileBrowseDirEntry{},
+	}
+	dirEntries, err := os.ReadDir(abs)
+	if err != nil {
+		resp.Error = "读取目录失败：" + err.Error()
+		mobileWriteJSON(w, resp)
+		return
+	}
+	const maxBrowseDirs = 500
+	var out []mobileBrowseDirEntry
+	for _, de := range dirEntries {
+		name := de.Name()
+		if name == ".git" {
+			continue
+		}
+		isDir := de.IsDir()
+		if !isDir && de.Type()&os.ModeSymlink != 0 {
+			if info, statErr := os.Stat(filepath.Join(abs, name)); statErr == nil && info.IsDir() {
+				isDir = true
+			}
+		}
+		if !isDir {
+			continue
+		}
+		full := filepath.Join(abs, name)
+		out = append(out, mobileBrowseDirEntry{
+			Name:        name,
+			Path:        full,
+			DisplayPath: mobileDisplayPath(full, home),
+			Hidden:      strings.HasPrefix(name, "."),
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Hidden != out[j].Hidden {
+			return !out[i].Hidden
+		}
+		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
+	})
+	if len(out) > maxBrowseDirs {
+		out = out[:maxBrowseDirs]
+		resp.Truncated = true
+	}
+	resp.Entries = out
+	mobileWriteJSON(w, resp)
 }

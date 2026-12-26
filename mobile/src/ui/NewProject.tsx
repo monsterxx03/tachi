@@ -4,8 +4,9 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, 
 import Animated from 'react-native-reanimated';
 import type { Device } from '../api/storage';
 import { deviceKey } from '../api/storage';
-import type { ProjectRef } from '../api/types';
+import type { BrowseDirResult, ProjectRef } from '../api/types';
 import { useTheme } from '../theme/ThemeContext';
+import { DirPicker } from './DirPicker';
 import { EdgeBackZone, useEdgeBack } from './edgeBack';
 import { hapticLight, hapticSelect } from './haptics';
 import { machineColor } from './machineColor';
@@ -17,6 +18,7 @@ export function NewProject({
   devices,
   initialDeviceKey,
   reachable,
+  browseDirs,
   onClose,
   onCreate,
 }: {
@@ -24,6 +26,7 @@ export function NewProject({
   /** 当前已选中的电脑（deviceKey）；非空时默认选中，否则仅单台电脑时默认选中 */
   initialDeviceKey?: string | null;
   reachable: Record<string, boolean>;
+  browseDirs?: (deviceIndex: number, path?: string) => Promise<BrowseDirResult>;
   onClose: () => void;
   onCreate: (
     deviceIndex: number,
@@ -43,6 +46,7 @@ export function NewProject({
   const [additional, setAdditional] = useState<string[]>([]);
   const [extraDraft, setExtraDraft] = useState('');
   const [showExtraInput, setShowExtraInput] = useState(false);
+  const [browsing, setBrowsing] = useState<'primary' | 'extra' | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -127,7 +131,21 @@ export function NewProject({
         </View>
 
         <View style={[styles.card, { borderColor: t.border, backgroundColor: t.panel }]}>
-          <Text style={[styles.cardTitle, { color: t.text }]}>主目录</Text>
+          <View style={styles.cardHeaderRow}>
+            <Text style={[styles.cardTitle, { color: t.text }]}>主目录</Text>
+            {browseDirs && deviceIndex != null ? (
+              <Pressable
+                onPress={() => {
+                  hapticSelect();
+                  setBrowsing('primary');
+                }}
+                style={({ pressed }) => [styles.smallAction, pressed && { backgroundColor: t.wash }]}
+              >
+                <Feather name="folder" size={13} color={t.accent2} />
+                <Text style={{ color: t.accent2, fontSize: 12.5, fontWeight: '500' }}>浏览文件夹</Text>
+              </Pressable>
+            ) : null}
+          </View>
           <TextInput
             value={primary}
             onChangeText={(text) => {
@@ -141,7 +159,7 @@ export function NewProject({
             style={[styles.input, { backgroundColor: t.inputBg, borderColor: t.border, color: t.text }]}
           />
           <Text style={[styles.hint, { color: t.faint }]}>
-            `~` 展开成电脑上的主目录；目录不存在会替你建出来。
+            可直接点「浏览文件夹」挑选电脑上的目录，也可手输路径（目录不存在会自动建出来）。
           </Text>
         </View>
 
@@ -164,18 +182,32 @@ export function NewProject({
         <View style={[styles.card, { borderColor: t.border, backgroundColor: t.panel }]}>
           <View style={styles.cardHeaderRow}>
             <Text style={[styles.cardTitle, { color: t.text }]}>附加目录（选填）</Text>
-            {!showExtraInput ? (
-              <Pressable
-                onPress={() => {
-                  hapticSelect();
-                  setShowExtraInput(true);
-                }}
-                style={({ pressed }) => [styles.smallAction, pressed && { backgroundColor: t.wash }]}
-              >
-                <Feather name="plus" size={13} color={t.accent2} />
-                <Text style={{ color: t.accent2, fontSize: 12.5, fontWeight: '500' }}>添加目录</Text>
-              </Pressable>
-            ) : null}
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+              {browseDirs && deviceIndex != null ? (
+                <Pressable
+                  onPress={() => {
+                    hapticSelect();
+                    setBrowsing('extra');
+                  }}
+                  style={({ pressed }) => [styles.smallAction, pressed && { backgroundColor: t.wash }]}
+                >
+                  <Feather name="folder" size={13} color={t.accent2} />
+                  <Text style={{ color: t.accent2, fontSize: 12.5, fontWeight: '500' }}>浏览</Text>
+                </Pressable>
+              ) : null}
+              {!showExtraInput ? (
+                <Pressable
+                  onPress={() => {
+                    hapticSelect();
+                    setShowExtraInput(true);
+                  }}
+                  style={({ pressed }) => [styles.smallAction, pressed && { backgroundColor: t.wash }]}
+                >
+                  <Feather name="plus" size={13} color={t.accent2} />
+                  <Text style={{ color: t.accent2, fontSize: 12.5, fontWeight: '500' }}>手输</Text>
+                </Pressable>
+              ) : null}
+            </View>
           </View>
           {additional.map((dir) => (
             <View key={dir} style={[styles.extraRow, { borderColor: t.border }]}>
@@ -259,6 +291,26 @@ export function NewProject({
         </Text>
       </ScrollView>
       <EdgeBackZone gesture={back.gesture} />
+      {browseDirs && deviceIndex != null ? (
+        <DirPicker
+          visible={browsing !== null}
+          title={browsing === 'extra' ? '选择附加目录' : '选择项目主目录'}
+          machineLabel={devices[deviceIndex]?.label || devices[deviceIndex]?.baseUrl}
+          initialPath={browsing === 'primary' ? primary : primary || undefined}
+          allowWideRoot={false}
+          browseDirs={(path) => browseDirs(deviceIndex, path)}
+          onClose={() => setBrowsing(null)}
+          onSelect={(selected) => {
+            if (browsing === 'extra') {
+              setAdditional((prev) => (prev.includes(selected) ? prev : [...prev, selected]));
+            } else {
+              setPrimary(selected);
+            }
+            setError(null);
+            setBrowsing(null);
+          }}
+        />
+      ) : null}
     </Animated.View>
   );
 }

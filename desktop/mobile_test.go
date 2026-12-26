@@ -441,9 +441,11 @@ func TestMobilePermissionAnswerRefusals(t *testing.T) {
 	if code, got := d.mobileAnswerPermission(s.ID, "gone", permAllowOnce); code != http.StatusConflict || got != "no_such_pending_request" {
 		t.Fatalf("stale id = (%d,%s), want (409,no_such_pending_request)", code, got)
 	}
-	// V1 has no session-wide grant on the phone.
-	if code, got := d.mobileAnswerPermission(s.ID, "x", permAllowSession); code != http.StatusBadRequest {
-		t.Fatalf("allow_session = (%d,%s), want 400", code, got)
+	if code, got := d.mobileAnswerPermission(s.ID, "gone", permAllowSession); code != http.StatusConflict || got != "no_such_pending_request" {
+		t.Fatalf("allow_session stale id = (%d,%s), want (409,no_such_pending_request)", code, got)
+	}
+	if code, got := d.mobileAnswerPermission(s.ID, "x", "bogus"); code != http.StatusBadRequest {
+		t.Fatalf("bogus decision = (%d,%s), want 400", code, got)
 	}
 }
 

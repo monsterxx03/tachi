@@ -512,4 +512,53 @@ export interface TailnetPair {
   hostname?: string;
 }
 
-export type PermissionDecision = 'allow_once' | 'deny';
+/** 浏览电脑上的文件夹（新建项目 / 选择工作目录用） */
+export interface BrowseDirEntry {
+  name: string;
+  path: string;
+  displayPath: string;
+  hidden?: boolean;
+}
+
+export interface BrowseDirResult {
+  path: string;
+  displayPath: string;
+  parent?: string;
+  home?: string;
+  canSelect: boolean;
+  cannotSelectReason?: string;
+  entries: BrowseDirEntry[];
+  truncated?: boolean;
+  error?: string;
+}
+
+/** 工作区未提交改动对比（与桌面 TurnDiffVO / FileDiffVO / linediff.Hunk 同形） */
+export interface DiffHunk {
+  kind: 'context' | 'add' | 'del';
+  oldLine: number;
+  newLine: number;
+  text: string;
+}
+
+export interface FileDiff {
+  path: string;
+  oldPath?: string;
+  created?: boolean;
+  deleted?: boolean;
+  binary?: boolean;
+  hunks: DiffHunk[];
+  added: number;
+  removed: number;
+  root?: string;
+  rootLabel?: string;
+}
+
+export interface WorkspaceChanges {
+  files: FileDiff[];
+  root?: string;
+  note?: string;
+  ignored?: number;
+  source?: string;
+}
+
+export type PermissionDecision = 'allow_once' | 'allow_session' | 'deny';
