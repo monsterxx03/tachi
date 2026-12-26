@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AppState } from 'react-native';
+import { AppState, PermissionsAndroid, Platform } from 'react-native';
 import {
   discoverInstances,
   instancesFromFound,
@@ -9,10 +9,14 @@ import {
 import { loadTailnetPrefs, saveTailnetPrefs, type TailnetPrefs } from '../api/storage';
 import {
   consumeBackgroundExpired,
+  isBatteryUnrestricted,
   listTailnetPeers,
   readTailnetStatus,
+  requestBatteryUnrestricted,
+  setTailnetKeepAlive,
   startTailnet,
   stopTailnet,
+  tailnetKeepAliveSupported,
   tailnetSupported,
   wakeTailnet,
   type TailnetNativeStatus,
@@ -27,7 +31,7 @@ const INSTANCES_POLL_MS = 10_000;
 /** 解锁瞬间网络还没缓过来导致启动失败时，自动重试的退避步长（毫秒） */
 const RETRY_DELAYS_MS = [2_000, 4_000, 8_000, 15_000];
 
-const NO_PREFS: TailnetPrefs = { enabled: false, authKey: '', hostname: '' };
+const NO_PREFS: TailnetPrefs = { enabled: false, authKey: '', hostname: '', keepAlive: false };
 
 export interface TailnetResumeResult {
   /** 这次回前台是否调用了原生 Wake（换新网关 + 原地刷新网络） */
@@ -68,6 +72,18 @@ export interface TailnetApi {
    * 重启完成后 `onUp` 会再跑一遍，地址重新比、连接重建。
    */
   restart: () => Promise<void>;
+  /** 是否支持锁屏常驻保活（仅 Android） */
+  keepAliveSupported: boolean;
+  /** 锁屏常驻保活开关状态（偏好） */
+  keepAlive: boolean;
+  /** 切换 Android 锁屏常驻保活 */
+  setKeepAlive: (enabled: boolean) => Promise<void>;
+  /** Android 是否已关闭系统省电限制（null = 非 Android 或尚未检测） */
+  batteryUnrestricted: boolean | null;
+  /** 刷新电池省电白名单状态 */
+  refreshBatteryStatus: () => Promise<void>;
+  /** 打开 Android 系统关闭省电限制的引导弹窗 */
+  requestBatteryUnrestricted: () => Promise<void>;
 }
 
 /**
@@ -80,6 +96,9 @@ export function useTailnet(onUp: () => void): TailnetApi {
   const [prefs, setPrefs] = useState<TailnetPrefs>(NO_PREFS);
   const [native, setNative] = useState<TailnetNativeStatus>({ running: false });
   const [starting, setStarting] = useState(false);
+  const keepAliveSupported = tailnetKeepAliveSupported();
+  const [batteryUnrestricted, setBatteryUnrestricted] = useState<boolean | null>(null);
+  const keepAliveActiveRef = useRef(false);
   // found 是探到的原始结果（配对要用 ping 里的 deviceId / urls）；instances 是卡片上显示的那份
   const [found, setFound] = useState<FoundInstance[]>([]);
   const onUpRef = useRef(onUp);
@@ -103,6 +122,21 @@ export function useTailnet(onUp: () => void): TailnetApi {
     }
   }, []);
 
+  const refreshBatteryStatus = useCallback(async () => {
+    if (!keepAliveSupported) return;
+    setBatteryUnrestricted(await isBatteryUnrestricted());
+  }, [keepAliveSupported]);
+
+  const syncKeepAlive = useCallback(
+    async (wantOn: boolean) => {
+      if (!keepAliveSupported) return;
+      const active = await setTailnetKeepAlive(wantOn);
+      keepAliveActiveRef.current = wantOn && active;
+      if (wantOn) void refreshBatteryStatus();
+    },
+    [keepAliveSupported, refreshBatteryStatus],
+  );
+
   const runStart = useCallback(
     (authKey: string, hostname: string, opts?: { force?: boolean }): Promise<TailnetNativeStatus> => {
       if (!opts?.force && startInflightRef.current) {
@@ -120,6 +154,7 @@ export function useTailnet(onUp: () => void): TailnetApi {
         setNative(out);
         if (out.running) {
           retryAttemptRef.current = 0;
+          if (prefsRef.current.keepAlive) void syncKeepAlive(true);
           onUpRef.current();
         } else if (prefsRef.current.enabled) {
           // 刚解锁或刚开机时手机网络可能还没通：自动在前景重试，别停在报错态不动
@@ -141,7 +176,7 @@ export function useTailnet(onUp: () => void): TailnetApi {
       });
       return task;
     },
-    [clearRetry],
+    [clearRetry, syncKeepAlive],
   );
 
   // 卸载时清掉重试定时器
@@ -160,6 +195,7 @@ export function useTailnet(onUp: () => void): TailnetApi {
       if (cancelled) return;
       if (st.running) {
         setNative(st);
+        if (p.keepAlive) void syncKeepAlive(true);
         onUpRef.current();
         return;
       }
@@ -173,11 +209,12 @@ export function useTailnet(onUp: () => void): TailnetApi {
     return () => {
       cancelled = true;
     };
-  }, [runStart]);
+  }, [runStart, syncKeepAlive]);
 
   const start = useCallback(
     async (authKey: string, hostname: string) => {
       const next: TailnetPrefs = {
+        ...prefsRef.current,
         enabled: true,
         // 留空 = 沿用已经保存的 key（界面不会把存过的钥匙串再显示出来）
         authKey: authKey.trim() || prefsRef.current.authKey,
@@ -200,10 +237,45 @@ export function useTailnet(onUp: () => void): TailnetApi {
     setPrefs(next);
     await saveTailnetPrefs(next);
     setStarting(false);
+    keepAliveActiveRef.current = false;
     await stopTailnet();
     setNative({ running: false });
     setFound([]);
   }, [clearRetry]);
+
+  const setKeepAlive = useCallback(
+    async (enabled: boolean) => {
+      const next: TailnetPrefs = { ...prefsRef.current, keepAlive: enabled };
+      setPrefs(next);
+      prefsRef.current = next;
+      await saveTailnetPrefs(next);
+      if (!keepAliveSupported) return;
+      if (enabled && Platform.OS === 'android' && Number(Platform.Version) >= 33) {
+        try {
+          await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS);
+        } catch {
+          // 即使没给通知权限，前台服务在系统里仍可启动
+        }
+      }
+      if (next.enabled) {
+        const st = await readTailnetStatus();
+        if (st.running) {
+          await syncKeepAlive(enabled);
+          return;
+        }
+      }
+      if (!enabled) {
+        await syncKeepAlive(false);
+      }
+    },
+    [keepAliveSupported, syncKeepAlive],
+  );
+
+  const openBatteryUnrestricted = useCallback(async () => {
+    if (!keepAliveSupported) return;
+    await requestBatteryUnrestricted();
+    void refreshBatteryStatus();
+  }, [keepAliveSupported, refreshBatteryStatus]);
 
   const wake = useCallback(async (): Promise<boolean> => {
     if (!tailnetSupported() || !prefsRef.current.enabled) return false;
@@ -250,6 +322,15 @@ export function useTailnet(onUp: () => void): TailnetApi {
         return { woke: false, ready: false, keptAlive: false };
       }
       const expired = await consumeBackgroundExpired();
+      if (keepAliveSupported && prefsRef.current.keepAlive) {
+        // 回来时顺手刷新电池白名单状态，并确保常驻服务仍在运行
+        void refreshBatteryStatus();
+        if (!keepAliveActiveRef.current) void syncKeepAlive(true);
+        if (keepAliveActiveRef.current) {
+          // Android 前台服务一直在保活，先按未断线处理；若锁屏期间切换了 Wi-Fi/5G，外层探活会自动触发 Wake
+          return { woke: false, ready: true, keptAlive: true };
+        }
+      }
       if (!probablySuspended && !expired) {
         // 短时间切出/息屏，iOS 后台缓冲没到期，连接仍活着
         return { woke: false, ready: true, keptAlive: true };
@@ -257,7 +338,7 @@ export function useTailnet(onUp: () => void): TailnetApi {
       const running = await wake();
       return { woke: true, ready: running, keptAlive: false };
     },
-    [clearRetry, runStart, wake],
+    [clearRetry, runStart, wake, keepAliveSupported, refreshBatteryStatus, syncKeepAlive],
   );
 
   const view = useMemo<TailnetView>(() => {
@@ -339,5 +420,21 @@ export function useTailnet(onUp: () => void): TailnetApi {
 
   const isStarting = useCallback(() => startInflightRef.current !== null, []);
 
-  return { view, instances, refreshInstances, start, stop, wake, isStarting, resume, restart };
+  return {
+    view,
+    instances,
+    refreshInstances,
+    start,
+    stop,
+    wake,
+    isStarting,
+    resume,
+    restart,
+    keepAliveSupported,
+    keepAlive: Boolean(prefs.keepAlive),
+    setKeepAlive,
+    batteryUnrestricted,
+    refreshBatteryStatus,
+    requestBatteryUnrestricted: openBatteryUnrestricted,
+  };
 }

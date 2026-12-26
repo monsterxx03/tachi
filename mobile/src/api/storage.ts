@@ -32,6 +32,8 @@ export interface TailnetPrefs {
   enabled: boolean;
   authKey: string;
   hostname: string;
+  /** Android 专属：是否开启通知栏常驻，让锁屏期间也保持连接 */
+  keepAlive?: boolean;
 }
 
 export interface Device extends Pairing {
@@ -126,6 +128,7 @@ export async function loadTailnetPrefs(): Promise<TailnetPrefs | null> {
       enabled: !!p.enabled,
       authKey: typeof p.authKey === 'string' ? p.authKey : '',
       hostname: typeof p.hostname === 'string' ? p.hostname : '',
+      keepAlive: !!p.keepAlive,
     };
   } catch {
     return null;

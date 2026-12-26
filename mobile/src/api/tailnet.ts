@@ -60,6 +60,9 @@ interface NativeTailnet {
   status(): Promise<string>;
   wake?(): Promise<string>;
   consumeBackgroundExpired?(): Promise<boolean>;
+  setKeepAlive?(enabled: boolean): Promise<boolean>;
+  isIgnoringBatteryOptimizations?(): Promise<boolean>;
+  requestIgnoreBatteryOptimizations?(): Promise<boolean>;
   peers(): Promise<string>;
 }
 
@@ -204,6 +207,40 @@ export async function consumeBackgroundExpired(): Promise<boolean> {
   if (!native || typeof native.consumeBackgroundExpired !== 'function') return false;
   try {
     return Boolean(await native.consumeBackgroundExpired());
+  } catch {
+    return false;
+  }
+}
+
+/** 当前设备是否支持锁屏常驻保活（仅 Android 原生包支持） */
+export function tailnetKeepAliveSupported(): boolean {
+  return Platform.OS === 'android' && native != null && typeof native.setKeepAlive === 'function';
+}
+
+export async function setTailnetKeepAlive(enabled: boolean): Promise<boolean> {
+  if (!tailnetKeepAliveSupported() || !native?.setKeepAlive) return false;
+  try {
+    return Boolean(await native.setKeepAlive(enabled));
+  } catch {
+    return false;
+  }
+}
+
+/** Android 上是否已将本 App 加入系统省电白名单（无限制） */
+export async function isBatteryUnrestricted(): Promise<boolean> {
+  if (!native || typeof native.isIgnoringBatteryOptimizations !== 'function') return true;
+  try {
+    return Boolean(await native.isIgnoringBatteryOptimizations());
+  } catch {
+    return true;
+  }
+}
+
+/** 跳转到 Android 系统弹窗/设置页，关闭本 App 的电池优化限制 */
+export async function requestBatteryUnrestricted(): Promise<boolean> {
+  if (!native || typeof native.requestIgnoreBatteryOptimizations !== 'function') return false;
+  try {
+    return Boolean(await native.requestIgnoreBatteryOptimizations());
   } catch {
     return false;
   }

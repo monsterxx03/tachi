@@ -1,6 +1,6 @@
 import { Feather } from '@expo/vector-icons';
 import { useEffect, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { AppState, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 import { recentRequests, type ReqRecord } from '../api/client';
 import { hostOf } from '../api/label';
@@ -9,6 +9,7 @@ import type { TailnetApi } from '../state/tailnet';
 import { useTheme } from '../theme/ThemeContext';
 import { MONO_FONT, type ThemeMode } from '../theme/tokens';
 import { machineColor } from './machineColor';
+import { Switch } from './controls';
 import { EdgeBackZone, useEdgeBack } from './edgeBack';
 import { hapticSelect } from './haptics';
 
@@ -66,6 +67,15 @@ export function Devices({
     const timer = setInterval(sync, 1500);
     return () => clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    if (!tailnet.keepAliveSupported) return;
+    void tailnet.refreshBatteryStatus();
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void tailnet.refreshBatteryStatus();
+    });
+    return () => sub.remove();
+  }, [tailnet.keepAliveSupported, tailnet.refreshBatteryStatus]);
 
   const offline = devices.filter((d) => reachable[deviceKey(d)] === false).length;
 
@@ -200,6 +210,50 @@ export function Devices({
                 只有 Tachi 自己发往 tailnet 地址的请求会走这条路，不占系统 VPN，别的 App 不受影响。
                 同一个 tailnet 里的 Tachi 会自动出现在上面的列表里。
               </Text>
+              {tailnet.keepAliveSupported ? (
+                <View style={{ marginTop: 12, paddingTop: 12, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: t.border }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ color: t.text, fontSize: 13 }}>锁屏保持连接</Text>
+                      <Text style={{ color: t.faint, fontSize: 11.5, lineHeight: 16, marginTop: 2 }}>
+                        开启后会在通知栏挂一条常驻提示，锁屏时也一直保持连接不断。
+                      </Text>
+                    </View>
+                    <Switch
+                      on={tailnet.keepAlive}
+                      onPress={() => {
+                        hapticSelect();
+                        void tailnet.setKeepAlive(!tailnet.keepAlive);
+                      }}
+                      t={t}
+                    />
+                  </View>
+                  {tailnet.keepAlive && tailnet.batteryUnrestricted === false ? (
+                    <View style={{ marginTop: 8 }}>
+                      <Text style={{ color: t.amber, fontSize: 11.5, lineHeight: 16 }}>
+                        系统目前仍开启着省电限制，锁屏久了可能会被自动关掉。
+                      </Text>
+                      <Pressable
+                        onPress={() => {
+                          hapticSelect();
+                          void tailnet.requestBatteryUnrestricted();
+                        }}
+                        style={({ pressed }) => [
+                          styles.tailnetBtn,
+                          {
+                            borderColor: t.borderStrong,
+                            backgroundColor: pressed ? t.wash : 'transparent',
+                            marginTop: 6,
+                            alignSelf: 'flex-start',
+                          },
+                        ]}
+                      >
+                        <Text style={{ color: t.text, fontSize: 12 }}>去关闭省电限制</Text>
+                      </Pressable>
+                    </View>
+                  ) : null}
+                </View>
+              ) : null}
               {tailnet.instances.length > 0 ? (
                 <View style={{ marginTop: 12 }}>
                   <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 4 }}>
