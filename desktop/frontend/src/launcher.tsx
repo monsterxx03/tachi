@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Search } from 'lucide-react'
+import { Monitor, Search, TriangleAlert } from 'lucide-react'
 import { Events } from '@wailsio/runtime'
 import {
   LauncherService,
@@ -211,8 +211,26 @@ function LauncherBox({ active, onTab, onSize }: {
     row?.scrollIntoView({ block: 'nearest' })
   }, [selected])
 
+  // enterComputer asks the backend for 「电脑模式」. The whole box goes over: the backend splits
+  // 「电脑 ...」 into the keyword and its first sentence, and treats any other text (⌘↩) as the
+  // sentence itself. On a refusal the panel stays open and the sentence lands in the hint row —
+  // the same place a failed app launch reports.
+  const enterComputer = useCallback((query: string) => {
+    LauncherService.Computer(query)
+      .then((res) => {
+        if (!res?.ok) setError(res?.message || '没能进入电脑模式')
+      })
+      .catch((err: unknown) => setError(describeLaunchError(err)))
+  }, [])
+
   const launch = useCallback((item: LauncherItem | undefined) => {
     if (!item) return
+    // The computer row is not an application: Enter enters 「电脑模式」 (and sends what follows the
+    // keyword). The backend closes the panel on success.
+    if (item.kind === 'computer') {
+      enterComputer(filter.value)
+      return
+    }
     // A calculator row is not an application: Enter copies the number and closes the panel, the
     // way a launcher answers "what is 12*8" — the value is wanted somewhere else, and the copy is
     // the whole point. An error row has nothing to copy (its name is a sentence), so Enter there
@@ -230,7 +248,7 @@ function LauncherBox({ active, onTab, onSize }: {
       // The row is probably gone (uninstalled/moved) — re-list so it stops offering itself.
       setCatalogVersion((n) => n + 1)
     })
-  }, [])
+  }, [enterComputer, filter.value])
 
   // What Enter acts on, resolved once: the highlight's row, or the first one when the highlight has
   // not moved (an empty list leaves it at 0).
@@ -248,6 +266,13 @@ function LauncherBox({ active, onTab, onSize }: {
     // Tab enters the conversation, carrying whatever is in the box as the question's draft. It
     // deliberately does NOT send: this box is an application matcher, and a half-typed word
     // becoming a prompt is how a launcher spends a turn on nothing (design doc §4.1).
+    // ⌘↩ enters 「电脑模式」 whatever row the highlight is on; the box text is the first sentence
+    // (empty = just enter).
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault()
+      enterComputer(filter.value)
+      return
+    }
     if (e.key === 'Tab') {
       e.preventDefault()
       onTab(filter.value)
@@ -279,6 +304,10 @@ function LauncherBox({ active, onTab, onSize }: {
       })
     }
   }
+
+  // While the computer row is offering itself with a missing-grant reminder, the hint row says
+  // what is missing instead of the key table.
+  const computerNotice = items.find((i) => i.kind === 'computer')?.notice || ''
 
   // The bundle's location only earns its place when two rows share a name — otherwise every row
   // would carry 「/Applications」 as noise.
@@ -335,10 +364,16 @@ function LauncherBox({ active, onTab, onSize }: {
               launch(item)
             }}
           >
-            {item.kind ? <CalcTile kind={item.kind} /> : <AppTile item={item} />}
+            {item.kind === 'computer' ? (
+              <ComputerTile warn={Boolean(item.notice)} />
+            ) : item.kind ? (
+              <CalcTile kind={item.kind} />
+            ) : (
+              <AppTile item={item} />
+            )}
             <span className={`launcher-name${item.kind === 'calc' ? ' is-calc' : ''}`}>{item.name}</span>
             {(item.kind || duplicatedNames.has(item.name)) && item.detail && (
-              <span className="launcher-detail">{item.detail}</span>
+              <span className={`launcher-detail${item.kind === 'computer' && item.notice ? ' is-warn' : ''}`}>{item.detail}</span>
             )}
           </div>
         ))}
@@ -369,10 +404,12 @@ function LauncherBox({ active, onTab, onSize }: {
           <span className="launcher-error" role="status">
             {error}
           </span>
+        ) : computerNotice ? (
+          <span className="launcher-notice">{computerNotice}</span>
         ) : (
           <span>
             <kbd>↑</kbd>
-            <kbd>↓</kbd> 选择 <kbd>⏎</kbd> {enterVerb(chosen)}{' '}<kbd>⇥</kbd> 问 Tachi <kbd>esc</kbd> 关闭
+            <kbd>↓</kbd> 选择 <kbd>⏎</kbd> {enterVerb(chosen)}{' '}<kbd>⇥</kbd> 问 Tachi <kbd>⌘⏎</kbd> 电脑模式 <kbd>esc</kbd> 关闭
           </span>
         )}
         <span className="launcher-hotkey">
@@ -395,8 +432,12 @@ function describeLaunchError(err: unknown): string {
 // row's kind, so an answer that copies does not read as an app that launches, and an error row does
 // not promise an action at all.
 function enterVerb(item: LauncherItem | undefined): string {
-  if (item?.kind === 'calc') return '复制'
-  if (item?.kind === 'calc-error') return '不可计算'
+  if (!item) return '打开'
+  // The computer row's verb comes from the backend: it is the only kind that knows its own state
+  // (进入 / 回到浮条 / 去系统设置).
+  if (item.verb) return item.verb
+  if (item.kind === 'calc') return '复制'
+  if (item.kind === 'calc-error') return '不可计算'
   return '打开'
 }
 
@@ -409,6 +450,16 @@ function CalcTile({ kind }: { kind: string }) {
   return (
     <span className={`launcher-calc-tile${kind === 'calc-error' ? ' is-error' : ''}`} aria-hidden>
       {kind === 'calc' ? '=' : '!'}
+    </span>
+  )
+}
+
+// ComputerTile marks the row that enters 「电脑模式」: a monitor on the same quiet square the
+// calculator's answer sits on, turned amber with a warning sign while a system grant is missing.
+function ComputerTile({ warn }: { warn: boolean }) {
+  return (
+    <span className={`launcher-mark${warn ? ' is-warn' : ''}`} aria-hidden>
+      <Icon as={warn ? TriangleAlert : Monitor} size={15} />
     </span>
   )
 }

@@ -252,19 +252,10 @@ func (s *ComputerService) EnterMode() EnterComputerModeResultVO {
 		return EnterComputerModeResultVO{OK: false, Message: "当前设备不支持电脑模式（仅 macOS 桌面端可用）"}
 	}
 	st := computer.Status()
-	if !st.Accessibility || !st.ScreenCapture {
-		var msg string
-		switch {
-		case !st.Accessibility && !st.ScreenCapture:
-			msg = "进入电脑模式前，需要先授权「辅助功能」和「屏幕录制」"
-		case !st.Accessibility:
-			msg = "进入电脑模式前，需要先授权「辅助功能」"
-		default:
-			msg = "进入电脑模式前，需要先授权「屏幕录制」"
-		}
+	if !st.Ready() {
 		return EnterComputerModeResultVO{
 			OK:                   false,
-			Message:              msg,
+			Message:              missingComputerGrantsMessage(st),
 			MissingAccessibility: !st.Accessibility,
 			MissingScreenCapture: !st.ScreenCapture,
 		}

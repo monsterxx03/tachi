@@ -116,7 +116,8 @@ html.is-launcher #root {
 /* The row's leading square: an app's letter tile and the calculator's `=` share ONE box, and only
    the app's carries the hue — so the dark-mode hue rule below cannot paint the answer. */
 .launcher-tile,
-.launcher-calc-tile {
+.launcher-calc-tile,
+.launcher-mark {
   flex: 0 0 auto;
   width: 26px;
   height: 26px;
@@ -171,11 +172,27 @@ html.is-launcher #root {
   color: var(--red);
 }
 
+/* The computer row's monitor (see ComputerTile in launcher.tsx): the same quiet square, amber
+   when a system grant is still missing — the same colour the permission card uses. */
+.launcher-mark {
+  background: var(--wash);
+  color: var(--text-dim);
+}
+.launcher-mark.is-warn {
+  background: var(--amber-wash);
+  color: var(--amber);
+}
+
 .launcher-detail {
   flex: 0 0 auto;
   font-size: var(--fs-meta);
   color: var(--text-faint);
   opacity: 0.78;
+}
+
+.launcher-detail.is-warn {
+  color: var(--amber);
+  opacity: 1;
 }
 
 /* The two fallback states are ONE row tall — the same 44px as `.launcher-row`. The panel sizes its
@@ -222,6 +239,14 @@ html.is-launcher #root {
    deliberately stays open for it (see launcher.go's launch). */
 .launcher-error {
   color: var(--red, #ff6b6b);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The computer row's missing-grant reminder takes the hint row's place while it is listed. */
+.launcher-notice {
+  color: var(--amber);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

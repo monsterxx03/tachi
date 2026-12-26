@@ -3,8 +3,10 @@
 
 /**
  * LauncherService is the panel's page's way into this process. It exists separately from
- * AgentService because the launcher is not the conversation: nothing here touches a session, and a
- * reader closing the panel must not disturb one.
+ * AgentService because the panel is its own window with its own resize/hide lifecycle and works
+ * with no config at all — NOT because it never touches a session: a quick conversation (Tab) and a
+ * Computer Mode session entered from here are real sessions, created through the same helpers the
+ * window uses (see launcher_quick.go and launcher_computer.go).
  * @module
  */
 
@@ -15,6 +17,17 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
 import * as $models from "./models.js";
+
+/**
+ * Computer enters 「电脑模式」 from the panel: ⌘↩ on the app list, or Enter on the computer row.
+ * query is the whole box — 「电脑 ...」 is split into the keyword and its first sentence, any other
+ * text is the sentence itself (empty = just enter). Every entry that starts the mode also starts a
+ * new conversation; a missing grant opens System Settings instead, and an already-running mode
+ * only closes the panel.
+ */
+export function Computer(query: string): $CancellablePromise<$models.EnterComputerModeResultVO> {
+    return $Call.ByID(1941440884, query);
+}
 
 /**
  * Hide closes the panel — what Esc calls.

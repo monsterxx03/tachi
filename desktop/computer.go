@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/monsterxx03/tachi/computer"
 )
@@ -35,4 +36,36 @@ func (s *AgentService) OpenComputerPermission(kind string) error {
 		return fmt.Errorf("未知的权限：%q", kind)
 	}
 	return openPermissionSettings(url)
+}
+
+// missingComputerGrants names the system grants a Computer Mode entry still lacks, in the order
+// the permission card lists them (accessibility, then screen capture).
+func missingComputerGrants(p computer.Permissions) []string {
+	var names []string
+	if !p.Accessibility {
+		names = append(names, "辅助功能")
+	}
+	if !p.ScreenCapture {
+		names = append(names, "屏幕录制")
+	}
+	return names
+}
+
+// quotedComputerGrants writes those names the way the reader sees them: 「辅助功能」和「屏幕录制」.
+func quotedComputerGrants(names []string) string {
+	quoted := make([]string, len(names))
+	for i, n := range names {
+		quoted[i] = "「" + n + "」"
+	}
+	return strings.Join(quoted, "和")
+}
+
+// missingComputerGrantsMessage builds the refusal sentence for an entry that lacks grants:
+// 「进入电脑模式前，需要先授权「辅助功能」和「屏幕录制」」.
+func missingComputerGrantsMessage(p computer.Permissions) string {
+	names := missingComputerGrants(p)
+	if len(names) == 0 {
+		return ""
+	}
+	return "进入电脑模式前，需要先授权" + quotedComputerGrants(names)
 }

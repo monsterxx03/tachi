@@ -227,7 +227,7 @@ driver 那一半有四个陷阱，每一个都会让一次看起来是绿的运�
 
 ## 桌面启动器（热键呼出的应用面板）
 
-- **它是同一个进程的第二个窗口**（`desktop/launcher.go`），不是第二个程序：要的是 host lock、托盘那条兜底入口，以及下一步要接的 agent。`LauncherService` 与 `AgentService` 分开，是因为它碰不到任何会话。
+- **它是同一个进程的第二个窗口**（`desktop/launcher.go`），不是第二个程序：要的是 host lock、托盘那条兜底入口，以及下一步要接的 agent。`LauncherService` 与 `AgentService` 分开，是因为面板有自己的窗口生命周期（resize / hide）且没有配置也能开；它并非不碰会话——快捷对话与启动器进的电脑模式都是真会话（`launcher_quick.go` / `launcher_computer.go`）。
 - **窗口在启动时就建好并保持隐藏**，热键只做 show/hide。每次呼出重建窗口 = 每次按都要付一次 webview 的启动成本，那是「够不够快」的全部。
 - **面板是 `MacWindowClassPanel` + `NonActivating`**：它拿到键盘但**不激活本 app**，所以隐藏时焦点自然回到原来的应用、Dock 不闪。换成普通 NSWindow 就得自己记住「刚才谁在前台」并在关闭时还回去——那是这条选项替代掉的一整块代码。面板页自己透明（`main.tsx` 加 `is-launcher`），只有 `.launcher-panel` 画不透明面。
 - **面板的配色固定是 app 的暗色那套，不跟系统。** `index.html` 的 boot 脚本按 `?window=launcher` 把 `data-theme` 钉成 `dark`（它在解析期执行，所以不会有浅色闪一帧），Go 侧同一个理由把 `Appearance` 和预绘制底色也固定成暗色。它浮在桌面上而不是活在 app 的框里，一台浅色模式的机器上长出浅色面板，会被读成另一个程序的窗口。它**不读也不写**主题偏好。
@@ -250,6 +250,7 @@ driver 那一半有四个陷阱，每一个都会让一次看起来是绿的运�
 - **Tab 进的是真会话，不是聊天玩具**（`desktop/launcher_quick.go`）：`session.Session.Quick` 只决定**可见性**（侧栏与手机列表不收它），agent、工具、权限规则、记忆读取与主窗口是同一套。它**绝不改主窗口的当前会话**——面板读正文走 `QuickPage`，因为 `LoadSession` 会顺手把会话激活；建会话时也不写 `activeID`。工作目录是 `quick.workspace`（默认 `~/workspace`，也是权限规则的来源树），目录不存在要直说，不许悄悄退回家目录。
 - **Tab 只把字带过去，不发送**：应用搜索框是匹配器，半截词（`chr`）变问题就是一段会话加一次调用；回车才是发送。两边的草稿各自保留到本次呼出结束（应用列表与对话各挂一个、只显示一个）。
 - **接上还是新开，由静默时长决定**（`quick.idle_minutes`，默认 10 分钟），但**在跑、或停在一张等你回答的卡上，永远接上**——超时绝不能把一段等你授权的对话丢在后台。`⌘[` / `⌘]` 在这一进程的最近几段快捷对话里来回走（到头时后端返回当前那段，前端按 id 没变就不重载——「无声」就是这条）；`⌘J` 是唯一的出口：清掉 Quick 标记 → 广播列表变化 → 请窗口打开它；窗口那边收到一个列表里还没有的 id 时会问后端一次，因为刷新可能还在路上（`ui:open_session` 的 `clickSession(id, row)` 就是为这种「更鲜的记录」留的）。
+- **启动器进电脑模式：打「电脑」的关键词行 + 任意输入框里的 `⌘↩`**（`desktop/launcher_computer.go`）：关键词是**第一个词**（`电脑` / `电脑模式` / `computer` / `dm`，英文不分大小写），**整个查询就是它或后面跟空白**才算——`电脑管家` 仍是应用搜索；关键词后面的话是第一句话（`电脑 帮我找信号 2` 进去就发「帮我找信号 2」），`⌘↩` 把框里整段字当第一句话，空的就只进模式。两个手势都调 `LauncherService.Computer(query)`。列表里它排在算式行旁边、所有应用之上，行上带 `Kind: computer` + `Verb`（提示条说回车干什么）+ `Notice`（缺权限时提示条改为这行琥珀色的话，前端 `ComputerTile` 画显示器/警告图标）。**每次进入都新开一个会话**：普通会话（**不是 Quick**，侧栏能看到、干完能回看）、工作目录沿用 `quick.workspace`（`launcherWorkspace(d, "电脑模式")` 与快捷对话共用同一份配置，只是报错句子里的主语不同）、建完 `prepareSession` 后 `openSession` 让主窗口落在它上面（所以退出模式回来看到的就是刚干完的那段），然后 `enterComputerMode` 绑当前模式。**权限与主窗口按钮同一条判定**（`missingComputerGrants` / `quotedComputerGrants` / `missingComputerGrantsMessage` 与 `ComputerService.EnterMode` 共用，在 `desktop/computer.go`）：缺权限时回车**只跳第一个缺的那页**系统设置（辅助功能优先，下次再按跳另一个），面板先关；进入后第一句话走 `submitComputerBarMessage`（和浮条输入同一条路）。**已在电脑模式时**那一行变成「正在电脑模式 · ⏎ 回到浮条」，回车只关面板、刷新浮条，不再新开会话也不丢现有模式。`⌘↩` 只在应用列表那一屏加（快捷对话那屏 `⌘⏎` 已经归权限/问题卡的「本会话 / 提交」用）。
 - **`agent:tool` 按「谁在看」发送**（`watchedSession`：窗口当前会话 + 启动器的快捷会话），payload 带 `sessionId`。少了这一半，面板里的工具卡永远拿不到参数；`agent:event` 本来就是按会话广播的，不受影响。主窗口那边的监听也按 `sessionId` 过滤，绝不把别人的工具参数贴到眼前的卡上。
 - **卡片就在面板里答**：授权走 `AgentService.AnswerPermission`，提问走 `AnswerQuestion`，和窗口、手机是同一条路。面板关掉时卡还挂在 `d.asks` 上——`QuickChat()` 开局会把这张卡读回来（`QuickChatVO.Pending`），否则一段停在提问上的对话会永远无法继续。**三个答案和窗口一样**：允许一次、**本会话都允许**（agent 自己的 `AllowAllAsksForSession`——一个会话级批准，不是往文件里写规则；面板不该修改正在审判它的那份策略）、拒绝。要永久放行仍然只能改 `config.yaml` 或目录树里的 `permissions.yaml`。
 - **`⌘R` 是「重答」，走的是窗口那套回退**：`RewindTurns` 拿最后一轮的提问 → `ApplyRewind(..., conversationOnly=true)`（只回退对话，**不动文件**：这是在重写答案，不是撤销它）→ 重新读一遍正文 → 把同一句话再发一次。没有检查点时它会明说，而不是重发一遍变成两问。

@@ -749,10 +749,23 @@ export interface LauncherItem {
     /**
      * Kind marks a row that is NOT an application: launcherKindCalc is an expression's answer (the
      * page copies Name instead of launching Path), launcherKindCalcError is an expression that
-     * parsed but cannot be computed (Name is the sentence, there is nothing to copy). Empty — the
-     * zero value — is every app row; see launcher_calc.go.
+     * parsed but cannot be computed (Name is the sentence, there is nothing to copy), and
+     * launcherKindComputer is the 「进入电脑模式」 row (Enter calls LauncherService.Computer). Empty —
+     * the zero value — is every app row; see launcher_calc.go and launcher_computer.go.
      */
     "kind"?: string;
+
+    /**
+     * Verb is what the hint bar says Enter does for this row, when the row is a kind that computes
+     * its own verb (the computer row: 进入 / 回到浮条 / 去系统设置). Empty for apps and calc rows.
+     */
+    "verb"?: string;
+
+    /**
+     * Notice is a sentence the hint bar shows in place of the key hints while this row is in the
+     * list — the computer row's missing-grant reminder. Empty means the normal key hints.
+     */
+    "notice"?: string;
 }
 
 /**

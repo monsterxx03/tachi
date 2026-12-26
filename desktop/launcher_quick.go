@@ -150,7 +150,7 @@ func (l *launcher) quickNew() QuickChatVO {
 	if cfg == nil {
 		return QuickChatVO{Error: "还没有可用的配置，先在主窗口的设置里填好模型"}
 	}
-	wd, err := quickWorkspace(d)
+	wd, err := launcherWorkspace(d, "快捷对话")
 	if err != nil {
 		return QuickChatVO{Error: err.Error()}
 	}
@@ -376,10 +376,13 @@ func quickIdleWindow(d *desktopApp) time.Duration {
 	return 10 * time.Minute
 }
 
-// quickWorkspace resolves the directory a quick conversation runs in, and refuses a directory
-// that is not there instead of quietly falling back to the home directory: a panel that says
-// "~/workspace" while the agent runs somewhere else is the kind of lie that costs an hour.
-func quickWorkspace(d *desktopApp) (string, error) {
+// launcherWorkspace resolves the directory a launcher conversation runs in, and refuses a
+// directory that is not there instead of quietly falling back to the home directory: a panel that
+// says "~/workspace" while the agent runs somewhere else is the kind of lie that costs an hour.
+//
+// One directory for both kinds (quick.workspace): what names the caller in the error sentences
+// (快捷对话 for the quick conversation, 电脑模式 for a launcher-entered Computer Mode session).
+func launcherWorkspace(d *desktopApp, what string) (string, error) {
 	raw := "~/workspace"
 	if cfg := d.config(); cfg != nil {
 		raw = cfg.Quick.QuickWorkspace()
@@ -389,14 +392,14 @@ func quickWorkspace(d *desktopApp) (string, error) {
 		wd = fileutil.ExpandHome("~/workspace")
 	}
 	if !filepath.IsAbs(wd) {
-		return "", fmt.Errorf("快捷对话的工作目录必须是绝对路径（现在是 %q）", raw)
+		return "", fmt.Errorf("%s的工作目录必须是绝对路径（现在是 %q）", what, raw)
 	}
 	info, err := os.Stat(wd)
 	if err != nil {
-		return "", fmt.Errorf("快捷对话的工作目录不存在：%s（在 config.yaml 的 quick.workspace 里改）", wd)
+		return "", fmt.Errorf("%s的工作目录不存在：%s（在 config.yaml 的 quick.workspace 里改）", what, wd)
 	}
 	if !info.IsDir() {
-		return "", fmt.Errorf("快捷对话的工作目录不是目录：%s", wd)
+		return "", fmt.Errorf("%s的工作目录不是目录：%s", what, wd)
 	}
 	return wd, nil
 }

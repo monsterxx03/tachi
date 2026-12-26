@@ -115,9 +115,16 @@ type LauncherItem struct {
 	Icon string `json:"icon,omitempty"`
 	// Kind marks a row that is NOT an application: launcherKindCalc is an expression's answer (the
 	// page copies Name instead of launching Path), launcherKindCalcError is an expression that
-	// parsed but cannot be computed (Name is the sentence, there is nothing to copy). Empty — the
-	// zero value — is every app row; see launcher_calc.go.
+	// parsed but cannot be computed (Name is the sentence, there is nothing to copy), and
+	// launcherKindComputer is the 「进入电脑模式」 row (Enter calls LauncherService.Computer). Empty —
+	// the zero value — is every app row; see launcher_calc.go and launcher_computer.go.
 	Kind string `json:"kind,omitempty"`
+	// Verb is what the hint bar says Enter does for this row, when the row is a kind that computes
+	// its own verb (the computer row: 进入 / 回到浮条 / 去系统设置). Empty for apps and calc rows.
+	Verb string `json:"verb,omitempty"`
+	// Notice is a sentence the hint bar shows in place of the key hints while this row is in the
+	// list — the computer row's missing-grant reminder. Empty means the normal key hints.
+	Notice string `json:"notice,omitempty"`
 }
 
 // launcherApp is one installed application as the catalog keeps it. The fields without json tags
@@ -578,9 +585,14 @@ func (l *launcher) list(query string) []LauncherItem {
 		hits = hits[:limit]
 	}
 
-	items := make([]LauncherItem, 0, len(hits)+1)
-	// The calculator's row goes FIRST, ahead of the apps (see launcher_calc.go): a query that is
-	// arithmetic has no app to match, and the row Enter acts on by default is the answer.
+	items := make([]LauncherItem, 0, len(hits)+2)
+	// Both special rows go FIRST, ahead of the apps: the calculator's (see launcher_calc.go) — a
+	// query that is arithmetic has no app to match, and the row Enter acts on by default is the
+	// answer — and the Computer Mode row (see launcher_computer.go) for a query that starts with
+	// one of its keywords.
+	if row, ok := l.computerRow(query); ok {
+		items = append(items, row)
+	}
 	if row, ok := launcherCalcRow(query); ok {
 		items = append(items, row)
 	}
@@ -934,8 +946,10 @@ func pruneIcons(dir string, keep map[string]bool) {
 }
 
 // LauncherService is the panel's page's way into this process. It exists separately from
-// AgentService because the launcher is not the conversation: nothing here touches a session, and a
-// reader closing the panel must not disturb one.
+// AgentService because the panel is its own window with its own resize/hide lifecycle and works
+// with no config at all — NOT because it never touches a session: a quick conversation (Tab) and a
+// Computer Mode session entered from here are real sessions, created through the same helpers the
+// window uses (see launcher_quick.go and launcher_computer.go).
 type LauncherService struct {
 	launcher *launcher
 }
@@ -954,6 +968,15 @@ func (s *LauncherService) List(query string) []LauncherItem {
 // Launch starts an app and closes the panel.
 func (s *LauncherService) Launch(path string) error {
 	return s.launcher.launch(path)
+}
+
+// Computer enters 「电脑模式」 from the panel: ⌘↩ on the app list, or Enter on the computer row.
+// query is the whole box — 「电脑 ...」 is split into the keyword and its first sentence, any other
+// text is the sentence itself (empty = just enter). Every entry that starts the mode also starts a
+// new conversation; a missing grant opens System Settings instead, and an already-running mode
+// only closes the panel.
+func (s *LauncherService) Computer(query string) EnterComputerModeResultVO {
+	return s.launcher.enterComputerMode(query)
 }
 
 // Hide closes the panel — what Esc calls.
