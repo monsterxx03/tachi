@@ -120,3 +120,82 @@ export function buildProjectItems(rows: OverviewRow[], extraProjects?: ProjectRe
   if (loose) named.push(loose);
   return named;
 }
+
+/**
+ * 新建会话时默认应该预选哪台电脑：
+ * - 若会话列表已经按某台机器筛选，优先沿用它；
+ * - 否则若当前选中了某个具体项目，且该项目在可见会话 / 活跃机器项目列表中仅归属唯一一台在线配置机器，
+ *   则直接预选那台机器，让新建页打开后就能同时带出对应项目。
+ */
+export function resolveInitialNewSessionDevice({
+  deviceKeys,
+  filterKey,
+  projectFilter,
+  overview,
+  activeDeviceKey,
+  activeDeviceProjects,
+  projectsByKey,
+}: {
+  deviceKeys: string[];
+  filterKey: string | null;
+  projectFilter: ProjectFilter;
+  overview: OverviewRow[];
+  activeDeviceKey: string | null;
+  activeDeviceProjects?: ProjectRef[];
+  projectsByKey?: Record<string, ProjectRef[]>;
+}): string | null {
+  const known = new Set(deviceKeys);
+  if (filterKey && known.has(filterKey)) return filterKey;
+  if (!projectFilter || projectFilter.kind !== 'project') return null;
+
+  const target = projectFilter.name.trim();
+  if (!target) return null;
+
+  const candidates = new Set<string>();
+  for (const row of overview) {
+    if ((row.session.projectName ?? '').trim() === target && known.has(row.key)) {
+      candidates.add(row.key);
+    }
+  }
+  if (projectsByKey) {
+    for (const [key, list] of Object.entries(projectsByKey)) {
+      if (known.has(key) && list.some((p) => p.name.trim() === target)) {
+        candidates.add(key);
+      }
+    }
+  } else if (
+    activeDeviceKey &&
+    known.has(activeDeviceKey) &&
+    activeDeviceProjects?.some((p) => p.name.trim() === target)
+  ) {
+    candidates.add(activeDeviceKey);
+  }
+
+  return candidates.size === 1 ? Array.from(candidates)[0] : null;
+}
+
+/**
+ * 在某台机器的项目列表中决定新建会话应选中的 projectId（'' 表示「无项目」）：
+ * 1. 若会话列表当前选中了某个具体项目，优先按名称匹配该机器上的可用项目（不回退到上次记忆）；
+ * 2. 若会话列表当前选中了「无项目」，直接停在 ''（不回退到上次记忆）；
+ * 3. 若未筛选项目，再尝试恢复上次在该机器上建会话时的记忆项目。
+ */
+export function resolveProjectIdForList(
+  projects: ProjectRef[],
+  devKey: string,
+  initialProject?: ProjectFilter,
+  restore?: { device: string; projectId: string } | null,
+): string {
+  if (initialProject) {
+    if (initialProject.kind === 'none') return '';
+    const target = initialProject.name.trim();
+    if (!target) return '';
+    const hit = projects.find((p) => p.name.trim() === target && p.runnable);
+    return hit ? hit.id : '';
+  }
+  if (restore && restore.device === devKey) {
+    const hit = projects.find((p) => p.id === restore.projectId && p.runnable);
+    return hit ? hit.id : '';
+  }
+  return '';
+}

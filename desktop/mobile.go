@@ -255,6 +255,7 @@ func (m *mobileServer) handler() http.Handler {
 	mux.HandleFunc("GET /v1/sessions", m.guard(m.handleSessions))
 	mux.HandleFunc("POST /v1/sessions", m.guard(m.handleCreateSession))
 	mux.HandleFunc("GET /v1/projects", m.guard(m.handleProjects))
+	mux.HandleFunc("POST /v1/projects", m.guard(m.handleCreateProject))
 	mux.HandleFunc("GET /v1/providers", m.guard(m.handleProviders))
 	mux.HandleFunc("GET /v1/awake", m.guard(m.handleAwake))
 	mux.HandleFunc("POST /v1/awake", m.guard(m.handleSetAwake))
@@ -450,6 +451,16 @@ func mobileFail(w http.ResponseWriter, status int, code string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": code})
+}
+
+func mobileFailMessage(w http.ResponseWriter, status int, code, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	payload := map[string]string{"error": code}
+	if message != "" {
+		payload["message"] = message
+	}
+	_ = json.NewEncoder(w).Encode(payload)
 }
 
 func mobileWriteJSON(w http.ResponseWriter, v any) {

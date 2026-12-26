@@ -102,6 +102,8 @@ export interface MobileApi {
   providers: string[];
   /** 新建会话时可挑的项目（桌面上的那份，只读），跟着正在连的那一台走 */
   projects: ProjectRef[];
+  /** 已读到过项目列表的每台电脑的项目（键是 deviceKey），供项目抽屉和新建页即时展示 */
+  projectsByKey: Record<string, ProjectRef[]>;
   /**
    * 某一台上能挑的项目。
    *
@@ -109,6 +111,11 @@ export interface MobileApi {
    * 那边根本不存在。读不到就返回空数组 —— 「无项目」那条路照样能建。
    */
   projectsFor: (deviceIndex: number) => Promise<ProjectRef[]>;
+  /** 在指定电脑上新建项目；返回创建出的项目或可展示给用户的错误原因 */
+  createProjectOn: (
+    deviceIndex: number,
+    opts: { name?: string; primary: string; additional?: string[] },
+  ) => Promise<{ project?: ProjectRef; error?: string }>;
   openId: string | null;
   chat: ChatState;
   error: string | null;
@@ -277,6 +284,7 @@ export function useMobile(): MobileApi {
   const [reachable, setReachable] = useState<Record<string, boolean>>({});
   const [providers, setProviders] = useState<string[]>([]);
   const [projects, setProjects] = useState<ProjectRef[]>([]);
+  const [projectsByKey, setProjectsByKey] = useState<Record<string, ProjectRef[]>>({});
   const [openId, setOpenId] = useState<string | null>(null);
   const [chat, setChat] = useState<ChatState>(emptyChat);
   const [olderLoading, setOlderLoading] = useState(false);
@@ -667,7 +675,10 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
     void api
       .projects(pairing)
       .then((r) => {
-        if (!cancelled) setProjects(r.projects);
+        if (cancelled) return;
+        setProjects(r.projects);
+        const key = deviceKey(pairing);
+        setProjectsByKey((prev) => ({ ...prev, [key]: r.projects }));
       })
       .catch(() => {
         // 同上：没有项目可选时「无项目」那条路照样能用
@@ -825,6 +836,18 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
                     }
                   : st,
               );
+            })
+            .catch(() => undefined);
+          return;
+        }
+        if (ev.type === 'projects_changed') {
+          void api
+            .projects(pairing)
+            .then((r) => {
+              if (cancelled) return;
+              setProjects(r.projects);
+              const key = deviceKey(pairing);
+              setProjectsByKey((prev) => ({ ...prev, [key]: r.projects }));
             })
             .catch(() => undefined);
           return;
@@ -1836,12 +1859,45 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
     if (!d) return [];
     try {
       const r = await api.projects(d);
+      const key = deviceKey(d);
+      setProjectsByKey((prev) => ({ ...prev, [key]: r.projects }));
+      if (deviceIndex === activeDeviceRef.current) {
+        setProjects(r.projects);
+      }
       return r.projects;
     } catch {
       // 读不到项目只是少一个下拉框：无项目那条路照样能建
       return [];
     }
   }, []);
+
+  const createProjectOn = useCallback(
+    async (
+      deviceIndex: number,
+      opts: { name?: string; primary: string; additional?: string[] },
+    ): Promise<{ project?: ProjectRef; error?: string }> => {
+      const d = devicesRef.current[deviceIndex];
+      if (!d) return { error: '先选一台电脑' };
+      try {
+        const r = await api.createProject(d, opts);
+        const key = deviceKey(d);
+        setProjectsByKey((prev) => {
+          const cur = prev[key] ?? [];
+          return { ...prev, [key]: [r.project, ...cur.filter((p) => p.id !== r.project.id)] };
+        });
+        if (deviceIndex === activeDeviceRef.current) {
+          setProjects((cur) => [r.project, ...cur.filter((p) => p.id !== r.project.id)]);
+        }
+        return { project: r.project };
+      } catch (e) {
+        if (e instanceof ApiError && e.code === 'http_404') {
+          return { error: '这台电脑的桌面端还是旧版本，暂不支持从手机创建项目' };
+        }
+        return { error: messageOfError(e) };
+      }
+    },
+    [],
+  );
 
   const loadPanels = useCallback(async (): Promise<{ panels: Panels | null; error: string | null }> => {
     const id = openIdRef.current;
@@ -1954,7 +2010,9 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
     syncedAt,
     providers,
     projects,
+    projectsByKey,
     projectsFor,
+    createProjectOn,
     openId,
     chat,
     error,

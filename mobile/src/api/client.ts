@@ -29,8 +29,9 @@ export class ApiError extends Error {
   constructor(
     public status: number,
     public code: string,
+    public detail?: string,
   ) {
-    super(code);
+    super(detail || code);
   }
 }
 
@@ -132,14 +133,16 @@ async function req<T>(
   }
   if (!res.ok) {
     let code = `http_${res.status}`;
+    let detail: string | undefined;
     try {
-      const body = (await res.json()) as { error?: string };
+      const body = (await res.json()) as { error?: string; message?: string };
       if (body?.error) code = body.error;
+      if (body?.message) detail = body.message;
     } catch {
       // 不是 JSON 就用手上的状态码
     }
     noteReq({ at: started, method: init?.method ?? 'GET', path, base: conn.baseUrl, ms: Date.now() - started, outcome: `HTTP ${res.status}` });
-    throw new ApiError(res.status, code);
+    throw new ApiError(res.status, code, detail);
   }
   const out = (await res.json()) as T;
   noteReq({ at: started, method: init?.method ?? 'GET', path, base: conn.baseUrl, ms: Date.now() - started, outcome: 'ok' });
@@ -383,6 +386,17 @@ export const api = {
 
   /** 新建会话时可选的项目 */
   projects: (c: Pairing) => req<{ projects: ProjectRef[] }>(c, '/v1/projects'),
+
+  /** 在电脑上新建一个项目（primary 里的 ~ 由电脑展开，不存在会创建） */
+  createProject: (c: Pairing, opts: { name?: string; primary: string; additional?: string[] }) =>
+    req<{ project: ProjectRef }>(c, '/v1/projects', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: opts.name ?? '',
+        primary: opts.primary,
+        additional: opts.additional ?? [],
+      }),
+    }),
 
   /**
    * 这台电脑的「保持唤醒」开关（不属于任何一段会话）。没传 durationMin 就沿用存着的偏好 ——

@@ -30,8 +30,9 @@ type Server struct {
 	// 由 POST /v1/awake 改、由 awake_changed 广播 —— 手机端的卡片在两个假服务端之间也能被验证。
 	awake AwakeState
 	// terms 是按会话存的模拟终端表，给模拟器端到端验证查看、密码接管、新建 shell 和快捷按键栏。
-	terms   map[string][]*mockTerminal
-	termSeq map[string]int
+	terms    map[string][]*mockTerminal
+	termSeq  map[string]int
+	projects []map[string]any
 }
 
 // AwakeState 与 docs/agents/mobile-protocol.md 的线上类型一字不差。
@@ -74,6 +75,11 @@ func NewNamed(token, hostname, deviceID string) *Server {
 		awake:    AwakeState{DurationMin: mockAwakeDefaultMinutes},
 		terms:    seedMockTerminals(),
 		termSeq:  map[string]int{},
+		projects: []map[string]any{
+			{"id": "p-tachi", "name": "tachi", "primary": "~/repos/tachi", "runnable": true},
+			{"id": "p-notes", "name": "笔记", "primary": "~/notes", "runnable": true},
+			{"id": "p-gone", "name": "已删除的项目", "primary": "~/gone", "runnable": false},
+		},
 		cron: []map[string]any{
 			{"id": "c1", "name": "每日收盘估值", "scheduleText": "每个工作日 15:30", "type": "recurring", "status": "active",
 				"targetKind": "session", "targetTitle": "索引估值提醒", "nextRun": "2026-10-20T15:30:00+08:00",
@@ -127,6 +133,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/sessions", s.guard(s.handleSessions))
 	mux.HandleFunc("POST /v1/sessions", s.guard(s.handleCreateSession))
 	mux.HandleFunc("GET /v1/projects", s.guard(s.handleProjects))
+	mux.HandleFunc("POST /v1/projects", s.guard(s.handleCreateProject))
 	mux.HandleFunc("GET /v1/providers", s.guard(s.handleProviders))
 	mux.HandleFunc("GET /v1/awake", s.guard(s.handleAwake))
 	mux.HandleFunc("POST /v1/awake", s.guard(s.handleSetAwake))
@@ -257,11 +264,53 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 
 // handleProjects 是新建会话时那个项目下拉框的数据源
 func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"projects": []map[string]any{
-		{"id": "p-tachi", "name": "tachi", "primary": "~/repos/tachi", "runnable": true},
-		{"id": "p-notes", "name": "笔记", "primary": "~/notes", "runnable": true},
-		{"id": "p-gone", "name": "已删除的项目", "primary": "~/gone", "runnable": false},
-	}})
+	s.mu.Lock()
+	out := make([]map[string]any, len(s.projects))
+	copy(out, s.projects)
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"projects": out})
+}
+
+func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name       string   `json:"name"`
+		Primary    string   `json:"primary"`
+		Additional []string `json:"additional"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		fail(w, http.StatusBadRequest, "bad_request")
+		return
+	}
+	primary := strings.TrimSpace(req.Primary)
+	if primary == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad_project_dir", "message": "请填写主目录"})
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		name = filepath.Base(primary)
+		if name == "" || name == "." || name == "/" {
+			name = "项目"
+		}
+	}
+	s.mu.Lock()
+	for _, p := range s.projects {
+		if p["name"] == name {
+			s.mu.Unlock()
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "project_name_taken", "message": "已存在同名项目「" + name + "」"})
+			return
+		}
+	}
+	proj := map[string]any{
+		"id":       "p-" + strconv.FormatInt(time.Now().UnixNano(), 36),
+		"name":     name,
+		"primary":  primary,
+		"runnable": true,
+	}
+	s.projects = append([]map[string]any{proj}, s.projects...)
+	s.mu.Unlock()
+	s.broadcast("", Event{Type: "projects_changed"})
+	writeJSON(w, http.StatusOK, map[string]any{"project": proj})
 }
 
 // handlePanels 回这段会话的三个只读面板。假数据，形状与真服务端一致。
@@ -426,20 +475,31 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	projectName := ""
 	primary := ""
 	additional := []string{}
-	switch req.ProjectID {
-	case "":
+	if req.ProjectID == "" {
 		wd := strings.TrimSpace(req.WorkingDir)
 		if wd == "" {
 			wd = "~/workspace"
 		}
 		primary = expandHome(wd)
-	case "p-tachi":
-		projectName, primary, additional = "tachi", "~/repos/tachi", []string{"~/repos/shared"}
-	case "p-notes":
-		projectName, primary = "笔记", "~/notes"
-	default:
-		fail(w, http.StatusConflict, "no_project")
-		return
+	} else {
+		found := false
+		s.mu.Lock()
+		for _, p := range s.projects {
+			if p["id"] == req.ProjectID && p["runnable"] == true {
+				projectName, _ = p["name"].(string)
+				primary, _ = p["primary"].(string)
+				if req.ProjectID == "p-tachi" {
+					additional = []string{"~/repos/shared"}
+				}
+				found = true
+				break
+			}
+		}
+		s.mu.Unlock()
+		if !found {
+			fail(w, http.StatusConflict, "no_project")
+			return
+		}
 	}
 
 	s.mu.Lock()

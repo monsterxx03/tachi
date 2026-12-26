@@ -363,6 +363,12 @@ export function messageOfError(e: unknown): string {
         return '这条命令没能执行，在电脑上试试';
       case 'no_project':
         return '这个项目已经不在了（或它的目录不可用）';
+      case 'project_name_taken':
+        return e.detail || '已存在同名项目，换一个名字试试';
+      case 'bad_project_dir':
+        return e.detail || '这个项目目录用不了，换一个路径试试';
+      case 'project_create_failed':
+        return e.detail || '没能创建项目，在电脑上看看日志';
       case 'bad_working_dir':
         return '这个目录用不了，换一个路径试试';
       case 'create_failed':

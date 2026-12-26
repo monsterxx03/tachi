@@ -230,6 +230,8 @@ const (
 	// mobileEvSessionsChanged 会话列表变了（新建 / 删除），广播给每一条连接 —— 列表不是
 	// 某个会话的流，凡是连着这台电脑的手机都该重读一次。
 	mobileEvSessionsChanged = "sessions_changed"
+	// mobileEvProjectsChanged 项目列表变了（新建 / 改名 / 改目录 / 删除），广播给每一条连接。
+	mobileEvProjectsChanged = "projects_changed"
 	// mobileEvCronChanged 定时任务表变了（新建 / 改 / 暂停 / 删除 / 跑完一次）。和会话列表
 	// 一样是**广播**：这张表不属于任何一段对话，谁改的都要让另一块屏重读。
 	mobileEvCronChanged = "cron_changed"

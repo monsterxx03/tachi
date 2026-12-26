@@ -308,6 +308,9 @@ func (d *desktopApp) migrateProjectWorkspaces() {
 // so a frontend can also act on a session it is not showing. Both are informational: the
 // reader re-reads the session it IS showing plus the sidebar, whatever the payload says.
 func (d *desktopApp) emitWorkspaceChanged(projectID, sessionID string) {
+	if projectID != "" {
+		d.mobileBroadcast(map[string]any{"type": mobileEvProjectsChanged})
+	}
 	if !d.hasUI() {
 		return
 	}

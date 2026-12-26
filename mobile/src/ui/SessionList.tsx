@@ -272,6 +272,7 @@ export const SessionList = memo(function SessionList({
   onOpen,
   onSettings,
   onNew,
+  onNewProject,
   onRefresh,
   error,
   onDelete,
@@ -297,6 +298,7 @@ export const SessionList = memo(function SessionList({
   onOpen: (deviceIndex: number, id: string) => void;
   onSettings: () => void;
   onNew: () => void;
+  onNewProject?: () => void;
   onRefresh: () => void;
   error?: string | null;
   onDelete: (deviceIndex: number, id: string) => void;
@@ -720,6 +722,28 @@ export const SessionList = memo(function SessionList({
               );
             })}
           </ScrollView>
+          {onNewProject ? (
+            <View style={[styles.drawerFoot, { borderTopColor: t.border }]}>
+              <Pressable
+                onPress={() => {
+                  hapticLight();
+                  closeDrawer();
+                  onNewProject();
+                }}
+                accessibilityLabel="新建项目"
+                style={({ pressed }) => [
+                  styles.drawerNewBtn,
+                  {
+                    backgroundColor: pressed ? t.washStrong : t.wash,
+                    borderColor: t.border,
+                  },
+                ]}
+              >
+                <Feather name="plus" size={15} color={t.accent2} />
+                <Text style={[styles.drawerNewText, { color: t.accent2 }]}>新建项目</Text>
+              </Pressable>
+            </View>
+          ) : null}
         </Animated.View>
 
         {/* 上层会话列表：右滑时整体往右移出一截，露出左边项目列表，右边仍可见 */}
@@ -1137,6 +1161,21 @@ const styles = StyleSheet.create({
   },
   drawerWaitText: { fontSize: 11, fontWeight: '600' },
   drawerCount: { fontSize: 12, minWidth: 18, textAlign: 'right' },
+  drawerFoot: {
+    paddingHorizontal: 10,
+    paddingVertical: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  drawerNewBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    height: 40,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  drawerNewText: { fontSize: 13.5, fontWeight: '600' },
   sheet: {
     flex: 1,
     shadowRadius: 14,

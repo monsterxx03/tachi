@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
 	"os"
 	"strings"
@@ -116,6 +117,73 @@ func (d *desktopApp) mobileProjects() []mobileProject {
 		out = append(out, mobileProject{ID: p.ID, Name: p.Name, Primary: primary, Runnable: ok})
 	}
 	return out
+}
+
+// mobileCreateProject creates a project from the phone.
+//
+// Like mobileCreateSession, "~" is expanded on THIS machine and a missing primary directory is
+// created after verifying it is not a wide root (like "/" or "$HOME"), because the phone has no
+// folder picker. Additional directories, when supplied, must already exist.
+func (d *desktopApp) mobileCreateProject(name, primary string, additional []string) (mobileProject, int, string, string) {
+	rawPrimary := strings.TrimSpace(primary)
+	if rawPrimary == "" {
+		return mobileProject{}, http.StatusBadRequest, "bad_project_dir", "请填写主目录"
+	}
+	absPrimary, err := expandRootPath(rawPrimary)
+	if err != nil {
+		return mobileProject{}, http.StatusBadRequest, "bad_project_dir", err.Error()
+	}
+	if reason := wideRootReason(absPrimary); reason != "" {
+		return mobileProject{}, http.StatusBadRequest, "bad_project_dir", reason
+	}
+	trimmedName := strings.TrimSpace(name)
+	if trimmedName != "" && d.projects.nameTaken(trimmedName, "") {
+		return mobileProject{}, http.StatusConflict, "project_name_taken", fmt.Sprintf("已存在同名项目「%s」", trimmedName)
+	}
+	var cleanExtra []string
+	for _, dir := range additional {
+		if s := strings.TrimSpace(dir); s != "" {
+			cleanExtra = append(cleanExtra, s)
+		}
+	}
+	if len(cleanExtra) > 0 {
+		if _, err := validateRootPaths(cleanExtra); err != nil {
+			return mobileProject{}, http.StatusBadRequest, "bad_project_dir", err.Error()
+		}
+	}
+	if info, err := os.Stat(absPrimary); err != nil {
+		if !os.IsNotExist(err) {
+			return mobileProject{}, http.StatusConflict, "bad_project_dir", fmt.Sprintf("无法访问目录：%v", err)
+		}
+		if mkErr := os.MkdirAll(absPrimary, 0o755); mkErr != nil {
+			return mobileProject{}, http.StatusConflict, "bad_project_dir", fmt.Sprintf("创建目录失败：%v", mkErr)
+		}
+	} else if !info.IsDir() {
+		return mobileProject{}, http.StatusBadRequest, "bad_project_dir", fmt.Sprintf("%s 不是目录", absPrimary)
+	}
+
+	absPrimary, absAdditional, err := usableProjectRoots(absPrimary, cleanExtra)
+	if err != nil {
+		return mobileProject{}, http.StatusBadRequest, "bad_project_dir", err.Error()
+	}
+	if trimmedName == "" {
+		trimmedName = d.projects.projectNameFor(absPrimary)
+	}
+	now := time.Now()
+	p := project{
+		ID:             session.GenerateID(),
+		Name:           trimmedName,
+		WorkingDir:     absPrimary,
+		AdditionalDirs: absAdditional,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+	if err := d.projects.upsert(p); err != nil {
+		return mobileProject{}, http.StatusInternalServerError, "project_create_failed", fmt.Sprintf("保存项目失败：%v", err)
+	}
+	d.notifyMCPRootsChanged()
+	d.emitWorkspaceChanged(p.ID, "")
+	return mobileProject{ID: p.ID, Name: p.Name, Primary: absPrimary, Runnable: true}, 0, "", ""
 }
 
 // mobileSessionByID resolves one session record for the phone or answers no_session. Shared by

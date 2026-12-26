@@ -9,6 +9,7 @@ import { useTheme } from '../theme/ThemeContext';
 import { EdgeBackZone, useEdgeBack } from './edgeBack';
 import { hapticLight, hapticSelect } from './haptics';
 import { machineColor } from './machineColor';
+import { type ProjectFilter, resolveProjectIdForList } from './projectFilter';
 
 /**
  * 新建一段对话。项目是可选的；选择「无项目」时可以改工作目录 —— 手机上没有文件选择器，
@@ -17,21 +18,32 @@ import { machineColor } from './machineColor';
 export function NewSession({
   devices,
   initialDeviceKey,
+  initialProject,
+  projectsByKey,
+  createdProject,
   reachable,
   loadProjects,
   busy,
   onClose,
+  onNewProject,
   onCreate,
 }: {
   devices: Device[];
-  /** 会话列表当前已选中的机器 tab（deviceKey）；非空时优先默认选中这台，不被上次记忆覆盖 */
+  /** 会话列表当前已选中的机器 tab（或唯一拥有所选项目的机器）的 deviceKey；非空时优先默认选中这台，不被上次记忆覆盖 */
   initialDeviceKey?: string | null;
+  /** 会话列表当前已选中的项目筛选；非空时优先按它预选，不被上次记忆覆盖 */
+  initialProject?: ProjectFilter;
+  /** 已读好的各机器项目列表，用于首帧直出所选项目，避免闪回「无项目」 */
+  projectsByKey?: Record<string, ProjectRef[]>;
+  /** 刚从「新建项目」返回时带回来的新项目，自动合入列表并选中 */
+  createdProject?: { seq: number; deviceKey: string; project: ProjectRef } | null;
   /** 这一轮读到没有（键是 deviceKey）：连不上的那台仍然可以选，只是先说一声 */
   reachable: Record<string, boolean>;
   /** 某一台上能挑的项目（项目属于那台机器，不是这台手机的） */
   loadProjects: (deviceIndex: number) => Promise<ProjectRef[]>;
   busy: boolean;
   onClose: () => void;
+  onNewProject?: (deviceKey: string | null) => void;
   onCreate: (deviceIndex: number, opts: { projectId?: string; workingDir?: string }) => void;
 }) {
   const { tokens: t, isDark } = useTheme();
@@ -40,16 +52,31 @@ export function NewSession({
     ? devices.findIndex((d) => deviceKey(d) === initialDeviceKey)
     : -1;
   // 会话列表已选中某台机器 tab 时直接默认选它；否则只有一台电脑时默认选中，多台再按上次记忆回填
-  const [deviceIndex, setDeviceIndex] = useState<number | null>(() =>
-    pinnedIndex >= 0 ? pinnedIndex : devices.length === 1 ? 0 : null,
-  );
-  const [projects, setProjects] = useState<ProjectRef[]>([]);
-  const projectsRef = useRef<ProjectRef[]>([]);
+  const initDeviceIndex = pinnedIndex >= 0 ? pinnedIndex : devices.length === 1 ? 0 : null;
+  const initDeviceKey =
+    initDeviceIndex != null && devices[initDeviceIndex] ? deviceKey(devices[initDeviceIndex]) : '';
+  const initSeededProjects =
+    initDeviceKey && projectsByKey?.[initDeviceKey]?.length ? projectsByKey[initDeviceKey] : [];
+
+  const [deviceIndex, setDeviceIndex] = useState<number | null>(initDeviceIndex);
+  const deviceIndexRef = useRef<number | null>(deviceIndex);
+  deviceIndexRef.current = deviceIndex;
+  const [projects, setProjects] = useState<ProjectRef[]>(initSeededProjects);
+  const projectsRef = useRef<ProjectRef[]>(projects);
   projectsRef.current = projects;
+  const projectsDeviceRef = useRef<string>(initSeededProjects.length > 0 ? initDeviceKey : '');
+  const userPickedDeviceRef = useRef(false);
   const userPickedProjectRef = useRef(false);
+  const userEditedDirRef = useRef(false);
+  const handledCreatedSeqRef = useRef(0);
+  const pendingCreatedRef = useRef<{ deviceKey: string; project: ProjectRef } | null>(null);
   const [loadingProjects, setLoadingProjects] = useState(false);
   // '' = 无项目（普通会话），否则就是项目 id
-  const [projectId, setProjectId] = useState('');
+  const [projectId, setProjectId] = useState<string>(() =>
+    initDeviceKey && initSeededProjects.length > 0
+      ? resolveProjectIdForList(initSeededProjects, initDeviceKey, initialProject, null)
+      : '',
+  );
   const [workingDir, setWorkingDir] = useState('~/workspace');
   // 上次建会话选的那一套（机器、项目、目录）直接带回来：每次重选太啰嗦。项目要等它那台
   // 电脑的项目列表读回来才认得，先搁在 ref 里，列表到了再挑。
@@ -62,30 +89,46 @@ export function NewSession({
       if (dead || restoredRef.current) return;
       restoredRef.current = true;
       if (!prefs) return;
+      const hasInitialProject = initialProject != null;
       if (pinnedIndex >= 0) {
-        // 已按当前机器 tab 锁定初始机器：只在「上次记忆也是同一台」时回填目录与项目，不切走机器
+        // 已按当前机器 tab 锁定初始机器：只在「上次记忆也是同一台」时回填目录（及未选项目时的项目），不切走机器
         const pinned = devices[pinnedIndex];
         if (!pinned || deviceKey(pinned) !== prefs.device) return;
-        setWorkingDir(prefs.workingDir);
-        if (prefs.projectId && !userPickedProjectRef.current) {
-          if (projectsRef.current.some((p) => p.id === prefs.projectId && p.runnable)) {
-            setProjectId(prefs.projectId);
+        if (!userEditedDirRef.current) setWorkingDir(prefs.workingDir);
+        if (!hasInitialProject && prefs.projectId && !userPickedProjectRef.current) {
+          const restore = { device: prefs.device, projectId: prefs.projectId };
+          if (projectsDeviceRef.current === prefs.device && projectsRef.current.length > 0) {
+            const id = resolveProjectIdForList(projectsRef.current, prefs.device, initialProject, restore);
+            if (id) setProjectId(id);
           } else {
-            restoreProjectRef.current = { device: prefs.device, projectId: prefs.projectId };
+            restoreProjectRef.current = restore;
           }
         }
         return;
       }
+      if (userPickedDeviceRef.current) return;
       const idx = devices.findIndex((d) => deviceKey(d) === prefs.device);
       if (idx < 0) return;
       setDeviceIndex(idx);
-      setWorkingDir(prefs.workingDir);
-      if (prefs.projectId) restoreProjectRef.current = { device: prefs.device, projectId: prefs.projectId };
+      if (!userEditedDirRef.current) setWorkingDir(prefs.workingDir);
+      if (!hasInitialProject && prefs.projectId && !userPickedProjectRef.current) {
+        const restore = { device: prefs.device, projectId: prefs.projectId };
+        if (
+          deviceIndexRef.current === idx &&
+          projectsDeviceRef.current === prefs.device &&
+          projectsRef.current.length > 0
+        ) {
+          const id = resolveProjectIdForList(projectsRef.current, prefs.device, initialProject, restore);
+          if (id) setProjectId(id);
+        } else {
+          restoreProjectRef.current = restore;
+        }
+      }
     });
     return () => {
       dead = true;
     };
-  }, [devices, pinnedIndex]);
+  }, [devices, pinnedIndex, initialProject]);
 
   const pick = (id: string) => {
     hapticSelect();
@@ -93,30 +136,76 @@ export function NewSession({
     setProjectId(id);
   };
 
+  // 刚从「新建项目」返回时，自动切到那台电脑并选中新建好的项目
+  useEffect(() => {
+    if (!createdProject || createdProject.seq === handledCreatedSeqRef.current) return;
+    handledCreatedSeqRef.current = createdProject.seq;
+    const idx = devices.findIndex((d) => deviceKey(d) === createdProject.deviceKey);
+    if (idx < 0) return;
+    userPickedDeviceRef.current = true;
+    userPickedProjectRef.current = true;
+    if (deviceIndexRef.current === idx) {
+      setProjects((prev) => [
+        createdProject.project,
+        ...prev.filter((p) => p.id !== createdProject.project.id),
+      ]);
+      projectsDeviceRef.current = createdProject.deviceKey;
+      setProjectId(createdProject.project.id);
+    } else {
+      pendingCreatedRef.current = {
+        deviceKey: createdProject.deviceKey,
+        project: createdProject.project,
+      };
+      setDeviceIndex(idx);
+    }
+  }, [createdProject, devices]);
+
   // 换了一台电脑，项目列表也换了 —— 拿着上一台的项目 id 去建，在那边根本不存在
   useEffect(() => {
     if (deviceIndex == null) return;
     let dead = false;
     const dev = devices[deviceIndex];
-    setProjects([]);
-    setProjectId('');
-    setLoadingProjects(true);
+    const devKey = dev ? deviceKey(dev) : '';
+    const pendingCreated =
+      pendingCreatedRef.current && pendingCreatedRef.current.deviceKey === devKey
+        ? pendingCreatedRef.current.project
+        : null;
+    if (pendingCreated) pendingCreatedRef.current = null;
+    const hasSeededForDevice = Boolean(
+      devKey && projectsDeviceRef.current === devKey && projectsRef.current.length > 0,
+    );
+    if (pendingCreated) {
+      setProjects([pendingCreated]);
+      projectsDeviceRef.current = devKey;
+      setProjectId(pendingCreated.id);
+    } else if (!hasSeededForDevice) {
+      setProjects([]);
+      projectsDeviceRef.current = '';
+      setProjectId('');
+    }
+    setLoadingProjects(!hasSeededForDevice && !pendingCreated);
     void loadProjects(deviceIndex)
       .then((list) => {
         if (dead) return;
-        setProjects(list);
+        const merged =
+          pendingCreated && !list.some((p) => p.id === pendingCreated.id)
+            ? [pendingCreated, ...list]
+            : list;
+        setProjects(merged);
+        projectsDeviceRef.current = devKey;
         const restore = restoreProjectRef.current;
-        // 带回来的项目还在这台机器上才选中；不在了（删掉/不可用）就停在「无项目」
-        if (
-          restore &&
-          dev &&
-          restore.device === deviceKey(dev) &&
-          !userPickedProjectRef.current &&
-          list.some((p) => p.id === restore.projectId && p.runnable)
-        ) {
-          setProjectId(restore.projectId);
-        }
         restoreProjectRef.current = null;
+        if (pendingCreated) {
+          setProjectId(pendingCreated.id);
+        } else if (!userPickedProjectRef.current && devKey) {
+          const nextId = resolveProjectIdForList(merged, devKey, initialProject, restore);
+          if (nextId || !hasSeededForDevice) {
+            setProjectId(nextId);
+          } else {
+            // 已经预填过项目时，刷新列表后若原项目不可用则回退到「无项目」
+            setProjectId((cur) => (cur && merged.some((p) => p.id === cur && p.runnable) ? cur : ''));
+          }
+        }
       })
       .finally(() => {
         if (!dead) setLoadingProjects(false);
@@ -124,7 +213,7 @@ export function NewSession({
     return () => {
       dead = true;
     };
-  }, [deviceIndex, devices, loadProjects]);
+  }, [deviceIndex, devices, loadProjects, initialProject]);
 
   return (
       <Animated.View style={[styles.root, { backgroundColor: t.bg }, back.style]}>
@@ -149,8 +238,11 @@ export function NewSession({
                 on={deviceIndex === i}
                 onPress={() => {
                   hapticSelect();
+                  userPickedDeviceRef.current = true;
+                  if (deviceIndex === i) return;
                   setDeviceIndex(i);
                   // 换机器时把「无项目 + 默认目录」重置一次，避免把上一台的输入带过去
+                  userEditedDirRef.current = false;
                   setWorkingDir('~/workspace');
                 }}
                 t={t}
@@ -165,7 +257,22 @@ export function NewSession({
           </Text>
         ) : (
           <View style={[styles.card, { borderColor: t.border, backgroundColor: t.panel }]}>
-          <Text style={[styles.cardTitle, { color: t.text }]}>项目</Text>
+          <View style={styles.cardHeaderRow}>
+            <Text style={[styles.cardTitle, { color: t.text }]}>项目</Text>
+            {onNewProject ? (
+              <Pressable
+                onPress={() => {
+                  hapticSelect();
+                  const dev = devices[deviceIndex];
+                  onNewProject(dev ? deviceKey(dev) : null);
+                }}
+                style={({ pressed }) => [styles.cardAction, pressed && { backgroundColor: t.wash }]}
+              >
+                <Feather name="plus" size={13} color={t.accent2} />
+                <Text style={{ color: t.accent2, fontSize: 12.5, fontWeight: '500' }}>新建项目</Text>
+              </Pressable>
+            ) : null}
+          </View>
           <Row
             label="无项目"
             hint="自己指定一个工作目录"
@@ -198,7 +305,10 @@ export function NewSession({
             <Text style={[styles.cardTitle, { color: t.text }]}>工作目录</Text>
             <TextInput
               value={workingDir}
-              onChangeText={setWorkingDir}
+              onChangeText={(text) => {
+                userEditedDirRef.current = true;
+                setWorkingDir(text);
+              }}
               autoCapitalize="none"
               autoCorrect={false}
               placeholder="~/workspace"
@@ -315,7 +425,16 @@ const styles = StyleSheet.create({
   title: { fontSize: 15, fontWeight: '600' },
   body: { padding: 16, gap: 12 },
   card: { borderWidth: 1, borderRadius: 11, padding: 13 },
+  cardHeaderRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   cardTitle: { fontSize: 13.5, fontWeight: '600' },
+  cardAction: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+  },
   row: {
     flexDirection: 'row',
     alignItems: 'center',

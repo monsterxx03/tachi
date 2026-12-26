@@ -25,7 +25,7 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
-import type { AttachmentRef, PendingMessage, SessionSummary, TerminalEntry } from './src/api/types';
+import type { AttachmentRef, PendingMessage, ProjectRef, SessionSummary, TerminalEntry } from './src/api/types';
 import { api, type Pairing as PairingInfo } from './src/api/client';
 import { deviceKey, loadSidebarPrefs, saveSidebarPrefs, type Device } from './src/api/storage';
 import type { ChatState, MobileApi } from './src/state/mobile';
@@ -42,8 +42,9 @@ import { Pairing } from './src/ui/Pairing';
 import { planFromVO, type PlanData } from './src/ui/plan';
 import { SessionInfo } from './src/ui/SessionInfo';
 import { SessionList } from './src/ui/SessionList';
-import type { ProjectFilter } from './src/ui/projectFilter';
+import { type ProjectFilter, resolveInitialNewSessionDevice } from './src/ui/projectFilter';
 import { TerminalView } from './src/ui/TerminalView';
+import { NewProject } from './src/ui/NewProject';
 import { NewSession } from './src/ui/NewSession';
 import { Devices } from './src/ui/Devices';
 import { machineColor } from './src/ui/machineColor';
@@ -554,6 +555,16 @@ function Shell() {
   const [projectFilter, setProjectFilter] = useState<ProjectFilter>(null);
   const [projectDrawerOpen, setProjectDrawerOpen] = useState(false);
   const [showNew, setShowNew] = useState(false);
+  const [newProjectOrigin, setNewProjectOrigin] = useState<{
+    from: 'list' | 'newSession';
+    deviceKey: string | null;
+  } | null>(null);
+  const [createdForNewSession, setCreatedForNewSession] = useState<{
+    seq: number;
+    deviceKey: string;
+    project: ProjectRef;
+  } | null>(null);
+  const createdProjectSeqRef = useRef(0);
   const [addingDevice, setAddingDevice] = useState(false);
   const [creating, setCreating] = useState(false);
   const [showInfo, setShowInfo] = useState(false);
@@ -690,6 +701,10 @@ function Shell() {
         setAddingDevice(false);
         return true;
       }
+      if (newProjectOrigin) {
+        setNewProjectOrigin(null);
+        return true;
+      }
       if (showNew) {
         setShowNew(false);
         return true;
@@ -714,7 +729,7 @@ function Shell() {
       return false;
     });
     return () => sub.remove();
-  }, [openFile, openUpload, previewPath, showTerminal, showFiles, showInfo, showNew, showSettings, deviceDetail, addingDevice, projectDrawerOpen, openIdRef, closeChat, wide, sideCollapsed]);
+  }, [openFile, openUpload, previewPath, showTerminal, showFiles, showInfo, newProjectOrigin, showNew, showSettings, deviceDetail, addingDevice, projectDrawerOpen, openIdRef, closeChat, wide, sideCollapsed]);
 
   useEffect(() => {
     const sub = AppState.addEventListener('change', (state) => {
@@ -742,7 +757,16 @@ function Shell() {
   }, [m.loadAwake, deviceDetail]);
 
   const openSettings = useCallback(() => setShowSettings(true), []);
-  const openNew = useCallback(() => setShowNew(true), []);
+  const openNew = useCallback(() => {
+    setCreatedForNewSession(null);
+    setShowNew(true);
+  }, []);
+  const openNewProjectFromList = useCallback(() => {
+    setNewProjectOrigin({ from: 'list', deviceKey: filterKey });
+  }, [filterKey]);
+  const openNewProjectFromNewSession = useCallback((devKey: string | null) => {
+    setNewProjectOrigin({ from: 'newSession', deviceKey: devKey });
+  }, []);
   const toggleSide = useCallback(() => {
     setSideCollapsed((v) => {
       const next = !v;
@@ -757,11 +781,30 @@ function Shell() {
     setProjectFilter(null);
   }, []);
 
-  // 仅当当前展示的恰好包含活跃机器（单台电脑、未筛选机器、或筛选的就是活跃机器）时，
-  // 把那台机器的已知项目一并传入抽屉，让刚建好但还没会话的项目也能看到。
+  // 把当前筛选范围内已知机器的项目一并传入抽屉，让刚建好但还没会话的项目也能立刻看到。
   const activeDeviceKey = m.devices[m.activeDevice] ? deviceKey(m.devices[m.activeDevice]) : null;
-  const drawerProjects =
-    !filterKey || filterKey === activeDeviceKey ? m.projects : undefined;
+  const drawerProjects = useMemo(() => {
+    if (filterKey) return m.projectsByKey[filterKey];
+    const all: ProjectRef[] = [];
+    for (const d of m.devices) {
+      const list = m.projectsByKey[deviceKey(d)];
+      if (list) all.push(...list);
+    }
+    return all.length > 0 ? all : m.projects;
+  }, [filterKey, m.devices, m.projectsByKey, m.projects]);
+  const newSessionDeviceKey = useMemo(
+    () =>
+      resolveInitialNewSessionDevice({
+        deviceKeys: m.devices.map((d) => deviceKey(d)),
+        filterKey,
+        projectFilter,
+        overview: m.overview,
+        activeDeviceKey,
+        activeDeviceProjects: drawerProjects,
+        projectsByKey: m.projectsByKey,
+      }),
+    [m.devices, filterKey, projectFilter, m.overview, activeDeviceKey, drawerProjects, m.projectsByKey],
+  );
 
   const list = () => (
     <SessionList
@@ -781,6 +824,7 @@ function Shell() {
       onOpen={m.openOn}
       onSettings={openSettings}
       onNew={openNew}
+      onNewProject={openNewProjectFromList}
       onRefresh={m.refresh}
       onDelete={m.deleteSessionOn}
       onPin={m.setPinnedOn}
@@ -857,15 +901,44 @@ function Shell() {
     }
   };
 
+  const createProject = async (
+    deviceIndex: number,
+    opts: { name?: string; primary: string; additional?: string[] },
+  ): Promise<{ project?: ProjectRef; error?: string }> => {
+    const res = await m.createProjectOn(deviceIndex, opts);
+    if (!res.project) return res;
+    const dev = m.devices[deviceIndex];
+    const devKey = dev ? deviceKey(dev) : '';
+    const origin = newProjectOrigin;
+    setNewProjectOrigin(null);
+    if (origin?.from === 'newSession') {
+      createdProjectSeqRef.current += 1;
+      setCreatedForNewSession({
+        seq: createdProjectSeqRef.current,
+        deviceKey: devKey,
+        project: res.project,
+      });
+    } else {
+      if (filterKey && devKey && filterKey !== devKey) {
+        setFilterKey(devKey);
+      }
+      setProjectFilter({ kind: 'project', name: res.project.name });
+    }
+    return res;
+  };
+
   if (!m.ready) return <SafeAreaView style={[styles.root, { backgroundColor: t.bg }]} edges={['top', 'bottom']} />;
 
-  const chromeBg = m.pairing && !addingDevice && !showNew && !showSettings && (wide || !m.openId) ? t.sid : t.bg;
+  const chromeBg =
+    m.pairing && !addingDevice && !showNew && !newProjectOrigin && !showSettings && (wide || !m.openId)
+      ? t.sid
+      : t.bg;
 
   return (
     <SafeAreaView style={[styles.root, { backgroundColor: chromeBg }]} edges={['top']}>
       <Animated.View style={[styles.root, kbStyle]}>
         <StatusBar style={isDark ? 'light' : 'dark'} />
-        {m.pairing && m.error && !addingDevice && !showNew ? (
+        {m.pairing && m.error && !addingDevice && !showNew && !newProjectOrigin ? (
           <NoticeBar text={m.error} onDismiss={m.dismissError} />
         ) : null}
 
@@ -878,14 +951,41 @@ function Shell() {
             onClose={m.pairing ? () => setAddingDevice(false) : undefined}
           />
         ) : showNew ? (
-          <NewSession
+          <View style={styles.root}>
+            <View style={StyleSheet.absoluteFill} pointerEvents={newProjectOrigin ? 'none' : 'auto'}>
+              <NewSession
+                devices={m.devices}
+                initialDeviceKey={newSessionDeviceKey}
+                initialProject={projectFilter}
+                projectsByKey={m.projectsByKey}
+                createdProject={createdForNewSession}
+                reachable={m.reachable}
+                loadProjects={m.projectsFor}
+                busy={creating}
+                onClose={() => setShowNew(false)}
+                onNewProject={openNewProjectFromNewSession}
+                onCreate={(i, opts) => void create(i, opts)}
+              />
+            </View>
+            {newProjectOrigin ? (
+              <View style={StyleSheet.absoluteFill}>
+                <NewProject
+                  devices={m.devices}
+                  initialDeviceKey={newProjectOrigin.deviceKey}
+                  reachable={m.reachable}
+                  onClose={() => setNewProjectOrigin(null)}
+                  onCreate={createProject}
+                />
+              </View>
+            ) : null}
+          </View>
+        ) : newProjectOrigin ? (
+          <NewProject
             devices={m.devices}
-            initialDeviceKey={filterKey}
+            initialDeviceKey={newProjectOrigin.deviceKey}
             reachable={m.reachable}
-            loadProjects={m.projectsFor}
-            busy={creating}
-            onClose={() => setShowNew(false)}
-            onCreate={(i, opts) => void create(i, opts)}
+            onClose={() => setNewProjectOrigin(null)}
+            onCreate={createProject}
           />
         ) : showSettings ? (
           deviceDetail != null && m.devices[deviceDetail] ? (

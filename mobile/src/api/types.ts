@@ -461,6 +461,8 @@ export type ServerEvent =
   | { type: 'session_prefs'; provider: string; skipApproval: boolean; notifyOff: boolean }
   /** 会话列表变了（桌面或手机新建 / 删除）；广播给每一条连接 */
   | { type: 'sessions_changed' }
+  /** 项目列表变了（桌面或手机新建 / 改名 / 改目录 / 删除）；广播给每一条连接 */
+  | { type: 'projects_changed' }
   /** 定时任务表变了（新建 / 改 / 暂停 / 删除 / 跑完），`id` 是变的那一条；广播给每一条连接 */
   | { type: 'cron_changed'; id: string }
   /**

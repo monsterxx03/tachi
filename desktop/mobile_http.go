@@ -503,6 +503,28 @@ func (m *mobileServer) handleProjects(w http.ResponseWriter, r *http.Request) {
 	mobileWriteJSON(w, map[string]any{"projects": m.desk.mobileProjects()})
 }
 
+type mobileNewProjectReq struct {
+	Name       string   `json:"name"`
+	Primary    string   `json:"primary"`
+	Additional []string `json:"additional,omitempty"`
+}
+
+// handleCreateProject creates a project from the phone and returns the created row so the caller
+// can immediately select it without waiting for projects_changed.
+func (m *mobileServer) handleCreateProject(w http.ResponseWriter, r *http.Request) {
+	var req mobileNewProjectReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		mobileFail(w, http.StatusBadRequest, "bad_request")
+		return
+	}
+	proj, status, code, msg := m.desk.mobileCreateProject(req.Name, req.Primary, req.Additional)
+	if code != "" {
+		mobileFailMessage(w, status, code, msg)
+		return
+	}
+	mobileWriteJSON(w, map[string]any{"project": proj})
+}
+
 // ── 保持唤醒 ─────────────────────────────────────────────────────────────────
 //
 // 这台电脑的一个开关，不属于任何一段会话（awake.go）。两个端点都没有 id：托盘的勾选和这里是
