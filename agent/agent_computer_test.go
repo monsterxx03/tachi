@@ -206,7 +206,7 @@ func TestClearSessionDropsComputerApprovals(t *testing.T) {
 	}
 }
 
-func TestComputerModeToolViewHidesBrowserAndBash(t *testing.T) {
+func TestComputerModeToolViewKeepsBashHidesBrowser(t *testing.T) {
 	a := computerGateAgent(t)
 	a.Frontend.BrowserToolsEnabled = true
 	a.Config.FullConfig.Browser.Enabled = true
@@ -220,9 +220,9 @@ func TestComputerModeToolViewHidesBrowserAndBash(t *testing.T) {
 		t.Fatal("normal mode should keep browser and bash tools")
 	}
 
-	// 电脑模式的 run view：只保留电脑操作 + Read/Write/AskUser/SendFile，屏蔽浏览器与命令行。
+	// 电脑模式的 run view：电脑操作 + Bash + Read/Write/AskUser/NotifyUser，屏蔽浏览器与写代码工具。
 	view := buildToolView(applyRunOptions([]RunOption{
-		WithToolSet(tools.ToolNameRead, tools.ToolNameWrite, tools.ToolNameAskUser, tools.ToolNameNotifyUser),
+		WithToolSet(tools.ToolNameRead, tools.ToolNameWrite, tools.ToolNameBash, tools.ToolNameAskUser, tools.ToolNameNotifyUser),
 		WithExtraTools(
 			tools.ComputerListWindowsTool{},
 			tools.ComputerSnapshotTool{},
@@ -240,6 +240,7 @@ func TestComputerModeToolViewHidesBrowserAndBash(t *testing.T) {
 		tools.ToolNameComputerAct,
 		tools.ToolNameComputerHandoff,
 		tools.ToolNameComputerLaunchApp,
+		tools.ToolNameBash,
 		tools.ToolNameRead,
 		tools.ToolNameWrite,
 		tools.ToolNameAskUser,
@@ -253,7 +254,6 @@ func TestComputerModeToolViewHidesBrowserAndBash(t *testing.T) {
 		tools.ToolNameBrowserOpen,
 		tools.ToolNameBrowserSnapshot,
 		tools.ToolNameBrowserAct,
-		tools.ToolNameBash,
 		tools.ToolNameWebFetch,
 		tools.ToolNameEdit,
 		tools.ToolNameGlob,
@@ -278,7 +278,9 @@ func (stubReminderMemory) AutoMatch(context.Context, string, map[string]struct{}
 	return []memory.Entry{{ID: "#g1", Domain: memory.DomainGlobal, Title: "Rule", Content: "remembered coding rule", Timestamp: time.Now().Unix()}}, nil
 }
 
-func (stubReminderMemory) GetByIDs(context.Context, []string) ([]memory.Entry, error) { return nil, nil }
+func (stubReminderMemory) GetByIDs(context.Context, []string) ([]memory.Entry, error) {
+	return nil, nil
+}
 func (stubReminderMemory) SearchArchive(context.Context, string, int) ([]memory.Entry, error) {
 	return nil, nil
 }

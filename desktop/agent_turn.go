@@ -357,8 +357,8 @@ func (d *desktopApp) launchTurn(
 		}
 		computerMode := d.isComputerModeSession(id)
 		if computerMode {
-			// 「电脑模式」：只给电脑操作全套 + 基础文件读写/发文件/提问/通知，屏蔽内置浏览器、
-			// 命令行、网页检索、写代码工具、MCP、定时与跨机委派，避免工具打架。
+			// 「电脑模式」：电脑操作全套 + 命令行 + 基础文件读写/发文件/提问/通知，
+			// 屏蔽内置浏览器、网页检索、写代码工具、MCP、定时与跨机委派，避免工具打架。
 			var denyApps []string
 			var backgroundOnly bool
 			if cfg := d.config(); cfg != nil {
@@ -369,6 +369,7 @@ func (d *desktopApp) launchTurn(
 				agent.WithToolSet(
 					tools.ToolNameRead,
 					tools.ToolNameWrite,
+					tools.ToolNameBash,
 					tools.ToolNameAskUser,
 					tools.ToolNameNotifyUser,
 				),
