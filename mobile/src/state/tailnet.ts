@@ -8,11 +8,13 @@ import {
 } from '../api/discover';
 import { loadTailnetPrefs, saveTailnetPrefs, type TailnetPrefs } from '../api/storage';
 import {
+  consumeBackgroundExpired,
   listTailnetPeers,
   readTailnetStatus,
   startTailnet,
   stopTailnet,
   tailnetSupported,
+  wakeTailnet,
   type TailnetNativeStatus,
   type TailnetView,
 } from '../api/tailnet';
@@ -22,8 +24,19 @@ export const DEFAULT_TAILNET_HOSTNAME = 'tachi-phone';
 
 /** 节点开着时，多久重新探一次 tailnet 里的 Tachi 实例（要给每台发 ping，别太密） */
 const INSTANCES_POLL_MS = 10_000;
+/** 解锁瞬间网络还没缓过来导致启动失败时，自动重试的退避步长（毫秒） */
+const RETRY_DELAYS_MS = [2_000, 4_000, 8_000, 15_000];
 
 const NO_PREFS: TailnetPrefs = { enabled: false, authKey: '', hostname: '' };
+
+export interface TailnetResumeResult {
+  /** 这次回前台是否调用了原生 Wake（换新网关 + 原地刷新网络） */
+  woke: boolean;
+  /** 返回时节点是否处于运行状态 */
+  ready: boolean;
+  /** 短时间锁屏期间系统缓冲保活成功，连接未中断，无需重建 */
+  keptAlive: boolean;
+}
 
 export interface TailnetApi {
   /** 界面读的那份状态（不含授权 key 和网关令牌） */
@@ -39,8 +52,19 @@ export interface TailnetApi {
   start: (authKey: string, hostname: string) => Promise<void>;
   /** 断开：节点关掉，key 和设备名留着，下次点开启不用再粘一遍 */
   stop: () => Promise<void>;
+  /** 轻量唤醒：不关掉整个 tsnet，只换新本地网关并原地重绑 UDP / 重连 DERP。
+   * 返回唤醒后节点是否仍在跑。
+   */
+  wake: () => Promise<boolean>;
+  /** 同步读取是否正在启动/重启中（供重连逻辑判断，避免等下一次渲染） */
+  isStarting: () => boolean;
   /**
-   * 把节点重起一遍（用存着的 key 和名字）。锁屏回来后节点还在跑、却怎么都不通的时候用：
+   * 回到前台时由外层按顺序调用（先于 socket 重连和刷新列表）。
+   * 短时间未挂起则保持原连接；挂起过则先轻量唤醒；已死/报错则拉起并自带失败重试。
+   */
+  resume: (probablySuspended: boolean) => Promise<TailnetResumeResult>;
+  /**
+   * 把节点重起一遍（用存着的 key 和名字）。轻量唤醒也救不回来时的兜底：
    * 重启完成后 `onUp` 会再跑一遍，地址重新比、连接重建。
    */
   restart: () => Promise<void>;
@@ -65,6 +89,64 @@ export function useTailnet(onUp: () => void): TailnetApi {
   prefsRef.current = prefs;
   const prefsLoadedRef = useRef(false);
 
+  // 防止多个恢复路径同时起节点（第二次会把第一次刚起来的杀掉）；genRef 在用户手动 stop 时递增
+  const genRef = useRef(0);
+  const startInflightRef = useRef<Promise<TailnetNativeStatus> | null>(null);
+  const wakeInflightRef = useRef<Promise<TailnetNativeStatus> | null>(null);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const retryAttemptRef = useRef(0);
+
+  const clearRetry = useCallback(() => {
+    if (retryTimerRef.current) {
+      clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+  }, []);
+
+  const runStart = useCallback(
+    (authKey: string, hostname: string, opts?: { force?: boolean }): Promise<TailnetNativeStatus> => {
+      if (!opts?.force && startInflightRef.current) {
+        return startInflightRef.current;
+      }
+      clearRetry();
+      const myGen = genRef.current;
+      setStarting(true);
+      const task = (async () => {
+        const out = await startTailnet(authKey, hostname);
+        if (genRef.current !== myGen) {
+          return { running: false };
+        }
+        setStarting(false);
+        setNative(out);
+        if (out.running) {
+          retryAttemptRef.current = 0;
+          onUpRef.current();
+        } else if (prefsRef.current.enabled) {
+          // 刚解锁或刚开机时手机网络可能还没通：自动在前景重试，别停在报错态不动
+          const delay = RETRY_DELAYS_MS[Math.min(retryAttemptRef.current, RETRY_DELAYS_MS.length - 1)];
+          retryAttemptRef.current += 1;
+          retryTimerRef.current = setTimeout(() => {
+            retryTimerRef.current = null;
+            if (genRef.current !== myGen || !prefsRef.current.enabled) return;
+            if (AppState.currentState !== 'active') return;
+            const p = prefsRef.current;
+            void runStart(p.authKey, p.hostname || DEFAULT_TAILNET_HOSTNAME);
+          }, delay);
+        }
+        return out;
+      })();
+      startInflightRef.current = task;
+      void task.finally(() => {
+        if (startInflightRef.current === task) startInflightRef.current = null;
+      });
+      return task;
+    },
+    [clearRetry],
+  );
+
+  // 卸载时清掉重试定时器
+  useEffect(() => clearRetry, [clearRetry]);
+
   // 启动：存过 key 并且上次是开着的 → 直接起节点（身份已经在，不用再填 key）。
   useEffect(() => {
     let cancelled = false;
@@ -86,72 +168,97 @@ export function useTailnet(onUp: () => void): TailnetApi {
         setNative({ running: false });
         return;
       }
-      setStarting(true);
-      const out = await startTailnet(p.authKey, p.hostname || DEFAULT_TAILNET_HOSTNAME);
-      if (cancelled) return;
-      setStarting(false);
-      setNative(out);
-      if (out.running) onUpRef.current();
+      await runStart(p.authKey, p.hostname || DEFAULT_TAILNET_HOSTNAME);
     })();
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [runStart]);
 
-  const start = useCallback(async (authKey: string, hostname: string) => {
-    const next: TailnetPrefs = {
-      enabled: true,
-      // 留空 = 沿用已经保存的 key（界面不会把存过的钥匙串再显示出来）
-      authKey: authKey.trim() || prefsRef.current.authKey,
-      hostname: hostname.trim() || prefsRef.current.hostname || DEFAULT_TAILNET_HOSTNAME,
-    };
-    setPrefs(next);
-    await saveTailnetPrefs(next);
-    setStarting(true);
-    const out = await startTailnet(next.authKey, next.hostname);
-    setStarting(false);
-    setNative(out);
-    if (out.running) onUpRef.current();
-  }, []);
+  const start = useCallback(
+    async (authKey: string, hostname: string) => {
+      const next: TailnetPrefs = {
+        enabled: true,
+        // 留空 = 沿用已经保存的 key（界面不会把存过的钥匙串再显示出来）
+        authKey: authKey.trim() || prefsRef.current.authKey,
+        hostname: hostname.trim() || prefsRef.current.hostname || DEFAULT_TAILNET_HOSTNAME,
+      };
+      setPrefs(next);
+      await saveTailnetPrefs(next);
+      genRef.current += 1;
+      retryAttemptRef.current = 0;
+      await runStart(next.authKey, next.hostname, { force: true });
+    },
+    [runStart],
+  );
 
   const stop = useCallback(async () => {
+    genRef.current += 1;
+    clearRetry();
+    retryAttemptRef.current = 0;
     const next: TailnetPrefs = { ...prefsRef.current, enabled: false };
     setPrefs(next);
     await saveTailnetPrefs(next);
+    setStarting(false);
     await stopTailnet();
     setNative({ running: false });
     setFound([]);
+  }, [clearRetry]);
+
+  const wake = useCallback(async (): Promise<boolean> => {
+    if (!tailnetSupported() || !prefsRef.current.enabled) return false;
+    if (wakeInflightRef.current) {
+      const res = await wakeInflightRef.current;
+      return res.running;
+    }
+    const myGen = genRef.current;
+    const task = wakeTailnet();
+    wakeInflightRef.current = task;
+    try {
+      const out = await task;
+      if (genRef.current !== myGen) return false;
+      setNative(out);
+      return out.running;
+    } finally {
+      if (wakeInflightRef.current === task) wakeInflightRef.current = null;
+    }
   }, []);
 
   const restart = useCallback(async () => {
     const p = prefsRef.current;
     if (!p.enabled) return;
-    setStarting(true);
-    const out = await startTailnet(p.authKey, p.hostname || DEFAULT_TAILNET_HOSTNAME);
-    setStarting(false);
-    setNative(out);
-    if (out.running) onUpRef.current();
-  }, []);
+    await runStart(p.authKey, p.hostname || DEFAULT_TAILNET_HOSTNAME);
+  }, [runStart]);
 
-  // 回前台：重新读一次节点状态。锁屏期间进程可能被系统挂了或杀了；节点没在跑、而开关
-  // 还是开着的，就照存着的 key 把它重新起起来（起完 onUp 会重新比地址、重建连接）。
-  useEffect(() => {
-    const sub = AppState.addEventListener('change', (state) => {
-      if (state !== 'active' || !tailnetSupported() || !prefsLoadedRef.current) return;
-      void (async () => {
-        const st = await readTailnetStatus();
-        setNative(st);
-        if (st.running || !prefsRef.current.enabled) return;
-        setStarting(true);
+  const resume = useCallback(
+    async (probablySuspended: boolean): Promise<TailnetResumeResult> => {
+      if (!tailnetSupported() || !prefsLoadedRef.current || !prefsRef.current.enabled) {
+        return { woke: false, ready: false, keptAlive: false };
+      }
+      clearRetry();
+      if (startInflightRef.current) {
+        const out = await startInflightRef.current;
+        return { woke: false, ready: out.running, keptAlive: false };
+      }
+      const st = await readTailnetStatus();
+      setNative(st);
+      if (!st.running) {
+        // 进程被杀过或上次启动报错：立刻在后台拉起，起来后 onUp 会统一重连
+        retryAttemptRef.current = 0;
         const p = prefsRef.current;
-        const out = await startTailnet(p.authKey, p.hostname || DEFAULT_TAILNET_HOSTNAME);
-        setStarting(false);
-        setNative(out);
-        if (out.running) onUpRef.current();
-      })();
-    });
-    return () => sub.remove();
-  }, []);
+        void runStart(p.authKey, p.hostname || DEFAULT_TAILNET_HOSTNAME);
+        return { woke: false, ready: false, keptAlive: false };
+      }
+      const expired = await consumeBackgroundExpired();
+      if (!probablySuspended && !expired) {
+        // 短时间切出/息屏，iOS 后台缓冲没到期，连接仍活着
+        return { woke: false, ready: true, keptAlive: true };
+      }
+      const running = await wake();
+      return { woke: true, ready: running, keptAlive: false };
+    },
+    [clearRetry, runStart, wake],
+  );
 
   const view = useMemo<TailnetView>(() => {
     const hasKey = prefs.authKey !== '';
@@ -230,5 +337,7 @@ export function useTailnet(onUp: () => void): TailnetApi {
     };
   }, [running]);
 
-  return { view, instances, refreshInstances, start, stop, restart };
+  const isStarting = useCallback(() => startInflightRef.current !== null, []);
+
+  return { view, instances, refreshInstances, start, stop, wake, isStarting, resume, restart };
 }

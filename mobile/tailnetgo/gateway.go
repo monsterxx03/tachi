@@ -36,6 +36,7 @@ type gateway struct {
 	secret string
 	addr   string
 	ln     net.Listener
+	tr     *http.Transport
 	srv    *http.Server
 }
 
@@ -76,6 +77,7 @@ func startGateway(dial dialFunc) (*gateway, error) {
 		secret: secret,
 		addr:   ln.Addr().String(),
 		ln:     ln,
+		tr:     tr,
 		srv: &http.Server{
 			Handler:           http.HandlerFunc(gatewayHandler(secret, proxy)),
 			ReadHeaderTimeout: 10 * time.Second,
@@ -85,13 +87,27 @@ func startGateway(dial dialFunc) (*gateway, error) {
 	return g, nil
 }
 
+// resetIdle drops any pooled keep-alive connections so the next request dials fresh.
+func (g *gateway) resetIdle() {
+	if g == nil || g.tr == nil {
+		return
+	}
+	g.tr.CloseIdleConnections()
+}
+
+// close tears down the loopback proxy immediately. Waiting for graceful Shutdown here
+// stalls mobile resume/restart for seconds whenever a pre-sleep WebSocket or request
+// is stuck half-open after iOS suspends the process.
 func (g *gateway) close() error {
-	if g == nil || g.srv == nil {
+	if g == nil {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	_ = g.srv.Shutdown(ctx)
+	if g.tr != nil {
+		g.tr.CloseIdleConnections()
+	}
+	if g.srv == nil {
+		return nil
+	}
 	return g.srv.Close()
 }
 

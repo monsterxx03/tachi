@@ -58,6 +58,8 @@ interface NativeTailnet {
   start(authKey: string, hostname: string): Promise<string>;
   stop(): Promise<void>;
   status(): Promise<string>;
+  wake?(): Promise<string>;
+  consumeBackgroundExpired?(): Promise<boolean>;
   peers(): Promise<string>;
 }
 
@@ -174,6 +176,36 @@ export async function readTailnetStatus(): Promise<TailnetNativeStatus> {
   } catch {
     applyNativeStatus({ running: false });
     return { running: false };
+  }
+}
+
+/**
+ * 锁屏挂起回来后的轻量唤醒：换新本地网关（清掉旧池化连接，绕开系统回收的监听端口）并让
+ * tsnet 原地重绑套接字、断开僵死的 DERP、重新 STUN。比停掉重起快得多。
+ * 老版原生包还没带 wake 时回退为只读状态。
+ */
+export async function wakeTailnet(): Promise<TailnetNativeStatus> {
+  if (!native) return { running: false };
+  if (typeof native.wake !== 'function') return readTailnetStatus();
+  try {
+    const out = parseStatus(await native.wake());
+    applyNativeStatus(out);
+    return out;
+  } catch {
+    return readTailnetStatus();
+  }
+}
+
+/**
+ * iOS 在进后台时会申请一小段缓冲时间；返回 true 表示这段缓冲到期、系统把进程挂起过
+ * （套接字可能已被回收）。读取一次后清零；Android 或老版原生包恒返 false。
+ */
+export async function consumeBackgroundExpired(): Promise<boolean> {
+  if (!native || typeof native.consumeBackgroundExpired !== 'function') return false;
+  try {
+    return Boolean(await native.consumeBackgroundExpired());
+  } catch {
+    return false;
   }
 }
 

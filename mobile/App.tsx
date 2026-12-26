@@ -757,10 +757,20 @@ function Shell() {
     return () => sub.remove();
   }, [openFile, openUpload, previewPath, showTerminal, showFiles, showInfo, editingProject, newProjectOrigin, showNew, showSettings, deviceDetail, addingDevice, projectDrawerOpen, openIdRef, closeChat, wide, sideCollapsed]);
 
+  const wasBackgroundRef = useRef(false);
+  const backgroundedAtRef = useRef(0);
   useEffect(() => {
     const sub = AppState.addEventListener('change', (state) => {
-      if (state === 'active') void reloadCurrent();
-      else if (state === 'background') backgroundChat();
+      if (state === 'background') {
+        wasBackgroundRef.current = true;
+        backgroundedAtRef.current = Date.now();
+        backgroundChat();
+      } else if (state === 'active' && wasBackgroundRef.current) {
+        // 只有真正进过后台（锁屏/切 App）才走恢复；下拉通知栏/控制中心/面容弹窗只经过 inactive，不打断好好的连接
+        const awayMs = backgroundedAtRef.current > 0 ? Date.now() - backgroundedAtRef.current : 0;
+        wasBackgroundRef.current = false;
+        void reloadCurrent(awayMs);
+      }
     });
     return () => sub.remove();
   }, [reloadCurrent, backgroundChat]);

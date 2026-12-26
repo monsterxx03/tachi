@@ -59,6 +59,11 @@ export class MobileSocket {
     return http.replace(/^http/, 'ws');
   }
 
+  /** 当前底层连接是否已打开（短时间锁屏返回时据此判断是否无需重建） */
+  isOpen(): boolean {
+    return Boolean(this.ws && this.ws.readyState === WebSocket.OPEN);
+  }
+
   /** 把连接挂上（配对之后就该挂着：列表页也要显示连接状态，也收得到广播） */
   ensureConnected(): void {
     if (this.ws || this.closed) return;
@@ -108,6 +113,8 @@ export class MobileSocket {
       return;
     }
     if (!sessionId) return;
+    // 正在握手时不必再开第二条：连上后的 onopen 会自动发 this.sessionId
+    if (this.ws && this.ws.readyState === WebSocket.CONNECTING) return;
     this.connect();
   }
 
@@ -135,7 +142,14 @@ export class MobileSocket {
 
     ws.onopen = () => {
       clearTimeout(handshake);
-      if (this.ws !== ws) return;
+      if (this.ws !== ws) {
+        try {
+          ws.close();
+        } catch {
+          // 已经关了
+        }
+        return;
+      }
       this.retry = 0;
       this.opts.onStatus?.('open');
       if (this.sessionId) this.send({ type: 'open', sessionId: this.sessionId });

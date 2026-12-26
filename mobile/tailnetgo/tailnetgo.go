@@ -9,8 +9,8 @@
 // It is compiled into the app with gomobile (native libraries for Android and an
 // .xcframework for iOS) and driven from the Expo native module in
 // mobile/modules/tachi-tailnet. gomobile
-// only carries strings, JSON and errors across the boundary, so the whole API is three
-// functions: Start, Stop, Status.
+// only carries strings, JSON and errors across the boundary, so the API is a small set
+// of functions: Start, Stop, Status, Wake, Peers.
 package tailnetgo
 
 import (
@@ -60,6 +60,9 @@ type node struct {
 }
 
 var (
+	// opMu serializes lifecycle transitions (Start / Stop) without blocking fast reads
+	// like Status or Peers while s.Up waits on the control plane.
+	opMu   sync.Mutex
 	mu     sync.Mutex
 	cur    *node
 	lastEr string
@@ -70,26 +73,29 @@ var (
 // also carried in the returned JSON's Error field so a caller that only reads the
 // string still sees why.
 func Start(stateDir, authKey, hostname, controlURL string) (string, error) {
-	mu.Lock()
-	defer mu.Unlock()
+	opMu.Lock()
+	defer opMu.Unlock()
 
-	stopLocked()
+	mu.Lock()
+	old := detachLocked()
 	lastEr = ""
+	mu.Unlock()
+	closeNode(old)
 
 	if strings.TrimSpace(stateDir) == "" {
-		return failLocked(errors.New("tailnet: state directory is required"))
+		return recordFail(errors.New("tailnet: state directory is required"))
 	}
 	if err := os.MkdirAll(stateDir, stateDirPerm); err != nil {
-		return failLocked(fmt.Errorf("tailnet: create state dir: %w", err))
+		return recordFail(fmt.Errorf("tailnet: create state dir: %w", err))
 	}
 	// logpolicy.LogsDir only falls back to os.UserCacheDir / os.TempDir, neither of
 	// which exists in the gomobile process on Android, and panics without TS_LOGS_DIR.
 	logsDir := filepath.Join(stateDir, "logs")
 	if err := os.MkdirAll(logsDir, stateDirPerm); err != nil {
-		return failLocked(fmt.Errorf("tailnet: create logs dir: %w", err))
+		return recordFail(fmt.Errorf("tailnet: create logs dir: %w", err))
 	}
 	if err := os.Setenv("TS_LOGS_DIR", logsDir); err != nil {
-		return failLocked(fmt.Errorf("tailnet: set logs dir: %w", err))
+		return recordFail(fmt.Errorf("tailnet: set logs dir: %w", err))
 	}
 	hostname = strings.TrimSpace(hostname)
 	if hostname == "" {
@@ -104,14 +110,14 @@ func Start(stateDir, authKey, hostname, controlURL string) (string, error) {
 	}
 	// Start only starts the machinery; Up waits for the control plane.
 	if err := s.Start(); err != nil {
-		return failLocked(fmt.Errorf("tailnet: start node: %w", err))
+		return recordFail(fmt.Errorf("tailnet: start node: %w", err))
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), upTimeout)
 	defer cancel()
 	st, err := s.Up(ctx)
 	if err != nil {
 		_ = s.Close()
-		return failLocked(fmt.Errorf("tailnet: join the tailnet: %w", err))
+		return recordFail(fmt.Errorf("tailnet: join the tailnet: %w", err))
 	}
 
 	ips := make([]string, 0, len(st.TailscaleIPs))
@@ -123,7 +129,7 @@ func Start(stateDir, authKey, hostname, controlURL string) (string, error) {
 	})
 	if err != nil {
 		_ = s.Close()
-		return failLocked(fmt.Errorf("tailnet: open loopback gateway: %w", err))
+		return recordFail(fmt.Errorf("tailnet: open loopback gateway: %w", err))
 	}
 
 	n := &node{
@@ -137,15 +143,74 @@ func Start(stateDir, authKey, hostname, controlURL string) (string, error) {
 			Secret:    gw.secret,
 		},
 	}
+	mu.Lock()
 	cur = n
-	return marshalStatus(n.status), nil
+	out := marshalStatus(n.status)
+	mu.Unlock()
+	return out, nil
+}
+
+// Wake refreshes the embedded node and its loopback gateway after the OS resumes the
+// app from sleep/suspension (especially iOS lock screen).
+//
+// While an iOS app is suspended, the kernel can reclaim both the UDP/TCP sockets tsnet
+// uses and the local 127.0.0.1 gateway listener while tsnet still reports Running=true.
+// Wake swaps in a fresh loopback gateway (guaranteed live listener, zero stale pooled
+// connections) and kicks tsnet's netmon + magicsock (rebind UDP, drop half-dead DERP
+// TCP sockets, re-STUN) so traffic recovers in place without a full control-plane cold
+// boot. Returns the updated State JSON. Safe to call when no node is running.
+func Wake() string {
+	mu.Lock()
+	n := cur
+	if n == nil || n.server == nil {
+		out := marshalStatus(State{Error: lastEr})
+		mu.Unlock()
+		return out
+	}
+	s := n.server
+	oldGw := n.gw
+	newGw, err := startGateway(func(dctx context.Context, network, addr string) (net.Conn, error) {
+		return s.Dial(dctx, network, addr)
+	})
+	if err == nil {
+		n.gw = newGw
+		n.status.Gateway = newGw.addr
+		n.status.Secret = newGw.secret
+	} else {
+		if oldGw != nil {
+			oldGw.resetIdle()
+		}
+		oldGw = nil
+	}
+	out := marshalStatus(n.status)
+	mu.Unlock()
+
+	if oldGw != nil {
+		_ = oldGw.close()
+	}
+
+	if sys := s.Sys(); sys != nil {
+		if nm, ok := sys.NetMon.GetOK(); ok && nm != nil {
+			nm.InjectEvent()
+		}
+		if mc, ok := sys.MagicSock.GetOK(); ok && mc != nil {
+			mc.Rebind()
+			_ = mc.DebugBreakDERPConns()
+			mc.ReSTUN("resume")
+		}
+	}
+	return out
 }
 
 // Stop closes the gateway and the node. Safe to call when nothing is running.
 func Stop() {
+	opMu.Lock()
+	defer opMu.Unlock()
+
 	mu.Lock()
-	defer mu.Unlock()
-	stopLocked()
+	old := detachLocked()
+	mu.Unlock()
+	closeNode(old)
 }
 
 // Status returns the current state as JSON. It never fails.
@@ -158,22 +223,30 @@ func Status() string {
 	return marshalStatus(State{Error: lastEr})
 }
 
-func stopLocked() {
-	if cur == nil {
-		return
-	}
-	if cur.gw != nil {
-		_ = cur.gw.close()
-	}
-	if cur.server != nil {
-		_ = cur.server.Close()
-	}
+func detachLocked() *node {
+	old := cur
 	cur = nil
+	return old
 }
 
-func failLocked(err error) (string, error) {
+func closeNode(n *node) {
+	if n == nil {
+		return
+	}
+	if n.gw != nil {
+		_ = n.gw.close()
+	}
+	if n.server != nil {
+		_ = n.server.Close()
+	}
+}
+
+func recordFail(err error) (string, error) {
+	mu.Lock()
 	lastEr = err.Error()
-	return marshalStatus(State{Error: lastEr}), err
+	out := marshalStatus(State{Error: lastEr})
+	mu.Unlock()
+	return out, err
 }
 
 func marshalStatus(s State) string {

@@ -148,3 +148,39 @@ func TestStartWithoutStateDirFailsReadably(t *testing.T) {
 	require.Contains(t, st.Error, "state directory")
 	require.True(t, json.Valid([]byte(Status())), "Status always returns valid JSON")
 }
+
+func TestWakeWhenStoppedReturnsValidJSON(t *testing.T) {
+	Stop()
+	out := Wake()
+	var st State
+	require.NoError(t, json.Unmarshal([]byte(out), &st))
+	require.False(t, st.Running)
+}
+
+func TestGatewayCloseIsImmediateWithHangingRequest(t *testing.T) {
+	unblock := make(chan struct{})
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-unblock:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(func() {
+		close(unblock)
+		backend.Close()
+	})
+	target := strings.TrimPrefix(backend.URL, "http://")
+
+	g := testGateway(t)
+	started := make(chan struct{})
+	go func() {
+		close(started)
+		_, _ = http.Get(fmt.Sprintf("http://%s/%s/t/%s/hang", g.addr, g.secret, target))
+	}()
+	<-started
+	time.Sleep(30 * time.Millisecond)
+
+	t0 := time.Now()
+	require.NoError(t, g.close())
+	require.Less(t, time.Since(t0), 500*time.Millisecond, "gateway close must not wait for hung requests")
+}

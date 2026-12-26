@@ -36,7 +36,7 @@ import { displayOf } from './attach';
 import { applyEvent, emptyChat, messageOfError, type ChatState } from './chat';
 import { buildOverview, waitingCount, type OverviewRow } from './overview';
 import { tailnetAddresses } from '../api/tailnet';
-import { useTailnet, type TailnetApi } from './tailnet';
+import { useTailnet, type TailnetApi, type TailnetResumeResult } from './tailnet';
 
 /**
  * 掉线触发的「重新比地址」节流。一次掉线会连着重试好几次（1s/2s/4s…），而一次探测最长要
@@ -45,8 +45,12 @@ import { useTailnet, type TailnetApi } from './tailnet';
 const DROP_HEAL_GAP_MS = 5_000;
 /** 探测全失败时换地址的节流。它比探测间隔长：换过去之后要留出重连的时间，否则会来回跳。 */
 const ROTATE_GAP_MS = 12_000;
-/** 回前台那次探测自己的超时：只回答「tailnet 这条现在通不通」，不宜像平时那样等 8 秒 */
-const RESUME_TAILNET_PROBE_MS = 2_000;
+/** 回前台那次探测自己的超时：给 DERP/WireGuard 原地唤醒留足握手时间，也不宜等太久 */
+const RESUME_TAILNET_PROBE_MS = 2_500;
+/** 解锁瞬间 iOS Wi-Fi/5G 常滞后 0.3–1s 才就绪：第一次探测失败后稍等再原地唤醒一次 */
+const RESUME_SECOND_WAKE_DELAY_MS = 800;
+/** 后台停留超过这段时间，认为 iOS 缓冲窗口接近或已到期，回前台直接先走轻量唤醒 */
+const BRIEF_LOCK_MS = 20_000;
 /**
  * tailnet 自动发现多久跑一轮（只在前台）。发现的就是局域网/越网都走同一条路：
  * 探 tailnet 里在线设备的 8787，是 Tachi 就领令牌、加进设备簿。
@@ -215,8 +219,8 @@ export interface MobileApi {
   sendPendingNow: () => void;
   /** 只打断，不发队列 */
   stop: () => Promise<void>;
-  /** 回到前台时用：重读当前会话的快照与列表（App 挂后台期间可能什么都不知道） */
-  reloadCurrent: () => Promise<void>;
+  /** 回到前台时用：挂后台期间可能什么都不知道，按顺序唤醒网络、重连并重读 */
+  reloadCurrent: (awayMs?: number) => Promise<void>;
   /** 往上翻一页更早的历史；还有没有更早的看 snapshot.hasMore */
   loadOlder: () => Promise<void>;
   /** 一页更早的历史正在读（顶部那条提示靠它，也靠它挡住重复请求） */
@@ -579,6 +583,11 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
    * 变了，而 socket 只会拿着旧的那条一直重试。启动/回前台那两处比不到这件事 —— 人一直看着屏幕
    * 的时候，App 根本没离开过前台。
    */
+  // 回前台唤醒序列号与进行中标记：防止重叠恢复，也避免恢复途中误把 Tailscale 轮换到局域网地址
+  const resumeSeqRef = useRef(0);
+  const resumingRef = useRef(false);
+  const tailnetStartingRef = useRef(false);
+
   const healOnDrop = useCallback(
     (dev: Pairing) => {
       if (dev.pinned) return;
@@ -586,6 +595,8 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
       if (now - dropHealAt.current < DROP_HEAL_GAP_MS) return;
       dropHealAt.current = now;
       void heal(dev, () => {
+        // 节点正在唤醒或重起时别盲目换地址：否则会把外网唯一可用的 100.x 切到连不上的家里局域网
+        if (resumingRef.current || tailnetStartingRef.current || tailnetIsStartingRef.current()) return;
         // 一条都没应答：别守着旧地址了，按顺序换下一条真的去试
         if (now - rotateAt.current < ROTATE_GAP_MS) return;
         rotateAt.current = now;
@@ -608,21 +619,30 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
 
   const tailnet = useTailnet(healAfterTailnetUp);
   tailnetUpRef.current = tailnet.view.phase === 'running';
+  tailnetStartingRef.current = tailnet.view.phase === 'starting';
   const tailnetInstancesRef = useRef(tailnet.instances);
   tailnetInstancesRef.current = tailnet.instances;
+  const tailnetIsStartingRef = useRef(tailnet.isStarting);
+  tailnetIsStartingRef.current = tailnet.isStarting;
+  const tailnetWakeRef = useRef(tailnet.wake);
+  tailnetWakeRef.current = tailnet.wake;
+  const tailnetResumeRef = useRef(tailnet.resume);
+  tailnetResumeRef.current = tailnet.resume;
   const tailnetRestartRef = useRef(tailnet.restart);
   tailnetRestartRef.current = tailnet.restart;
 
   /**
-   * 回前台时校正地址，外加上 tailnet 节点这一层。
+   * 回前台时校正地址，外加验证 tailnet 轻量唤醒是否生效。
    *
-   * 节点「在跑」不等于能用：锁屏挂起后 tsnet 的 dial 经常已经坏了（手动断开再开就好），
-   * 而状态表里仍是 running，所以看「地址通不通」才算数。这里直接拿这台机器的 tailnet
-   * 地址做一次短超时探测：不通就把节点重启（onUp 会重新比地址并重连）。只探 tailnet
-   * 地址，不探局域网。
+   * 1. 先并发比一次全部地址（在家时局域网会毫秒级胜出）。
+   * 2. 若这台机器有 tailnet 地址，短超时探测一次它是否已通：
+   *    - 通：收工。
+   *    - 不通：iPhone 刚亮屏时 Wi-Fi/5G 常延迟 0.3–1s 才就绪，稍等后再原地 Wake 一次、
+   *      立刻把 socket 指到新网关并复测。
+   *    - 仍不通：才走完整重启兜底（带自动重试）。
    */
   const healOnResume = useCallback(
-    async (dev: Pairing) => {
+    async (dev: Pairing, seq: number, wakeInfo: TailnetResumeResult) => {
       void heal(dev);
       if (!tailnetUpRef.current) return;
       const tails = tailnetAddresses(normalizeAddresses(dev));
@@ -630,9 +650,25 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
       const probe = async () =>
         (await fastestPairing({ ...dev, baseUrl: tails[0], urls: tails }, RESUME_TAILNET_PROBE_MS)) != null;
       if (await probe()) return;
-      if (tailnetUpRef.current) void tailnetRestartRef.current();
+      if (seq !== resumeSeqRef.current || !tailnetUpRef.current) return;
+
+      if (wakeInfo.woke) {
+        await new Promise((r) => setTimeout(r, RESUME_SECOND_WAKE_DELAY_MS));
+        if (seq !== resumeSeqRef.current || !tailnetUpRef.current) return;
+      }
+      const wokeAgain = await tailnetWakeRef.current();
+      if (seq !== resumeSeqRef.current) return;
+      if (wokeAgain) {
+        socketRef.current?.forceReconnect();
+        if (await probe()) {
+          void refreshAll();
+          return;
+        }
+      }
+      if (seq !== resumeSeqRef.current || !tailnetUpRef.current) return;
+      void tailnetRestartRef.current();
     },
-    [heal],
+    [heal, refreshAll],
   );
 
   // 启动时读一次「记住的电脑」：列表 + 当前那一台；同时把上次看到的会话列表画出来
@@ -1326,20 +1362,34 @@ function sameSessions(a: SessionSummary[] | undefined, b: SessionSummary[]): boo
     void discoverTailnet();
   }, [refreshAll, discoverTailnet]);
 
-  /** 回到前台时用：挂后台期间可能什么都没收到，回来先重读一遍 */
-  const reloadCurrent = useCallback(async () => {
-    // 从后台回来先重建连接：锁屏期间那条多半已经死了，而它可能还报着 OPEN
-    socketRef.current?.forceReconnect();
-    await reload(openIdRef.current);
-    if (!pairing) return;
-    // 回前台最常见的变化是「网络换了」（离开家 / 回到家）：比一次才知道该走哪条地址。
-    // 它不挡着下面的读取 —— 真要换地址，那次 setPairing 会自己把连接重建一遍。
-    void healOnResume(pairing);
-    // 所有机器一起重读：挂后台期间别的机器上也发生了事，只重读当前这台会留下过时的列表
-    await refreshAll();
-    // 回前台也顺带再找一遍 tailnet（别的机器可能刚开机）
-    void discoverTailnet();
-  }, [reload, pairing, healOnResume, refreshAll, discoverTailnet]);
+  /** 回到前台时用：先唤醒 tailnet（拿到新网关），再重连对话与刷新列表，避免撞在旧死通道上 */
+  const reloadCurrent = useCallback(
+    async (awayMs = 0) => {
+      const seq = ++resumeSeqRef.current;
+      resumingRef.current = true;
+      try {
+        const wakeInfo = await tailnetResumeRef.current(awayMs >= BRIEF_LOCK_MS);
+        if (seq !== resumeSeqRef.current) return;
+        if (!pairing) return;
+
+        // 短时间切出/锁屏：iOS 缓冲保活了进程且 WebSocket 仍然 OPEN，直接续订即可，不闪烁断连
+        if (wakeInfo.keptAlive && socketRef.current?.isOpen()) {
+          await reload(openIdRef.current);
+        } else {
+          socketRef.current?.forceReconnect();
+          await reload(openIdRef.current);
+        }
+
+        const healTask = healOnResume(pairing, seq, wakeInfo);
+        void refreshAll();
+        void discoverTailnet();
+        await healTask;
+      } finally {
+        if (seq === resumeSeqRef.current) resumingRef.current = false;
+      }
+    },
+    [reload, pairing, healOnResume, refreshAll, discoverTailnet],
+  );
 
   /**
    * 上滑翻页：游标是画面上最旧一条的记录序号（协议里那条：不是时间戳 —— 时间戳会撞）。

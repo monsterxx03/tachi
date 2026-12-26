@@ -36,6 +36,10 @@ class TachiTailnetModule : Module() {
       Tailnetgo.status()
     }
 
+    AsyncFunction("wake") {
+      Tailnetgo.wake()
+    }
+
     AsyncFunction("peers") {
       Tailnetgo.peers()
     }
