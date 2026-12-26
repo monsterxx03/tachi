@@ -34,6 +34,7 @@ import type {
   UploadedFile,
 } from '../api/types';
 import type { Live } from '../state/mobile';
+import { type OverviewRow, sectionOf } from '../state/overview';
 import { buildAskItems, buildItems, buildLiveTail, type Item, type ProcessStep } from '../state/items';
 import { agentRef, candidateNamespaces, matchAgents, matchSessions, queryRef, refAt, sessionRef, spliceRef } from './refs';
 import { EdgeBackZone, useEdgeBack } from './edgeBack';
@@ -41,6 +42,7 @@ import Animated, {
   Easing,
   FadeInDown,
   FadeOutDown,
+  interpolate,
   runOnJS,
   useAnimatedStyle,
   useSharedValue,
@@ -53,6 +55,7 @@ import { useTheme } from '../theme/ThemeContext';
 import { MONO_FONT, TABULAR_NUMS, type ThemeTokens } from '../theme/tokens';
 import { PulseDot, ThinkingDots } from './controls';
 import { hapticLight, hapticMedium, hapticSelect } from './haptics';
+import { machineColor as colorForMachine } from './machineColor';
 import { MessageView, Thinking, ToolCard } from './Message';
 import { Markdown, StreamingMarkdown } from './Markdown';
 import { ModelPicker } from './ModelPicker';
@@ -256,6 +259,11 @@ const Composer = memo(function Composer({
   onOpenModelPicker,
   draftInsert,
   onDraftInserted,
+  projectName,
+  otherWaiting,
+  otherRunning,
+  onNewSession,
+  onOpenSwitcher,
 }: {
   running: boolean;
   waiting: string;
@@ -283,6 +291,11 @@ const Composer = memo(function Composer({
   /** 从终端「发给 AI」带回来的引用文本 */
   draftInsert?: { seq: number; text: string } | null;
   onDraftInserted?: () => void;
+  projectName?: string;
+  otherWaiting?: number;
+  otherRunning?: number;
+  onNewSession?: () => void;
+  onOpenSwitcher?: () => void;
 }) {
   const { tokens: t } = useTheme();
   const insets = useSafeAreaInsets();
@@ -628,6 +641,7 @@ const Composer = memo(function Composer({
     });
   };
   submitRef.current = submit;
+  const pendingSwitchRef = useRef(false);
 
   return (
     // 没有通栏底栏、也没有顶上的那条线：输入区是浮在纸上的一块（桌面 `.composer` 是
@@ -709,7 +723,14 @@ const Composer = memo(function Composer({
         onDismiss={() => {
           const source = pendingPick.current;
           pendingPick.current = null;
-          if (source) void openPicker(source);
+          if (source) {
+            void openPicker(source);
+            return;
+          }
+          if (pendingSwitchRef.current) {
+            pendingSwitchRef.current = false;
+            onOpenSwitcher?.();
+          }
         }}
       >
         <Pressable
@@ -721,9 +742,69 @@ const Composer = memo(function Composer({
           onPress={() => setMenu(false)}
         >
           <View style={[styles.menuSheet, { backgroundColor: t.panel, borderColor: t.border, shadowColor: t.shadow }]}>
-            <AttachItem icon="image" label="照片" onPress={() => pick('library')} />
-            <AttachItem icon="camera" label="拍照" onPress={() => pick('camera')} />
-            <AttachItem icon="file-text" label="文件" onPress={() => pick('document')} />
+            <View style={styles.menuAttachRow}>
+              <AttachItem icon="image" label="照片" onPress={() => pick('library')} />
+              <AttachItem icon="camera" label="拍照" onPress={() => pick('camera')} />
+              <AttachItem icon="file-text" label="文件" onPress={() => pick('document')} />
+            </View>
+            {onNewSession || onOpenSwitcher ? (
+              <View style={[styles.menuQuickWrap, { borderTopColor: t.border }]}>
+                {onNewSession ? (
+                  <Pressable
+                    onPress={() => {
+                      hapticLight();
+                      setMenu(false);
+                      onNewSession();
+                    }}
+                    style={({ pressed }) => [styles.menuActionRow, pressed && { backgroundColor: t.wash }]}
+                  >
+                    <Feather name="plus-circle" size={17} color={t.accent2} />
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text style={{ color: t.text, fontSize: 14, fontWeight: '500' }}>新建对话</Text>
+                      <Text style={{ color: t.faint, fontSize: 11.5, marginTop: 1 }} numberOfLines={1}>
+                        {projectName ? `在「${projectName}」项目中新建` : '在当前电脑新建'}
+                      </Text>
+                    </View>
+                    <Feather name="chevron-right" size={16} color={t.faint} />
+                  </Pressable>
+                ) : null}
+                {onOpenSwitcher ? (
+                  <Pressable
+                    onPress={() => {
+                      hapticSelect();
+                      if (Platform.OS === 'ios') {
+                        pendingSwitchRef.current = true;
+                        setMenu(false);
+                      } else {
+                        setMenu(false);
+                        onOpenSwitcher();
+                      }
+                    }}
+                    style={({ pressed }) => [styles.menuActionRow, pressed && { backgroundColor: t.wash }]}
+                  >
+                    <Feather name="layers" size={17} color={t.dim} />
+                    <Text style={{ color: t.text, fontSize: 14, fontWeight: '500', flex: 1 }}>切换对话</Text>
+                    {(otherWaiting ?? 0) > 0 ? (
+                      <View style={[styles.switchPill, { backgroundColor: t.amberWash, borderColor: t.amberLine }]}>
+                        <PulseDot color={t.amber} size={5} active />
+                        <Text style={[{ color: t.amber, fontSize: 11.5, fontWeight: '600' }, TABULAR_NUMS]}>
+                          {otherWaiting}
+                        </Text>
+                      </View>
+                    ) : null}
+                    {(otherRunning ?? 0) > 0 ? (
+                      <View style={[styles.switchPill, { backgroundColor: t.accentSoft, borderColor: t.accentLine }]}>
+                        <PulseDot color={t.accent} size={5} active />
+                        <Text style={[{ color: t.accent2, fontSize: 11.5, fontWeight: '600' }, TABULAR_NUMS]}>
+                          {otherRunning}
+                        </Text>
+                      </View>
+                    ) : null}
+                    <Feather name="chevron-right" size={16} color={t.faint} />
+                  </Pressable>
+                ) : null}
+              </View>
+            ) : null}
           </View>
         </Pressable>
       </Modal>
@@ -872,10 +953,10 @@ const Composer = memo(function Composer({
               setMenu((m) => !m);
             }}
             accessibilityRole="button"
-            accessibilityLabel="发送文件"
+            accessibilityLabel="更多操作与附件"
             style={({ pressed }) => [styles.attachBtn, pressed && { backgroundColor: t.wash }]}
           >
-            <Feather name="paperclip" size={20} color={menu ? t.accent2 : t.faint} />
+            <Feather name="plus" size={21} color={menu ? t.accent2 : t.faint} />
           </Pressable>
           <View style={styles.inputWrap}>
             <TextInput
@@ -1391,6 +1472,9 @@ export const Chat = memo(function Chat({
   onClearPending,
   onSendPendingNow,
   sessions,
+  overview,
+  onSwitchSession,
+  onNewSession,
   loadAgents,
   machine,
   machineColor,
@@ -1399,6 +1483,11 @@ export const Chat = memo(function Chat({
   snapshot: Snapshot;
   /** 全部对话，`@session:` 的候选就来自这里 —— 手机手里本来就有这份列表，不必为补全再问一次服务端。 */
   sessions: SessionSummary[];
+  /** 跨电脑全部会话（供单手「切换对话」半屏面板使用） */
+  overview?: OverviewRow[];
+  onSwitchSession?: (deviceIndex: number, id: string) => void;
+  /** 从当前对话直接新建一条对话（自动带出当前电脑与项目） */
+  onNewSession?: () => void;
   /** `@agent:` 的候选：节点身份只在那台电脑上，所以要问一次（见 `loadPanels`） */
   loadAgents: () => Promise<AgentPanelRow[]>;
   /** `/` 斜杠命令候选（内置 + 会话技能） */
@@ -1477,8 +1566,21 @@ export const Chat = memo(function Chat({
   onClearPending: () => void;
   onSendPendingNow: () => void;
 }) {
-  const { tokens: t } = useTheme();
+  const { tokens: t, isDark } = useTheme();
+  const insets = useSafeAreaInsets();
+  const [switchOpen, setSwitchOpen] = useState(false);
   const s = snapshot.session;
+  const { otherWaiting, otherRunning } = useMemo(() => {
+    let w = 0;
+    let r = 0;
+    for (const row of overview ?? []) {
+      if (row.session.id === s.id) continue;
+      const sec = sectionOf(row.session);
+      if (sec === 'waiting') w += 1;
+      else if (sec === 'running') r += 1;
+    }
+    return { otherWaiting: w, otherRunning: r };
+  }, [overview, s.id]);
   // 三块分开算，只有历史进列表数据。
   //
   // 实时那一轮每个字都在变；它跟着进数组的话，整份数组每个字都重建一次，而列表单元是按
@@ -1594,6 +1696,53 @@ export const Chat = memo(function Chat({
 
   // 窄屏：滑走就离开这段对话（Chat 卸载）；宽屏：只是收起侧栏，页面还挂着，得归位。
   const back = useEdgeBack(onEdgeBack, { unmounts: onEdgeBack === onBack });
+  // 消息区从右往左滑 = 进入文件与改动列表页（左边缘往右滑继续留给返回会话列表）
+  const filesPull = useSharedValue(0);
+  const filesCrossed = useSharedValue(false);
+  const openFilesGesture = useMemo(
+    () =>
+      Gesture.Pan()
+        .enabled(!!onOpenFiles)
+        .activeOffsetX(-22)
+        .failOffsetX(12)
+        .failOffsetY([-22, 22])
+        .onBegin(() => {
+          filesCrossed.value = false;
+        })
+        .onUpdate((e) => {
+          const pull = Math.max(0, Math.min(110, -e.translationX));
+          filesPull.value = pull;
+          const over = pull > 68;
+          if (over !== filesCrossed.value) {
+            filesCrossed.value = over;
+            if (over) runOnJS(hapticLight)();
+          }
+        })
+        .onEnd((e) => {
+          const open = filesPull.value > 68 || e.velocityX < -550;
+          if (open && onOpenFiles) {
+            if (!filesCrossed.value) runOnJS(hapticLight)();
+            filesPull.value = withTiming(0, { duration: 150, easing: Easing.out(Easing.cubic) });
+            runOnJS(onOpenFiles)();
+            return;
+          }
+          filesPull.value = withTiming(0, { duration: 160, easing: Easing.out(Easing.cubic) });
+        })
+        .onFinalize((_e, success) => {
+          filesCrossed.value = false;
+          if (!success && filesPull.value > 0) {
+            filesPull.value = withTiming(0, { duration: 140, easing: Easing.out(Easing.cubic) });
+          }
+        }),
+    [onOpenFiles, filesPull, filesCrossed],
+  );
+  const filesListShift = useAnimatedStyle(() => ({
+    transform: [{ translateX: -filesPull.value * 0.25 }],
+  }));
+  const filesPeekStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(filesPull.value, [0, 18, 68], [0, 0.7, 1]),
+    transform: [{ translateX: interpolate(filesPull.value, [0, 72], [44, 0]) }],
+  }));
   // inverted 列表：offset 0 就是**最新那条**，越往上翻越大。所以「回到底部」= 滚到 0。
   const listRef = useRef<FlatList<Item>>(null);
   // 滚离底部时浮出那个胶囊。只有跨过阈值的那一帧过 JS —— 滚动事件一秒几十条，
@@ -1869,7 +2018,9 @@ export const Chat = memo(function Chat({
         </Pressable>
       ) : null}
 
+      <GestureDetector gesture={openFilesGesture}>
       <View style={styles.listWrap}>
+      <Animated.View style={[styles.root, filesListShift]}>
       <FlatList
         ref={listRef}
         style={styles.list}
@@ -1897,6 +2048,20 @@ export const Chat = memo(function Chat({
         ListHeaderComponent={listHeader}
         renderItem={renderRow}
       />
+      </Animated.View>
+      {onOpenFiles ? (
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            styles.filesPeek,
+            { backgroundColor: t.panel, borderColor: t.accentLine, shadowColor: t.shadow },
+            filesPeekStyle,
+          ]}
+        >
+          <Feather name="folder" size={14} color={t.accent2} />
+          <Text style={{ color: t.accent2, fontSize: 12, fontWeight: '600' }}>改动 / 文件</Text>
+        </Animated.View>
+      ) : null}
 
       {/* 滚上去读历史时，最新那条在屏幕外面 —— 这一段对话还在跑也好、刚跑完也好，
           滑回去要滑很久。胶囊只在真滚远了才出现（判据见 STAY_AWAY）。 */}
@@ -1930,6 +2095,7 @@ export const Chat = memo(function Chat({
         </Animated.View>
       ) : null}
       </View>
+      </GestureDetector>
 
       <PlanDock plans={activePlans} />
 
@@ -1959,8 +2125,117 @@ export const Chat = memo(function Chat({
           onOpenModelPicker={openModelPicker}
           draftInsert={draftInsert}
           onDraftInserted={onDraftInserted}
+          projectName={s.projectName}
+          otherWaiting={otherWaiting}
+          otherRunning={otherRunning}
+          onNewSession={onNewSession}
+          onOpenSwitcher={overview && onSwitchSession ? () => setSwitchOpen(true) : undefined}
         />
       )}
+      {overview && onSwitchSession ? (
+        <Modal
+          visible={switchOpen}
+          transparent
+          animationType="slide"
+          onRequestClose={() => setSwitchOpen(false)}
+        >
+          <Pressable
+            style={[styles.switchBackdrop, { backgroundColor: t.scrim }]}
+            onPress={() => setSwitchOpen(false)}
+          >
+            <Pressable
+              onPress={() => {}}
+              style={[
+                styles.switchSheet,
+                styles.column,
+                {
+                  backgroundColor: t.panel,
+                  borderColor: t.border,
+                  paddingBottom: Math.max(16, insets.bottom + 8),
+                },
+              ]}
+            >
+              <View style={[styles.switchHead, { borderBottomColor: t.border }]}>
+                <Text style={{ color: t.title, fontSize: 15, fontWeight: '600', flex: 1 }}>切换对话</Text>
+                {onNewSession ? (
+                  <Pressable
+                    onPress={() => {
+                      hapticLight();
+                      setSwitchOpen(false);
+                      onNewSession();
+                    }}
+                    style={({ pressed }) => [
+                      styles.switchNewBtn,
+                      { backgroundColor: pressed ? t.washStrong : t.accentSoft, borderColor: t.accentLine },
+                    ]}
+                  >
+                    <Feather name="plus" size={13} color={t.accent2} />
+                    <Text style={{ color: t.accent2, fontSize: 12.5, fontWeight: '600' }}>新建</Text>
+                  </Pressable>
+                ) : null}
+                <Pressable
+                  onPress={() => setSwitchOpen(false)}
+                  hitSlop={8}
+                  accessibilityLabel="关闭"
+                  style={styles.switchClose}
+                >
+                  <Feather name="x" size={18} color={t.dim} />
+                </Pressable>
+              </View>
+              <ScrollView style={styles.switchList} keyboardShouldPersistTaps="handled">
+                {overview.map((row) => {
+                  const cur = row.session.id === s.id;
+                  const sec = sectionOf(row.session);
+                  return (
+                    <Pressable
+                      key={`${row.key}:${row.session.id}`}
+                      onPress={() => {
+                        hapticSelect();
+                        setSwitchOpen(false);
+                        if (!cur) onSwitchSession(row.device, row.session.id);
+                      }}
+                      style={({ pressed }) => [
+                        styles.switchRow,
+                        cur && { backgroundColor: t.activeRow, borderColor: t.border },
+                        !cur && pressed && { backgroundColor: t.wash },
+                      ]}
+                    >
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                          <Text
+                            style={{ color: cur ? t.accent2 : t.text, fontSize: 14.5, fontWeight: cur ? '600' : '500', flexShrink: 1 }}
+                            numberOfLines={1}
+                          >
+                            {row.session.title}
+                          </Text>
+                          {cur ? (
+                            <Text style={{ color: t.accent2, fontSize: 11 }}>当前</Text>
+                          ) : null}
+                        </View>
+                        <Text style={{ color: t.faint, fontSize: 12, marginTop: 2 }} numberOfLines={1}>
+                          <Text style={{ color: colorForMachine(row.key, isDark) }}>{row.machine}</Text>
+                          {row.session.projectName ? ` · ${row.session.projectName}` : ''}
+                        </Text>
+                      </View>
+                      {sec === 'waiting' ? (
+                        <View style={[styles.switchPill, { backgroundColor: t.amberWash, borderColor: t.amberLine }]}>
+                          <PulseDot color={t.amber} size={5} active />
+                          <Text style={{ color: t.amber, fontSize: 11, fontWeight: '600' }}>等你</Text>
+                        </View>
+                      ) : sec === 'running' ? (
+                        <View style={[styles.switchPill, { backgroundColor: t.accentSoft, borderColor: t.accentLine }]}>
+                          <PulseDot color={t.accent} size={5} active />
+                          <Text style={{ color: t.accent2, fontSize: 11, fontWeight: '600' }}>在跑</Text>
+                        </View>
+                      ) : null}
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            </Pressable>
+          </Pressable>
+        </Modal>
+      ) : null}
 
       {modelPickerQuery !== null ? (
         <ModelPicker
@@ -2042,6 +2317,22 @@ const styles = StyleSheet.create({
   // 列表与那个浮出的胶囊共用一块：胶囊绝对定位在它的底部（= 输入框上方）
   listWrap: { flex: 1 },
   list: { flex: 1 },
+  filesPeek: {
+    position: 'absolute',
+    right: 12,
+    top: '44%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    borderWidth: 1,
+    borderRadius: 20,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    shadowOpacity: 0.14,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 3 },
+    elevation: 4,
+  },
   jumpWrap: {
     position: 'absolute',
     right: 16,
@@ -2182,17 +2473,71 @@ const styles = StyleSheet.create({
   },
   menuBackdrop: { flex: 1, justifyContent: 'flex-end', paddingHorizontal: 14 },
   menuSheet: {
-    flexDirection: 'row',
-    justifyContent: 'space-around',
-    gap: 8,
     borderWidth: StyleSheet.hairlineWidth,
     borderRadius: 16,
     padding: 10,
+    gap: 6,
     // 浮在输入框之下那一块之上的阴影：不与页面的其它层共用，只有它自己会浮起来
     shadowOpacity: 0.16,
     shadowRadius: 16,
     shadowOffset: { width: 0, height: 6 },
     elevation: 6,
+  },
+  menuAttachRow: { flexDirection: 'row', justifyContent: 'space-around', gap: 8 },
+  menuQuickWrap: { borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 6, gap: 2 },
+  menuActionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 11,
+    borderRadius: 11,
+  },
+  switchPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  switchBackdrop: { flex: 1, justifyContent: 'flex-end' },
+  switchSheet: {
+    maxHeight: '72%',
+    borderTopLeftRadius: 18,
+    borderTopRightRadius: 18,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+  },
+  switchHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  switchNewBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  switchClose: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
+  switchList: { paddingHorizontal: 10, paddingVertical: 8 },
+  switchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    borderRadius: 11,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'transparent',
   },
   attachItem: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingHorizontal: 10, paddingVertical: 16, borderRadius: 12 },
   inputWrap: { flex: 1, paddingHorizontal: 4, paddingVertical: 10 },

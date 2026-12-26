@@ -25,6 +25,8 @@ const TAILNET_KEY = 'tachi.tailnet';
 const SIDEBAR_KEY = 'tachi.sidebar';
 /** 新建会话上次选的机器、项目、目录 —— 下次打开直接带回来 */
 const NEW_SESSION_KEY = 'tachi.newSession';
+/** 会话列表上次选中的电脑与项目筛选 —— 重开 App 直接回到上次停的地方 */
+const LIST_FILTER_KEY = 'tachi.listFilter';
 
 export interface TailnetPrefs {
   enabled: boolean;
@@ -193,6 +195,41 @@ export async function saveNewSessionPrefs(p: NewSessionPrefs): Promise<void> {
     await writeRaw(NEW_SESSION_KEY, JSON.stringify(p));
   } catch {
     // 记不住只是下次要重新选
+  }
+}
+
+export type SavedProjectFilter = null | { kind: 'project'; name: string } | { kind: 'none' };
+
+export interface ListFilterPrefs {
+  device: string | null;
+  project: SavedProjectFilter;
+}
+
+export async function loadListFilterPrefs(): Promise<ListFilterPrefs | null> {
+  const raw = await readRaw(LIST_FILTER_KEY);
+  if (!raw) return null;
+  try {
+    const p = JSON.parse(raw) as Partial<ListFilterPrefs>;
+    const device = typeof p.device === 'string' && p.device ? p.device : null;
+    let project: SavedProjectFilter = null;
+    if (p.project && typeof p.project === 'object') {
+      if (p.project.kind === 'none') {
+        project = { kind: 'none' };
+      } else if (p.project.kind === 'project' && typeof p.project.name === 'string' && p.project.name.trim()) {
+        project = { kind: 'project', name: p.project.name.trim() };
+      }
+    }
+    return { device, project };
+  } catch {
+    return null;
+  }
+}
+
+export async function saveListFilterPrefs(p: ListFilterPrefs): Promise<void> {
+  try {
+    await writeRaw(LIST_FILTER_KEY, JSON.stringify(p));
+  } catch {
+    // 记不住只是下次回到「所有对话」
   }
 }
 

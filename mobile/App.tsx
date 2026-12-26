@@ -27,7 +27,7 @@ import Animated, {
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { AttachmentRef, PendingMessage, PermissionDecision, ProjectRef, SessionSummary, TerminalEntry } from './src/api/types';
 import { api, type Pairing as PairingInfo } from './src/api/client';
-import { deviceKey, loadSidebarPrefs, saveSidebarPrefs, type Device } from './src/api/storage';
+import { deviceKey, loadListFilterPrefs, loadSidebarPrefs, saveListFilterPrefs, saveSidebarPrefs, type Device } from './src/api/storage';
 import type { ChatState, MobileApi } from './src/state/mobile';
 import { useMobile } from './src/state/mobile';
 import type { OverviewRow } from './src/state/overview';
@@ -117,6 +117,8 @@ interface ChatPaneProps {
   computerControl: MobileApi['computerControl'];
   close: MobileApi['close'];
   open: MobileApi['open'];
+  openOn: MobileApi['openOn'];
+  onNewFromChat: () => void;
   send: MobileApi['send'];
   uploadFile: MobileApi['uploadFile'];
   queueMessage: MobileApi['queueMessage'];
@@ -178,6 +180,8 @@ const ChatPane = memo(function ChatPane({
   computerControl,
   close,
   open,
+  openOn,
+  onNewFromChat,
   send,
   uploadFile,
   queueMessage,
@@ -425,6 +429,9 @@ const ChatPane = memo(function ChatPane({
             <RefLinkProvider onOpenSession={onOpenSessionRef} onOpenAgent={onOpenAgentRef}>
             <Chat
               sessions={sessions}
+              overview={overview}
+              onSwitchSession={openOn}
+              onNewSession={onNewFromChat}
               machine={devices[activeDevice]?.label}
               machineColor={
                 devices[activeDevice]
@@ -553,8 +560,13 @@ function Shell() {
   const [deviceDetail, setDeviceDetail] = useState<number | null>(null);
   const [filterKey, setFilterKey] = useState<string | null>(null);
   const [projectFilter, setProjectFilter] = useState<ProjectFilter>(null);
+  const filterTouchedRef = useRef(false);
   const [projectDrawerOpen, setProjectDrawerOpen] = useState(false);
   const [showNew, setShowNew] = useState(false);
+  const [newSessionOverride, setNewSessionOverride] = useState<{
+    deviceKey: string | null;
+    project: ProjectFilter;
+  } | null>(null);
   const [newProjectOrigin, setNewProjectOrigin] = useState<{
     from: 'list' | 'newSession';
     deviceKey: string | null;
@@ -586,6 +598,11 @@ function Shell() {
       if (dead || !p) return;
       setSideWidth(clampSideWidth(p.width));
       setSideCollapsed(p.collapsed);
+    });
+    void loadListFilterPrefs().then((p) => {
+      if (dead || !p || filterTouchedRef.current) return;
+      setFilterKey(p.device);
+      setProjectFilter(p.project);
     });
     return () => {
       dead = true;
@@ -706,6 +723,7 @@ function Shell() {
         return true;
       }
       if (showNew) {
+        setNewSessionOverride(null);
         setShowNew(false);
         return true;
       }
@@ -759,8 +777,19 @@ function Shell() {
   const openSettings = useCallback(() => setShowSettings(true), []);
   const openNew = useCallback(() => {
     setCreatedForNewSession(null);
+    setNewSessionOverride(null);
     setShowNew(true);
   }, []);
+  const activeDeviceKey = m.devices[m.activeDevice] ? deviceKey(m.devices[m.activeDevice]) : null;
+  const openNewFromChat = useCallback(() => {
+    const pname = (m.chat.snapshot?.session.projectName ?? '').trim();
+    setCreatedForNewSession(null);
+    setNewSessionOverride({
+      deviceKey: activeDeviceKey,
+      project: pname ? { kind: 'project', name: pname } : { kind: 'none' },
+    });
+    setShowNew(true);
+  }, [activeDeviceKey, m.chat.snapshot?.session.projectName]);
   const openNewProjectFromList = useCallback(() => {
     setNewProjectOrigin({ from: 'list', deviceKey: filterKey });
   }, [filterKey]);
@@ -777,12 +806,22 @@ function Shell() {
   }, []);
 
   const handleMachineFilter = useCallback((next: string | null) => {
+    filterTouchedRef.current = true;
     setFilterKey(next);
     setProjectFilter(null);
+    void saveListFilterPrefs({ device: next, project: null });
   }, []);
 
+  const handleProjectFilter = useCallback(
+    (next: ProjectFilter) => {
+      filterTouchedRef.current = true;
+      setProjectFilter(next);
+      void saveListFilterPrefs({ device: filterKey, project: next });
+    },
+    [filterKey],
+  );
+
   // 把当前筛选范围内已知机器的项目一并传入抽屉，让刚建好但还没会话的项目也能立刻看到。
-  const activeDeviceKey = m.devices[m.activeDevice] ? deviceKey(m.devices[m.activeDevice]) : null;
   const drawerProjects = useMemo(() => {
     if (filterKey) return m.projectsByKey[filterKey];
     const all: ProjectRef[] = [];
@@ -817,7 +856,7 @@ function Shell() {
       onFilter={handleMachineFilter}
       projects={drawerProjects}
       projectFilter={projectFilter}
-      onProjectFilter={setProjectFilter}
+      onProjectFilter={handleProjectFilter}
       drawerOpen={projectDrawerOpen}
       onDrawerOpenChange={setProjectDrawerOpen}
       error={m.error}
@@ -865,6 +904,8 @@ function Shell() {
     computerControl: m.computerControl,
     close: m.close,
     open: m.open,
+    openOn: m.openOn,
+    onNewFromChat: openNewFromChat,
     send: m.send,
     uploadFile: m.uploadFile,
     queueMessage: m.queueMessage,
@@ -895,7 +936,10 @@ function Shell() {
     setCreating(true);
     try {
       const s = await m.createSessionOn(deviceIndex, opts);
-      if (s) setShowNew(false);
+      if (s) {
+        setNewSessionOverride(null);
+        setShowNew(false);
+      }
     } finally {
       setCreating(false);
     }
@@ -919,10 +963,12 @@ function Shell() {
         project: res.project,
       });
     } else {
-      if (filterKey && devKey && filterKey !== devKey) {
-        setFilterKey(devKey);
-      }
-      setProjectFilter({ kind: 'project', name: res.project.name });
+      const nextDevice = filterKey && devKey && filterKey !== devKey ? devKey : filterKey;
+      const nextProj: ProjectFilter = { kind: 'project', name: res.project.name };
+      filterTouchedRef.current = true;
+      if (nextDevice !== filterKey) setFilterKey(nextDevice);
+      setProjectFilter(nextProj);
+      void saveListFilterPrefs({ device: nextDevice, project: nextProj });
     }
     return res;
   };
@@ -955,15 +1001,18 @@ function Shell() {
             <View style={StyleSheet.absoluteFill} pointerEvents={newProjectOrigin ? 'none' : 'auto'}>
               <NewSession
                 devices={m.devices}
-                initialDeviceKey={newSessionDeviceKey}
-                initialProject={projectFilter}
+                initialDeviceKey={newSessionOverride ? newSessionOverride.deviceKey : newSessionDeviceKey}
+                initialProject={newSessionOverride ? newSessionOverride.project : projectFilter}
                 projectsByKey={m.projectsByKey}
                 createdProject={createdForNewSession}
                 reachable={m.reachable}
                 loadProjects={m.projectsFor}
                 browseDirs={m.browseDirsFor}
                 busy={creating}
-                onClose={() => setShowNew(false)}
+                onClose={() => {
+                  setNewSessionOverride(null);
+                  setShowNew(false);
+                }}
                 onNewProject={openNewProjectFromNewSession}
                 onCreate={(i, opts) => void create(i, opts)}
               />

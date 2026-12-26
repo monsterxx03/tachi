@@ -844,13 +844,6 @@ export const SessionList = memo(function SessionList({
               <Feather name="search" size={20} color={searching ? t.accent2 : t.faint} />
             </Pressable>
             <Pressable
-              onPress={onNew}
-              accessibilityLabel="新建对话"
-              style={({ pressed }) => [styles.gear, { backgroundColor: pressed ? t.wash : 'transparent' }]}
-            >
-              <Feather name="plus" size={22} color={t.faint} />
-            </Pressable>
-            <Pressable
               onPress={onSettings}
               accessibilityLabel="电脑与设置"
               style={({ pressed }) => [styles.gear, { backgroundColor: pressed ? t.wash : 'transparent' }]}
@@ -998,6 +991,25 @@ export const SessionList = memo(function SessionList({
                 ListEmptyComponent={listEmpty}
                 renderItem={renderItem}
               />
+              {!drawerOpen ? (
+                <Pressable
+                  onPress={() => {
+                    hapticLight();
+                    onNew();
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel="新建对话"
+                  style={({ pressed }) => [
+                    styles.fab,
+                    {
+                      backgroundColor: pressed ? t.accentHover : t.accentStrong,
+                      shadowColor: t.shadow,
+                    },
+                  ]}
+                >
+                  <Feather name="plus" size={24} color={t.onAccent} />
+                </Pressable>
+              ) : null}
             </View>
           </GestureDetector>
 
@@ -1305,7 +1317,21 @@ const styles = StyleSheet.create({
   },
   chipBadgeText: { fontSize: 11.5, fontWeight: '600' },
 
-  listContent: { paddingHorizontal: 8, paddingTop: 2, paddingBottom: 16 },
+  listContent: { paddingHorizontal: 8, paddingTop: 2, paddingBottom: 88 },
+  fab: {
+    position: 'absolute',
+    right: 18,
+    bottom: 18,
+    width: 54,
+    height: 54,
+    borderRadius: 27,
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowOpacity: 0.22,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 6,
+  },
   empty: { alignItems: 'center', paddingTop: 48 },
   sect: { flexDirection: 'row', alignItems: 'baseline', gap: 7, paddingTop: 16, paddingHorizontal: 10, paddingBottom: 6 },
   sectText: { fontSize: 12.5, fontWeight: '600', letterSpacing: 0.4 },

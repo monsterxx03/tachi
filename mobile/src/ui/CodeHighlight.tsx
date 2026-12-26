@@ -2,13 +2,13 @@ import './prismExtra';
 import { Highlight, type PrismTheme } from 'prism-react-renderer';
 import { memo, useMemo } from 'react';
 import {
-  ScrollView,
   StyleSheet,
   Text as RNText,
   View,
   type TextProps,
   type TextStyle,
 } from 'react-native';
+import { ScrollView } from 'react-native-gesture-handler';
 import { MONO_FONT, type ThemeTokens } from '../theme/tokens';
 
 /**
