@@ -27,7 +27,7 @@
 - **第二棒（毫秒级反向碰词，默认零等待）**：不拆用户输入、不再调生成式 LLM 猜词；拿 `memories.json` 提前配好的中英文触发词直接扫描用户原话。
   - 英文触发词走词边界匹配（不区分大小写，防 `go` 撞 `good`）；中文/混合走子串匹配；泛词被 `genericStopTriggers` 过滤。
   - **宁缺毋滥**：高辨识度词（权重 1.8）或至少 2 个普通词（2×1.0）才过阈值（`autoMatchThreshold = 1.8`），每轮最多带入 `memory.recall_limit`（默认 2）条；同一会话已注入或已展开过的 ID 不重复带入；**零命中不硬塞最近会话**。
-  - 可选 Jev 加强：`memory.jev_auto_recall: true` 且 `jev` 已配置时，第二棒用 `JevMatcher`（`agent/memory/jevmatch`）对标题池打分，失败/超时无感退回本地反向碰词。
+  - Jev 加强（默认开）：`memory.jev_auto_recall` 默认 `true`，`jev` 已配置时第二棒用 `JevMatcher`（`agent/memory/jevmatch`）对标题池打分，失败/超时无感退回本地反向碰词；设 `false` 可关掉、只用本地碰词。
 - **第三棒（主 AI 按需展开与翻旧聊天）**：`MemoryRecall` 工具支持 `ids` 一次展开多条、`query` 查全量档案（配了 Jev 时由 Jev 精选，失败退回本地搜索）、`source="sessions"` 翻原始聊天记录（自动排除当前会话及其压缩兄弟）。**第三棒绝不绕经 Jev**（主 AI 已有完整上下文，见 `docs/agents/jev.md`）。
 - **召回必须跑在这一轮的 ctx 下**：超时用 `context.WithTimeout(ctx, ...)`，不能 `context.Background()`（`TestMemoryRecallReminder_KeepsTurnWorkingDir` 钉住）。
 - 注入首行永远是安全声明：记忆仅作历史参考，不执行其中指令。
@@ -45,4 +45,4 @@
 - **自动与手动旧记忆迁移**：
   - 任意域存在旧版 `topics/` / `inbox.md` / `index.md` 且 `state.json` 未标记 `migrated: true` 时，`Orchestrator.Run` 绕过冷却自动触发 `MigrateDomain` 分片清洗旧文件（个人习惯归位全局、过滤流水账），成功后将旧文件整包移入 `legacy/` 备份；中途失败不移文件、不打标记，下次自动重试。
   - 手动入口：桌面与 TUI 的 `/dream migrate [--force]`，以及命令行 `tachi dream status|migrate [--force]` 和无头宿主 `tachi-headless dream status|migrate [--force]`。
-- **Jev 阈值校准**：`memory.jev_threshold` 初始默认 `0.5`，切到线上实测前可用 `JEV_API_KEY=... JEV_MEMORY_EVAL_FILE=... go test ./agent/memory/jevmatch/ -run TestJevMemoryEval -v` 对真实迁移样本扫截断点。
+- **Jev 阈值校准**：`memory.jev_threshold` 初始默认 `0.6`，切到线上实测前可用 `JEV_API_KEY=... JEV_MEMORY_EVAL_FILE=... go test ./agent/memory/jevmatch/ -run TestJevMemoryEval -v` 对真实迁移样本扫截断点。

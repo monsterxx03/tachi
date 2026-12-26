@@ -967,7 +967,7 @@ func (c JevConfig) Configured() bool {
 // points `base_url` at one of these has no way to guess the number — the
 // failure it prevents is not a wrong answer but a whole search degrading to the
 // keyword path, since the service answers HTTP 400 to an over-long request
-// (measured, not documented: `{"error":{"message":"at most 20 questions per
+// (measured, not documented: `{"error":{"message":"at most 100 questions per
 // call"}}`, one question over the cap, and the status is not retryable).
 //
 // Keyed by HOST, not by a substring of the URL: the path is the deployment's
@@ -975,7 +975,7 @@ func (c JevConfig) Configured() bool {
 // moves, or a new one, is one entry here — and the field above still wins over
 // the table, so an explicit number always decides.
 var jevGatewayQuestionCaps = map[string]int{
-	"api.commandcode.ai": 20,
+	"api.commandcode.ai": 100,
 }
 
 // QuestionsPerRequest is how many questions ONE request may carry against this
@@ -1263,13 +1263,13 @@ func toBool(v any) bool {
 // MemoryConfig holds configuration for the single-machine memory system.
 // Type selects the backend: "" (disabled), "local", or legacy alias "topic".
 type MemoryConfig struct {
-	Type           string        `yaml:"type"`                         // "local" (or legacy "topic") or "" (disabled)
-	Timeout        time.Duration `yaml:"timeout" default:"10s"`        // context deadline for memory read/write/recall
-	RecallLimit    int           `yaml:"recall_limit" default:"2"`     // max archive entries auto-injected per turn (second leg)
-	JevAutoRecall  bool          `yaml:"jev_auto_recall" default:"false"` // optional: use Jev for second-leg auto-matching instead of local reverse triggers
-	JevThreshold   float64       `yaml:"jev_threshold" default:"0.5"`  // Jev probability cutoff for memory relevance (calibrate via agent/memory/jevmatch)
-	PruneStaleDays int           `yaml:"prune_stale_days" default:"60"` // unhit archive entries older than this are eligible for Dream pruning
-	BaseDir        string        `yaml:"-"`                            // runtime-only: state base dir, injected by the agent (not serialized)
+	Type           string        `yaml:"type"`                           // "local" (or legacy "topic") or "" (disabled)
+	Timeout        time.Duration `yaml:"timeout" default:"10s"`          // context deadline for memory read/write/recall
+	RecallLimit    int           `yaml:"recall_limit" default:"2"`       // max archive entries auto-injected per turn (second leg)
+	JevAutoRecall  bool          `yaml:"jev_auto_recall" default:"true"` // use Jev for second-leg auto-matching (falls back to local reverse triggers on error/timeout)
+	JevThreshold   float64       `yaml:"jev_threshold" default:"0.6"`    // Jev probability cutoff for memory relevance (calibrate via agent/memory/jevmatch)
+	PruneStaleDays int           `yaml:"prune_stale_days" default:"60"`  // unhit archive entries older than this are eligible for Dream pruning
+	BaseDir        string        `yaml:"-"`                              // runtime-only: state base dir, injected by the agent (not serialized)
 }
 
 // Default prompts for DeepResearch (built-in fallbacks when YAML doesn't specify).

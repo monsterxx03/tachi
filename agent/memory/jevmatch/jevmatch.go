@@ -25,7 +25,7 @@ type Candidate struct {
 // Run `JEV_API_KEY=... JEV_MEMORY_EVAL_FILE=... go test ./agent/memory/jevmatch/ -run TestJevMemoryEval -v`
 // against real migrated memories to sweep deployment-specific cutoffs.
 const (
-	DefaultAutoThreshold   = 0.50
+	DefaultAutoThreshold   = 0.60
 	DefaultSearchThreshold = 0.35
 
 	Yes = "This memory provides a directly relevant past decision, constraint, pitfall, or user/project fact needed for this request."

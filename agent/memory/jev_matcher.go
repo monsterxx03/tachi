@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	jevMemoryMaxQuestions = 200
+	jevMemoryMaxQuestions  = 500
 	defaultJevMemoryBudget = 6 * time.Second
 )
 

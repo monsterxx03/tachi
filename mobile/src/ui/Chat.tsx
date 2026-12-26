@@ -76,6 +76,21 @@ import {
  * 浮出胶囊反而挡消息。
  */
 const STAY_AWAY = 320;
+/**
+ * 「贴着底」的容差（倒序坐标里 contentOffset.y 离 0 多近还算在看最新处）。
+ * 只给手滑留一点余量：读者有意往上翻了几十像素，就不该再被输出拽回底部。
+ */
+const FOLLOW_NEAR_BOTTOM = 24;
+/**
+ * 倒序列表的「钉住可见内容」：流式文字是挂在列表头部的，新来的历史插在数据开头，
+ * 二者都长在倒序坐标的起点（视觉底部）—— 不锚住的话 contentOffset 不变，画面里换成
+ * 更靠新的那一截，往上翻着读的历史就被一路往下拉。native 按最靠底的可见单元算位移补偿；
+ * 只有本来就贴着底（到 0 的距离在容差内）才继续跟到 0。
+ */
+const KEEP_VISIBLE_POSITION: { minIndexForVisible: number; autoscrollToTopThreshold: number } = {
+  minIndexForVisible: 0,
+  autoscrollToTopThreshold: FOLLOW_NEAR_BOTTOM,
+};
 /** 两次点击间隔在这以内算双击（回到底部） */
 const DOUBLE_TAP = 300;
 
@@ -2030,6 +2045,7 @@ export const Chat = memo(function Chat({
         // inverted：最新的一条在底部，偏移 0 就是「贴底」。这样打开会话自然停在最新处，
         // 往上翻出来的一页接在数组末尾（视觉上是顶部），画面一动不动 —— 不用去补偿滚动位置。
         inverted
+        maintainVisibleContentPosition={KEEP_VISIBLE_POSITION}
         onScroll={onScroll}
         scrollEventThrottle={64}
         initialNumToRender={12}
